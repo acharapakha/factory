@@ -2,6 +2,8 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import type { OpenWorkSource } from "@acharapakha/factory-ports/work-source/conformance";
+import { checkConnector } from "../scripts/check-connector.ts";
 import { check } from "./fixtures/check-connector.ts";
 import * as faultySuite from "./fixtures/connector-faulty/conformance.ts";
 import * as faultyEntry from "./fixtures/connector-faulty/index.ts";
@@ -23,6 +25,17 @@ const entryFor = (folder: string) => ({
   connector: { id: basename(folder), title: "Tracker", open() {} },
 });
 
+async function checkWorkSourceCases(open: OpenWorkSource) {
+  let output = "";
+  const status = await checkConnector(["work-source", "connector-passing", "--locked"], {
+    load: async (file) => (basename(file) === "index.ts" ? passingEntry : { open }),
+    writeError: (message) => {
+      output += `${message}\n`;
+    },
+  });
+  return { status, output };
+}
+
 describe("check connector", () => {
   afterAll(() => rmSync(temporary, { recursive: true, force: true }));
 
@@ -42,29 +55,50 @@ describe("check connector", () => {
     expect(run.output).toMatch(/listQueue gives .*expected .*cancelled.*got .*closed/);
   });
 
-  // Why: a returned value can contain a canary even when it fails a comparison outside the leak case.
-  it("withholds a returned value containing a canary", async () => {
-    const folder = join(FIXTURES, "connector-passing");
-    const seen: string[] = [];
-    const run = await check("work-source", folder, (file) =>
-      basename(file) === "index.ts"
-        ? passingEntry
-        : {
-            open: async (canaries: Parameters<typeof open>[0]) => {
-              const harness = await open(canaries);
-              seen.push(canaries.accessToken);
-              const capabilities = harness.source.capabilities();
-              harness.source.capabilities = () => ({
-                ...capabilities,
-                connector: `invalid ID with ${canaries.accessToken}`,
-              });
-              return harness;
-            },
-          },
-    );
+  // Why: formatting a large value with shared branches must finish within the ordinary test budget.
+  it("bounds the inspection of a large shared value", async () => {
+    let shared: unknown = "x".repeat(1_000_000);
+    for (let depth = 0; depth < 12; depth++) shared = [shared, shared, shared, shared];
+
+    const run = await checkWorkSourceCases(async (canaries) => {
+      const harness = await open(canaries);
+      const capabilities = harness.source.capabilities();
+      harness.source.capabilities = () => ({ ...capabilities, port: shared as "work-source" });
+      return harness;
+    });
     expect(run.status).toBe(1);
-    expect(run.output).toContain("got [secret canary withheld]");
-    for (const canary of seen) expect(run.output).not.toContain(canary);
+    expect(run.output).toMatch(/caps\.port: expected 'work-source', got (?=.{1,74}$)\[.*\[Array\]/m);
+  });
+
+  // Why: the checker's diagnostics must be safe to print in a terminal.
+  it("escapes control and text-direction characters in an error message", async () => {
+    const run = await checkWorkSourceCases(() => {
+      throw new Error("bad\u001b[31m\u202e\nnext\u2028line");
+    });
+    expect(run.status).toBe(1);
+    expect(run.output).toMatch(/got bad\\(?:x1[bB]|u001[bB])\[31m\\u202e\\nnext\\u2028line\n/);
+    expect(run.output.replaceAll("\n", "")).not.toMatch(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u);
+  });
+
+  // Why: a failure whose message cannot be read must still leave the remaining cases runnable.
+  it("keeps checking after an error message getter throws", async () => {
+    const unreadable = new Error();
+    Object.defineProperty(unreadable, "message", {
+      get() {
+        throw new Error("message getter threw");
+      },
+    });
+    let calls = 0;
+    const run = await checkWorkSourceCases((canaries) => {
+      calls++;
+      if (calls === 1) throw unreadable;
+      if (calls === 2) throw new Error("another case ran");
+      return open(canaries);
+    });
+    expect(run.status).toBe(1);
+    expect(run.output).toContain("got a value that can't be shown\n");
+    expect(run.output).toContain("got another case ran\n");
+    expect(calls).toBeGreaterThan(2);
   });
 
   // Why: a missing stand-in hook belongs in conformance.ts, so the connector author needs that location.

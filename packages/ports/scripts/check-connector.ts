@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { caseFailure, withoutCanaries } from "../src/conformance/failure.ts";
+import { caseFailure } from "../src/conformance/failure.ts";
 import { type ConformanceProvider, providerCases } from "../src/conformance/provider.ts";
 import { type OpenWorkSource, workSourceCases } from "../src/conformance/work-source.ts";
 import { type OpenRuntime, workerRuntimeCases } from "../src/conformance/worker-runtime.ts";
@@ -36,7 +36,7 @@ export async function checkConnector(
   }: CheckOptions = {},
 ): Promise<number> {
   const fail = (message: string): number => {
-    writeError(withoutCanaries(message));
+    writeError(message);
     return 1;
   };
 

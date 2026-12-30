@@ -1,86 +1,64 @@
 // The locked connector checker can only load built-in modules and the port itself.
 import { inspect, isDeepStrictEqual } from "node:util";
-import { credentialEncodings } from "./credential-encodings.ts";
-import { CANARIES, LEAKS } from "./work-source-canaries.ts";
-
-const canaryForms = [
-  ...LEAKS,
-  Buffer.from(CANARIES.binarySecret).toString("hex").match(/../g)?.join(" ") ?? "",
-  ...Object.values(CANARIES).flatMap((value) =>
-    credentialEncodings(typeof value === "string" ? Buffer.from(value) : value),
-  ),
-]
-  .flatMap((value) => [value, JSON.stringify(value).slice(1, -1), inspect(value).slice(1, -1)])
-  .filter((value) => value.length >= 8);
-
-const withheld = "[secret canary withheld]";
-
-export function withoutCanaries(text: string): string {
-  return canaryForms.some((form) => text.includes(form)) ? withheld : text;
-}
 
 function clip(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
 }
 
-const oneLine = (text: string) => text.replace(/\s*[\r\n\u2028\u2029]+\s*/g, " ");
+const unshowable = "a value that can't be shown";
+
+function oneLine(value: unknown, limit: number, prose = false): string {
+  try {
+    const inspected = inspect(value, {
+      customInspect: false,
+      getters: false,
+      compact: true,
+      breakLength: Infinity,
+      maxStringLength: 200,
+      maxArrayLength: 20,
+      depth: 4,
+    });
+    const text = prose && typeof value === "string" ? inspected.replace(/^(['"`])(.*)\1/s, "$2") : inspected;
+    return clip(
+      text.replace(
+        /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      ),
+      limit,
+    );
+  } catch {
+    return unshowable;
+  }
+}
 
 export function caseFailure(name: string, error: unknown): string {
-  if (error instanceof ComparisonFailure) {
-    const message = error.message;
-    if (message.startsWith("operation result:")) {
-      const location = error.stack
-        ?.match(/[/\\]work-source\.ts:\d+/g)?.[1]
-        ?.split(":")
-        .at(-1);
-      if (location) return clip(`${name} — conformance case line ${location}, ${message}`, 400);
-    }
-    return clip(`${name} — ${message}`, 400);
+  const unexpected = (message: string) => clip(`${name} — expected the case to run, got ${message}`, 400);
+  try {
+    if (error instanceof ComparisonFailure) return clip(`${name} — ${error.message}`, 400);
+    const isError = error instanceof Error;
+    const message = isError ? error.message : error;
+    const helper =
+      typeof message === "string" &&
+      error instanceof TypeError &&
+      /^(?:(?:harness|under)\.(?!source\b)(?:\w+\.)*(\w+)|webhooks\.(\w+)|(signOut|failQuestion)) is not a function(?:$|\. \(In )/.exec(
+        message,
+      );
+    return helper &&
+      /[/\\]src[/\\]conformance[/\\](?:work-source|worker-runtime|provider)\.ts:/.test(
+        error.stack?.match(/^\s+at .+$/m)?.[0] ?? "",
+      )
+      ? clip(`${name} — the stand-in in conformance.ts lacks the function ${helper[1] ?? helper[2] ?? helper[3]}.`, 400)
+      : unexpected(oneLine(message, 400, isError));
+  } catch {
+    return unexpected(unshowable);
   }
-  const message = oneLine(
-    withoutCanaries(error instanceof Error ? error.message : inspect(error, { customInspect: false })),
-  );
-  const helper =
-    error instanceof TypeError &&
-    /[/\\]src[/\\]conformance[/\\](?:work-source|worker-runtime|provider)\.ts:/.test(
-      error.stack?.match(/^\s+at .+$/m)?.[0] ?? "",
-    ) &&
-    /^(?:(?:harness|under)\.(?!source\b)(?:\w+\.)*(\w+)|webhooks\.(\w+)|(signOut|failQuestion)) is not a function(?:$|\. \(In )/.exec(
-      message,
-    );
-  return clip(
-    `${name} — ${helper ? `the stand-in in conformance.ts lacks the function ${helper[1] ?? helper[2] ?? helper[3]}.` : `expected the case to run, got ${message}`}`,
-    400,
-  );
 }
 
 class ComparisonFailure extends Error {}
 
 export function mismatch(step: string, expected: unknown, given: unknown, relation = ""): never {
-  const show = (value: unknown) => {
-    if (typeof value === "string" && withoutCanaries(value) === withheld) return withheld;
-    return oneLine(
-      withoutCanaries(
-        inspect(value, {
-          customInspect: false,
-          getters: false,
-          compact: true,
-          breakLength: Infinity,
-          maxStringLength: Infinity,
-          maxArrayLength: Infinity,
-          depth: Infinity,
-        }),
-      ),
-    );
-  };
-  const want = show(expected);
-  const got = show(given);
-  // If two long representations share a prefix, show the part where they first differ.
-  let start = 0;
-  while (start < want.length && start < got.length && want[start] === got[start]) start++;
-  const display = (value: string) => clip(start > 55 ? `…${value.slice(start - 20)}` : value, 74);
   throw new ComparisonFailure(
-    `${clip(oneLine(withoutCanaries(step)), 80)}: expected ${relation}${display(want)}, got ${display(got)}`,
+    `${oneLine(step, 80, true)}: expected ${relation}${oneLine(expected, 74)}, got ${oneLine(given, 74)}`,
   );
 }
 
