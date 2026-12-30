@@ -219,6 +219,7 @@ with fixed kinds and carry no turn content or decision evidence.
   Before every push the broker checks the target again and a move returns `base_moved` for the same join as a move found at the gate.
   After the push a required merge queue can test the approved head against a newer target, so advancement alone does not require a join.
   A confirmed conflict on an open pull request takes the moved-target route without waiting for checks.
+  While a published change waits for approval, the item checks for this conflict every 30 minutes and takes the same route if one appears.
   An incomplete publication or a refused merge can end the round.
 - **What ships is planned when it ships.**
   Each new head has its own operation key, assessment and step digests.

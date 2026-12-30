@@ -121,7 +121,7 @@ export async function ship(
     else if (state.reviewingJoin) delete state.reviewingJoin;
     else if (state.pushProved) Object.assign(state, { pushTried: false, joinFirst: true });
   } else move(run, "runtime_revoked");
-  for (let voids = 0; ; ) {
+  passes: for (let voids = 0; ; ) {
     state.approval = null;
     state.operation = null;
     await run.waitsForCi(null);
@@ -315,9 +315,25 @@ export async function ship(
         state.approval = { approvalId, scopeDigest, state: "voided" };
       }
     }
+    let answerAt = now() + ANSWER_POLL_MS;
     while (state.approval?.state === "pending") {
-      await run.waitUntil(() => state.approval?.state !== "pending", ANSWER_POLL_MS);
-      if (state.approval?.state === "pending") await recordedNo(run, scope);
+      const watch = mergeStepId && proposal.steps.length === 1 && patched("watch-conflicts-during-approval");
+      const delay = watch ? Math.min(OUTSIDE_REVIEW_POLL_MS, Math.max(0, answerAt - now())) : ANSWER_POLL_MS;
+      await run.waitUntil(() => state.approval?.state !== "pending", delay);
+      if (state.approval?.state !== "pending") break;
+      if (now() >= answerAt) {
+        await recordedNo(run, scope);
+        answerAt = now() + ANSWER_POLL_MS;
+      }
+      if (!watch || state.approval?.state !== "pending" || state.item.tag !== "running") continue;
+      const result = await run.during(orNull(run.call.outsideReview({ scope, operationKey, approvalId, mergeStepId })));
+      if (result !== "conflict") continue;
+      const denied = await recordedNo(run, scope);
+      if (denied) return leave(run, ...saidNo(denied));
+      if (state.approval?.state !== "pending" && state.approval?.state !== "approved") break;
+      const joined = await join(run, scope, baseMoved(approvalId));
+      if (joined === "joined") continue passes;
+      return joined;
     }
     switch (state.approval?.state) {
       case "denied":

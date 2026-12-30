@@ -22,6 +22,8 @@ export {
   isMerged,
   lateStart,
   minute,
+  notMoving,
+  notMovingLine,
   type Progress,
   type Reason,
   statusSentence,

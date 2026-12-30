@@ -187,6 +187,35 @@ export const lateStart = ({ lastTransitionAt }: Work, at: number) =>
 
 const ENDED = ["delivered", "closed", "failed", "cancelled"];
 
+const WORKING = ["admitting", "provisioning", "attached", "idle", "in_turn", "recovering", "stopping"];
+
+/** A ticket's last stored move and the wait visible from its current facts. */
+export function notMoving(facts: Facts, at: number) {
+  const { status, lastTransitionAt, tasks } = facts.work;
+  if (
+    !lastTransitionAt ||
+    !(at - Date.parse(lastTransitionAt) >= 30 * 60_000) ||
+    ENDED.includes(status) ||
+    status === "unknown"
+  )
+    return;
+  if (
+    tasks.variant === "known" &&
+    (tasks.omitted > 0 ||
+      tasks.items.some(({ state, run }) => state === "running" || (run && WORKING.includes(run.phase))))
+  )
+    return;
+  const { now, next } = statusSentence(facts, at);
+  return {
+    since: lastTransitionAt,
+    waitingFor: facts.openApprovals ? words.status.now.approval : `${now} Next: ${next}`,
+  };
+}
+
+export function notMovingLine({ since, waitingFor }: NonNullable<ReturnType<typeof notMoving>>) {
+  return `Not moving since ${minute(since)}. ${waitingFor}`;
+}
+
 /** What happens now, and what comes next or who has to act, at the given time in milliseconds. */
 export function statusSentence(facts: Facts, at: number): Sentence {
   const {

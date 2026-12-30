@@ -10603,9 +10603,9 @@ const schema125 = {
   title: "OutsideReview",
   $comment: "lifecycle: draft.",
   description:
-    "Whether the approved pull request merged outside the factory, still needs a review, or can go through normal dispatch.",
+    "Whether the pull request merged outside the factory, still needs a review, conflicts with its target, or can go through normal dispatch.",
   type: "string",
-  enum: ["merged", "wait", "go_on"],
+  enum: ["merged", "wait", "go_on", "conflict"],
 };
 function validate50(
   data,
@@ -10636,7 +10636,7 @@ function validate50(
     }
     errors++;
   }
-  if (!(data === "merged" || data === "wait" || data === "go_on")) {
+  if (!(data === "merged" || data === "wait" || data === "go_on" || data === "conflict")) {
     const err1 = {
       instancePath,
       schemaPath: "#/enum",

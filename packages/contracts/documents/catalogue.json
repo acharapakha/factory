@@ -2879,7 +2879,7 @@
       "family": "ship",
       "name": "OutsideReview",
       "major": 1,
-      "digest": "sha256:e26aeaae8def3b82b77f65dd31cf44b33fda323b2aad3afddee1cc022705a814"
+      "digest": "sha256:441de2e18367bc4808b89d97dcf25c115f802acf7bce69689cd1327889fa6d0a"
     },
     "urn:factory:ship:PublicationAnswer:1": {
       "family": "ship",
@@ -3795,7 +3795,7 @@
       "inputDigest": "sha256:1063589efb4575bd410ffc788e536ce878169698a049fa87ec061f1a735b78ae",
       "output": ["urn:factory:ship:OutsideReview:1"],
       "outputDigests": {
-        "urn:factory:ship:OutsideReview:1": "sha256:e26aeaae8def3b82b77f65dd31cf44b33fda323b2aad3afddee1cc022705a814"
+        "urn:factory:ship:OutsideReview:1": "sha256:441de2e18367bc4808b89d97dcf25c115f802acf7bce69689cd1327889fa6d0a"
       },
       "identity": "none",
       "authority": "workflowControl",

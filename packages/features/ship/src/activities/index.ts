@@ -7,7 +7,7 @@ import { accept } from "./accept.ts";
 import { assess } from "./assess.ts";
 import { bindInputs, type GateHost } from "./bind.ts";
 import { markOf } from "./mark.ts";
-import { planMerge, planPublication, planShip } from "./plan.ts";
+import { matchMerge, planMerge, planPublication, planShip } from "./plan.ts";
 import { type CiReturns, returnCi } from "./return-ci.ts";
 import { type ReviewReturns, returnReview } from "./return-review.ts";
 import type { ShipSource, ShipStore } from "./types.ts";
@@ -79,8 +79,27 @@ export function shipActivities(
     }),
     implementActivity("gate.joinBase.v1", async (input) => alive(() => store.join(input))),
     implementActivity("gate.assess.v1", (input) => assess(store, host, input)),
-    // Older workflows can still have this activity scheduled.
-    implementActivity("gate.outsideReview.v1", async () => "go_on" as const),
+    implementActivity("gate.outsideReview.v1", async (input) => {
+      if (!host.prStatus) return "go_on";
+      const data = await store.readPlannedMerge(input);
+      if (!data) return "go_on";
+      const { source, proposal } = data;
+      const { scope, mergeStepId } = input;
+      if (
+        proposal.steps.length !== 1 ||
+        !published(source) ||
+        source.openPr === null ||
+        matchMerge(scope, proposal, source)?.mergeStepId !== mergeStepId
+      )
+        return "go_on";
+      const pr = await host.prStatus(source.repo, source.openPr);
+      return pr.ok &&
+        pr.value.state === "open" &&
+        pr.value.headSha === source.headRevision &&
+        pr.value.mergeability === "conflict"
+        ? "conflict"
+        : "go_on";
+    }),
     implementActivity("gate.recordAccepted.v1", (input) => accept(store, host, input)),
     implementActivity("gate.verifyRepair.v1", (input) => verifyRepair(store, main, input)),
     implementActivity("gate.verifyMain.v1", (input) => verifyMain(store, main, input)),

@@ -60,17 +60,64 @@ describe("a change that is published first", () => {
       const asked = () =>
         (item.inputs("approval.readAnswer.v1") as { approvalId: string }[]).filter((i) => i.approvalId === "publish-1");
       const answered = asked().length;
+      expect(item.inputs("gate.outsideReview.v1")).toHaveLength(0);
       await item.sleep("2 days");
       if (asked().length !== answered) expect.unreachable();
+      const conflictChecks = item.inputs("gate.outsideReview.v1").length;
+      expect(conflictChecks).toBeGreaterThan(0);
       await approve(item, "publish-1-next");
       if ((await item.result()).item.tag !== "closed") expect.unreachable();
       expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr", "op-key-1 merge"]);
-      if (item.inputs("gate.outsideReview.v1").length !== 0) expect.unreachable();
+      expect(item.inputs("gate.outsideReview.v1")).toHaveLength(conflictChecks);
       if (item.inputs("pipeline.startWait.v1").length !== 0) expect.unreachable();
       if (item.inputs("gate.verifyMain.v1").length !== 1) expect.unreachable();
       if (turns(item) - published !== 1) expect.unreachable();
       if (!(published - beforeAll <= 1)) expect.unreachable("only the agent's turn");
     });
+  });
+
+  it("joins and sends a clash to the writer and reviewer while the merge approval is unanswered", async () => {
+    const { entry, stagePlans } = shippedType("ticket-with-review");
+    const { host, fakes } = publishing();
+    let joins = 0;
+    await lab.item(
+      { stagePlans, workDefinition: entry.definition },
+      {
+        ...fakes,
+        "gate.outsideReview.v1": async () => "conflict",
+        "gate.joinBase.v1": async () => {
+          if (++joins !== 1) return { variant: "unmoved" };
+          host.head += 1;
+          return { variant: "refused", reason: "base_clash:change.ts" };
+        },
+      },
+      async (item) => {
+        await approve(item, "publish-1");
+        await item.until("asked for the merge", (s) => s.approval?.approvalId === "publish-1-next");
+        await item.sleep("29 minutes");
+        expect(item.inputs("gate.outsideReview.v1")).toHaveLength(0);
+        await item.sleep("2 minutes");
+        const repairing = await item.until("asked for the repaired change", (s) =>
+          s.usedApprovals.some(
+            ({ operationKey, answer }) => operationKey === "publish-2" && answer?.state === "pending",
+          ),
+        );
+        expect(item.inputs("gate.outsideReview.v1")).toHaveLength(1);
+        const history = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        const entered = history.flatMap(({ enteredStage }) => (enteredStage ? [enteredStage.stageId] : []));
+        expect(entered.filter((stage) => stage === "implement" || stage === "review")).toEqual([
+          "implement",
+          "review",
+          "implement",
+          "review",
+        ]);
+        expect(repairing.lastEscalation).toBe("base_clash:change.ts");
+        expect(host.sent).toEqual(["publish-1 push", "publish-1 pr"]);
+        expect(repairing.usedApprovals[0]?.answer).toMatchObject({ approvalId: "publish-1-next", state: "pending" });
+        expect(repairing.approval?.approvalId).not.toBe("publish-1-next");
+        expect(repairing.edgeCounters).not.toHaveProperty("ship_sent_back");
+      },
+    );
   });
 
   for (const legacy of [true, false]) {

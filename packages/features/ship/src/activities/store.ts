@@ -364,6 +364,16 @@ export function shipStore(
     };
   }
   return {
+    async readPlannedMerge({ scope, operationKey }) {
+      if (scope.projectId !== context.projectId || !scope.itemId) return null;
+      const itemId = scope.itemId;
+      return readTogether(context, async (read) => {
+        const item = await read.item(itemId);
+        if (item?.status !== "running" || item.route.at(-1)?.traversalId !== scope.traversalId) return null;
+        const found = await shipped(read, operationKey);
+        return found?.effect.state === "planned" ? { source: found.source, proposal: found.effect.proposal } : null;
+      });
+    },
     async join(input) {
       const activity = "gate.joinBase.v1";
       own(activity, input.projectId);

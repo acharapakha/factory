@@ -160,6 +160,8 @@ export interface MergeSnapshot {
 export type GateInputs = Omit<ShipSnapshot, "operation" | "steps">;
 
 export interface ShipStore extends MainStore {
+  /** Reads the pinned source of an unsent merge on the current stage. */
+  readPlannedMerge(input: RecordAcceptedInput): Promise<{ source: ShipSource; proposal: EffectProposal } | null>;
   /** Joins the finished change with the target branch as it is now, and stores the first result by request ID. */
   join(input: BaseJoinRequest): Promise<BaseJoin>;
   /** Verify the stage and pin the source and result by project and request ID on first use. */
