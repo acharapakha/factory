@@ -190,6 +190,19 @@ describe("runtime", () => {
     }
   });
 
+  it("restores a runner checkpoint across connector instances", async () => {
+    fake.set({ ...clear, lines: complete });
+    const runtime = fake.runtime();
+    if (!runtime.restore) expect.unreachable();
+    const ref = structuredClone(shared.sessionRef(ID));
+    const next = await read((await runtime.restore(ref, spec)).turn(input));
+    expect(next[0]).toMatchObject({ type: "session.started", nativeSessionId: ID });
+    expect(next.at(-1)).toMatchObject({ type: "turn.completed" });
+    await expect(runtime.restore(ref, { ...spec, prompt: "New rules" })).rejects.toMatchObject(
+      refusal("session_changed"),
+    );
+  });
+
   it("another profile, other tools or no rules start nothing", async () => {
     for (const [change, reason] of [
       [{ profile: { ...PROFILE, effort: "high" } }, "profile_mismatch"],

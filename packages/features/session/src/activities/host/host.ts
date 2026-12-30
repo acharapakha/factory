@@ -32,6 +32,7 @@ import { observations } from "./observer.ts";
 import { type Checks, type Prepared, prepare } from "./prepare.ts";
 import { hash, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
+import { forgetConversation } from "./unfinished.ts";
 import { attemptUsage, recoverUsage } from "./used.ts";
 
 /** What a turn may take when no activity limits it. */
@@ -254,13 +255,13 @@ export async function createSessionHost(options: SessionHostOptions) {
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
       const live = liveOutput(p.output, host.fragmentedText?.(p.receipt.provider));
-      const objective = [text.objective, p.note].filter(Boolean).join("\n\n");
-      p.note = undefined;
       const decision = p.designPending ? await roundDesign(host, p, request, text.objective, signal) : undefined;
       p.designPending = false;
       interrupted(signal);
-      const input = { ...text, objective: [objective, decision].filter(Boolean).join("\n\n") };
-      const first = await execute(host, p, request, input, signal, usage, observe, live, () => {
+      // A resumed conversation already holds the decision. A new one gets it with the preparation's note.
+      p.note = [p.note, decision].filter(Boolean).join("\n\n") || undefined;
+      const objective = hash(text.objective);
+      const first = await execute(host, p, request, text, objective, signal, usage, observe, live, () => {
         unsent = true;
       });
       // A call can outlive the program that made it, and what its output shows decides about the turn.
@@ -270,10 +271,21 @@ export async function createSessionHost(options: SessionHostOptions) {
       const extra = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, extraUntil - Date.now()))]);
       async function again(note: string) {
         requireHost(p && text, "turn_lost");
-        const objective = [text.objective, decision, note].filter(Boolean).join("\n\n");
+        const extraObjective = [text.objective, decision, note].filter(Boolean).join("\n\n");
         try {
           const input = { ...request, possiblySeen: true };
-          return await execute(host, p, input, { ...text, objective }, extra, usage, observe, live, () => {});
+          return await execute(
+            host,
+            p,
+            input,
+            { ...text, objective: extraObjective },
+            objective,
+            extra,
+            usage,
+            observe,
+            live,
+            () => {},
+          );
         } catch (error) {
           // The work is finished without it. Only what forbids any result still ends the turn.
           if (error instanceof RuntimeLoss ? error.message === "host_tool_answered" : !extra.aborted) throw error;
@@ -298,8 +310,10 @@ export async function createSessionHost(options: SessionHostOptions) {
       endTrace = undefined;
       end.resolve();
       // What fails here is reported, and the next provision or teardown tries again.
-      if (final) await cleanup(run, p.resources);
-      else p.resources.move("finish");
+      if (final) {
+        await p.resources.step("conversation_remove_failed", () => forgetConversation(host, fence.runId));
+        await cleanup(run, p.resources);
+      } else p.resources.move("finish");
       return result;
     } catch (error) {
       p?.resources.trace(() => endTrace?.(true));
@@ -307,6 +321,11 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (p && error instanceof RuntimeLoss) reportCause(host.report, p.check.provider, undefined, error.message);
       let loss = lossOf(error, started && !unsent);
       const stall = loss.reason === "progress_silent" || loss.reason === "progress_loop" ? loss.reason : undefined;
+      if (owned && p) {
+        p.check.sessions?.refs.delete(p.receipt.sessionId);
+        if (stall || loss.reason === "conversation_too_long" || p.exposed.aborted)
+          await p.resources.step("conversation_remove_failed", () => forgetConversation(host, request.fence.runId));
+      }
       const earlier =
         owned && p && stall && !stop.aborted && !p.exposed.aborted
           ? await fresh.captureWork(p, stall, stop)
@@ -322,7 +341,6 @@ export async function createSessionHost(options: SessionHostOptions) {
           // A directory sync can fail after the completed record became visible.
           if ((await record.load())?.phase !== "started") return;
           await removeMirrors(root, [record.journalId]);
-          if (stall) p.check.sessions?.refs.delete(p.receipt.sessionId);
           await record.write("lost", { loss, ...resumable(p) });
           recorded = true;
         });
