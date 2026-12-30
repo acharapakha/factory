@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type CreateTicketsInput,
   type CreateTicketsResult,
   createTickets,
   linearAgentWorkSource,
@@ -46,8 +47,9 @@ function open() {
   const fake = new FakeLinear();
   const source = linearAgentWorkSource(agentOptions(fake));
   const journalFile = join(mkdtempSync(join(root, "run-")), "journal.json");
-  const run = (more: { source?: WorkSource; retry?: readonly string[]; projectId?: string } = {}) =>
-    createTickets({ source, teamId: TEAM, planId: PLAN, tickets, journalFile, ...more });
+  const run = (
+    more: Partial<Pick<CreateTicketsInput, "source" | "retry" | "projectId" | "recovery" | "tickets">> = {},
+  ) => createTickets({ source, teamId: TEAM, planId: PLAN, tickets, journalFile, ...more });
   /** The journal, with a word in place of each digest. */
   const journal = (): unknown =>
     JSON.parse(readFileSync(journalFile, "utf8"), (_, value) => (/^[0-9a-f]{64}$/.test(value) ? "digest" : value));
@@ -83,6 +85,112 @@ function unconfirmed(source: WorkSource, afterwards: (issueId: string) => void):
 
 describe("create tickets", () => {
   afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("retries a create that was refused before dispatch", async () => {
+    const { fake, source, run } = open();
+    let first = true;
+    const tracker: WorkSource = {
+      ...source,
+      async createIssue(input) {
+        if (!first) return source.createIssue(input);
+        first = false;
+        return { ok: false, error: { kind: "unavailable", statusCode: null, reason: "queue closed", notSent: true } };
+      },
+    };
+    const recovery = { now: () => 0 };
+    expect(stopped(await run({ source: tracker, recovery })).reason).toContain("queue closed");
+    expect(fake.issues.size).toBe(0);
+    expect((await run({ source: tracker, recovery })).ok).toBe(true);
+    expect(fake.issues.size).toBe(3);
+  });
+
+  it("retries when the connector gate rejects changed create arguments", async () => {
+    const { fake, run } = open();
+    fake.attempts = (given) =>
+      given.tool === "CreateIssue" ? [{ ...given, args: { title: "Changed title" } }, given] : [given];
+    const recovery = { now: () => 0 };
+    const refusal = stopped(await run({ recovery }));
+    expect(refusal.reason).toContain("arguments changed before dispatch");
+    expect(refusal.recovery?.action).toBe("retry");
+    expect(fake.issues.size).toBe(0);
+    fake.attempts = null;
+    expect((await run({ recovery })).ok).toBe(true);
+    expect(fake.issues.size).toBe(3);
+  });
+
+  it("stops automatic pre-dispatch retries after three refusals", async () => {
+    const { source, run } = open();
+    let writes = 0;
+    const tracker: WorkSource = {
+      ...source,
+      async createIssue() {
+        writes += 1;
+        return { ok: false, error: { kind: "malformed_payload", reason: "changed before dispatch", notSent: true } };
+      },
+    };
+    const again = () => run({ source: tracker, recovery: { now: () => 0 } });
+    expect(stopped(await again()).recovery?.action).toBe("retry");
+    expect(stopped(await again()).recovery?.action).toBe("retry");
+    expect(stopped(await again()).recovery?.action).toBe("confirm_absent");
+    expect(stopped(await again()).recovery?.action).toBe("confirm_absent");
+    expect(writes).toBe(3);
+  });
+
+  it.each(["empty", "failed", "incomplete", "found"] as const)(
+    "reconciles an unclear create with a final marker search (%s)",
+    async (finalSearch) => {
+      const { fake, source, run } = open();
+      expect(source.capabilities().clientSuppliedIds).toBe(false);
+      let now = 0;
+      let writes = 0;
+      let finalLook = false;
+      const tracker: WorkSource = {
+        ...source,
+        async createIssue(input) {
+          expect(input.clientIssueId).toBeUndefined();
+          if (++writes === 2 || finalSearch === "found") expect((await source.createIssue(input)).ok).toBe(true);
+          return { ok: false, error: { kind: "ambiguous_uncertain", operation: "createIssue", reason: "lost reply" } };
+        },
+        async listIssues(query) {
+          const page = await source.listIssues(query);
+          if (!page.ok) return page;
+          if (query.markerPrefix === `${PREFIX}read`) {
+            finalLook = true;
+            if (finalSearch === "failed")
+              return { ok: false, error: { kind: "timeout", operation: "listIssues", timeoutMs: 1 } };
+            if (finalSearch === "incomplete")
+              return { ok: true, value: { issues: [], endCursor: null, hasNextPage: true } };
+            return page;
+          }
+          return { ok: true, value: { ...page.value, issues: [] } };
+        },
+      };
+      const again = () => run({ source: tracker, tickets: tickets.slice(0, 1), recovery: { now: () => now } });
+      expect(stopped(await again()).recovery?.action).toBe("search");
+      expect(stopped(await again()).recovery?.action).toBe("search");
+      now = 60_000;
+      expect(stopped(await again()).recovery?.action).toBe("search");
+      expect(finalLook).toBe(false);
+      now = 5 * 60_000;
+      const result = await again();
+      expect(finalLook).toBe(true);
+      if (finalSearch === "found") {
+        expect(result.ok).toBe(true);
+        expect(result.created.map(({ key }) => key)).toEqual(["read"]);
+        expect(writes).toBe(1);
+        expect(fake.issues.size).toBe(1);
+      } else if (finalSearch === "empty") {
+        expect(stopped(result).recovery?.action).toBe("confirm_absent");
+        expect(stopped(await again()).recovery?.action).toBe("confirm_absent");
+        expect(writes).toBe(2);
+        expect(fake.issues.size).toBe(1);
+      } else {
+        expect(stopped(result).recovery?.action).toBe("search");
+        expect(writes).toBe(1);
+        expect(fake.issues.size).toBe(0);
+      }
+    },
+  );
 
   // Why: a second run must find every ticket, or each run would add the whole list again.
   it("three tickets go to the backlog, and a second run writes nothing and returns the same", async () => {
@@ -141,13 +249,14 @@ describe("create tickets", () => {
         return looks === 1 || !page.ok ? page : { ok: true, value: { ...page.value, issues: [] } };
       },
     };
-    const lost = stopped(await run({ source: lagging }));
+    const recovery = { now: () => 0 };
+    const lost = stopped(await run({ source: lagging, recovery }));
     if (lost.key !== "read") expect.unreachable();
     expect(lost.reason).toMatch(/ambiguous_uncertain/);
     if (fake.mutations !== 1) expect.unreachable();
 
     fake.fault = null;
-    const next = await run();
+    const next = await run({ recovery });
     if (!next.ok) expect.unreachable(JSON.stringify(next));
     if (fake.issues.size !== 3) expect.unreachable();
     expect<unknown>(fake.mutations).toBe(3);

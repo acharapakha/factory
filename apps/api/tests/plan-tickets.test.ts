@@ -183,7 +183,6 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
     let createCalls = 0;
     const openedTeams: (readonly string[])[] = [];
     const issueReads: string[] = [];
-    const retryOnDiskDuringCreate: unknown[] = [];
     const liveFactPasses: number[] = [];
 
     if (seedFile && existsSync(seedFile)) {
@@ -403,6 +402,8 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
               labels: UNTRUSTED_ONLY,
             },
           ];
+        case "retry-generated-id":
+        case "retry-pinned-id":
         case "retry-certain-fail":
         case "retry-crash-lag":
         case "retry-after-crash":
@@ -480,7 +481,6 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
               mutations,
               openedTeams,
               issueReads,
-              retryOnDiskDuringCreate,
               liveFactPasses,
             }),
           );
@@ -849,7 +849,10 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
         const notFound = (resource: "issue" | "team", id: string) =>
           ({ ok: false, error: { kind: "not_found", resource, id } }) as const;
         return {
-          capabilities: () => realRenderer.capabilities(),
+          capabilities: () => ({
+            ...realRenderer.capabilities(),
+            ...(scenario === "retry-pinned-id" && { clientSuppliedIds: true }),
+          }),
           effectDeclarations: () => realRenderer.effectDeclarations(),
           health: async () => ({ status: "ok", workspaceId: ORG.id, actorId: "acct-1", actorKind: "service" }),
           render: (dest, payload, labels) => realRenderer.render(dest, payload, labels),
@@ -906,6 +909,7 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
             const prefix = query.markerPrefix ?? "";
             const matched = [...issues.values()]
               .filter((item) => teams.includes(item.teamId) && scopedTeams.includes(item.teamId))
+              .filter((item) => scenario !== "retry-pinned-id" || createCalls >= 3 || item.title !== "Ticket write")
               .filter((item) => prefix === "" || item.description.includes(`factory:key=${prefix}`))
               .map(toWorkSourceIssue);
             return { ok: true, value: { issues: matched, endCursor: null, hasNextPage: false } };
@@ -921,21 +925,38 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
           authenticateWebhook: (input) => realRenderer.authenticateWebhook(input),
           resolveWebhookScope: (event) => realRenderer.resolveWebhookScope(event),
           pollChanges: (cursor) => realRenderer.pollChanges(cursor),
-          createIssue: async ({ rendered }) => {
+          createIssue: async ({ rendered, clientIssueId }) => {
             const fields = rendered.renderedFields;
             if (fields.kind !== "create_issue") {
               return { ok: false, error: { kind: "invalid_input", field: "kind", reason: "wrong kind" } };
             }
             createCalls += 1;
-            const statusFile = join(dataRoot, "plans", PROJECT_ID, "item-retry.json");
-            if (existsSync(statusFile)) {
-              retryOnDiskDuringCreate.push(JSON.parse(readFileSync(statusFile, "utf8")).retry ?? null);
-            }
             if (scenario === "retry-certain-fail" && createCalls <= 2 && fields.title === "Ticket write") {
-              return { ok: false, error: { kind: "rate_limited", retryAfterMs: 1_000 } };
+              return { ok: false, error: { kind: "rate_limited", retryAfterMs: 1_000, notSent: true } };
+            }
+            if (scenario === "retry-generated-id" && fields.title === "Ticket write") {
+              expect(clientIssueId).toBeUndefined();
+              if (createCalls === 2)
+                return {
+                  ok: false,
+                  error: { kind: "ambiguous_uncertain", operation: "createIssue", reason: "lost reply" },
+                };
+            }
+            const existing = clientIssueId && issues.get(clientIssueId);
+            if (existing) {
+              return {
+                ok: true,
+                value: {
+                  issueId: existing.id,
+                  identifier: existing.identifier,
+                  teamId: existing.teamId,
+                  sourceRevision: "1",
+                  updatedAtMs: Date.now(),
+                },
+              };
             }
             seq += 1;
-            const id = `15500000-0000-4000-8000-${String(seq).padStart(12, "0")}`;
+            const id = clientIssueId ?? `15500000-0000-4000-8000-${String(seq).padStart(12, "0")}`;
             const identifier = `DOC-${seq}`;
             const created: StoredIssue = {
               id,
@@ -949,6 +970,12 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
             };
             issues.set(id, created);
             mutations += 1;
+            if (scenario === "retry-pinned-id" && fields.title === "Ticket write") {
+              return {
+                ok: false,
+                error: { kind: "ambiguous_uncertain", operation: "createIssue", reason: "lost reply" },
+              };
+            }
             if (scenario === "retry-crash-lag" && fields.title === "Ticket write") {
               if (stateDumpFile) {
                 writeFileSync(
@@ -960,7 +987,6 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
                     mutations,
                     openedTeams,
                     issueReads,
-                    retryOnDiskDuringCreate,
                     liveFactPasses,
                   }),
                 );
@@ -1153,7 +1179,6 @@ async function runScenario(scenario: string, options: RunOptions = {}) {
         mutations: number;
         openedTeams: string[][];
         issueReads: string[];
-        retryOnDiskDuringCreate: unknown[];
         liveFactPasses: number[];
       })
     : undefined;
@@ -1316,6 +1341,15 @@ describe("plan tickets", () => {
         JSON.stringify({
           planId: "item-half",
           tickets: { read: "15500000-0000-4000-8000-000000000101", write: "intended" },
+          attempts: {
+            write: {
+              token: "15500000-0000-4000-8000-000000000033",
+              replayed: false,
+              notSent: true,
+              refusals: 1,
+              searches: 0,
+            },
+          },
           texts: {},
         }),
         { mode: 0o600 },
@@ -1325,13 +1359,13 @@ describe("plan tickets", () => {
       ];
       writeFileSync(
         join(projectPlans, "item-half.json"),
-        JSON.stringify({ state: "stopped", reason: "timeout", created: createdRead, retry: ["write"] }),
+        JSON.stringify({ state: "stopped", reason: "timeout", created: createdRead }),
         { mode: 0o600 },
       );
       return { root, seedFile, createdRead };
     };
 
-    // During a transient unknown-facts pass, nothing is created and a half-published plan keeps its created list and retry keys.
+    // During a transient unknown-facts pass, nothing is created and a half-published plan keeps its created list and journal.
     const outage = seedHalfPublished();
     const duringOutage = await runScenario("unknown-recovery", {
       dataRoot: outage.root,
@@ -1342,7 +1376,9 @@ describe("plan tickets", () => {
     if (duringOutage.dump?.mutations !== 0) expect.unreachable();
     if (duringOutage.statusOf("item-fresh")?.state !== "stopped") expect.unreachable();
     expect(duringOutage.statusOf("item-half")?.created).toStrictEqual(outage.createdRead);
-    expect(duringOutage.statusOf("item-half")?.retry).toStrictEqual(["write"]);
+    expect(duringOutage.statusOf("item-half")).toMatchObject({
+      publication: { total: 2, review: { state: "passed" }, wait: { action: "search" } },
+    });
 
     // Across passes, pass 2 waits out the 2-minute pause and pass 3 publishes both the fresh and half-published plans.
     const recovery = seedHalfPublished();
@@ -1414,15 +1450,27 @@ describe("plan tickets", () => {
     if (JSON.stringify(statusOf("item-secret-in-problem")).includes(SECRET)) expect.unreachable();
   });
 
-  it("consumes retry permission before the call, restores it only on a certain failure, and never creates a ticket twice across a crash", async () => {
+  it("replays with the built-in Linear settings and finishes publication", async () => {
+    const { dump, statusOf } = await runScenario("retry-generated-id", { passes: 16 });
+    expect(statusOf("item-retry")).toMatchObject({ state: "published" });
+    expect(dump?.issues.filter((issue) => issue.title === "Ticket read")).toHaveLength(1);
+    expect(dump?.issues.filter((issue) => issue.title === "Ticket write")).toHaveLength(1);
+  });
+
+  it("replays with the same tracker ID when complete searches miss a created ticket", async () => {
+    const { dump, statusOf } = await runScenario("retry-pinned-id", { passes: 16 });
+    expect(statusOf("item-retry")).toMatchObject({ state: "published" });
+    expect(dump?.issues.filter((issue) => issue.title === "Ticket read")).toHaveLength(1);
+    expect(dump?.issues.filter((issue) => issue.title === "Ticket write")).toHaveLength(1);
+  });
+
+  it("retries a certain failure and consumes an owner confirmation before dispatch across a crash", async () => {
     // 1. Certain failures (rate_limited on pass 1 and pass 2) give retry permission back so pass 3 finishes cleanly.
     const recovered = await runScenario("retry-certain-fail", { passes: 4 });
     if (recovered.statusOf("item-retry")?.state !== "published") expect.unreachable();
     expect(
       recovered.dump?.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001")).map((i) => i.title),
     ).toStrictEqual(["Ticket read", "Ticket write"]);
-    // While createIssue ran on pass 2 and pass 3, retry on disk had already been consumed.
-    if (!recovered.dump?.retryOnDiskDuringCreate.every((entry) => entry === null)) expect.unreachable();
 
     // 2. If retry permission was on disk, and the process crashes right after createIssue sends the write,
     //    a restart while Linear search lags must NOT create the ticket a second time.
@@ -1434,19 +1482,39 @@ describe("plan tickets", () => {
     writeFileSync(join(root, "plans", "since.json"), JSON.stringify({ since: new Date(BOOT_MS).toISOString() }), {
       mode: 0o600,
     });
-    // Seed journal with `write: "intended"` and status file with `retry: ["write"]`.
+    const token = "15500000-0000-4000-8000-000000000033";
     writeFileSync(
       join(projectPlans, "item-retry.journal.json"),
-      JSON.stringify({ planId: "item-retry", tickets: { write: "intended" }, texts: {} }),
+      JSON.stringify({
+        planId: "item-retry",
+        tickets: { write: "intended" },
+        attempts: { write: { token, replayed: true, notSent: false, refusals: 0, searches: 0 } },
+      }),
       { mode: 0o600 },
     );
-    writeFileSync(join(projectPlans, "item-retry.json"), JSON.stringify({ state: "pending", retry: ["write"] }), {
-      mode: 0o600,
-    });
+    writeFileSync(
+      join(projectPlans, "item-retry.json"),
+      JSON.stringify({
+        state: "stopped",
+        created: [],
+        publication: {
+          key: "write",
+          total: 2,
+          review: { state: "passed", digest: "a".repeat(64) },
+          wait: { action: "confirm_absent", attempt: token },
+        },
+      }),
+      {
+        mode: 0o600,
+      },
+    );
 
+    const { confirmPlanTicketAbsent, planProgress } = await import("../src/bindings/plan-tickets.ts");
+    expect((await planProgress(root, PROJECT_ID, "item-retry"))?.waitsFor?.reason).toBe("0:2:confirm_absent:write");
+    await expect(confirmPlanTicketAbsent(root, PROJECT_ID, "item-retry", "read")).rejects.toThrow();
+    await confirmPlanTicketAbsent(root, PROJECT_ID, "item-retry", "write");
     const crashed = await runScenario("retry-crash-lag", { dataRoot: root, passes: 1, clockOffsetMs: 5_000 });
     if (crashed.dump?.mutations !== 2) expect.unreachable(); // Created `read` and `write` once, then exited before publishPlan returned.
-    expect(crashed.dump?.retryOnDiskDuringCreate).toStrictEqual([null, null]);
 
     const restarted = await runScenario("retry-after-crash", {
       dataRoot: root,
@@ -1454,7 +1522,7 @@ describe("plan tickets", () => {
       clockOffsetMs: 10_000,
       seedState: crashed.dumpFile,
     });
-    // Search lags (`listIssues` returns empty), and retry was already consumed before the crashed call, so zero new creations!
+    // Search lags and the saved confirmation belongs to the attempt before the crash.
     if (restarted.dump?.mutations !== 0) expect.unreachable();
     if (restarted.dump?.issues.filter((i) => i.title === "Ticket write").length !== 1) expect.unreachable();
   });

@@ -41,6 +41,7 @@ import { isChat } from "./chat-login.ts";
 import { pullRequestUrl } from "./code-hosts.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, type Handler, JsonWithHeaders, OperationProblem } from "./http.ts";
+import { planProgress } from "./plan-tickets.ts";
 
 type Work = NonNullable<Awaited<ReturnType<typeof readWork>>>;
 type ItemId = WorkStatus["itemId"];
@@ -260,6 +261,7 @@ async function reviewOf(
   context: ProjectContext,
   itemId: WorkReview["itemId"],
   clean: Parameters<Handler>[5],
+  planReviewDigest?: string,
 ): Promise<WorkReview | undefined> {
   const snapshot = await readTogether(context, async (read) => {
     const item = await read.item(itemId);
@@ -285,7 +287,13 @@ async function reviewOf(
     item.route.at(-2)?.stageId === "investigate";
   const counts = item?.route.some(({ traversalId }) => traversalId === review.traversalId);
   const given = answer !== null && phase === "completed" && counts;
-  if (given && (wentOn || deliveredPlan) && (!deliveredPlan || (await clean?.(answer)))) {
+  const approvedPlan =
+    item?.workType === "research" && answer?.answer === "approve" && planReviewDigest === answer.diffDigest;
+  if (
+    given &&
+    (wentOn || approvedPlan || deliveredPlan) &&
+    ((!approvedPlan && !deliveredPlan) || (await clean?.(answer)))
+  ) {
     const { schemaVersion: _, ...said } = answer;
     return { ...scope, review: { variant: "answered", runId, ...said } };
   }
@@ -329,6 +337,12 @@ export function workBindings(
   live?: Parameters<typeof readAgentStatus>[2],
   host?: { data: string; ownsInstance: (caller: ClientPrincipal) => Promise<boolean> },
 ): readonly Binding[] {
+  async function publicationWait(progress: WorkProgress) {
+    if (!host || progress.waitsFor?.kind === "workflow_missing") return progress;
+    const plan = await planProgress(host.data, progress.projectId, progress.itemId);
+    return plan?.waitsFor ? { ...progress, waitsFor: plan.waitsFor } : progress;
+  }
+
   async function withReports(
     caller: ClientPrincipal,
     context: ProjectContext,
@@ -394,6 +408,7 @@ export function workBindings(
   const read =
     <T extends WorkStatus | WorkReason | WorkProgress>(
       answer: (context: ProjectContext, itemId: ItemId, work: Work, outside: Outside) => T,
+      after?: (body: T) => Promise<T>,
     ): Handler =>
     async (caller, _input, { projectId, id }, _stepUp, _check, clean) => {
       const context = await open(db, caller, projectId);
@@ -403,7 +418,9 @@ export function workBindings(
         const work = await reads.work(id);
         return work ? answer(context, id, work, (await outsideOf(reads, [id]))(id)) : undefined;
       });
-      return body && "tasks" in body ? withReports(caller, context, body, clean) : body;
+      if (!body) return undefined;
+      if ("tasks" in body) return withReports(caller, context, body, clean);
+      return after ? after(body) : body;
     };
 
   /** Stores the command with its delivery to the item's workflow, which decides. */
@@ -457,7 +474,10 @@ export function workBindings(
       const context = await open(db, caller, projectId);
       if (!context) return undefined;
       const body = await listOf(context, input.cursor, input.limit ?? PAGE_SIZE, includeTicketUrls);
-      return withReports(caller, context, body, clean);
+      const items = await Promise.all(
+        body.items.map(async (row) => ({ ...row, progress: await publicationWait(row.progress) })),
+      );
+      return withReports(caller, context, { ...body, items }, clean);
     };
 
   return [
@@ -490,7 +510,7 @@ export function workBindings(
       },
     ],
     ["GetWorkReason", read(reasonOf)],
-    ["GetWorkProgress", read(progressOf)],
+    ["GetWorkProgress", read(progressOf, publicationWait)],
     [
       "GetWorkPath",
       async (caller, _input, { projectId, id }) => {
@@ -502,7 +522,9 @@ export function workBindings(
       "GetWorkReview",
       async (caller, _input, { projectId, id }, _stepUp, _check, clean) => {
         const context = await open(db, caller, projectId);
-        return context && validateItemId(id) ? reviewOf(context, id, clean) : undefined;
+        if (!context || !validateItemId(id)) return undefined;
+        const plan = host && (await planProgress(host.data, context.projectId, id));
+        return reviewOf(context, id, clean, plan?.reviewDigest);
       },
     ],
     ["StopWork", control("StopWork", "stop")],

@@ -94,20 +94,33 @@ export function ticketWriter(agent: LinearAgent, reader: TicketReader) {
   const writeOnce = <T, S>({ operation, targets, look, dispatch, names }: Step<T, S>): Promise<T> =>
     inTurn(targets, async () => {
       const before = await look().catch((error: unknown) => {
-        if (!(error instanceof Fault && error.error.kind === "malformed_payload")) throw error;
-        throw unclear(operation, "the state before the write is unclear; nothing was sent");
+        if (!(error instanceof Fault)) throw error;
+        const refusal =
+          error.error.kind === "malformed_payload"
+            ? unclear(operation, "the state before the write is unclear; nothing was sent")
+            : error;
+        if (operation === "createIssue") throw new Fault({ ...refusal.error, notSent: true });
+        throw refusal;
       });
       if (before.receipt !== undefined) return before.receipt;
       const [tool, args] = dispatch(before.seen);
       let confirmed = false;
+      let dispatched = false;
       let after: { readonly receipt?: T };
       try {
         const answer = await agent.write(tool, args);
+        dispatched = true;
         after = await look();
         confirmed = after.receipt !== undefined && names(answer, after.receipt);
       } catch (error) {
-        const kind = error instanceof Fault ? error.error.kind : "unknown";
-        throw unclear(operation, `the write was sent and not confirmed: ${kind}`);
+        if (!dispatched && error instanceof Fault && error.error.notSent) throw error;
+        const detail =
+          error instanceof Fault
+            ? "reason" in error.error
+              ? `${error.error.kind}: ${error.error.reason}`
+              : error.error.kind
+            : "unknown";
+        throw unclear(operation, `the write could have been sent without confirmation: ${detail}`);
       }
       if (after.receipt === undefined || !confirmed) {
         throw unclear(operation, "the write was sent and its effect was not found");
