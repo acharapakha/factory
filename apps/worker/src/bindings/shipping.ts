@@ -959,7 +959,7 @@ export function shipping(
       return open ? { diffDigest, labels: joinLabels(labels, open.labels), objection: open.objection } : change;
     },
     async openReview(itemId, read) {
-      const review = await read.review(itemId);
+      const review = await read.review(itemId, false, "answered");
       if (review?.phase !== "completed" || review.refusal || review.answer?.answer !== "ask_owner") return;
       const summary = await read.changeSummary(itemId, review.headRevision);
       if (!summary || summary.headRevision !== review.headRevision) return;

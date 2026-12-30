@@ -269,6 +269,7 @@ describe("review return", () => {
                 },
               },
             ];
+      if (sql.includes(") reviews order by began nulls last")) return prior;
       if (sql.includes("visible_launch_content"))
         return params[1] === "before" ? prior : [answered ? current : { ...current, answer: null }];
       if (sql.includes("candidates")) return [{ run_id: params[1] === "before" ? "two" : "again" }];
@@ -280,6 +281,10 @@ describe("review return", () => {
     );
     // A silent return leaves the original objection for the next round, under its own run and commit.
     expect(await read()).toMatchObject({ runId: "again", answer: null });
+    expect(await readTogether(ctx, (db) => db.review(itemId, false, "answered"))).toMatchObject({
+      runId: "two",
+      answer: objection.answer,
+    });
     const previous = () => readTogether(ctx, (db) => db.reviewRuns(itemId, "next", true));
     expect(await previous()).toContainEqual(
       expect.objectContaining({ runId: "two", headRevision: change.headRevision, answer: objection.answer }),

@@ -352,8 +352,10 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
      * `evenRevoked`: for what was decided by it before. The two reviews of a big change count as one: an objection of
      * either is the answer, and without both there is no approval.
      */
-    async review(itemId: string, evenRevoked = false) {
-      const rows = await tx.query(lastReviews, known(itemId), null, null);
+    async review(itemId: string, evenRevoked = false, selectBy?: "answered") {
+      const answered = selectBy && (await tx.query(itemReviews, known(itemId))).findLast((row) => row.answer);
+      if (selectBy && !answered) return null;
+      const rows = await tx.query(lastReviews, known(itemId), answered?.traversalId ?? null, null);
       const latestRows = await covered(
         itemId,
         rows.filter(({ traversalId }) => traversalId === rows[0]?.traversalId),
@@ -385,7 +387,7 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
             : single
           : null;
       const [saved] = await tx.query(reviewPlan, itemId, null);
-      if (saved?.plan.kind !== "mechanical") return review;
+      if (answered || saved?.plan.kind !== "mechanical") return review;
       const { plan, traversalId } = saved;
       if (
         review?.phase !== "completed" ||
