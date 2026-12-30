@@ -39,11 +39,12 @@ The database counts the held slots of a capacity pool under a lock and remembers
   Scheduling uses the stored work type when present, or the installed work type otherwise.
   A role request draws the order of the binding's providers from the item's ID and uses the host's checked pins.
   It matches the checked CLI to the pinned release and accepts a checked configuration from a different shipped adapter version.
-  Of the first two that can work, the one with more quota left does the work.
-  A provider with unknown remaining quota ranks last.
+  Of the first two that can write, the one with more quota left does the writing.
+  When comparing quota, an unknown remaining quota ranks last and equal quota keeps the drawn order.
   A correction goes to the provider that last wrote for that assignment so another provider can still review it.
   The worker identifies the providers that wrote the change, including earlier passes of both writers when two stages write.
   A review role request prefers providers that did no writing and waits if they are eligible but out of quota.
+  Each review role request ranks candidates within that preference by remaining quota.
   A permissive review can use a writer's provider if no eligible alternative exists.
   Exact and role requests enforce explicit separation and the review requirement for delegated work.
   A delegated change can share its writers' provider only if it is the sole enabled provider in the pinned release and the role and binding permit it.
