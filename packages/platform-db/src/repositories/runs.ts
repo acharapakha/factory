@@ -432,6 +432,10 @@ export async function recordTurnUsage(ctx: ProjectContext, usage: sql.TurnUsage)
     await tx.query(sql.saveUsage, ctx.projectId, runId, ...numbers, cacheWriteTokens ?? null);
   });
 }
+export async function workReserved(ctx: ProjectContext, runId: C.RunId) {
+  return repository(ctx).run(async (tx) => (await tx.query(sql.reservedWork, runId)).length > 0);
+}
+
 /** Ended items' runs eligible for cleanup. Only mirrors can be removed after takeover. */
 export async function readEndedRuns(ctx: ProjectContext, runIds: readonly string[], mirrors = false) {
   const asked = [...runIds];

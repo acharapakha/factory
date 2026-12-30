@@ -727,7 +727,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
               {
                 ...call,
                 onKeptFolder(folder) {
-                  note = folder ? `Taken over. Kept folder: ${folder}` : "Taken over. No kept folder was found.";
+                  note += folder ? ` Kept folder: ${folder}` : " No kept folder was found.";
                 },
               },
             ),

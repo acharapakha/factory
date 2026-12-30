@@ -110,7 +110,7 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
 - A verified project owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
   With the installation owner's login and the local data root, the operation also stops open work and waits for the host to park unfinished work before recording takeover and queuing cancel.
-  Only that owner gets the scanned path in the uncached `Factory-Kept-Folder` header, or `none` if no folder remains.
+  Only that owner gets all scanned paths in the uncached `Factory-Kept-Folder` header, or `none` if no folder remains.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
   The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.

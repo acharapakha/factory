@@ -261,7 +261,9 @@ export function transport({
     ) {
       const folder = response.headers.get(WORK_FOLDER_HEADER);
       if (folder === "none") call.onKeptFolder(null);
-      else if (folder?.startsWith("%2F")) call.onKeptFolder(decodeURIComponent(folder));
+      else
+        for (const path of folder?.split(",") ?? [])
+          if (path.startsWith("%2F")) call.onKeptFolder(decodeURIComponent(path));
     }
     if (schemaId === "urn:factory:work:WorkList:1" || schemaId === "urn:factory:work:WorkStatus:1")
       call.onAgentReports?.(readReports(response.headers.get(AGENT_REPORTS_HEADER)));

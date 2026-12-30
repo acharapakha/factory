@@ -64,7 +64,7 @@ export async function hostClean(
       if (!willPark) return false;
       if (plan.workspace === "isolated_clone") {
         const { work, receipt } = plan;
-        if (!work || !workLocation(receipt, work.workspace) || work.finalJournal) return false;
+        if (!work || !workLocation(receipt, work.workspace)) return false;
         willPark(receipt.runId);
       }
     }
@@ -316,7 +316,9 @@ export class Resources {
           work &&
           slot &&
           (!restoring || restored) &&
-          !(work.finalJournal && (await finished(host.root, work.finalJournal)))
+          (!work.finalJournal ||
+            !(await finished(host.root, work.finalJournal)) ||
+            (await host.reserved(plan.receipt.runId)))
         ) {
           kept = await parkWork(work.workspace, slot, `${plan.receipt.runId}.${work.revision.padStart(64, "0")}`);
           if (restored) requireHost(kept, "unfinished_work_keep_failed");

@@ -126,7 +126,14 @@ export async function takeOverWork(
         ...(runId && { runId }),
         ...(variant === "cancel" && { reasonRef: "owner_cancelled" }),
       };
-      const intent = { kind: "dispatch", dedupeKey: commandKey, target, contract, payload } as const;
+      const intent = {
+        kind: "dispatch",
+        dedupeKey: commandKey,
+        target,
+        preconditions: request.preconditions,
+        contract,
+        payload,
+      } as const;
       await enqueueIntent(tx, projectId, intent, commandKey);
       return undefined;
     });
@@ -148,14 +155,24 @@ export async function takeOverWork(
       else for (const run of live.open) await control(tx, "stop", run);
       return undefined;
     });
-    // No transaction spans the wait. A timeout leaves the reservation for the next command.
-    if (!pending) await live.wait();
+    if (!pending) {
+      try {
+        await live.wait();
+      } catch (error) {
+        await repository(ctx).run(async (tx) => {
+          await tx.query(sql.lockStarts, projectId);
+          await tx.query(sql.releaseTakeover, target);
+        });
+        throw error;
+      }
+    }
   }
   return disposeCommand(ctx, request, async (tx, key) => {
     if (pending && pending !== "ended") return pending;
     const state = await lock(tx);
     if (typeof state !== "string") return state;
-    if (state === "running") return decline("takeover_under_way");
+    if (state === "running" || (state !== "ended" && !(await tx.query(sql.takeoverRequested, target)).length))
+      return decline("takeover_under_way");
     await tx.query(sql.takeOver, projectId, target, key);
     await tx.query(sql.supersedeTrackerUpdates, target, "pending", "unstarted");
     // The relay cannot deliver the cancel before the takeover protects the publication.

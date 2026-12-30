@@ -18,6 +18,7 @@ import {
   recordTurnTiming,
   recordTurnUsage,
   StorageRefusal,
+  workReserved,
 } from "@acharapakha/factory-platform-db";
 import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
 import type { Execution } from "../samples.ts";
@@ -116,6 +117,7 @@ export function hostStore({
         return checked(question);
       },
     }),
+    reserved: async ({ projectId, runId }) => workReserved(await scopeOf(projectId), runId),
     ended: async ({ projectId, runIds, mirrors }) => {
       const ended = await readEndedRuns(await scopeOf(projectId), runIds, mirrors);
       for (const runId of ended) output?.keep(projectId, runId, null);

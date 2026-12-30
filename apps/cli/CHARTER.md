@@ -75,7 +75,7 @@ A token is never read from the command line. The registry escapes control codes 
   The agent can see and overwrite edits, so keep the editor in restricted mode.
 - `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input. Leave with Ctrl-B d. It takes no `--json`. The CLI sends the client binding over private IPC. Only the viewer draws the activity, and the registry prints the outcome.
 - `factory take-over <item>` records the takeover of a failed or cancelled item and lets the installation owner stop and take over open work.
-  It names the kept folder for that owner or says when none was found.
+  It names every kept folder for that owner or says when none was found.
   If parking takes too long, leave the item stopped and repeat the command.
   Status and list show when the owner took over.
   The queue marks a taken-over last try as “Taken over”.

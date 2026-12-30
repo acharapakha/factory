@@ -352,6 +352,16 @@ describe("unfinished writer work", () => {
     });
   }
 
+  it("parks a reserved writer even when the turn finishes before stop", async () => {
+    const f = writer();
+    f.options.reserved = async (runId) => runId === execution.fence.runId;
+    const host = await f.open();
+    await host.ready();
+    f.edit();
+    await host.run(execution);
+    expect(readFileSync(join(f.kept()[0] ?? expect.unreachable(), "new"), "utf8")).toBe("uncommitted");
+  });
+
   it("takes the workspace left by a crashed host", async () => {
     const first = writer();
     await (await first.open()).ready();

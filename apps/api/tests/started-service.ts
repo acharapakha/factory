@@ -884,7 +884,14 @@ export function startedServiceTests(cli: {
       writeFileSync(join(folder, "edit"), "unfinished");
       expect((await take()).output).toContain("Stopping would discard");
       rmSync(workspace, { recursive: true });
+      traversalRuns.push({ ...run, run_id: "older", assignment_id: "z" });
+      const olderKey = createHash("sha256")
+        .update(JSON.stringify([projectId, "older", "z"]))
+        .digest("hex");
+      const older = join(runs, "kept", olderKey, `older.${"2".repeat(64)}`);
+      mkdirSync(older, { recursive: true });
       const result = await take();
+      expect(result.output).toContain(older);
       expect(result.output).toContain(folder);
       expect(result.code).toBe(0);
       expect(outbox.slice(sent + 1)).toMatchObject([{ payload: { variant: "cancel", itemId: id } }]);
@@ -902,6 +909,7 @@ export function startedServiceTests(cli: {
       }
       expect((await take()).output).toContain(folder);
       rmSync(folder, { recursive: true });
+      rmSync(older, { recursive: true });
       expect((await take()).output).toContain("No kept folder was found.");
     });
 

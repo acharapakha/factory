@@ -57,6 +57,7 @@ export function liveAnswers(options: {
     policy: (execution: TurnExecution) => call("policy", execution, answers.policy),
     turn: (execution: TurnExecution) => call("turn", execution, answers.turn),
     staged: (execution: TurnExecution) => call("staged", execution, answers.staged),
+    reserved: (question) => call("reserved", question, answers.open),
     ended: (question) => call("ended", question, answers.ended),
     open: (question) => call("open", question, answers.open),
     checked: (question) => call("checked", question, answers.accepted),

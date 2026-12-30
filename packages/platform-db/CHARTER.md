@@ -156,8 +156,10 @@ The machine definitions live in `machines/` and their generated tables live in `
 
 - `takeOverWork` records a verified owner's first takeover with the command key and time.
   It refuses takeover while a shipment is unsettled.
-  For open work it reserves the item against resume and cancel while the host stops, including across a timeout and retry.
+  For open work it reserves the item against resume and cancel while the host stops.
+  A failed wait releases the reservation unless takeover already completed.
   The mark commits with the internal cancel for open work and leaves failed and cancelled items as they are.
+  `workReserved` tells the host whether to park a finished writer for takeover.
   A reservation or mark excludes a run from kept workspace cleanup and prevents a fresh session from taking that workspace.
   A takeover prevents both manual and automatic starts of the ticket.
   Tracker reconciliation replaces a pending return to Todo and checks a write already sent.

@@ -167,6 +167,7 @@ async function setup({ defaultWorkType = "ticket_without_validation", scan = fal
       }),
       ...workBindings(db, "test", undefined, process.env.TEST_TAKE_ROOT && {
         data: process.env.TEST_TAKE_ROOT, ownsInstance: async () => true,
+        now: (() => { let time = 0; return () => time += 30000; })(),
       }),
       ...talkBindings(db, "test"),
       ...spendBindings(db),
@@ -652,6 +653,11 @@ describe("items", () => {
       runId,
       JSON.stringify({ tag: "stopped", runId }),
     ]);
+    const workspace = join(root, "projects", projectId, "runs", runId, "workspace");
+    await mkdir(workspace, { recursive: true });
+    await expect(take("timeout")).rejects.toMatchObject(problem("invalid_request"));
+    expect(await asOwner("select item_id from public.takeover_requests where active")).toEqual([]);
+    await rm(workspace, { recursive: true });
     const folder = join(
       root,
       "projects",

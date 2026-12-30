@@ -562,14 +562,14 @@ export function workBindings(
         };
         const receipt = await storeCommand(takeOverWork(context, request, { open: active(), wait }));
         if (receipt.disposition !== "applied") return receipt;
-        const folder = (await inspect()).findLast((work) => work.folder)?.folder;
-        if (folder && !(await clean?.(folder)))
+        const folders = (await inspect()).flatMap(({ folder }) => (folder ? [folder] : []));
+        if (folders.length && !(await clean?.(folders)))
           throw new OperationProblem(
             "POLICY_STORE_UNAVAILABLE",
             "Taken over, but the kept folder path failed its privacy check.",
           );
         return new JsonWithHeaders(receipt, {
-          [WORK_FOLDER_HEADER]: folder ? encodeURIComponent(folder) : "none",
+          [WORK_FOLDER_HEADER]: folders.map(encodeURIComponent).join(",") || "none",
           "cache-control": "no-store",
         });
       },

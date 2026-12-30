@@ -107,15 +107,21 @@ export const lockTakeover = declare<[string], ItemState | "taken">(
 );
 export const reserveTakeover = declare<[string, string], boolean>(
   "callback",
-  `insert into public.takeover_requests(project_id,item_id)
-   select $1::uuid,$2::varchar where not exists(select from public.outbox o join public.command_receipts c on c.command_key=o.receipt_key
+  `insert into public.takeover_requests(project_id,item_id,active)
+   select $1::uuid,$2::varchar,true where not exists(select from public.outbox o join public.command_receipts c on c.command_key=o.receipt_key
      where o.target_ref=$2 and o.payload->>'variant' in ('resume','cancel') and c.receipt->>'disposition'='accepted')
-   on conflict do nothing returning item_id`,
+   on conflict (project_id,item_id) do update set active=true returning item_id`,
   () => true,
+);
+export const releaseTakeover = declare<[string], void>(
+  "callback",
+  `update public.takeover_requests set active=false where item_id=$1
+   and not exists(select from public.item_takeovers where item_id=$1)`,
+  () => {},
 );
 export const takeoverRequested = declare<[string], boolean>(
   "callback",
-  "select from public.takeover_requests where item_id=$1",
+  "select from public.takeover_requests where item_id=$1 and active",
   () => true,
 );
 export const takeOver = declare<[string, string, string], void>(

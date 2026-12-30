@@ -91,6 +91,7 @@ export interface HostQuestions {
   timing?(question: TimingSample): Promise<true>;
   /** Replace the checks held in memory for new starts. */
   checked?(question: ProfileChecks): Promise<true>;
+  reserved?(question: ProjectQuestion & { runId: RunId }): Promise<boolean>;
   /** Those of the runs whose item has ended, so nothing will read what they left on the host. */
   ended(question: RunsQuestion): Promise<readonly RunId[]>;
   /** Whether a started ticket of the project has not ended yet. */
@@ -218,6 +219,17 @@ export function ask(
       matches(question.projectId)
       ? host.original(question)
       : undefined;
+  if (
+    name === "reserved" &&
+    isObject(question) &&
+    Object.keys(question).length === 2 &&
+    "projectId" in question &&
+    validateProjectId(question.projectId) &&
+    matches(question.projectId) &&
+    "runId" in question &&
+    validateRunId(question.runId)
+  )
+    return host.reserved?.({ projectId: question.projectId, runId: question.runId });
   if (name === "ended") return asksForRuns(question) && matches(question.projectId) ? host.ended(question) : undefined;
   if (name === "checked")
     return reportsChecks(question) && matches(question.projectId) ? host.checked?.(question) : undefined;

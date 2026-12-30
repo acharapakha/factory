@@ -336,7 +336,7 @@ export const itemTurns = declare<[string], { turns: number; uncounted: number }>
 );
 // Both a new attempt and the ended-work sweep can consume a parked folder.
 const ownerWork =
-  "r.item_id in (select item_id from public.item_takeovers union all select item_id from public.takeover_requests)";
+  "r.item_id in (select item_id from public.item_takeovers union all select item_id from public.takeover_requests where active)";
 export const reservedWork = declare<[string], boolean>(
   "callback",
   `select from public.runs r where r.run_id=$1 and ${ownerWork}`,

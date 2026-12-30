@@ -178,6 +178,7 @@ describe("entries", () => {
       "takeOverWork",
       "takeStageTurn",
       "withheld",
+      "workReserved",
       "writerTalk",
     ]);
     expect(Object.keys(controlMemory)).toStrictEqual(["ControlMemory"]);

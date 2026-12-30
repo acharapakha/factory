@@ -114,6 +114,7 @@ export interface SessionHostOptions {
    * return what is stored about its presentation. `undefined`: the turn was never presented.
    */
   original(request: JournalRequest): Promise<Pick<TurnExecution, "batchId" | "turnContentDigest"> | undefined>;
+  reserved(runId: AssemblyReceipt["runId"]): Promise<boolean>;
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   output(receipt: AssemblyReceipt): Omit<OutputHost, "activeValues" | "projectId" | "contain" | "quarantine"> &
     Pick<PushHost, "scanner" | "runGit"> & {

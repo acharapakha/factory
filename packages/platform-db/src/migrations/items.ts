@@ -5,7 +5,13 @@ const item = key("item_id");
 
 export const takeoverRequests: Expansion = {
   tables: {
-    takeover_requests: scoped("platform", { item_id: id }, ["item_id"], { references: { items_projection: item } }),
+    takeover_requests: scoped(
+      "platform",
+      { item_id: id, active: "boolean" },
+      ["item_id"],
+      { references: { items_projection: item } },
+      ["active"],
+    ),
   },
 };
 

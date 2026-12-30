@@ -172,6 +172,9 @@ function transaction(project: Project): ProjectTx {
       case intakesSql.reserveTakeover:
         project.requested.add(String(second));
         return [{}];
+      case intakesSql.releaseTakeover:
+        if (!project.items.get(String(first))?.taken_at) project.requested.delete(String(first));
+        return [];
       case intakesSql.takeoverRequested:
         return project.requested.has(String(first)) ? [{}] : [];
       case runSql.endedRuns:
