@@ -38,18 +38,40 @@ function factory() {
     runActionBindings(database, async (who) => who.accountId === "owner", folders, true),
   );
   const workspace = (id: string) => join(root, "projects", projectId, "runs", id, "workspace");
+  function recordTurn(runId: string, generation: number, sequence: number) {
+    project.spendAttempts.push({
+      item_id: "item",
+      run_id: runId,
+      generation: String(generation),
+      logical_turn_seq: String(sequence),
+      traversal_id: "visit",
+      stage_id: null,
+      review: false,
+      provider: "program",
+      model: "model",
+      received_at: null,
+      new_input_tokens: null,
+    });
+  }
   function add(
     runId: string,
-    state: "idle" | "completed" | "provisioning" | "recovering" | "awaiting_input",
+    state: "idle" | "in_turn" | "completed" | "provisioning" | "recovering" | "awaiting_input" | "suspended",
     part = "wrote",
   ) {
     const fence = { runId, generation: 1, attemptId: "attempt" };
     const turn = { projectId, assignmentId: runId, logicalTurnSeq: 1 };
     if (!validateFence(fence) || !validateLogicalTurn(turn)) throw new Error();
-    project.runs.set(runId, {
+    const run = {
       fence,
-      state: { runId: fence.runId, tag: state, ...(state === "recovering" && { turn, attachActive: false }) },
-    });
+      state: {
+        runId: fence.runId,
+        tag: state,
+        ...(state === "suspended" && { provisioned: true }),
+        ...((state === "recovering" || state === "in_turn") && { turn, attachActive: false }),
+      },
+      ...(state === "in_turn" && { reservation: { fence, logicalTurn: turn } }),
+    };
+    project.runs.set(runId, run);
     project.spendRuns.push({
       item_id: "item",
       run_id: runId,
@@ -66,6 +88,8 @@ function factory() {
       interrupt: null,
     });
     mkdirSync(workspace(runId), { recursive: true });
+    if (state !== "provisioning") recordTurn(runId, 1, 1);
+    return run;
   }
   function client(who: string) {
     const sdk = createClient({ baseUrl, projectId, token: `token-${who}` });
@@ -78,7 +102,7 @@ function factory() {
       },
     };
   }
-  return { root, projectId, launches, workspace, add, client, owner: client("owner"), send };
+  return { root, projectId, launches, workspace, add, recordTurn, client, owner: client("owner"), send };
 }
 
 describe("local run actions", () => {
@@ -87,7 +111,7 @@ describe("local run actions", () => {
   it("offers a working run from any directory and opens only the selected agent's files", async () => {
     const { root, projectId, add, owner, launches, workspace } = factory();
     for (const app of ["Cursor.app", "Visual Studio Code.app"]) mkdirSync(join(root, app));
-    add("first", "idle");
+    add("first", "in_turn");
     const { attachCommand, canOpen } = await owner.actions("first");
     expect(canOpen).toBe(true);
     expect(attachCommand).toStartWith(`'${process.execPath}' '/`);
@@ -103,6 +127,35 @@ describe("local run actions", () => {
       ["/usr/bin/open", "-a", join(root, "Cursor.app"), workspace("first")],
       ["/usr/bin/open", "-a", join(root, "Visual Studio Code.app"), workspace("second")],
     ]);
+  });
+
+  it("keeps the fresh clone closed while a resumed run already says idle", async () => {
+    const { add, recordTurn, owner, launches } = factory();
+    const run = add("writer", "idle");
+    const resumed = { runId: "writer", generation: 3, attemptId: "resumed" };
+    if (!validateFence(resumed)) throw new Error();
+    run.fence = resumed;
+    recordTurn("another-run", 3, 1);
+    expect((await owner.actions("writer")).canOpen).toBe(false);
+    expect(await owner.open()).toEqual({
+      variant: "refused",
+      reason: "This agent's folder is still being prepared.",
+    });
+    expect(launches).toBeEmpty();
+
+    recordTurn("writer", 3, 2);
+    expect((await owner.actions("writer")).canOpen).toBe(true);
+    expect(await owner.open("writer")).toMatchObject({ variant: "opened", runId: "writer" });
+  });
+
+  it("keeps a provisioned folder open when suspended before the new attempt's first turn", async () => {
+    const { add, owner } = factory();
+    const run = add("writer", "suspended");
+    const fresh = { runId: "writer", generation: 2, attemptId: "fresh" };
+    if (!validateFence(fresh)) throw new Error();
+    run.fence = fresh;
+    expect((await owner.actions("writer")).canOpen).toBe(true);
+    expect(await owner.open("writer")).toMatchObject({ variant: "opened", runId: "writer" });
   });
 
   it("tries only the newest unfinished run when nobody is working", async () => {
