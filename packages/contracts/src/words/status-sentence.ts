@@ -100,11 +100,10 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
     case "checks": {
       if (over) break;
       const [code, ...failed] = reason?.split(":") ?? [];
-      if (code === "ci_failed")
+      if (code === "ci_failed" || code === "ci_return")
         return {
           now: fill(now.checkFailed, { names: failed.length ? `: ${failed.join(", ")}` : "" }),
-          next: fill(next.checkFailed, { until }),
-          action: "end",
+          next: code === "ci_failed" ? next.checkFailed : next.checkReturn,
         };
       return {
         now: fill(now.checks, { detail: missingCheck(reason) }),

@@ -73,7 +73,6 @@ describe("change", () => {
       { ...op, plan: { ...plan, steps: [{ stepKey: "pr" }] } },
       { ...op, source: { ...op.source, repo: undefined } },
       { ...op, verifiedPrNumber: "7" },
-      { ...op, redSince: "soon" },
       { ...op, failedChecks: [{ name: "test" }] },
     ])
       expect(readChange(body)).toStrictEqual({ pullRequest: { variant: "unknown" } });
@@ -98,39 +97,18 @@ describe("change", () => {
     if (!(pullRequest.variant === "known" && pullRequest.mergeRevision)) expect.unreachable();
   });
 
-  // Why: only the owner can run a failed check again, so they must know which one it is and how long that helps.
-  it("a wait after a failed check names the check and its own end", async () => {
+  it("reads a failure stored by an older broker without a rerun deadline", async () => {
     const f = fixture();
     await f.ready();
     await f.send("push");
     await f.send("pr");
-    const ask = async (ci: typeof f.remote.ci) => {
-      f.remote.ci = ci;
-      await f.dispatch(f.request("merge"));
-      return seen(f).wait;
-    };
-    const failed = {
-      step: "proposed",
-      kind: "checks",
-      reason: "ci_failed:test",
-      until: "2026-01-01T00:05:00.000Z",
-    };
-    expect<unknown>(await ask("failed")).toStrictEqual(failed);
-    f.time.value += 4 * 60_000;
-    expect(await ask("pending")).toStrictEqual({ step: "proposed", kind: "checks" });
-    expect<unknown>(await ask("failed")).toStrictEqual(failed);
-    // Older attempts kept the check result inside the full dispatch snapshot.
-    const legacy = structuredClone(f.store.op);
-    const last = legacy.attempts.at(-1);
-    const merge = legacy.steps.find((step) => step.action === "merge");
-    if (!(last?.waiting && merge?.live)) expect.unreachable();
-    last.snapshot = { ...merge, live: { ...merge.live, ...last.waiting } };
-    delete last.waiting;
-    expect<unknown>(readChange(legacy).wait).toStrictEqual(failed);
-    // A record from before this wait has no time of a failure.
-    const { redSince: _, failedChecks: __, ...before } = f.store.op;
-    expect<unknown>(readChange(before).pullRequest).toStrictEqual(opened);
-    if (readChange(before).wait?.until !== undefined) expect.unreachable();
+    const reason = "ci_failed:test";
+    const attempts = [{ request: f.request("merge"), answer: { receiptState: "proposed", recoveryRef: reason } }];
+    const legacy = { ...f.store.op, attempts, redSince: "2026-01-01T00:00:00.000Z" };
+    expect<unknown>(readChange(legacy)).toStrictEqual({
+      pullRequest: opened,
+      wait: { step: "proposed", kind: "checks", reason },
+    });
   });
 
   // Why: an owner who waits must know whether to look at the checks or at the code host.

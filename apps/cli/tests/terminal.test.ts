@@ -115,16 +115,11 @@ describe("terminal", () => {
     ["slot-wait", "Waiting for a free run slot.\nNext: an agent starts as soon as another run ends."],
     [
       "ci-wait",
-      "Waiting for the checks on the pull request. No check has appeared for the commit yet.\nNext: the change is merged when they are green. If one fails, there is a short time to run it again. If they are not green by 2099-01-02 05:04 UTC, nothing is merged and the item ends.\n",
+      "Waiting for the checks on the pull request. No check has appeared for the commit yet.\nNext: the change is merged when they are green. If they are not green by 2099-01-02 05:04 UTC, nothing is merged and the item ends.\n",
     ],
     [
       "red-wait",
-      `A check on the pull request failed: unit_test, ci-ok.\nNext: you can rerun the check at the code host. The factory waits until 2099-01-02 05:04 UTC for a new run to begin. If the check still fails, the factory may send the change back to the agent. A new commit needs your approval.\n${stalled()}\n  End the item now: node apps/cli/src/main.ts cancel item-1 --revision rev-4\n`,
-    ],
-    // The end after a failure and the end of the whole wait come from different moments, an hour or more apart.
-    [
-      "red-between",
-      "A check on the pull request failed: unit_test.\nNext: you can rerun the check at the code host. The factory waits until 2099-01-02 05:04 UTC",
+      "A check on the pull request failed: unit_test, ci-ok.\nNext: the factory runs the failed check once more.\n",
     ],
     [
       "host-wait",

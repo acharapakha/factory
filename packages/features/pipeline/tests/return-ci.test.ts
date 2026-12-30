@@ -21,8 +21,15 @@ describe("a merge denied for a failed check", () => {
     const reviewed = shippedType("ticket-with-review");
     const { host, fakes } = codeHost(["pending", "red", "green"]);
     let calls = 0;
+    const dispatch = fakes["effect.dispatch.v1"];
+    if (!dispatch) expect.unreachable();
     const retry: Fakes = {
       ...fakes,
+      // A rerun waits under the first approval.
+      "effect.dispatch.v1": async (request) => {
+        const answer = await dispatch(request);
+        return answer.receiptState === "proposed" ? { ...answer, recoveryRef: "ci_failed:test" } : answer;
+      },
       "gate.returnCi.v1": async () => {
         if (++calls === 1) throw new Error("lost answer");
         host.head++;
@@ -35,6 +42,7 @@ describe("a merge denied for a failed check", () => {
       async (item) => {
         await approve(item, "appr-1");
         await item.called("effect.dispatch.v1", 3);
+        await lab.replayWithCurrent(item);
         await item.sleep("2 minutes");
         await approve(item, "appr-1-next");
         const result = await item.result();
@@ -295,6 +303,28 @@ describe("a merge denied for a failed check", () => {
       });
     });
   }
+
+  it("an unfinished rerun uses the original two-hour CI deadline without a writer return", async () => {
+    const { fakes, host } = codeHost(["pending"]);
+    const dispatch = fakes["effect.dispatch.v1"];
+    if (!dispatch) expect.unreachable();
+    let polls = 0;
+    const waiting: Fakes = {
+      ...fakes,
+      "effect.dispatch.v1": async (request) => {
+        const answer = await dispatch(request);
+        if (request.stepId !== "merge" || ++polls === 1) return answer;
+        return { ...answer, recoveryRef: "ci_failed:test" };
+      },
+    };
+    await lab.item(ticket, waiting, async (item) => {
+      await approve(item, "appr-1");
+      expect((await item.result()).item.tag).toBe("failed");
+      expect(polls).toBe(120);
+      expect(item.inputs("gate.returnCi.v1")).toHaveLength(0);
+      expect(host.sent).toStrictEqual(["op-key-1 push", "op-key-1 pr"]);
+    });
+  });
 
   // The broker can recover a lost denial after the original wait has run out.
   it("a late dispatch answer gets no new time for a return", async () => {

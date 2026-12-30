@@ -107,6 +107,7 @@ export async function loadCodeHosts(
           mergePr: (req) => host.mergePr(req),
           probeMerge: (req) => host.probeMerge(req),
           getChecks: (...args) => host.getChecks(...args),
+          ...(host.rerunFailed && { rerunFailed: host.rerunFailed.bind(host) }),
           enqueuePr: (req) => host.enqueuePr(req),
           readQueue: (req) => host.readQueue(req),
           dequeuePr: (req) => host.dequeuePr(req),

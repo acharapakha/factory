@@ -15,6 +15,7 @@ import {
   type ObserveAttempts,
   type Reading,
   readEvidence,
+  rerunJobs,
 } from "./check-evidence.ts";
 import { codeHostEntry } from "./entry.ts";
 import {
@@ -123,6 +124,7 @@ const permissions = {
     repository_hooks: "read", // GitHub's API name for the "Webhooks" permission
     actions: "read",
   },
+  rerun: { actions: "write", metadata: "read" },
   push: { contents: "write", metadata: "read" },
   pr_write: { pull_requests: "write", metadata: "read" },
   merge: { contents: "write", pull_requests: "write", checks: "read", statuses: "read", metadata: "read" },
@@ -137,6 +139,7 @@ interface Scope {
 }
 
 interface GitHubCodeHost extends CodeHost, CheckEvidenceReader, MergeQueue {
+  rerunFailed: NonNullable<CodeHost["rerunFailed"]>;
   mirrorIncludes(mirrorPath: string, base: string, head: string): Promise<boolean | null>;
   includesCommit(repo: CodeHostRepo, branch: string, base: string, head: string): Promise<boolean | null>;
   firstParent(repo: CodeHostRepo, revision: string): Promise<string | null>;
@@ -512,6 +515,16 @@ export function githubCodeHost(options: GitHubCodeHostOptions | GitHubCliOptions
   }
   return {
     getChecks: checkReader(deliveryRead),
+    async rerunFailed(repo, checks, observeOnly = false) {
+      const target = { ...repo };
+      const session = await deliveryRead(target);
+      if (!session.ok) return "not";
+      return rerunJobs(session.value, checks, observeOnly, async (id) => {
+        const writer = await access(target, "rerun", false);
+        if (!writer.ok) return writer;
+        return writer.value.send(`${session.value.repoUrl}/actions/runs/${id}/rerun-failed-jobs`, "POST");
+      });
+    },
     ...queueOperations(deliveryRead, openWriter, now),
     ...pullOperations(deliveryRead, openWriter, now),
     ...gitOperations((repo, permission) => access(repo, permission, false), runner, base, now, hostname, source.guard),

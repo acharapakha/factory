@@ -268,6 +268,70 @@ function twice() {
   return { ...f, older, read, suite, suites, commit };
 }
 
+describe("rerunning failed jobs", () => {
+  it("only starts completed first attempts, once per failed suite", async () => {
+    const f = fixture();
+    const run = f.head.run;
+    const url = `${run.url}/rerun-failed-jobs`;
+    f.answers.set(url, () => new Response(null, { status: 201 }));
+    const ask = async () => {
+      const host = f.open();
+      try {
+        return await host.rerunFailed(repo, f.input([entry, aggregate]).checks);
+      } finally {
+        await host.dispose();
+      }
+    };
+    run.run_attempt = 1;
+    expect(await ask()).toBe("running");
+    run.status = "queued";
+    expect(await ask()).toBe("running");
+    run.run_attempt = 2;
+    run.status = "in_progress";
+    expect(await ask()).toBe("running");
+    run.status = "completed";
+    expect(await ask()).toBe("not");
+    run.conclusion = "success";
+    expect(await ask()).toBe("running"); // the checks still show the old failure
+    expect(f.calls.filter((r) => r.method === "POST").map((r) => r.url)).toStrictEqual([url]);
+  });
+
+  it("rereads after a lost reply, even before GitHub increments the attempt", async () => {
+    for (const queued of [true, false]) {
+      const f = fixture();
+      const run = f.head.run;
+      run.run_attempt = 1;
+      f.answers.set(`${run.url}/rerun-failed-jobs`, () => {
+        if (queued) run.status = "queued";
+        throw new DOMException("lost", "TimeoutError");
+      });
+      const host = f.open();
+      expect(await host.rerunFailed(repo, f.input().checks)).toBe(queued ? "running" : "not");
+      expect(f.calls.filter((r) => r.url.includes("/actions/")).map((r) => r.method)).toStrictEqual([
+        "GET",
+        "POST",
+        "GET",
+      ]);
+      await host.dispose();
+    }
+  });
+
+  it("a failure outside Actions or a mismatched commit prevents even a partial rerun", async () => {
+    const f = fixture();
+    f.head.run.run_attempt = 1;
+    const host = f.open();
+    for (const extra of [
+      { ...entry, suiteId: 99 },
+      { ...entry, kind: "commit_status" as const },
+    ])
+      expect(await host.rerunFailed(repo, f.input([entry, extra]).checks)).toBe("not");
+    f.head.run.head_sha = baseSha;
+    expect(await host.rerunFailed(repo, f.input().checks)).toBe("not");
+    expect(f.calls.filter((r) => r.method === "POST")).toHaveLength(0);
+    await host.dispose();
+  });
+});
+
 describe("check evidence", () => {
   afterEach(() => jest.useRealTimers());
 

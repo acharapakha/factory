@@ -5,3 +5,4 @@ export const unlimitedReturnsEnabled = () => patched("unlimited-ticket-returns")
 export const roundThinkingEnabled = () => patched("round-thinking-v1");
 export const progressBackoffEnabled = () => patched("round-progress-backoff");
 export const planReviewReturnsEnabled = () => patched("plan-review-returns");
+export const firstPollCiWaitEnabled = () => patched("first-poll-ci-wait");

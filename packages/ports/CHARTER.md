@@ -153,6 +153,9 @@ The typed contracts the factory uses for any product a user might swap: trackers
     Exploratory merges and co-author trailers are forbidden.
     `probeRef`, `probePr` and `probeMerge` report matching or conflicting evidence, absence or a probe failure.
   - `closePr(req)` checks that the pull request is open and its branch is at the expected commit, closes it without deleting the branch, and attempts the supplied comment once.
+  - Optional `rerunFailed(repo, checks, observeOnly)` asks for one more run of the failed jobs on that commit.
+    It returns `running` while the checks need another poll and `not` if a rerun is unavailable, refused or failed.
+    With `observeOnly` it never starts jobs.
   - `getChecks(repo, sha, requiredChecks)` reads checks on that commit alone.
     Every check named by the project must succeed.
     Before a merge or queue entry and when verifying the merged commit, the fourth argument names the branch whose required checks must also be present.

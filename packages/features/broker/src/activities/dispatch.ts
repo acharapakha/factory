@@ -9,6 +9,7 @@ import {
   type ChecksSummary,
   CI_FAILED,
   type CodeHostError,
+  type CodeHostLiveFacts,
   type CodeHostResult,
   HEAD_SHA_MOVED,
   HOST_REFUSED_MERGE,
@@ -206,7 +207,6 @@ async function reserve(
     // so a long hold leaves one attempt behind. It never sends: that takes a new one.
     if (prior.reason !== APPROVAL_HELD) return prior.answer ?? answer(request, "uncertain");
     delete prior.snapshot;
-    delete prior.waiting;
   }
   if (!matchesPlan(op)) throw new Refusal("invalid_stored_operation");
   if (request.operationKey !== op.plan.operationKey) throw new Refusal("scope_mismatch");
@@ -241,6 +241,14 @@ async function reserve(
   const { mirror = null, ...source } = resolved ?? {};
   const problem = resolved && sourceProblem(deps, resolved);
   const sameSource = resolved && !problem && isDeepStrictEqual(op.source, source);
+  // The host can still show the old failure after accepting a rerun. Keep polling without sending it twice.
+  const rerunning = op.attempts.findLast(
+    (a) =>
+      a.request.stepId === stepId &&
+      a.check !== undefined && // Older waits for a manual rerun preceded the final check.
+      a.answer?.receiptState === "proposed" &&
+      a.answer.recoveryRef?.split(":")[0] === CI_FAILED,
+  )?.answer?.recoveryRef;
   let waiting: string | null = null;
   let observed: MergeTarget | undefined;
   if (sameSource && resolved && planned.action === "git_push") {
@@ -268,7 +276,7 @@ async function reserve(
     if (readTarget?.ok) observed = readTarget.value;
     // A lost enqueue may never have reached the host. A retry needs fresh checks.
     const needsChecks = !op.queued || observed?.current.status === "not_queued";
-    let poll: Attempt["waiting"];
+    let poll: Pick<CodeHostLiveFacts, "checkedAtMs" | "checks_on_head"> | undefined;
     // A conflicting pull request may never get checks.
     if (!observed) waiting = HOST_UNREADABLE;
     else if (needsChecks && !observed.pr.conflict) {
@@ -276,12 +284,10 @@ async function reserve(
       if (!read?.ok) waiting = HOST_UNREADABLE;
       else if (read.value.headSha !== headRevision) return refuse("final_check_condition_unmet");
       else {
-        const checkedAtMs = deps.clock.now();
-        const at = new Date(checkedAtMs).toISOString();
-        noteFailure(op, read.value, at);
-        waiting = waitingFor(op, read.value, at);
-        poll = { checkedAtMs, checks_on_head: { status: "known", checks: read.value } };
-        if (waiting) attempt.waiting = poll;
+        noteFailure(op, read.value);
+        waiting = waitingFor(op, read.value);
+        if (waiting === CI_PENDING && rerunning) waiting = rerunning;
+        poll = { checkedAtMs: deps.clock.now(), checks_on_head: { status: "known", checks: read.value } };
       }
     }
     if (!waiting || recovering) {
@@ -364,7 +370,13 @@ async function reserve(
   if (waiting) {
     if (!stops && identity === "valid" && right === "allow" && revocationClear) return wait(attempt, waiting);
     // A withdrawn right or changed policy still denies the request. A poll can never reserve it.
-    const reason = check(op, attempt, grant, onlyApprover ? { ...access, approverEligible: true } : access, planned);
+    const reason = await check(
+      op,
+      attempt,
+      grant,
+      onlyApprover ? { ...access, approverEligible: true } : access,
+      planned,
+    );
     return refuse(required(reason, "missing_denial"));
   }
   if (!current && !(onlyApprover && stops)) return wait(attempt, HOST_UNREADABLE);
@@ -373,21 +385,30 @@ async function reserve(
   // The host compares only the head when it merges. So two merges at once could land on a target that one wasn't approved for.
   if (planned.action === "merge" && !merged && !stops && (await tx.otherWrite())) return wait(attempt, CI_PENDING);
   // What rules the change out counts also while its approver is missing. Otherwise it could be undone unseen.
-  const redForGood = current && !awaitedChecks(op, current) && failedChecks(current);
+  const red = current && !awaitedChecks(op, current) && failedChecks(current);
   const { repo, baseRevision, repairsTarget } = op.source;
   const overtaken = op.viaQueue && current?.live && baseMoved(current.live, baseRevision);
   const target =
-    redForGood && (!repairsTarget || overtaken)
-      ? awaitedTarget(current, await deps.host.getChecks(repo, baseRevision))
-      : null;
-  const reason = check(
+    red && (!repairsTarget || overtaken) ? awaitedTarget(current, await deps.host.getChecks(repo, baseRevision)) : null;
+  // Only a valid approval and an unchanged pull request can start jobs. A held attempt never sends.
+  const fact = current?.live?.checks_on_head;
+  const rerun = async () => {
+    if (!red || prior || onlyApprover || fact?.status !== "known" || !deps.host.rerunFailed) return false;
+    const until = await tx.waitsUntil(request.scope);
+    if (until !== null && deps.clock.now() >= Date.parse(until)) return true;
+    return (await deps.host.rerunFailed(repo, fact.checks, !!rerunning).catch(() => "not")) === "running";
+  };
+  const reason = await check(
     op,
     attempt,
     grant,
     onlyApprover ? { ...access, approverEligible: true } : access,
     current ?? planned,
     target,
+    false,
+    rerun,
   );
+  if (reason === CI_FAILED && red) return wait(attempt, red);
   if (reason && current && reason === (awaitedChecks(op, current) ?? target)) return wait(attempt, reason);
   if (reason) {
     const live = current?.live;
@@ -610,7 +631,7 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       attempt.refusal = { reason: "failed_checks", snapshot, tested };
       const access = await tx.access(request, snapshot.decision);
       const recheck: Attempt = { request };
-      const reason = required(check(op, recheck, grant, access, snapshot, null, true), "missing_denial");
+      const reason = required(await check(op, recheck, grant, access, snapshot, null, true), "missing_denial");
       if (recheck.check) attempt.refusal.check = recheck.check;
       attempt.reason = reason;
       const recoveryRef = reason === "final_check_condition_unmet" ? (tested.awaited ?? CI_FAILED) : denialOf(reason);

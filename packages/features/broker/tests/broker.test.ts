@@ -39,9 +39,7 @@ const mergeAsker = (f: Awaited<ReturnType<typeof atMerge>>) => {
     return [receiptState, recoveryRef];
   };
 };
-const red = ["proposed", "ci_failed:test"];
-// The denial says why, because a moment later the check may run again.
-const redForGood = ["denied", "ci_failed:test"];
+const red = ["denied", "ci_failed:test"];
 const redTarget = {
   ok: true,
   value: { headSha: base, overall: "failed", entries: [{ ...passedCheck("test"), conclusion: "failure" }] },
@@ -567,72 +565,77 @@ describe("broker", () => {
     }
   });
 
-  // A later failure can change how long a rerun is useful, but cannot restart the wait.
-  it("the latest failures set the deadline for both status and dispatch, counted from the first red", async () => {
-    const failed = { ...passedCheck("build"), conclusion: "failure" } as const;
-    const other = passedCheck("test");
-    for (const checks of [
-      { entries: [failed, { ...other, conclusion: "cancelled" }] },
-      { entries: [failed], failedSuites: [{ id: 1, conclusion: "timed_out" }] },
-      { entries: [failed, { ...other, conclusion: "skipped" }] }, // The project requires test to succeed.
-      { entries: [] },
-    ] as const) {
+  it("starts the rerun after the head and base settle, and waits for that job to pass", async () => {
+    const f = await atMerge([]);
+    const ask = mergeAsker(f);
+    const calls: unknown[] = [];
+    f.host.rerunFailed = async (repo, checks) => {
+      calls.push([repo, checks.headSha]);
+      return "running";
+    };
+    f.remote.baseChecks = redTarget;
+    expect(await ask(0, "failed")).toStrictEqual(["proposed", "ci_base_failed"]);
+    f.remote.baseChecks = { ok: true, value: { headSha: base, overall: "pending", entries: [] } };
+    expect(await ask(1, "failed")).toStrictEqual(["proposed", undefined]);
+    expect(calls).toHaveLength(0);
+    f.remote.baseChecks = { ok: true, value: { headSha: base, overall: "green", entries: [] } };
+    expect(await ask(2, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(await ask(3, "pending")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(calls).toStrictEqual([[f.store.source.repo, head]]);
+    const other = passedCheck("other");
+    for (const entries of [[other], [other, { ...passedCheck("test"), conclusion: "skipped" }]] as const) {
+      f.remote.facts.checks_on_head = checksOf({ entries });
+      expect(await ask(4, "green")).toStrictEqual(["proposed", "ci_check_missing:test"]);
+    }
+    delete f.remote.facts.checks_on_head;
+    await f.send("merge");
+  });
+
+  it("does not start jobs for a moved pull request or after the CI deadline", async () => {
+    for (const moved of [true, false]) {
       const f = await atMerge();
-      const ask = mergeAsker(f);
+      let calls = 0;
+      f.host.rerunFailed = async () => {
+        calls++;
+        return "running";
+      };
+      if (moved) f.remote.prHead = old;
+      else f.store.waitsUntil = new Date(f.time.value).toISOString();
+      expect((await mergeAsker(f)(0, "failed"))[0]).toBe(moved ? "denied" : "proposed");
+      expect(calls).toBe(0);
+    }
+  });
+
+  // A failed summary can still include a pending status. Only the complete result goes back to the writer.
+  it("waits for the last check and denies the merge as soon as it finishes", async () => {
+    const failed = { ...passedCheck("test"), conclusion: "failure" } as const;
+    const other = passedCheck("other");
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    for (const open of [
+      { ...other, status: "in_progress", conclusion: null },
+      { ...other, conclusion: "pending" },
+    ] as const) {
       f.remote.facts.checks_on_head = checksOf({
         overall: "failed",
-        entries: [],
-        failedSuites: [{ id: 1, conclusion: "failure" }],
+        entries: [failed, open],
+        awaited: "ci_failed:test",
       });
-      expect(await ask(0, "failed")).toStrictEqual(["proposed", "ci_failed"]);
-      if (readChange(f.store.op).wait?.until !== "2026-01-01T00:05:00.000Z") expect.unreachable();
-      f.remote.facts.checks_on_head = checksOf({ overall: "failed", ...checks });
-      expect(await ask(5, "failed")).toStrictEqual(["proposed", "ci_failed"]);
-      if (readChange(f.store.op).wait?.until !== "2026-01-01T00:30:00.000Z") expect.unreachable();
-      expect(await ask(30, "failed")).toStrictEqual(["denied", "ci_failed"]);
+      expect(await ask(0, "failed")).toStrictEqual(["proposed", undefined]);
     }
-  });
-
-  // Why: many changes skip jobs that they don't need, and such a job must not lengthen the wait.
-  it("an optional check that was skipped keeps the short wait, and one that still runs keeps the long one", async () => {
-    const failed = { ...passedCheck("build"), conclusion: "failure" } as const;
-    const other = passedCheck("other");
-    for (const [entry, until] of [
-      [{ ...other, conclusion: "skipped" }, "2026-01-01T00:05:00.000Z"],
-      [{ ...other, conclusion: "neutral" }, "2026-01-01T00:05:00.000Z"],
-      [{ ...other, status: "in_progress", conclusion: null }, "2026-01-01T00:30:00.000Z"],
-    ] as const) {
-      const f = await atMerge();
-      f.remote.facts.checks_on_head = checksOf({ overall: "failed", entries: [failed, entry] });
-      await mergeAsker(f)(0, "failed");
-      if (readChange(f.store.op).wait?.until !== until) expect.unreachable();
-    }
-  });
-
-  // Why: once a cancelled job has run again and failed plainly, nothing is left to wait for.
-  it("a plain failure after a cancelled one ends the wait at once when five minutes are over", async () => {
-    const f = await atMerge();
-    const ask = mergeAsker(f);
-    const test = passedCheck("test");
-    f.remote.facts.checks_on_head = checksOf({ overall: "failed", entries: [{ ...test, conclusion: "cancelled" }] });
-    if ((await ask(6, "failed"))[0] !== "proposed") expect.unreachable();
-    f.remote.facts.checks_on_head = checksOf({ overall: "failed", entries: [{ ...test, conclusion: "failure" }] });
-    if ((await ask(11, "failed"))[0] !== "denied") expect.unreachable();
-  });
-
-  // Why: a check can fail by chance. Without a wait, the approved change would be thrown away before anybody could run the
-  // check again. A merge still needs every check to be green.
-  it("a merge whose check failed waits under its approval and goes out once a new run is green", async () => {
-    const f = await atMerge();
-    const ask = mergeAsker(f);
+    delete f.remote.facts.checks_on_head;
     expect(await ask(0, "failed")).toStrictEqual(red);
-    expect(await ask(4, "failed")).toStrictEqual(red);
-    expect([f.store.grant?.state.tag, f.store.grant?.rows.length, f.sends.length]).toStrictEqual(["approved", 2, 2]);
-    // The new run begins in time and may take longer than the wait.
-    expect(await ask(4.5, "pending")).toStrictEqual(["proposed", undefined]);
-    expect(await ask(45, "pending")).toStrictEqual(["proposed", undefined]);
-    f.remote.ci = "green";
-    await f.send("merge");
+    expect(await ask(1, "green")).toStrictEqual(["denied", "approval_outdated"]);
+    expect(f.sends).toHaveLength(2);
+  });
+
+  it("passes cancellations and timeouts straight to the return diagnosis", async () => {
+    for (const conclusion of ["cancelled", "timed_out"] as const) {
+      const f = await atMerge();
+      const entries = [{ ...passedCheck("test"), conclusion }];
+      f.remote.facts.checks_on_head = checksOf({ overall: "failed", entries, awaited: "ci_failed:test" });
+      expect(await mergeAsker(f)(0, "failed")).toStrictEqual(red);
+    }
   });
 
   // Why: nobody can repair the target branch in the change, so an approved one must not be thrown away for it. A failure of
@@ -644,8 +647,7 @@ describe("broker", () => {
     const f = await atMerge();
     const ask = mergeAsker(f);
     f.remote.baseChecks = target("failed", failed);
-    expect(await ask(0, "failed")).toStrictEqual(red);
-    expect(await ask(6, "failed")).toStrictEqual(["proposed", "ci_base_failed"]);
+    expect(await ask(0, "failed")).toStrictEqual(["proposed", "ci_base_failed"]);
     expect(readChange(f.store.op).wait).toStrictEqual({ step: "proposed", kind: "checks", reason: "ci_base_failed" });
     f.remote.baseChecks = { ok: false, error: { kind: "ambiguous", operation: "read", reason: "down" } };
     expect(await ask(7, "failed")).toStrictEqual(["proposed", "host_unreadable"]);
@@ -673,7 +675,6 @@ describe("broker", () => {
       const ask = mergeAsker(f);
       f.remote.baseChecks = own;
       expect(await ask(0, "failed")).toStrictEqual(red);
-      expect(await ask(6, "failed")).toStrictEqual(redForGood);
     }
   });
 
@@ -686,20 +687,6 @@ describe("broker", () => {
     f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
     expect(await ask(1, "green")).toStrictEqual(["denied", "base_moved"]);
     expect([f.store.grant?.state.tag, f.sends.length]).toStrictEqual(["voided", 2]);
-  });
-
-  // Why: nobody can tell from the checks when a new run began. So the last look at the failure decides, not the clock.
-  it("a new run that is first seen after the wait counts only if the failure wasn't read again before", async () => {
-    for (const [readAgain, answer] of [
-      [false, ["proposed", undefined]],
-      [true, ["denied", "approval_outdated"]],
-    ] as const) {
-      const f = await atMerge();
-      const ask = mergeAsker(f);
-      expect(await ask(0, "failed")).toStrictEqual(red);
-      if (readAgain) expect(await ask(5, "failed")).toStrictEqual(redForGood);
-      expect<unknown>(await ask(6, "pending")).toStrictEqual(answer);
-    }
   });
 
   // Why: a list without the failed check looks green. Only the same check's own success shows that the failure is gone.
@@ -731,7 +718,10 @@ describe("broker", () => {
         const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
         return [receiptState, recoveryRef];
       };
-      expect(await look(0, "failed", before)).toStrictEqual(["proposed", "ci_failed"]);
+      expect(await look(0, "failed", [...before, { ...other, name: "late", conclusion: "pending" }])).toStrictEqual([
+        "proposed",
+        undefined,
+      ]);
       expect(await look(1, "green", after)).toStrictEqual(["proposed", "ci_check_missing:test"]);
       f.store.operation = JSON.parse(JSON.stringify(f.store.op));
       expect(await look(40, "green", after)).toStrictEqual(["proposed", "ci_check_missing:test"]);
@@ -742,7 +732,7 @@ describe("broker", () => {
   });
 
   // Why: while a new suite waits, the checks count as running. A failure that was seen meanwhile must not be forgotten.
-  it("a check that failed while others wait has to pass itself, and its time begins only when all are over", async () => {
+  it("a check that failed while others wait has to pass itself", async () => {
     const failed = { ...passedCheck("test"), conclusion: "failure" } as const;
     const running = { ...passedCheck("test"), status: "in_progress", conclusion: null } as const;
     const other = passedCheck("other");
@@ -752,11 +742,7 @@ describe("broker", () => {
       [[failed, running, other], 2],
     ] as const) {
       const f = await atMerge([]);
-      const look = async (
-        minute: number,
-        overall: "pending" | "failed" | "green",
-        entries: ChecksSummary["entries"],
-      ) => {
+      const look = async (minute: number, overall: "pending" | "green", entries: ChecksSummary["entries"]) => {
         f.time.value += minutes(minute);
         f.remote.facts.checks_on_head = checksOf({ overall, entries });
         const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
@@ -764,41 +750,9 @@ describe("broker", () => {
       };
       const own = Array.from({ length: passed }, () => passedCheck("test"));
       expect(await look(0, "pending", before)).toStrictEqual(["proposed", undefined]);
-      expect(await look(40, "failed", [failed, other])).toStrictEqual(["proposed", "ci_failed"]);
       expect(await look(1, "green", [...own.slice(1), other])).toStrictEqual(["proposed", "ci_check_missing:test"]);
       expect(await look(1, "green", [...own, other])).toStrictEqual(["observed", undefined]);
     }
-  });
-
-  // Why: each new run that fails would otherwise start the time again, and the item would hold its project for hours.
-  it("the time counts from the first failure, also after a restart and over other runs", async () => {
-    for (const last of [5, 45]) {
-      const f = await atMerge();
-      const ask = mergeAsker(f);
-      expect(await ask(0, "failed")).toStrictEqual(red);
-      expect(await ask(1, "pending")).toStrictEqual(["proposed", undefined]);
-      // Nothing but the stored record is left.
-      f.store.operation = JSON.parse(JSON.stringify(f.store.op));
-      expect(await ask(3, "failed")).toStrictEqual(red);
-      expect(await ask(4, "pending")).toStrictEqual(["proposed", undefined]);
-      expect(await ask(last, "failed")).toStrictEqual(redForGood);
-      // The checks say nothing against what the owner approved.
-      if (f.store.grant?.state.tag !== "approved") expect.unreachable();
-      // A green run comes too late now.
-      expect(await ask(last + 1, "green")).toStrictEqual(["denied", "approval_outdated"]);
-      if (f.sends.length !== 2) expect.unreachable();
-    }
-  });
-
-  it("a withdrawal still stops the wait for a rerun", async () => {
-    const f = await atMerge();
-    const ask = mergeAsker(f);
-    const before = f.reads.length;
-    expect(await ask(0, "failed")).toStrictEqual(red);
-    f.store.access.revocationClear = false;
-    expect(await ask(1, "failed")).toStrictEqual(["denied", "access_withdrawn"]);
-    expect(f.reads.length).toBe(before + 2);
-    if (f.sends.length !== 2) expect.unreachable();
   });
 
   // Why: without a reason, the owner is told that the code host refused, and looks for the cause in the wrong place.
@@ -904,10 +858,9 @@ describe("broker", () => {
     }
     const f = await atMerge();
     f.store.access.approverEligible = false;
-    f.remote.ci = "failed";
     const held = f.request("merge");
     if ((await f.dispatch(held)).recoveryRef !== "approval_held") expect.unreachable();
-    f.time.value += minutes(5);
+    f.remote.ci = "failed";
     expect((await f.dispatch(held)).recoveryRef).toStrictEqual("ci_failed:test");
   });
 
@@ -926,10 +879,9 @@ describe("broker", () => {
     show();
     f.host.mergePr = mergePr;
     f.store.access.approverEligible = false;
-    f.remote.ci = "failed";
     const held = f.request("merge");
     if ((await f.dispatch(held)).recoveryRef !== "approval_held") expect.unreachable();
-    f.time.value += minutes(5);
+    f.remote.ci = "failed";
     f.host.liveFacts = async (target) => {
       const read = await liveFacts(target);
       if (!(read.ok && read.value.pr_state.status === "known")) expect.unreachable();
@@ -947,9 +899,8 @@ describe("broker", () => {
   it("only the final denial proves which checks failed on the approved pull request", async () => {
     const f = await atMerge();
     const waiting = f.request("merge");
-    f.remote.ci = "failed";
+    f.remote.ci = "pending";
     await f.dispatch(waiting);
-    f.time.value += minutes(5);
     const request = f.request("merge");
     const { checks } = checksOf({
       overall: "failed",
@@ -992,7 +943,6 @@ describe("broker", () => {
     if (!prior) expect.unreachable();
     Object.assign(prior, { receipt: { prNumber: 7, mergeCommitSha: old } });
     expect(readFailedMerge(late, key)).toBe(null);
-    expect(readFailedMerge({ ...op, redSince: new Date(f.time.value).toISOString() }, key)).toBe(null);
     for (const [field, value] of Object.entries({
       state: "closed",
       merged: true,
@@ -1057,7 +1007,7 @@ describe("broker", () => {
       return [receiptState, recoveryRef];
     };
     expect(await ask(0)).toStrictEqual(["proposed", undefined]);
-    expect(await ask(5, "failed")).toStrictEqual(red);
+    expect(await ask(5, "pending")).toStrictEqual(["proposed", undefined]);
     expect([f.sends.length, f.store.grant?.state.tag]).toStrictEqual([2, "approved"]);
     if (f.store.grant?.rows.at(-1)?.state !== "released") expect.unreachable();
     expect(await ask(-1)).toStrictEqual(["observed", undefined]);
@@ -1694,9 +1644,8 @@ describe("broker", () => {
       const ask = mergeAsker(f);
       f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
       f.remote.baseChecks = redTarget;
-      expect(await ask(0, "failed")).toStrictEqual(red);
-      expect(await ask(5, "failed")).toStrictEqual(["denied", "base_moved"]);
-      expect(f.calls).toStrictEqual(["main", "main"]);
+      expect(await ask(0, "failed")).toStrictEqual(["denied", "base_moved"]);
+      expect(f.calls).toStrictEqual(["main"]);
     }
   });
 
@@ -1707,15 +1656,12 @@ describe("broker", () => {
     f.remote.prBase = old;
     f.remote.facts.base_ref = { status: "known", state: "present", sha: old };
     f.remote.facts.headIncludesBase = { status: "unknown", reason: "ancestry_unverified" };
-    expect(await ask(0, "failed")).toStrictEqual(red);
-    // A person can still run the check again, whatever happens on the target.
-    expect(await ask(4, "failed")).toStrictEqual(red);
     // The old target's own run decides whose fault it is, so it is waited for.
     const { baseChecks } = f.remote;
     f.remote.baseChecks = { ok: true, value: { headSha: base, overall: "pending", entries: [] } };
     expect(await ask(5, "failed")).toStrictEqual(["proposed", undefined]);
     f.remote.baseChecks = baseChecks;
-    expect(await ask(6, "failed")).toStrictEqual(redForGood);
+    expect(await ask(6, "failed")).toStrictEqual(red);
     const { op } = f.store;
     const last = op.attempts.at(-1)?.request;
     if (!last) expect.unreachable();
