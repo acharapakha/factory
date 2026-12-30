@@ -23,6 +23,51 @@ import { refusalMessage } from "./refusal-message.ts";
 import type { Clock } from "./wait.ts";
 
 export type Client = ReturnType<typeof createClient>;
+type Version = Awaited<ReturnType<Client["getNewVersion"]>>;
+export function versionLine(version: Version) {
+  const command = commandLine(undefined, "new-version");
+  const options =
+    version.state === "available"
+      ? ` ${command} now or ${command} once-idle.`
+      : version.state === "waiting"
+        ? ` ${command} cancel`
+        : "";
+  return version.sentence + options;
+}
+
+function versionText(version: Version) {
+  const { running, available, changes, waitingFor, staysOpen } = version;
+  return [
+    `Running ${running}.${available ? ` Available ${available}.` : ""}`,
+    ...(changes ?? []).map((line) => `  ${JSON.stringify(line)}`),
+    versionLine(version),
+    ...waitingFor.map((row) => `${row.ticket} (${row.projectId}, ${row.itemId})`),
+    ...staysOpen.map((row) => `${row.ticket} (${row.projectId}, ${row.itemId}) — ${row.why}`),
+  ].join("\n");
+}
+
+export function newVersionVerb(commands: ReturnType<typeof createCommands>): Verb {
+  return {
+    name: "new-version",
+    usage: "[now | once-idle | cancel]",
+    summary: "See the running and available versions, choose when to update or cancel the choice.",
+    async run({ args }) {
+      const [choice] = args;
+      if (
+        args.length > 1 ||
+        (choice !== undefined && choice !== "now" && choice !== "once-idle" && choice !== "cancel")
+      )
+        return { status: "usage", message: `use ${PROGRAM} new-version [now | once-idle | cancel]` };
+      return commands.own(async (client, call) => {
+        const data = choice
+          ? (await client.chooseNewVersion({ requestId: randomUUID(), choice }, call)).answer
+          : await client.getNewVersion(call);
+        return { status: "ok", data, text: versionText(data) };
+      });
+    },
+  };
+}
+
 export type InstanceProjects = Awaited<ReturnType<Client["listInstanceProjects"]>>;
 type RequestProjectInput = Parameters<Client["requestProject"]>[0];
 type ProjectRequest = Omit<RequestProjectInput, "requestId"> & { readonly requestId?: string | undefined };
@@ -288,8 +333,18 @@ export function createCommands(
     return capabilities;
   }
 
+  async function version(client: ClientFor, operations: readonly string[]) {
+    if (!operations.includes("GetNewVersion")) return;
+    try {
+      return await client().getNewVersion(request);
+    } catch (error) {
+      if (error instanceof ApiError && error.problem.code === "access_denied") return;
+      throw error;
+    }
+  }
+
   async function discover(client: ClientFor, project: string | undefined, operations: readonly string[]) {
-    const { authorizedChoices } = await instance(client);
+    const { authorizedChoices, operations: offered } = await instance(client);
     if (project === undefined && authorizedChoices.length > 1) throw new Refusal("project_required", authorizedChoices);
     const selected =
       project === undefined ? authorizedChoices[0] : authorizedChoices.find((choice) => choice === project);
@@ -300,7 +355,12 @@ export function createCommands(
     if (operations.some((operation) => !capabilities.operations.includes(operation))) {
       throw new Refusal("operation_unavailable");
     }
-    return { client: scoped, project: selected, operations: capabilities.operations };
+    return {
+      client: scoped,
+      project: selected,
+      operations: capabilities.operations,
+      version: () => version(client, offered),
+    };
   }
 
   async function resolveReceipt(client: Client, receipt: Receipt, intent: Intent, call: CallOptions): Promise<Outcome> {
@@ -364,7 +424,7 @@ export function createCommands(
 
   return {
     clock,
-    /** A call about the owner's own layer. */
+    /** An installation-wide call by the owner. */
     async own(run: (client: Client, call: CallOptions) => Promise<Outcome>): Promise<Outcome> {
       try {
         const { client } = await context();
@@ -467,7 +527,13 @@ export function createCommands(
           const text = rows.map(({ projectId = "-", name, now }) => `${projectId}  ${JSON.stringify(name)}  ${now}`);
           if (!rows.length) text.push("This login opens no project.");
           if (closedBecause) text.push(projectClosed(closedBecause));
-          return { status: "ok", data: { projects: rows, acceptsProjects, closedBecause }, text: text.join("\n") };
+          const notice = await version(client, operations);
+          if (notice) text.push(versionText(notice));
+          return {
+            status: "ok",
+            data: { projects: rows, acceptsProjects, closedBecause, ...(notice && { newVersion: notice }) },
+            text: text.join("\n"),
+          };
         }
         const projects = await Promise.all(
           authorizedChoices.map(async (id) => {

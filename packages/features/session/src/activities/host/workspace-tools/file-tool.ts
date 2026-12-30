@@ -24,23 +24,24 @@ export type FileReply =
   | { readonly ok: true; readonly text: string; readonly cut: boolean }
   | { readonly ok: false; readonly problem: FileProblem };
 
+type FileRoots = { readonly workspace: string; readonly skills: string; readonly osSandboxed: boolean };
 /** A request with the limits the program needs. It runs elsewhere and can't see this module. */
-export type FileInput = FileRequest & { readonly maxFileBytes: number; readonly maxSearchBytes: number };
+export type FileInput = FileRequest & {
+  readonly maxFileBytes: number;
+  readonly maxSearchBytes: number;
+  readonly fileRoots?: FileRoots | undefined;
+};
 
 /**
- * Runs inside the container, as the sandbox user: the host sends this function's source to Node there. So it
- * uses nothing from outside its own body.
+ * The host sends this function's source to Node in the sandbox. It uses nothing from outside its own body.
  *
- * A path is opened first, and then the kernel is asked where the open file really is. No link and no swap
- * between a check and its use can lead elsewhere. New names are made relative to an open folder for the same reason.
+ * With /proc we check the open descriptor and create new names relative to an open folder.
  */
 export async function fileTool(): Promise<void> {
   const fs = await import("node:fs");
   const { spawnSync } = await import("node:child_process");
   const { posix } = await import("node:path");
   const { O_RDONLY, O_RDWR, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_DIRECTORY } = fs.constants;
-  const workspace = "/workspace";
-  const skills = "/etc/factory/skills";
 
   let problem: FileProblem | undefined;
   const refuse = (why: FileProblem): never => {
@@ -52,15 +53,20 @@ export async function fileTool(): Promise<void> {
   const isMissing = (error: unknown) => codeOf(error) === "ENOENT";
 
   const input: FileInput = JSON.parse(fs.readFileSync(0, "utf8"));
+  const { workspace = "/workspace", skills = "/etc/factory/skills", osSandboxed } = input.fileRoots ?? {};
+  // Without /proc another process can swap a path between check and use. The OS sandbox must then confine us.
+  const byName = osSandboxed === true && !fs.existsSync("/proc/self/fd");
   const roots = input.tool === "read_file" || input.tool === "search" ? [workspace, skills] : [workspace];
   const within = (path: string) => roots.some((root) => path === root || path.startsWith(`${root}/`));
 
   // Without O_NONBLOCK, opening a named pipe would wait for its other end.
-  function open(path: string, flags: number): number {
+  function open(path: string, flags: number) {
     const fd = fs.openSync(path, flags | O_NONBLOCK);
-    return within(fs.readlinkSync(`/proc/self/fd/${fd}`)) ? fd : refuse("outside");
+    const handle = `/proc/self/fd/${fd}`;
+    const real = byName ? fs.realpathSync(path) : fs.readlinkSync(handle);
+    if (!within(real)) return refuse("outside");
+    return { fd, at: byName ? real : handle };
   }
-  const inFolder = (folder: number, name: string) => `/proc/self/fd/${folder}/${name}`;
 
   function create(path: string): number {
     const parts = path.slice(workspace.length + 1).split("/");
@@ -68,7 +74,7 @@ export async function fileTool(): Promise<void> {
     if (!name) return refuse("not_a_file");
     let folder = open(workspace, O_RDONLY | O_DIRECTORY);
     for (const part of parts) {
-      const at = inFolder(folder, part);
+      const at = `${folder.at}/${part}`;
       try {
         folder = open(at, O_RDONLY | O_DIRECTORY);
       } catch (error) {
@@ -77,7 +83,7 @@ export async function fileTool(): Promise<void> {
         folder = open(at, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
       }
     }
-    return fs.openSync(inFolder(folder, name), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW);
+    return fs.openSync(`${folder.at}/${name}`, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW);
   }
 
   function readText(fd: number): string {
@@ -103,10 +109,10 @@ export async function fileTool(): Promise<void> {
 
   function search(path: string, pattern: string, files: string | undefined): FileReply {
     const folder = open(path, O_RDONLY);
-    if (!fs.fstatSync(folder).isDirectory()) return refuse("not_a_folder");
+    if (!fs.fstatSync(folder.fd).isDirectory()) return refuse("not_a_folder");
     const grep = (args: readonly string[]) =>
       spawnSync("grep", ["-E", ...args], {
-        cwd: `/proc/self/fd/${folder}`,
+        cwd: folder.at,
         maxBuffer: input.maxSearchBytes,
         stdio: ["ignore", "pipe", "ignore"],
       });
@@ -125,17 +131,17 @@ export async function fileTool(): Promise<void> {
   }
 
   function answer(): FileReply {
-    if (input.path.includes("\0")) return refuse("outside");
+    if (!roots.every(posix.isAbsolute) || input.path.includes("\0")) return refuse("outside");
     const path = posix.resolve(workspace, input.path);
     if (!within(path)) return refuse("outside");
     const done: FileReply = { ok: true, text: "", cut: false };
     switch (input.tool) {
       case "read_file":
-        return { ok: true, text: readText(open(path, O_RDONLY)), cut: false };
+        return { ok: true, text: readText(open(path, O_RDONLY).fd), cut: false };
       case "write_file": {
         let fd: number;
         try {
-          fd = open(path, O_RDWR);
+          fd = open(path, O_RDWR).fd;
         } catch (error) {
           if (!isMissing(error)) throw error;
           fd = create(path);
@@ -144,7 +150,7 @@ export async function fileTool(): Promise<void> {
         return done;
       }
       case "edit_file": {
-        const fd = open(path, O_RDWR);
+        const { fd } = open(path, O_RDWR);
         const text = readText(fd);
         const at = text.indexOf(input.old_text);
         if (at < 0) return refuse("text_not_found");

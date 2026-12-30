@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import type { ActorRef, ProjectId } from "@acharapakha/factory-contracts";
 import { keepReady, openRepositories, type ProjectContext, readiness } from "@acharapakha/factory-platform-db";
@@ -15,14 +17,32 @@ export interface DatabasePlace {
 }
 
 /** Opens the project twice for the worker's identity. `lost` is called when the database stayed away for a minute. */
-export async function openDatabase(place: DatabasePlace, actor: ActorRef, projectId: ProjectId, lost: () => void) {
+export async function openDatabase(
+  place: DatabasePlace,
+  actor: ActorRef,
+  projectId: ProjectId,
+  dataRoot: string,
+  lost: () => void,
+) {
   const { secretsRoot, ...address } = place;
   const password = await fileSecretStore({ root: secretsRoot }).get("postgres/factory_app");
   if (!password.ok) throw new Error("The database credential is not available");
   const login = { ...address, password: password.value };
   const ready = readiness("factory_app");
   if (!(await ready.selfCheck(login))) throw new Error("The database is not ready. Run the migrations first");
-  const stores = [CONNECTIONS, BROKER_CONNECTIONS].map((max) => openRepositories({ ...login, max, ready }));
+  // Repairs start here, in a different process. Read the API's atomic replacement under the start lock.
+  const updateWaiting = () => {
+    try {
+      const value: unknown = JSON.parse(readFileSync(join(dataRoot, "new-version.json"), "utf8"));
+      return !!value && typeof value === "object" && "choice" in value && value.choice === "once-idle";
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+      throw new Error("Cannot read the factory version choice before starting a repair.");
+    }
+  };
+  const stores = [CONNECTIONS, BROKER_CONNECTIONS].map((max) =>
+    openRepositories({ ...login, max, ready }, updateWaiting),
+  );
   const stop = keepReady(ready, login, lost);
   const close = async () => {
     stop();

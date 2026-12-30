@@ -152,7 +152,7 @@ export async function readRunCommand(
   context: ProjectContext,
   runId: RunId,
   output: ReturnType<typeof outputBuffer>,
-  clean: (answer: RunCommand) => Promise<boolean>,
+  clean: (answer: RunCommand | string) => Promise<boolean>,
 ): Promise<RunCommand | undefined> {
   const turn = await liveTurn(context, runId);
   if (turn === undefined) return undefined;
@@ -164,13 +164,31 @@ export async function readRunCommand(
     turn: turn?.logicalTurn.logicalTurnSeq ?? null,
     snapshot: snapshot ?? null,
   };
-  if (await clean(answer)) return answer;
-  if (!turn || !snapshot || snapshot.view.variant !== "visible") return undefined;
-  // A later tail can arrive during the API scan. Keep the refusal for the same command only.
-  const current = output.command(turn);
-  if (current?.startedAt === snapshot.startedAt) current.view = { variant: "withheld" };
-  snapshot.view = { variant: "withheld" };
-  return (await clean(answer)) ? answer : undefined;
+  if (!turn || !snapshot) return (await clean(answer)) ? answer : undefined;
+
+  // Only a change to withheld needs a second pass, to check the redacted answer too.
+  for (;;) {
+    const { view } = snapshot;
+    const safe =
+      (await clean(answer)) && (view.variant !== "visible" || (await clean([view.command, ...view.lines].join("\n"))));
+    if (!safe) {
+      if (view.variant !== "visible") return undefined;
+      const current = output.command(turn);
+      if (current?.startedAt === snapshot.startedAt) current.view = { variant: "withheld" };
+      snapshot.view = { variant: "withheld" };
+      continue;
+    }
+
+    const live = await liveTurn(context, runId);
+    if (live === undefined) return undefined;
+    const current = output.command(turn);
+    if (!live || key(live) !== key(turn) || current?.startedAt !== snapshot.startedAt) {
+      const empty = { ...answer, turn: live?.logicalTurn.logicalTurnSeq ?? null, snapshot: null };
+      return (await clean(empty)) ? empty : undefined;
+    }
+    if (current.view.variant === "withheld") snapshot.view = current.view;
+    if (snapshot.view.variant === view.variant) return answer;
+  }
 }
 
 export async function readRunOutput(

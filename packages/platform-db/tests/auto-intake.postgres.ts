@@ -11,6 +11,7 @@ import {
   keepShipRecord,
   type QuotaAccount,
   readAdmission,
+  readAfterStarts,
   readItemIntake,
   readRepairSource,
   readTogether,
@@ -179,6 +180,18 @@ describe("auto intake", () => {
     });
   });
   afterEach(closeLiveProjects);
+
+  // Why: An idle check queued behind a start must see the intake when that start commits.
+  it("includes the automatic start that held the lock before the idle check", async () => {
+    const { context, enable, auto, race } = project;
+    await enable();
+    const [started, open] = await race(
+      () => auto(),
+      () => readAfterStarts(context, (read) => read.openIntakes()),
+    );
+    expect(started.variant).toBe("applied");
+    expect(open.map((row) => row.itemId)).toEqual(["item-one-1"]);
+  });
 
   it("only a service outside a client connection can start automatically", async () => {
     const { enable, db, projectId, owner, openAsClient, automatic } = project;

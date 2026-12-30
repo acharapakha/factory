@@ -159,6 +159,7 @@ export async function startRun(
     withCheckpoint = false,
     withQuestion = false,
     helper,
+    closing,
     reviews,
     focus,
     research,
@@ -181,6 +182,7 @@ export async function startRun(
     withCheckpoint?: boolean;
     withQuestion?: boolean;
     helper?: Extract<NonNullable<LaunchContent["delegation"]>, { variant: "helper" }>;
+    closing?: Extract<NonNullable<LaunchContent["delegation"]>, { variant: "closing" }>;
     /** The change under review. */
     diffDigest?: Digest;
     provider?: string;
@@ -257,6 +259,7 @@ export async function startRun(
     rules: "rules",
     ...(baseRevision && { workspace: { repository: "repo", baseRevision } }),
     ...(helper && { delegation: helper }),
+    ...(closing && { delegation: closing }),
     ...(writing && { writer: true, workspace: { repository: "repo", baseRevision: writing } }),
     ...(research && { research: { kind: research, itemId, traversalId } }),
     ...(reviews !== undefined && {
@@ -276,6 +279,7 @@ export async function startRun(
     ...(helper && {
       delegation: { variant: helper.variant, parentRunId: helper.parentRunId, partIndex: helper.partIndex },
     }),
+    ...(closing && { delegation: closing }),
     roleMode: research ? "code" : "default",
     purpose: "standard",
   };

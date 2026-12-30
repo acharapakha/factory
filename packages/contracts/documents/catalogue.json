@@ -301,6 +301,18 @@
       "major": 1,
       "digest": "sha256:8c8febb7eaea7e4a34e0a1ca15c8eb6a2736731f3bfb97381ae18d9be7973ffd"
     },
+    "urn:factory:configuration:ChooseNewVersionInput:1": {
+      "family": "configuration",
+      "name": "ChooseNewVersionInput",
+      "major": 1,
+      "digest": "sha256:a1a76e4e7a2725dcef94b4cfec31219d41ccbb24d4d982af28fc5b256b79ac02"
+    },
+    "urn:factory:configuration:ChooseNewVersionResult:1": {
+      "family": "configuration",
+      "name": "ChooseNewVersionResult",
+      "major": 1,
+      "digest": "sha256:5e2e8f2819f2d0cb1a9b676ba170be028db5e817525154d9a32760b9f6e76b2d"
+    },
     "urn:factory:configuration:ComposeConfiguration:1": {
       "family": "configuration",
       "name": "ComposeConfiguration",
@@ -318,6 +330,12 @@
       "name": "EnrollmentPrepare",
       "major": 1,
       "digest": "sha256:0b7cf1900aefccf08f481837f1be716d63cff92cf8e26c52441e44dab11b865a"
+    },
+    "urn:factory:configuration:NewVersion:1": {
+      "family": "configuration",
+      "name": "NewVersion",
+      "major": 1,
+      "digest": "sha256:e0d1b09d1256a00d04213efa0614e523976c45bc908252ac6dd9af4ed21fc8dd"
     },
     "urn:factory:configuration:OwnChange:1": {
       "family": "configuration",
@@ -977,13 +995,13 @@
       "family": "human-desk",
       "name": "WriterConversation",
       "major": 1,
-      "digest": "sha256:29a816b2245167f715f4aef8ed8ed3628bcb3e002a0564f0569f31853dab594f"
+      "digest": "sha256:116ff1321d60926aa94e03e20a11201394e34fd0c76a713de46db7f8d5d9ff45"
     },
     "urn:factory:human-desk:WriterTalk:1": {
       "family": "human-desk",
       "name": "WriterTalk",
       "major": 1,
-      "digest": "sha256:31f41767b0f552f21b2f8b8aaf638491e70206897fd8f9da65e9a596dd93c617"
+      "digest": "sha256:bbabb89a5ecb8fb6829f78e249529e8ca1577b3c159e00e9c03bff4ccc58f344"
     },
     "urn:factory:intake:Admission:1": {
       "family": "intake",
@@ -1529,7 +1547,7 @@
       "family": "projects",
       "name": "NonProjectOperationId",
       "major": 1,
-      "digest": "sha256:bae1e65f0ca2e0c0013c70e36e3d8ca7f389efa523af5472aec5f5fe1428e051"
+      "digest": "sha256:0bbf230077767bbb904ae8757f477e4cb28ffa9e2a1f574aa59e347408c8fda3"
     },
     "urn:factory:projects:ProjectCapabilities:1": {
       "family": "projects",
@@ -2945,7 +2963,7 @@
       "family": "ship",
       "name": "RepairStart",
       "major": 1,
-      "digest": "sha256:3c7f9558a95be764b9f7063781358f1e36fd5ed93ed9f603a3d61176a75867a8"
+      "digest": "sha256:528104ceb12318e036d5c7ffa3d1e01c915c73bfe2668f5df280e1c689161d92"
     },
     "urn:factory:ship:RepairVerification:1": {
       "family": "ship",
@@ -4339,7 +4357,7 @@
       "inputDigest": "sha256:b91fe026f974c5c9eea7515dc7c380f15756989f8a2c75d2f539b107239e9d1b",
       "output": ["urn:factory:ship:RepairStart:1"],
       "outputDigests": {
-        "urn:factory:ship:RepairStart:1": "sha256:3c7f9558a95be764b9f7063781358f1e36fd5ed93ed9f603a3d61176a75867a8"
+        "urn:factory:ship:RepairStart:1": "sha256:528104ceb12318e036d5c7ffa3d1e01c915c73bfe2668f5df280e1c689161d92"
       },
       "identity": "requestIdentity",
       "authority": "workflowControl",
@@ -7019,6 +7037,32 @@
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
+      "operationId": "ChooseNewVersion",
+      "draft": true,
+      "plainJson": true,
+      "method": "POST",
+      "path": "/v1/instance/new-version",
+      "actors": ["human_owner"],
+      "scope": "instance",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:configuration:ChooseNewVersionInput:1",
+      "outputSchemaId": "urn:factory:configuration:ChooseNewVersionResult:1",
+      "inputDigest": "sha256:a1a76e4e7a2725dcef94b4cfec31219d41ccbb24d4d982af28fc5b256b79ac02",
+      "outputDigest": "sha256:5e2e8f2819f2d0cb1a9b676ba170be028db5e817525154d9a32760b9f6e76b2d"
+    },
+    {
       "operationId": "CloseAttach",
       "method": "POST",
       "path": "/v1/projects/{projectId}/runs/{id}/attach/close",
@@ -7704,6 +7748,27 @@
       "outputDigest": "sha256:5781709ffdecbd5ad7ac16ed9d91b7649ec6498f3909cec0ac9b65d3be628fa2"
     },
     {
+      "operationId": "GetNewVersion",
+      "draft": true,
+      "method": "GET",
+      "path": "/v1/instance/new-version",
+      "actors": ["human_owner"],
+      "scope": "instance",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:configuration:NewVersion:1",
+      "outputDigest": "sha256:e0d1b09d1256a00d04213efa0614e523976c45bc908252ac6dd9af4ed21fc8dd"
+    },
+    {
       "operationId": "GetProjectCapabilities",
       "method": "GET",
       "path": "/v1/projects/{projectId}/capabilities",
@@ -8183,7 +8248,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:WriterConversation:1",
-      "outputDigest": "sha256:29a816b2245167f715f4aef8ed8ed3628bcb3e002a0564f0569f31853dab594f"
+      "outputDigest": "sha256:116ff1321d60926aa94e03e20a11201394e34fd0c76a713de46db7f8d5d9ff45"
     },
     {
       "operationId": "GetWriterTalk",
@@ -8204,7 +8269,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:WriterTalk:1",
-      "outputDigest": "sha256:31f41767b0f552f21b2f8b8aaf638491e70206897fd8f9da65e9a596dd93c617"
+      "outputDigest": "sha256:bbabb89a5ecb8fb6829f78e249529e8ca1577b3c159e00e9c03bff4ccc58f344"
     },
     {
       "operationId": "HumanReport",

@@ -149,8 +149,6 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
     cancel: AbortSignal,
     kept: ReturnType<typeof collector>,
   ): Promise<CommandEnd> {
-    if (cancel.aborted) return { kind: "cancelled", output: kept.output() };
-    if (lost) return { kind: "container_lost" };
     const { argv, stdin, workdir, limitMs, isWhole } = command;
     const started = await runtime.exec(containerId, scope, { argv, workdir, ...(stdin && { stdin }) });
     // Whatever the reason, the command may have started.
@@ -196,8 +194,10 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
 
   return {
     run(command: Command, cancel: AbortSignal): Promise<CommandEnd> {
-      const next = last.then(async () => {
+      const next = last.then(async (): Promise<CommandEnd> => {
         const kept = collector(command.keep);
+        if (cancel.aborted) return { kind: "cancelled", output: kept.output() };
+        if (lost) return { kind: "container_lost" };
         const finish = command.live?.watch(command.live.command, kept);
         let end: CommandEnd | undefined;
         try {

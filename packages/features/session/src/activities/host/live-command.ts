@@ -1,11 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
+import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { CommandSnapshot, OutputUpdate } from "../../samples.ts";
 import { check } from "./live-output.ts";
 import type { Prepared } from "./prepare.ts";
 import type { WatchCommand } from "./workspace-tools/container.ts";
-import { lastBytes, scanMargin } from "./workspace-tools/tools.ts";
+import { lastBytes } from "./workspace-tools/tools.ts";
 
 const limit = 8192;
+// This covers two rounds of base64 with a line break after every character. Only deep indentation can exceed it.
+const scanMargin = 16 * EXACT_LIMITS.maxValueBytes;
 
 function line(text: string) {
   return text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, " ");
@@ -13,13 +16,18 @@ function line(text: string) {
 
 function display(command: string, bytes: Buffer, end: CommandSnapshot["end"]) {
   // A broken stream or an output limit can leave only the start of a protected value.
-  const complete = end?.reason === "exited" || end?.reason === "memory_limit";
-  const partial = !complete && bytes.length > 0 && bytes.at(-1) !== 10;
+  const complete = end?.reason === "exited";
+  let partial = !complete && bytes.length > 0 && bytes.at(-1) !== 10;
   const cut = bytes.length > limit;
   const lines = lastBytes(bytes, limit).split("\n");
   if (partial || lines.at(-1) === "") lines.pop();
   // Prefer whole lines. A single oversized final line can still show its tail after exit.
   if (cut && bytes.at(-limit - 1) !== 10 && (!complete || lines.length > 1)) lines.shift();
+  // A long token may wrap onto the next line, even after a newline has arrived.
+  while (!complete && /\S{16}$/u.test(lines.at(-1)?.trimEnd() ?? "")) {
+    lines.pop();
+    partial = true;
+  }
   const name = Array.from(line(command));
   return {
     variant: "visible" as const,
@@ -84,23 +92,33 @@ export function liveCommands(host: Prepared["output"]) {
 
     async function sample() {
       if (controller.signal.aborted) return;
+      let delay = 1000;
       if (size !== output.size || end) {
         size = output.size;
         const observedEnd = end;
+        const before = performance.now();
         const view = await read(observedEnd);
         if (controller.signal.aborted) return;
-        const snapshot = { startedAt, view, end: observedEnd };
+        const finished = performance.now();
+        const elapsed = finished - before;
+        const snapshot: CommandSnapshot = {
+          startedAt,
+          view: elapsed >= 5000 ? { variant: "unavailable" } : view,
+          end: observedEnd,
+        };
+        // The scans share the command's event loop. Leave at least ten times their cost between observations.
+        delay = Math.max(delay, Math.ceil(elapsed * 10));
+        due = finished + delay;
         if (!isDeepStrictEqual(previous, snapshot)) {
           send?.({ state: "command", snapshot });
           previous = snapshot;
-          due = performance.now() + 1000;
         }
         if (observedEnd) return;
       }
-      timer = setTimeout(sample, 1000).unref();
+      timer = setTimeout(sample, delay).unref();
     }
 
-    timer = setTimeout(sample, Math.max(0, due - start)).unref();
+    timer = setTimeout(sample, Math.max(0, Math.ceil(due - start))).unref();
     return (result) => {
       end = {
         reason: result?.kind === "exited" && result.outOfMemory ? "memory_limit" : (result?.kind ?? "unknown"),

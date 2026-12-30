@@ -1,7 +1,7 @@
 import { admissionVerb } from "./admission.ts";
 import { askVerb } from "./ask.ts";
 import { attachVerb } from "./attach.ts";
-import { commandVerb, createCommands, settingsVerb } from "./commands.ts";
+import { commandVerb, createCommands, newVersionVerb, settingsVerb } from "./commands.ts";
 import { connectorVerb, type RunSuite } from "./connector.ts";
 import { guideVerb } from "./guide.ts";
 import { ownVerb } from "./own.ts";
@@ -28,6 +28,7 @@ export function factoryRegistry(
     guideVerb(),
     connectorVerb(options.env, options.runSuite),
     commandVerb(commands),
+    newVersionVerb(commands),
     projectVerb(commands),
     admissionVerb(commands),
   ];

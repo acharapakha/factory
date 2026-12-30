@@ -1875,6 +1875,41 @@ operations:
     status: 200
     outputSchemaId: urn:factory:projects:InstanceProjects:1
 
+  - operationId: GetNewVersion
+    draft: true
+    method: GET
+    path: /v1/instance/new-version
+    actors: [human_owner]
+    scope: instance
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:configuration:NewVersion:1
+
+  - operationId: ChooseNewVersion
+    draft: true
+    plainJson: true
+    method: POST
+    path: /v1/instance/new-version
+    actors: [human_owner]
+    scope: instance
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        quarantined,
+        scan_timeout,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:configuration:ChooseNewVersionInput:1
+    outputSchemaId: urn:factory:configuration:ChooseNewVersionResult:1
+
   - operationId: ListOwn
     draft: true
     method: GET

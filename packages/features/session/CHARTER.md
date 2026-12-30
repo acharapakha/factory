@@ -556,10 +556,11 @@ The host observes the workspace `run` command, including a review's requested Gi
 File helpers, review preparation and cleanup commands are private to the host.
 Only the latest command can send a changed snapshot, at most once per second.
 The host checks the original command and the latest output with the same exact and pattern scans as live messages.
-The output scan includes up to 256 KiB before the last 8 KiB, with the same limit on heavily indented encodings as the tool answer.
+The output scan includes up to 64 KiB before the last 8 KiB, and only deeply indented base64 lines can exceed that margin of 16 times the maximum protected value length.
 The host checks the displayed text again after replacing controls and shortening it to one command line and up to 20 output lines.
 Only complete lines appear while running.
 A normal exit completes the last line too, showing its tail if the line alone exceeds 8 KiB.
+As with any streamed text, a fragment shorter than 16 characters can appear while a value is still being written.
 A match withholds both texts for that command, and a failed or missing scan makes them unavailable after at most five seconds.
 Neither affects the independent tool answer or starts containment.
 A lost update, a newer command or the end of the turn can leave a command or its exit unseen.
@@ -624,7 +625,11 @@ A cut diff is never an objection or a reason for `unsure`.
 The agent's CLI on the host has no other way to act.
 
 - **Address and token.** MCP over HTTP at `http://127.0.0.1:<port>/mcp`. Every request needs `Authorization: Bearer <token>` with this run's token. A request with an origin or another host name is refused. The worker process that created the container must serve it.
-- **Paths** are relative to `/workspace`. `read_file` and `search` also accept `/etc/factory/skills`. A program in the container opens the path first and then checks where the open file really is. The host never touches the files.
+- **Paths** are relative to the workspace, by default `/workspace`.
+  Only `read_file` and `search` also accept the skills folder, by default `/etc/factory/skills`.
+  The host can supply both real absolute paths in `fileRoots` and never touches the files itself.
+  The sandbox program opens each path before checking the open descriptor through `/proc/self/fd`.
+  Without it the program may check resolved names only when the caller sets `osSandboxed` to confirm that the operating system enforces the same limits even if a path changes.
 - **One call at a time.** When a command ends, reaches its time limit or is cancelled, every process in the container but its first is killed. If that fails or isn't confirmed, or the command can't be followed to its end, the container is stopped, and each later call says so. A closed connection, a cancel notice and `close()` cancel. If the container could not be stopped, `close()` returns `container_not_stopped`, and the caller must remove it by force.
 - **Limits:** 40,000 bytes shown of each output, 1 MiB for a file, 64 MiB written by a command, 30 seconds for a file tool, 120 seconds for a command unless it asks for up to an hour. An answer says when it is cut.
 - **Output** passes `scan` whole, with a margin around each cut, before it leaves the host. Anything but a clean scan withholds it. It is framed as untrusted under a random number. The caller's `scan` also starts containment. An answer with a protected value also ends the turn as failed with `protected_value_shown`, because the agent has the value in its container and could commit it in another form. The same holds for the agent's own text, its commits and the result. The journal says so even after a stop, and a journal read waits until a running turn has ended and its last record is written, but not until its sandbox is cleared away. One value is an exception: the login for the run's own proxy is in the container's environment, so it is only withheld. The search goes on after a match, so that login can't hide another value. A turn ends only when every tool request is done, also one whose client is gone, and a value found by then decides how it ends. The margin is 256 KiB, which covers every encoding the scan undoes, with one exception: a value in base64 lines with so much indentation that it is longer than the margin. Across a cut, a part of it can be shown.

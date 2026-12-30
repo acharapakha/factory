@@ -200,7 +200,8 @@ async function agentPlaces(tx: Tx, active: Active, maxOpen: number) {
 }
 
 /** A hint before asking the tracker. Each start checks again under the project and label locks. */
-export async function automaticPlaces(tx: Tx) {
+export async function automaticPlaces(tx: Tx, updateWaiting: () => boolean) {
+  if (updateWaiting()) return 0;
   const { mode, draining, maxOpen } = await policy(tx);
   if (mode !== "auto" || draining || !(await tx.query(projectActive))[0]) return 0;
   const { working, count } = await takenPlaces(tx, await activeTries(tx.query));
@@ -355,6 +356,7 @@ function startIntake(
     if (!activeProject || !ready()) return { variant: "refused", reason: "project_not_ready", unroutable: true };
     const { draining, maxOpen, mode, revision } = await policy(tx);
     if (draining) return refused("admission_draining");
+    if (repository(ctx).updateWaiting()) return refused("update_waiting");
     if (auto) {
       if (mode !== "auto") return refused("manual_mode");
       // Accounting locks its row before labels. Stage changes and host cleanup hold the label lock.
@@ -555,6 +557,7 @@ export function submitRepair(
     await tx.query(sql.lockStarts, ctx.projectId);
     const source = await repairSource(tx, input);
     if ("variant" in source) return source;
+    if (repository(ctx).updateWaiting()) return { variant: "refused", reason: "update_waiting" };
     const key = digest([ctx.projectId, source.target.revision, jobId]).slice(7);
     const { ticket, start } = build(source, key);
     const repairItemId = start.itemId;

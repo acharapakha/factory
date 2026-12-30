@@ -482,13 +482,21 @@ jobs:
       - uses: $/.github/actions/setup
         with:
           mode: restore
+      - name: Enable the containerd image store for local repository digests
+        shell: bash
+        run: |
+          config=/etc/docker/daemon.json
+          if [[ -f "$config" ]]; then sudo cat "$config"; else echo '{}'; fi |
+            jq '.features["containerd-snapshotter"] = true' > "$RUNNER_TEMP/daemon.json"
+          sudo install -m 644 "$RUNNER_TEMP/daemon.json" "$config"
+          sudo systemctl restart docker
       # Built once for each state of its files. The daily full run builds it fresh, for the packages of the day.
       - id: image
         if: github.event_name != 'workflow_dispatch'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sandbox-base.tar
-          key: sandbox-base-${{ runner.arch }}-${{ hashFiles('images/sandbox-base/**', 'images/build.sh') }}
+          key: sandbox-base-containerd-${{ runner.arch }}-${{ hashFiles('images/sandbox-base/**', 'images/build.sh') }}
       - if: steps.image.outputs.cache-hit == 'true'
         run: docker load --quiet --input "$RUNNER_TEMP/sandbox-base.tar"
       - if: steps.image.outputs.cache-hit != 'true'

@@ -1,0 +1,15 @@
+{
+  "initial": "cached",
+  "states": ["cached", "building", "checking", "ready", "failed"],
+  "events": ["reuse", "miss", "built", "verified", "fail"],
+  "final": ["ready", "failed"],
+  "transitions": [
+    { "from": "cached", "event": "reuse", "to": "ready" },
+    { "from": "cached", "event": "miss", "to": "building" },
+    { "from": "cached", "event": "fail", "to": "failed" },
+    { "from": "building", "event": "built", "to": "checking" },
+    { "from": "building", "event": "fail", "to": "failed" },
+    { "from": "checking", "event": "verified", "to": "ready" },
+    { "from": "checking", "event": "fail", "to": "failed" }
+  ]
+}
