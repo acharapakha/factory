@@ -1,5 +1,9 @@
 import { join } from "node:path";
-import { buildEnvironment, type dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
+import {
+  buildEnvironment,
+  type DockerCommand,
+  type dockerRuntime,
+} from "@acharapakha/factory-connectors/container-docker";
 import type { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
 import {
   type SessionHostOptions,
@@ -7,7 +11,34 @@ import {
   ticketEnvironment,
 } from "@acharapakha/factory-features/session/activities/host";
 import { type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
+import { isHostName } from "./network.ts";
 import type { HostSettings } from "./runner.ts";
+
+// The proxy logs refusals across projects without the run. Only use this build's own URLs and grant.
+function hostAdvice(lines: string[], allowed: readonly string[]) {
+  const missing = new Set<string>();
+  for (const line of lines.toReversed()) {
+    for (const [address] of line.matchAll(/\bhttps:\/\/[^\s"'<>]+/gi)) {
+      const url = URL.parse(address);
+      if (!url || url.port || url.username || url.password || !isHostName(url.hostname)) continue;
+      if (!allowed.includes(url.hostname)) missing.add(url.hostname);
+      if (missing.size === 3) break;
+    }
+    if (missing.size === 3) break;
+  }
+  return Array.from(
+    missing,
+    (name) =>
+      `${name} is not allowed. If trusted, the owner can add it to allowedHosts in the project file. Keep existing entries. For an empty list use allowedHosts: [${name}]`,
+  );
+}
+
+// Keep room for twenty lines, the instruction and owner guidance in a single HTTP header.
+function bounded(line: string) {
+  const bytes = Buffer.from(line.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ""));
+  if (bytes.length <= 384) return bytes.toString();
+  return line.startsWith("Failed step") ? `${bytes.subarray(0, 380)}…` : `…${bytes.subarray(-380)}`;
+}
 
 export function projectImages(
   settings: Pick<HostSettings, "image" | "environment" | "dockerSocket">,
@@ -15,6 +46,7 @@ export function projectImages(
   readers: Pick<ReturnType<typeof contentReaders>, "readLaunch">,
   runtime: (image: string) => ReturnType<typeof dockerRuntime>,
   report: (line: string) => void,
+  docker?: DockerCommand,
 ) {
   const reported = new Set<string>();
   async function selected(itemId: string) {
@@ -66,34 +98,46 @@ export function projectImages(
       }
       if (!host.proxy) throw new Error("Set up the sandbox proxy to build a project environment.");
       opening.use(
-        await serveEnvironments(host, brief, async (input) => {
-          const result = await buildEnvironment({
-            ...input,
-            choice,
-            base: settings.image,
-            cache: join(root, "images"),
-            host: {
-              DOCKER_HOST: `unix://${settings.dockerSocket}`,
-              ...(process.env.PATH && { PATH: process.env.PATH }),
+        await serveEnvironments(host, brief, async ({ hosts, ...input }) => {
+          const result = await buildEnvironment(
+            {
+              ...input,
+              choice,
+              base: settings.image,
+              cache: join(root, "images"),
+              host: {
+                DOCKER_HOST: `unix://${settings.dockerSocket}`,
+                ...(process.env.PATH && { PATH: process.env.PATH }),
+              },
             },
-          });
-          // Even the builder's sentence can quote a project field. Keep the log bounded and single-line.
-          async function log(messages: string[]) {
-            if (!messages.length) return;
-            const output = messages.map((line) => line.slice(-2048)).join("\n");
-            host.progress(
-              (await clean(output, new URL(input.network.env.HTTPS_PROXY).username))
-                ? `Project build output ${JSON.stringify(output).replace(/[\p{Bidi_Control}\u2028\u2029]/gu, "")}`
-                : "Project build output withheld by the secret check.",
-            );
+            docker,
+          );
+          // Scan before clipping and again after stripping controls and deriving any advice.
+          const token = new URL(input.network.env.HTTPS_PROXY).username;
+          const safe = (text: string) => clean(text, token).catch(() => false);
+          async function log(messages: string[], advice: string[] = []) {
+            const raw = messages.join("\n");
+            const output = [...advice, ...messages.map(bounded)].join("\n");
+            if (!(await safe(raw)) || (output !== raw && !(await safe(output)))) {
+              const withheld = "Project build output withheld by the secret check.";
+              host.progress(withheld);
+              return withheld;
+            }
+            host.progress(`Project build output ${JSON.stringify(output)}`);
+            return output;
           }
           if ("image" in result) {
-            await log(result.notes);
+            if (result.notes.length) await log(result.notes);
             return result.image;
           }
-          await log([result.sentence]);
-          await log(result.lines);
-          return undefined;
+          // Cleanup notes can name private cache paths. Keep those local.
+          const output = result.lines.filter((line) => !line.startsWith("Remove leftover "));
+          const local = result.lines.filter((line) => line.startsWith("Remove leftover "));
+          if (local.length) await log(local);
+          const step = output.findLastIndex((line) => /^Step \d+\/\d+ : /.test(line));
+          const advice = hostAdvice(output.slice(Math.max(0, step)), hosts);
+          if (step >= 0) output[step] = `Failed step — ${output[step]}`;
+          return { failure: await log([result.sentence, ...output], advice) };
         }),
       );
     },

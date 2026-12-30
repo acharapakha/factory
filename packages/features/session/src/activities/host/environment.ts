@@ -20,12 +20,13 @@ type Target = { itemId: string; repository: string; baseRevision: string };
 type Pin = Target & { image: string; brief: string };
 type Build = (input: {
   repository: string;
+  hosts: readonly string[];
   network: {
     name: string;
     env: Record<"HTTP_PROXY" | "HTTPS_PROXY" | "http_proxy" | "https_proxy" | "NO_PROXY", string>;
   };
   signal: AbortSignal;
-}) => Promise<string | undefined>;
+}) => Promise<string | { failure: string } | undefined>;
 
 function target(value: unknown): value is Target {
   return (
@@ -43,6 +44,12 @@ function target(value: unknown): value is Target {
 }
 const imageRef = /^[\w][\w./:-]*@sha256:[a-f0-9]{64}$/;
 const path = (root: string, itemId: string) => join(root, `environment-${hash(itemId).slice(7)}.json`);
+const failurePath = (root: string, itemId: string) => `${path(root, itemId)}.failure`;
+
+/** Untrusted text for the item's authorized refusal read only. */
+export function environmentFailure(root: string, itemId: string) {
+  return read(failurePath(root, itemId));
+}
 
 export async function ticketEnvironment(root: string, itemId: string) {
   const raw = await read(path(root, itemId));
@@ -95,7 +102,7 @@ async function buildImage(
   const url = proxy.HTTPS_PROXY.replace("@", ":@");
   const env = { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: proxy.NO_PROXY };
   // Await before disposing the network, proxy grant and checkout.
-  return await build({ repository: clone.workspace, network: { name: net.name, env }, signal });
+  return await build({ repository: clone.workspace, hosts: source.hosts, network: { name: net.name, env }, signal });
 }
 
 const address = (root: string) => join(root, "environment.socket");
@@ -145,15 +152,13 @@ export async function serveEnvironments(host: SessionHostOptions, brief: string 
     const signal = AbortSignal.any([cancelled.signal, stop.signal]);
     const input: unknown = JSON.parse(await line(socket));
     requireHost(target(input), "invalid_environment_request");
-    if (brief === false) {
-      socket.end("refused\n");
-      return;
-    }
     const { itemId, repository, baseRevision } = input;
     requireHost(!busy.has(itemId), "environment_busy");
     busy.add(itemId);
     let phase: Phase = "requested";
     try {
+      await rm(failurePath(root, itemId), { force: true });
+      requireHost(brief !== false, "environment_refused");
       const pin = await ticketEnvironment(root, itemId);
       if (pin) {
         requireHost(pin.repository === repository && pin.baseRevision === baseRevision, "environment_target_changed");
@@ -161,6 +166,10 @@ export async function serveEnvironments(host: SessionHostOptions, brief: string 
       } else {
         phase = transition(phase, "build");
         const image = build ? await buildImage(host, input, build, signal) : host.image;
+        if (typeof image === "object") {
+          await replace(failurePath(root, itemId), image.failure);
+          throw new Refusal("environment_build_failed");
+        }
         requireHost(image && imageRef.test(image), "environment_build_failed");
         signal.throwIfAborted();
         await replace(

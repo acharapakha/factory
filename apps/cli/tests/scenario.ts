@@ -324,6 +324,7 @@ function replies(scenario: string) {
           ended: "failed",
           "new-reason": "failed",
           cancelled: "cancelled",
+          "build-refused": "cancelled",
           takeover: "taken_over",
           closed: "closed",
           "closed-unproven": "closed",
@@ -399,6 +400,7 @@ function replies(scenario: string) {
         ...((scenario === "ended" || (scenario.endsWith("-meanwhile") && reads > 1)) && { endReason: "ci_failed" }),
         ...(scenario === "closed-unproven" && { endReason: "workflow_end_unproven:op-1" }),
         ...(scenario === "cancelled" && { endReason: "owner_cancelled" }),
+        ...(scenario === "build-refused" && { endReason: "environment_refused" }),
         ...(["ci-wait", "red-wait", "host-wait", "before-progress", "step-under-way"].includes(scenario) && {
           ciWaitUntil: "2099-01-02T05:04:05.000Z",
         }),
@@ -1021,6 +1023,10 @@ export function terminalServer(
         ? Object.fromEntries(searchParams)
         : JSON.parse(Buffer.concat(await req.toArray()).toString());
     const value = handlers.get(name)?.(input, route.pattern.exec(pathname)?.groups ?? {}, proof);
+    if (name === "GetWorkReason" && scenario === "build-refused") {
+      const output = 'Step 2/3 : RUN install\nPackage "café" failed\nUse allowedHosts: [packages.example]';
+      res.setHeader("Factory-Environment-Failure", Buffer.from(output).toString("base64"));
+    }
     if (name === "ListSuggestionWork" && value && typeof value === "object" && "suggestions" in value) {
       const list = value.suggestions as { id?: string; state?: string }[];
       const commits = list.map((s) =>

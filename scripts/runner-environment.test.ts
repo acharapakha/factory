@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { projectImages } from "../apps/runner/src/bindings/environment.ts";
 import { err, ok } from "../packages/contracts/kernel/src/index.ts";
-import { requestEnvironment } from "../packages/features/session/src/activities/host/index.ts";
+import { environmentFailure, requestEnvironment } from "../packages/features/session/src/activities/host/index.ts";
 import { email, fixtureHost, hash } from "../packages/features/session/tests/host-fixture.ts";
 
 // Why: neither a build nor a commands-only start may use unchecked project text.
@@ -78,4 +78,88 @@ it("uses the factory base only for an absent pin and reports it once per item", 
   mkdirSync(path("unreadable"));
   await expect(images.image("unreadable")).rejects.toThrow();
   expect(log).toHaveLength(1);
+});
+
+// Why: readers need the failed step even when its output scrolls away, without leaking a secret or a past refusal.
+it("keeps only checked build output and the missing host for the refused item", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { root, options, workspace } = fixtureHost(undefined, undefined, undefined, cleanup);
+  const target = { itemId: "work", repository: "repo", baseRevision: "a".repeat(40) };
+  const image = `sandbox-base@${hash("base")}`;
+  const step = "Step 2/3 : RUN install";
+  const tail = Array.from({ length: 19 }, (_, i) => `line ${i}`);
+  const log: string[] = [];
+  let output: string | undefined = [
+    "Step 1/3 : FROM base",
+    step,
+    "old",
+    ...tail,
+    "\u001b[31mfailed\r\u202e https://open.example/pkg https://closed.example/pkg",
+  ].join("\n");
+  options.proxy = { containerId: "proxy", settingsFile: join(root, "proxy.json") };
+  options.repository = async () => ({ path: workspace, hosts: ["open.example"] });
+  options.progress = (line) => log.push(line);
+  const images = projectImages(
+    { image, dockerSocket: "/unused", environment: { run: "container", image: "debian" } },
+    root,
+    { readLaunch: async () => expect.unreachable() },
+    () => expect.unreachable(),
+    (line) => log.push(line),
+    async ([action]) => {
+      if (action === "network")
+        return {
+          code: 0,
+          output: JSON.stringify([
+            {
+              Driver: "bridge",
+              Internal: true,
+              EnableIPv6: false,
+              Options: { "com.docker.network.bridge.gateway_mode_ipv4": "isolated" },
+              Containers: { proxy: { IPv4Address: "172.19.0.2/16" } },
+            },
+          ]),
+        };
+      if (action === "build" && output !== undefined) return { code: 1, output };
+      return { code: 0, output: JSON.stringify([{ Id: hash("base"), Config: {}, RepoDigests: [image] }]) };
+    },
+  );
+  await images.serve(
+    options,
+    {
+      async scan(bytes) {
+        const text = Buffer.from(bytes).toString();
+        if (text.includes("unavailable")) return err({ kind: "report-malformed" } as const);
+        return ok(
+          text.includes("pattern")
+            ? [{ kind: "rule" as const, rule: "token", startLine: 1, startColumn: 1, endLine: 1, endColumn: 8 }]
+            : [],
+        );
+      },
+    },
+    "runner-key",
+    cleanup,
+  );
+  async function start() {
+    mkdirSync(workspace, { recursive: true });
+    return requestEnvironment(root, target);
+  }
+  expect(await start()).toBe(false);
+  const report = await environmentFailure(root, target.itemId);
+  expect(report).toContain(step);
+  expect(report).toContain(tail.join("\n"));
+  expect(report).toContain("failed https://open.example/pkg");
+  expect(report).not.toContain("old");
+  expect(report).toContain("allowedHosts: [closed.example]");
+  expect(report).not.toContain("allowedHosts: [open.example]");
+  expect(log.join(" ")).toContain("allowedHosts: [closed.example]");
+  expect(await environmentFailure(root, "another")).toBeUndefined();
+  for (const secret of ["runner-key", "pattern", "unavailable"]) {
+    output = `Step 1/2 : RUN echo ${secret}\n${"noise\n".repeat(24)}https://hidden.example`;
+    expect(await start()).toBe(false);
+    expect(await environmentFailure(root, target.itemId)).toMatch(/^Project build output withheld/);
+    expect(log.join(" ")).not.toContain("hidden.example");
+  }
+  output = undefined;
+  expect(await start()).toBe(true);
+  expect(await environmentFailure(root, target.itemId)).toBeUndefined();
 });

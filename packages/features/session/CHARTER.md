@@ -400,6 +400,10 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 
 ### Host activities
 
+`serveEnvironments` keeps a checked failure report in the private project host directory for the refused item.
+`environmentFailure` reads that untrusted text for the API.
+Another request for the same item clears the previous report.
+
 `reviewChanges` compares sealed Git objects in a temporary bare repository and returns changed files and line counts (from the conflicted tree when there is one) or proof that the new target preserved the change.
 It grants no approval.
 

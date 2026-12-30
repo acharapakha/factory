@@ -1,11 +1,14 @@
 import { afterEach, expect, it, mock, spyOn } from "bun:test";
+import { hash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { validateProjectId } from "@acharapakha/factory-contracts";
 import { AGENT_REPORTS_HEADER } from "@acharapakha/factory-contracts/words";
 import * as session from "@acharapakha/factory-features/session/api";
 import * as db from "@acharapakha/factory-platform-db";
 import { workBindings } from "../src/bindings/work.ts";
 import { principal } from "./fixtures/client-sessions.ts";
-import { closeFixtures } from "./fixtures/folder.ts";
+import { closeFixtures, privateRoot } from "./fixtures/folder.ts";
 import { service } from "./fixtures/http.ts";
 
 afterEach(async () => {
@@ -21,7 +24,14 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
   const changedAt = "2026-01-02T03:05:06.000Z";
   const report = { runId: "run-working", at: changedAt };
   const labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
+  const data = privateRoot();
+  const root = join(data, projectId, "host");
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const failure = "Step 2/3 : RUN install\nPackage missing";
+  await writeFile(join(root, `environment-${hash("sha256", "item-2")}.json.failure`), failure);
+  const refused = { intake: { record: { disposition: "dismissed", rejectionRef: "environment_refused" } }, runs: [] };
   const reads = {
+    work: async (id: string) => (id === "item-2" ? refused : undefined),
     startedWork: async () => [
       {
         itemId: "item-1",
@@ -43,10 +53,7 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
         itemId: "item-2",
         ticket: { identifier: "SECOND", objective: { labels } },
         startedAt,
-        work: {
-          intake: { record: { disposition: "dismissed", rejectionRef: "environment_refused" } },
-          runs: [],
-        },
+        work: refused,
       },
     ],
     itemEffects: async () => new Map(),
@@ -76,10 +83,15 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
         },
       },
     },
-    workBindings({ resolveScope: async () => ({ ok: true, value: { projectId } }) }, "test", {
-      output: session.outputBuffer(),
-      activity: session.activityBuffer(),
-    }),
+    workBindings(
+      { resolveScope: async () => ({ ok: true, value: { projectId } }) },
+      "test",
+      {
+        output: session.outputBuffer(),
+        activity: session.activityBuffer(),
+      },
+      { data, ownsInstance: async () => false },
+    ),
   );
   const read = (path: string) =>
     fetch(`/v1/projects/${projectId}/${path}`, { headers: { authorization: "Bearer synthetic-owner-credential" } });
@@ -99,7 +111,14 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
   expect(page.items[0].status).toEqual((await original.json()).items[0].status);
   expect(page.items[0].status.lastTransitionAt).toBe(changedAt);
   expect(page.items[0].status.tasks.items[0].run.phase).toBe("finishing");
+  // Why: only a scanned single-item reply may carry the project's untrusted output.
+  const reason = await read("work/item-2/reason");
+  expect(await reason.json()).toEqual({ projectId, itemId: "item-2", endReason: "environment_refused" });
+  expect(reason.headers.get("Factory-Environment-Failure")).toBe(Buffer.from(failure).toString("base64"));
+  expect(reason.headers.get("cache-control")).toBe("no-store");
+  expect(linked.headers.get("Factory-Environment-Failure")).toBeNull();
   withhold = true;
+  expect((await read("work/item-2/reason")).headers.get("Factory-Environment-Failure")).toBeNull();
   const withheld = await read("work-with-ticket-urls");
   expect(withheld.headers.get(AGENT_REPORTS_HEADER)).toBeNull();
   expect((await withheld.json()).items[0].status).toEqual(page.items[0].status);

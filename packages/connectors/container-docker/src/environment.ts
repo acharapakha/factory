@@ -82,6 +82,7 @@ function localRegistry(parent: string) {
 }
 
 const proxies = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"] as const;
+const step = /^Step \d+\/\d+ : .+/;
 const noImage = /^(?:Error(?: response from daemon)?: )?No such image(?::|$)/im;
 function first(output: string) {
   try {
@@ -163,17 +164,21 @@ export async function buildEnvironment(
       DOCKER_BUILDKIT: "0",
       DOCKER_CONFIG: dockerConfig,
     };
-    function diagnostics(output: string) {
+    function diagnostics(output: string, failedBuild = false) {
       const proxy = network?.env?.HTTPS_PROXY;
       const username = proxy && URL.parse(proxy)?.username;
       if (proxy) output = output.replaceAll(proxy, "[proxy]");
       if (username) output = output.replaceAll(username, "[proxy]");
-      return output.trimEnd().split("\n").slice(-20);
+      const rows = output.trimEnd().split("\n");
+      const tail = rows.slice(-20);
+      const instruction = failedBuild && rows.findLast((line) => step.test(line));
+      if (instruction && !tail.includes(instruction)) tail.unshift(instruction);
+      return tail;
     }
     async function run(args: string[], file?: string) {
       const { code, output: raw } = await docker(args, env, signal, file);
       const output = stripVTControlCharacters(raw);
-      if (args[0] === "build" || (code && args[0] === "pull")) lines = diagnostics(output);
+      if (code && (args[0] === "build" || args[0] === "pull")) lines = diagnostics(output, args[0] === "build");
       signal.throwIfAborted();
       if (code && args[0] === "pull") throw new Refusal(`Docker could not pull ${args[1]}.`);
       if (code && args[0] === "build") {
@@ -186,9 +191,7 @@ export async function buildEnvironment(
           throw new Refusal("Add a working /bin/sh to your image.");
         if (/requires BuildKit|RUN\s+(--mount|<<)|heredoc/i.test(`${output}\n${file}`))
           throw new Refusal("Replace BuildKit-only syntax with classic Dockerfile instructions.");
-        throw new Refusal(
-          "Check the Dockerfile, allow the host in the project's allowedHosts and use https package sources.",
-        );
+        throw new Refusal("Check the Dockerfile and the project's allowedHosts. Use https package sources.");
       }
       if (code) throw new Refusal("Supply an existing isolated Docker network.");
       return output;
@@ -314,15 +317,29 @@ const cli: DockerCommand = (args, env, signal, input) =>
   new Promise((resolve, reject) => {
     const child = spawn("docker", args, { env, signal });
     let output = "";
+    let lastStep = "";
     const append = (data: Buffer) => {
-      output = (output + data.toString()).slice(-262144);
+      output += data.toString();
+      const overflow = output.length - 262144;
+      if (overflow <= 0) return;
+      // Remember the instruction even when a noisy RUN fills the entire output buffer.
+      if (args[0] === "build") {
+        const lost = output.slice(0, overflow + 4096).split("\n");
+        let offset = 0;
+        for (const line of lost) {
+          if (offset >= overflow) break;
+          if (step.test(line)) lastStep = line.slice(0, 4096);
+          offset += line.length + 1;
+        }
+      }
+      output = output.slice(overflow);
     };
     child.stdout.on("data", append);
     child.stderr.on("data", append);
     child.once("error", () => {
       if (!signal.aborted) reject(new Refusal("Check the Docker CLI and its executable path."));
     });
-    child.once("close", (code) => resolve({ code: code ?? 1, output }));
+    child.once("close", (code) => resolve({ code: code ?? 1, output: lastStep ? `${lastStep}\n${output}` : output }));
     child.stdin.on("error", (e) => {
       if (!("code" in e) || e.code !== "EPIPE") reject(e);
     });
