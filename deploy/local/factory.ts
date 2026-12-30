@@ -27,6 +27,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
 import { loadCodeHosts } from "../../apps/api/src/bindings/code-hosts.ts";
+import { readVersion, replaceVersion, transition } from "../../apps/api/src/bindings/new-version.ts";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { trackers } from "../../apps/api/src/bindings/trackers.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
@@ -75,7 +76,7 @@ import {
   restartRequested,
   selected,
   watchIncident,
-  type watchPath,
+  watchPath,
 } from "./maintenance.ts";
 import { refreshModels, withMachineModels } from "./models.ts";
 import { ownCommand } from "./own.ts";
@@ -83,7 +84,7 @@ import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./pro
 import { installation, lastProjects, localReport, type recoveryReport, verifiedStorage } from "./recovery.ts";
 import { askLine, firstProject, hasProject, startTickets } from "./setup.ts";
 import { DEFAULT_STOP_WITHIN_MS, type Program, type Projects, type SupervisorSystem, supervise } from "./supervisor.ts";
-import { updateCommand } from "./update.ts";
+import { type Ended, startUpdate, updateCommand } from "./update.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
 const LOOPBACK = "127.0.0.1";
@@ -1103,6 +1104,8 @@ export type StartStep = "migrating" | { readonly closed: readonly string[] };
 
 /** What this machine has for the projects, and in words that say what to do, everything that is missing. */
 export interface StartSystem {
+  startUpdate?: typeof startUpdate;
+  execve?: (file: string, args: string[], env: NodeJS.ProcessEnv) => void;
   boardContractFile?: string;
   watch?: typeof watchPath;
   poll?: (check: () => void) => () => void;
@@ -1563,7 +1566,8 @@ export async function up(
   kind: "start" | "resume" | "maintenance" = "start",
   newestBoard = false,
   system: StartSystem = {},
-): Promise<void> {
+): Promise<number> {
+  const original = env;
   const say = (line: string) => (system.output ?? console).log(line);
   const installed = await checkInstalledStart(system, env);
   const own = addresses(env);
@@ -1583,7 +1587,7 @@ export async function up(
     requireClear(at);
     return requested;
   };
-  if (!continueStartup()) return;
+  if (!continueStartup()) return 0;
   // A crash can leave a request behind after acknowledging a pause but before finishing teardown.
   // The command of a killed backup is no launcher that failed to stop. Whether it still runs is asked below.
   const stopped = () => JSON.parse(readFileSync(at.running, "utf8")).every(({ group }: Started) => group);
@@ -1646,7 +1650,7 @@ export async function up(
     compatible(restored);
     check(restored);
   }
-  if (!continueStartup()) return;
+  if (!continueStartup()) return 0;
   prepare(at, stack);
   // Before the logins, which pin the board for this whole start.
   const boardLine = newestBoard ? await installNewestBoard(at.home, env, system.boardContractFile) : undefined;
@@ -1695,9 +1699,23 @@ export async function up(
     { inventory: system.inventory ?? inventory, directory: system.directory ?? directory },
   );
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  if (system.signal) system.signal.addEventListener("abort", ownerStop, { once: true });
-  else for (const signal of signals) process.on(signal, ownerStop);
-  if (system.signal?.aborted) ownerStop();
+  let update: ReturnType<typeof startUpdate> | undefined;
+  let interrupted = false;
+  const interrupt = (signal: NodeJS.Signals) => {
+    interrupted = true;
+    update?.kill(signal);
+    ownerStop();
+  };
+  const cancel = () => interrupt("SIGINT");
+  if (system.signal) system.signal.addEventListener("abort", cancel, { once: true });
+  else for (const signal of signals) process.on(signal, interrupt);
+  using _signals = {
+    [Symbol.dispose]() {
+      system.signal?.removeEventListener("abort", cancel);
+      for (const signal of signals) process.off(signal, interrupt);
+    },
+  };
+  if (system.signal?.aborted) cancel();
   const startedAt = (pid: number) =>
     system.run ? system.run("ps", ["-o", "lstart=", "-p", String(pid)], pick(env, ["PATH"])) : startOf(pid);
   // An update replaces only the version that runs, in the checkout that it runs from.
@@ -1793,6 +1811,34 @@ export async function up(
   let adding: Promise<void> | undefined;
   let ready = false;
   const tellClosed = () => void system.progress?.({ closed: boot.closed() });
+  // Under the start lock, after the previous API has ended and before the next one starts.
+  const version = join(at.data, "new-version.json");
+  rmSync(`${version}.writing`, { force: true });
+  const checkVersion = async () => {
+    if (update || stop.signal.aborted) return;
+    const due = readVersion(version);
+    if (due?.state !== "due") return;
+    const updating = transition(due, { type: "began" });
+    if (!replaceVersion(version, due, updating)) return;
+    const args = ["deploy/local/factory.ts", "update", due.available, "--hand-back"];
+    let result: Ended;
+    try {
+      update = (system.startUpdate ?? startUpdate)(args, from.root, original, ownerStop);
+      result = await update.ended;
+    } catch (error) {
+      result = { code: 1, said: error instanceof Error ? error.message : String(error) };
+    }
+    // Once stopped, the next start decides from the version it finds.
+    if (stop.signal.aborted) return;
+    update = undefined;
+    const reason = result.said || `The update ended with exit code ${result.code}.`;
+    const next = transition(updating, result.code ? { type: "refused", reason } : { type: "included" });
+    replaceVersion(version, updating, next);
+  };
+  const look = () =>
+    void checkVersion().catch((error: unknown) =>
+      say(`Could not save the factory version choice. Check the data folder. ${String(error)}`),
+    );
   const endWatch = watchIncident(at, ownerStop, system.watch);
   try {
     publish();
@@ -1829,6 +1875,11 @@ export async function up(
               if (!stop.signal.aborted) refuseAdditions();
             });
           tellClosed();
+          if (machine.checkout && kind === "start") {
+            const end = (system.watch ?? watchPath)(version, look);
+            stop.signal.addEventListener("abort", end, { once: true });
+            look();
+          }
           if (boot.apiOnly()) {
             say(
               `\nThe factory runs for reads and recovery. API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n`,
@@ -1857,11 +1908,24 @@ export async function up(
     requireClear(at);
   } finally {
     endWatch();
-    system.signal?.removeEventListener("abort", ownerStop);
-    for (const signal of signals) process.off(signal, ownerStop);
     // A restart request that could not be removed must never count as a clean pause.
     if (!cancellationFailed) writePrivate(at.running, "[]");
   }
+  if (!update) return 0;
+  _held?.close();
+  const { code } = await update.ended;
+  if (code || interrupted) return code || 1;
+  const execve = system.execve ?? process.execve;
+  if (!execve) throw new Refused("Restarting the factory needs Node.js with process.execve support.");
+  // The PID survives execve, the manual update's IPC channel does not.
+  const clean = { ...original };
+  delete clean[FILTERED];
+  delete clean.NODE_CHANNEL_FD;
+  delete clean.NODE_CHANNEL_SERIALIZATION_MODE;
+  const args = [process.execPath, join(from.root, "deploy/local/factory.ts"), "up"];
+  if (newestBoard) args.push("--newest-board");
+  execve(process.execPath, args, clean);
+  return 0;
 }
 
 /** Ends the board of a running factory. Its supervisor then starts it again. */
@@ -2138,7 +2202,7 @@ export async function factoryCommand(
       });
       if (result.state !== "consistent") return 1;
     } else
-      await up(
+      return await up(
         places(undefined, env),
         env,
         undefined,

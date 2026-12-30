@@ -1,12 +1,14 @@
 // `pnpm factory:update` takes the newest version and starts the factory with it. Open tickets stay open.
 // The running factory loads files of the checkout at any time, so they change only while it is stopped.
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { readVersion, replaceVersion, transition } from "../../apps/api/src/bindings/new-version.ts";
+import { isGitObjectId } from "../../packages/connectors/github/src/index.ts";
 import type { WorkList } from "../../packages/contracts/src/index.ts";
 import { createClient } from "../../packages/contracts/src/sdk.ts";
 import { readRoundRetry, statusSentence } from "../../packages/contracts/src/words/index.ts";
@@ -58,7 +60,7 @@ interface Checks {
 const ENDED = ["delivered", "closed", "failed", "cancelled", "taken_over"];
 
 type Ticket = WorkList["items"][number];
-interface Ended {
+export interface Ended {
   code: number;
   said: string;
 }
@@ -120,17 +122,40 @@ function runProgram(file: string, args: readonly string[], cwd: string, env: Nod
   });
 }
 
+function follow(child: ChildProcess): Pick<Started, "ended" | "kill"> {
+  let said = "";
+  child.stderr?.setEncoding("utf8").on("data", (text: string) => {
+    process.stderr.write(text);
+    said = (said + text).slice(-2000);
+  });
+  const ended = once(child, "close").then(
+    ([code]) => ({ code: typeof code === "number" ? code : 1, said: said.trim() }),
+    (error: Error) => ({ code: 1, said: error.message }),
+  );
+  return { ended, kill: (signal: NodeJS.Signals) => void child.kill(signal) };
+}
+
+// Keep the request to stop distinct from an owner's SIGTERM. Only the launcher forwards terminal signals.
+export function startUpdate(args: string[], cwd: string, env: NodeJS.ProcessEnv, stop: () => void) {
+  const child = spawn(process.execPath, args, {
+    cwd,
+    env,
+    detached: true,
+    stdio: ["inherit", "inherit", "pipe", "ipc"],
+  });
+  child.once("message", (message) => {
+    if (message === "stop") stop();
+  });
+  return follow(child);
+}
+
 function startFactory(root: string, env: NodeJS.ProcessEnv): Started {
   const child = spawn(process.execPath, ["deploy/local/factory.ts", "up"], {
     cwd: root,
     env,
     stdio: ["inherit", "inherit", "pipe", "ipc"],
   });
-  let said = "";
-  child.stderr?.setEncoding("utf8").on("data", (text: string) => {
-    process.stderr.write(text);
-    said = (said + text).slice(-2000);
-  });
+  const command = follow(child);
   let migrating = false;
   let closed: readonly string[] = [];
   // The previous version is the one that this command belongs to, so it speaks the same way.
@@ -143,11 +168,7 @@ function startFactory(root: string, env: NodeJS.ProcessEnv): Started {
       }
     }),
   );
-  const ended = once(child, "close").then(
-    ([code]) => ({ code: code ?? 1, said: said.trim() }),
-    (error: Error) => ({ code: 1, said: error.message }),
-  );
-  return { running, ended, migrating: () => migrating, closed: () => closed, kill: (signal) => child.kill(signal) };
+  return { running, ...command, migrating: () => migrating, closed: () => closed };
 }
 
 /** Every ticket of every project, read with the login that each start makes for the owner's terminal. */
@@ -190,12 +211,17 @@ function heldBack(before: Ticket, after: Ticket | undefined, ready: readonly str
 }
 
 /** The commit to take. Undefined if it runs already. */
-async function newest(root: string, env: NodeJS.ProcessEnv, from: string, run: typeof runProgram) {
+async function newest(root: string, env: NodeJS.ProcessEnv, from: string, run: typeof runProgram, chosen?: string) {
   const git = (...args: string[]) => run("git", args, root, env);
   await git("fetch", "--quiet", "origin", "main");
-  const to = await git("rev-parse", "FETCH_HEAD");
+  const head = await git("rev-parse", "FETCH_HEAD");
+  const to = chosen ?? head;
   if (to === from) return undefined;
-  if ((await git("merge-base", from, to)) !== from)
+  const base = await git("merge-base", from, to);
+  if (chosen && base === chosen) return undefined;
+  if (chosen && chosen !== head && (await git("merge-base", chosen, head)) !== chosen)
+    throw new Refused("The chosen commit is not on main.");
+  if (base !== from)
     throw new Refused("This checkout has commits that main doesn't have. Go back to a commit of main first.");
   const url = await git("remote", "get-url", "origin");
   const [, owner, name] = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(url) ?? [];
@@ -282,7 +308,7 @@ async function backUp(...stack: Parameters<typeof localStack>) {
   if (!managed)
     throw new Refused(
       "This command doesn't manage this installation, so it can't stop its stack to copy the database for the new " +
-        "version: update by hand.",
+        "version.",
     );
   const { services, volumes } = JSON.parse(config);
   const volume: string = volumes["postgres-data"].name;
@@ -307,18 +333,26 @@ async function backUp(...stack: Parameters<typeof localStack>) {
   };
 }
 
-/** Stays in the place of the launcher that it stopped, until the factory ends. Gives the exit code. */
+/** A manual update stays with the factory. An automatic one hands it back to the stopped launcher. */
 export async function updateCommand(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   system: UpdateSystem = {},
 ): Promise<number> {
-  if (args.length) throw new Refused("Usage: pnpm factory:update");
+  const handBack = args.length === 2 && args[1] === "--hand-back";
+  if ((!handBack && args.length > 1) || (args.length && !isGitObjectId(args[0])))
+    throw new Refused("Usage: pnpm factory:update [full commit ID]");
   const { root = realpathSync(ROOT), run = runProgram, start = startFactory, tickets = readTickets } = system;
   const { now = Date.now, sleep = pause, output = console } = system;
   // A limit that isn't reached must not keep this command alive.
   const limit = system.sleep ?? ((ms: number) => pause(ms, undefined, { ref: false }));
-  const stop = system.stop ?? ((pid: number) => void process.kill(pid, "SIGTERM"));
+  const stop =
+    system.stop ??
+    ((pid: number) => {
+      if (!handBack) return process.kill(pid, "SIGTERM");
+      if (pid !== process.ppid || !process.send) throw new Refused("Only the running launcher can request hand-back.");
+      process.send("stop");
+    });
   const say = (line: string) => output.log(line);
   // Without a .git of its own, Git would change the checkout above this folder.
   if (!existsSync(join(root, ".git")))
@@ -344,9 +378,13 @@ export async function updateCommand(
   };
   noAddition();
   const from = build.commit;
-  const to = await newest(root, env, from, run);
+  const to = await newest(root, env, from, run, args[0]);
   if (!to) {
-    say(`The factory already has the newest version, ${from.slice(0, 12)}.`);
+    say(
+      args[0]
+        ? `The factory already includes ${args[0].slice(0, 12)}.`
+        : `The factory already has the newest version, ${from.slice(0, 12)}.`,
+    );
     return 0;
   }
   say(`Preparing ${to.slice(0, 12)}. The factory still runs.`);
@@ -421,7 +459,7 @@ export async function updateCommand(
     }
     let saved = "";
     let changed = false;
-    let failed = false;
+    let failed = "";
     let running: Started;
     try {
       try {
@@ -433,8 +471,8 @@ export async function updateCommand(
       }
       running = await bring();
     } catch (error) {
-      failed = true;
-      say(`The new version ${to.slice(0, 12)} did not start: ${why(error)}`);
+      failed = `The new version ${to.slice(0, 12)} did not start: ${why(error)}`;
+      say(failed);
       if (interrupted) throw new Refused(`The factory is stopped.${saved} ${again}`);
       // The previous version can't use a changed database, and what a worker did since can't be taken back.
       if (backup && factory?.migrating())
@@ -459,7 +497,7 @@ export async function updateCommand(
         );
       }
     }
-    command.close();
+    if (!handBack) command.close();
     const closed = running.closed();
     const seconds = Math.ceil((now() - stoppingAt) / 1000);
     say(
@@ -467,6 +505,20 @@ export async function updateCommand(
         `The factory was down for ${seconds} s.${saved}` +
         (closed.length ? ` New tickets stay closed for now in ${closed.join(", ")}. The start says why.` : ""),
     );
+    if (handBack) {
+      running.kill("SIGTERM");
+      const { code } = await running.ended;
+      if (failed) {
+        // A trial API can already have reported success before a worker failed. Keep the
+        // actual reason across the second restart, even if the old API found main again.
+        const file = join(home.data, "new-version.json");
+        const state = readVersion(file);
+        const reason = `${failed} The previous version started again.`;
+        if (state && state.state !== "current" && state.state !== "waiting" && state.state !== "due")
+          replaceVersion(file, state, transition(state, { type: "rolled_back", reason }));
+      }
+      return interrupted ? 1 : code;
+    }
     let lost: string[] = [];
     const ended = await Promise.race([running.ended, limit(LOOK_AFTER_MS).then(() => undefined)]);
     if (!ended) {

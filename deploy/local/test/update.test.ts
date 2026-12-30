@@ -231,6 +231,7 @@ function installation() {
         expect(() => launcher()).toThrow();
       }
       if (line === "git rev-parse FETCH_HEAD") return state.newest;
+      if (line === `git merge-base ${NEW} ${state.newest}`) return NEW;
       if (line.startsWith("git merge-base")) return OLD;
       if (line.startsWith("git remote")) return "git@github.com:octo/factory.git";
       if (line.startsWith("git reset")) state.version = args.at(-1) ?? "";
@@ -297,8 +298,8 @@ function installation() {
     said,
     requests,
     now,
-    update: async () => {
-      const status = await updateCommand([], env, system);
+    update: async (...args: string[]) => {
+      const status = await updateCommand(args, env, system);
       return { status, text: said.join("\n") };
     },
   };
@@ -334,6 +335,47 @@ describe("one command updates the factory", () => {
     expect(new Set(requests)).toStrictEqual(
       new Set(["GET /v1/capabilities", ...[PROJECT, id(2)].map((project) => `GET /v1/projects/${project}/work`)]),
     );
+  });
+
+  it("stops the full start before handing back, including after going back", async () => {
+    for (const broken of ["", "worker failed"]) {
+      const { state, at, requests, calls, update } = installation();
+      state.broken = broken;
+      mkdirSync(at.data);
+      const file = join(at.data, "new-version.json");
+      writePrivate(file, JSON.stringify({ state: "updating", choice: "once-idle", available: NEW, changes: [] }));
+      state.onStart = async () => {
+        // The API can start and clear the choice before a worker fails.
+        if (state.version === NEW) writePrivate(file, JSON.stringify({ state: "updated" }));
+      };
+      const { status, text } = await update(NEW, "--hand-back");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(
+        broken ? { state: "failed", reason: expect.stringContaining(broken) } : { state: "updated" },
+      );
+      expect(status, text).toBe(0);
+      expect(calls.at(-1)).toBe(broken ? "SIGTERM old" : "SIGTERM new");
+      expect(requests.filter((line) => line.endsWith("capabilities"))).toHaveLength(1);
+      expect(text).not.toMatch(/goes on/);
+      using _free = new DatabaseSync(join(at.home, "start.lock"));
+      _free.exec("BEGIN EXCLUSIVE");
+      mock.restore();
+    }
+  });
+
+  it("checks and takes the chosen main commit even when main has moved", async () => {
+    const { state, calls, update } = installation();
+    state.newest = "c".repeat(40);
+    await expect(update("--help")).rejects.toThrow(/Usage/);
+    await expect(update(NEW, NEW)).rejects.toThrow(/Usage/);
+    await expect(update("d".repeat(40))).rejects.toThrow(/main/);
+    expect((await update(OLD)).status).toBe(0);
+    state.checks = green({ conclusion: "FAILURE" });
+    await expect(update(NEW)).rejects.toThrow(/not green/);
+    expect(calls).not.toContain("stop");
+    expect(calls.join("\n")).toContain(`sha=${NEW}`);
+    state.checks = green();
+    expect((await update(NEW)).status).toBe(0);
+    expect(state.version).toBe(NEW);
   });
 
   it("nothing is stopped for a version whose checks aren't green, or that can't be prepared", async () => {
