@@ -190,6 +190,8 @@ export function framed(text: string) {
 }
 
 export interface ToolOptions extends Sandbox {
+  /** Canonical absolute paths. Only set osSandboxed when the OS enforces the file access limits. */
+  readonly fileRoots?: FileInput["fileRoots"];
   /** What the container's network allows, for the agent to know. The proxy decides. */
   readonly hosts?: readonly string[];
   readonly research?: boolean;
@@ -275,7 +277,7 @@ function reviewDiff({ baseRevision, headRevision, fullBaseRevision }: NonNullabl
 // /tmp runs no programs, so tools get a temporary folder in the home. Without one, the command still runs.
 const writerShell = `exec 2>&1; mkdir -p "$HOME/tmp" 2>/dev/null && export TMPDIR="$HOME/tmp"; exec bash -c -- "$1"`;
 
-export function workspaceTools({ scan, review, research, hosts, ...sandbox }: ToolOptions) {
+export function workspaceTools({ scan, review, research, hosts, fileRoots, ...sandbox }: ToolOptions) {
   const runner = commandRunner(sandbox);
   const diff = review && reviewDiff(review);
   const readers = definitions.filter(({ name }) => name === "read_file" || name === "search");
@@ -329,7 +331,7 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
     })[end.kind];
 
   async function fileCall(request: FileRequest, cancel: AbortSignal): Promise<FileReply | ToolAnswer> {
-    const input: FileInput = { ...request, maxFileBytes, maxSearchBytes: maxFileBytes };
+    const input: FileInput = { ...request, maxFileBytes, maxSearchBytes: maxFileBytes, fileRoots };
     const command: Command = {
       argv: ["node", "-e", `(${fileTool.toString()})()`],
       stdin: Buffer.from(JSON.stringify(input)),
