@@ -399,9 +399,13 @@ export async function updateCommand(
     : undefined;
   const recordFailure = (reason: string) => {
     if (!version) return;
-    const state = readVersion(version);
-    if (state && state.state !== "current" && state.state !== "waiting" && state.state !== "due")
-      replaceVersion(version, state, transition(state, { type: "rolled_back", reason }));
+    try {
+      const state = readVersion(version);
+      if (state && state.state !== "current" && state.state !== "waiting" && state.state !== "due")
+        replaceVersion(version, state, transition(state, { type: "rolled_back", reason }));
+    } catch (error) {
+      say(`Could not record the update failure. ${why(error)}`);
+    }
   };
   // No project is added from here on.
   await waitForAdditions(home, now() + 5_000, system);

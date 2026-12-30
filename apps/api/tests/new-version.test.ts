@@ -3,7 +3,7 @@ import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateItemId, validateProjectId, validateWorkStatus } from "@acharapakha/factory-contracts";
 import { createClient } from "@acharapakha/factory-contracts/sdk";
-import { openVersions, transition } from "../src/bindings/new-version.ts";
+import { openVersions, replaceVersion, transition } from "../src/bindings/new-version.ts";
 import { personNeeded } from "../src/bindings/work.ts";
 import { closeFixtures, privateRoot } from "./fixtures/folder.ts";
 import { baseUrl, serveSdk } from "./fixtures/http.ts";
@@ -276,6 +276,18 @@ it("keeps the pause until a later look can save the startup reset", async () => 
   expect(versions.paused()).toBe(false);
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ state: "updated" });
   expect((await client().getNewVersion()).sentence).toBe("The factory has been updated.");
+});
+
+// Why: The launcher discards a pending result if the choice changed.
+it("throws on a temporary read error so the launcher can retry the same result", () => {
+  const file = join(privateRoot(), "new-version.json");
+  const updating = { state: "updating", choice: "once-idle", available: first.available, changes: [] } as const;
+  const result = { state: "failed", reason: "Checks failed." } as const;
+  writeFileSync(file, JSON.stringify(updating));
+  chmodSync(file, 0o000);
+  expect(() => replaceVersion(file, updating, result)).toThrow(/EACCES/);
+  chmodSync(file, 0o600);
+  expect(replaceVersion(file, updating, result)).toBe(true);
 });
 
 // Why: An unreadable choice must explain why waiting was lost.

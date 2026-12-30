@@ -366,6 +366,26 @@ describe("one command updates the factory", () => {
     }
   });
 
+  it("rolls back and retries recording the failure when the trial leaves the writer lock", async () => {
+    const { state, at, update } = installation();
+    mkdirSync(at.data);
+    const file = join(at.data, "new-version.json");
+    state.broken = "worker failed";
+    state.onStart = async () => {
+      if (state.version === OLD) return rmSync(`${file}.writing`);
+      writePrivate(file, JSON.stringify({ state: "updated" }));
+      writePrivate(`${file}.writing`, "");
+    };
+    const { status, text } = await update(NEW, "--hand-back");
+    expect(status, text).toBe(0);
+    expect(text).toContain("EEXIST");
+    expect(state.version).toBe(OLD);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      state: "failed",
+      reason: expect.stringMatching(/worker failed.*previous version started again/),
+    });
+  });
+
   it("records rollback only in the data folder selected before the stop", async () => {
     const { state, at, manage, update } = installation();
     manage("data-copy");

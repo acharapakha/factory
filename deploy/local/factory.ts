@@ -1820,7 +1820,7 @@ export async function up(
   let pending: (() => boolean) | undefined;
   let retry: (() => void) | undefined;
   const saveResult = () => {
-    // A changed choice also ends the retry. Only a write error leaves the result pending.
+    // A changed choice also ends the retry. A read or write error leaves the result pending.
     pending?.();
     pending = undefined;
     retry?.();
