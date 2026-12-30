@@ -335,13 +335,19 @@ export const itemTurns = declare<[string], { turns: number; uncounted: number }>
   (row) => ({ turns: counter(row.turns), uncounted: counter(row.uncounted) }),
 );
 /** Runs of these whose item has ended. An item that is stopping has not. */
-export const endedRuns = declare<[readonly string[]], C.RunId>(
+export const endedRuns = declare<[readonly string[]], { runId: C.RunId; keepFrom?: Date | null }>(
   "callback",
-  `select r.run_id from public.runs r join public.items_projection i on (i.project_id,i.item_id)=(r.project_id,r.item_id)
+  `select r.run_id,i.status,t.taken_at,
+   case when i.status='cancelled' then public.fact_recorded_at(i.fact_ref) end as ended_at
+ from public.runs r join public.items_projection i using(project_id,item_id)
+ left join public.item_takeovers t using(project_id,item_id)
  where r.run_id=any($1::varchar[]) and i.status in ('delivered','failed','closed','cancelled') order by r.run_id`,
-  ({ run_id: runId }) => {
+  ({ run_id: runId, status, taken_at, ended_at }) => {
     if (!C.validateRunId(runId)) throw new Error("Invalid stored run");
-    return runId;
+    if (status !== "cancelled") return { runId };
+    const keepFrom = taken_at ?? ended_at;
+    if (keepFrom !== null && !(keepFrom instanceof Date)) throw new Error("Invalid cancellation time");
+    return { runId, keepFrom };
   },
 );
 export const eligible = declare<[string, number, string, string], boolean>(

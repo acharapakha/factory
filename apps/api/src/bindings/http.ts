@@ -353,6 +353,7 @@ export function httpHandler(
       researchRead ||
       route.operationId === "GetWorkStatus" ||
       route.operationId === "GetWorkReview" ||
+      route.operationId === "TakeOverWork" ||
       route.operationId === "ListWork" ||
       route.operationId === "SubmitDirection" ||
       route.operationId === "ListSuggestions" ||

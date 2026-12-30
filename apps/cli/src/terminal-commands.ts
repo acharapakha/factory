@@ -714,15 +714,25 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
             status: "usage",
             message: `use ${PROGRAM} take-over <item> [--command-id <id>]`,
           };
+        let note = "Taken over.";
         const outcome = await commands.submit({
           commandId,
           project,
           operation: "TakeOverWork",
           input: { id },
           send: (client, commandId, { id }, call) =>
-            client.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} }, call),
+            client.takeOverWork(
+              id,
+              { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} },
+              {
+                ...call,
+                onKeptFolder(path, until) {
+                  note += ` Work kept until ${until} in ${path}`;
+                },
+              },
+            ),
         });
-        return outcome.status === "applied" ? { ...outcome, note: "Taken over." } : outcome;
+        return outcome.status === "applied" ? { ...outcome, note } : outcome;
       },
     },
     diffVerb(commands),

@@ -99,7 +99,8 @@ async function recoverRecord(host: UsageHost, file: string, reread?: Reread): Pr
     text = await read(file);
   } catch {
     report(host, "usage_recovery_failed");
-    await remove(host, file);
+    if (reread) await fs.rm(file, { force: true });
+    else await remove(host, file);
     return;
   }
   if (text === undefined) return;

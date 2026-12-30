@@ -180,7 +180,7 @@ export async function openItems(
     ...resultBindings(db, files, servingBuild),
     ...suggestionBindings(db, files, servingBuild, ownRoot === undefined ? undefined : { root: ownRoot, ownsInstance }),
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
-    ...workBindings(db, servingBuild, runner),
+    ...workBindings(db, servingBuild, runner, data ? { data, ownsInstance } : undefined),
     ...talkBindings(db, servingBuild),
     ...ticketChatBindings(db, servingBuild, chatChoices(env), files, runner, (id) =>
       id === passthrough && !approvalCode && ready(id) ? criticalPaths : undefined,
