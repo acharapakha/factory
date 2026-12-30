@@ -282,13 +282,15 @@ If a login is refused or a plan runs out during a turn, the runner reports the c
 Run `node apps/cli/src/main.ts new-version` for the running commit, the newest green main found with Git and `gh`, and up to five changes.
 The factory checks at startup and every five minutes. Installed releases cannot check yet.
 
-Only the installation owner can choose. Add `now` for immediate instructions, or `once-idle` to pause new starts across projects without touching the tracker.
-Open tickets continue. Tickets waiting for a person or in a stopped project stay open without delaying the update.
-Use `new-version cancel` to withdraw the choice or `new-version now` to skip the wait.
+Only the installation owner can choose. Leave the factory running in its terminal.
 
-When ready, `waiting` and `new-version` show the manual steps. Stop the factory with Ctrl-C, then run `git merge --ff-only <commit>` with the first 12 characters of the green commit shown, followed by `pnpm install --frozen-lockfile` and `pnpm factory:up`.
-The pause survives a restart on the old commit. Starting on the chosen commit or a newer one clears it and preserves any drain you set by hand.
-If the new version does not start, go back to the earlier one and take the choice back with `factory new-version cancel`.
+- `new-version now` begins the update with tickets open. Running agents are interrupted twice within a minute or two. Open tickets go on after the restart.
+- `new-version once-idle` pauses new starts across projects. The board names up to ten tickets the factory is waiting for. Tickets waiting for a person or in a stopped project stay open without delaying the update. When the last ticket it waits for ends, the factory updates and resumes the queue.
+- `new-version cancel` withdraws the choice. You can also switch to `now` while waiting. Once the update begins, the choice is fixed.
+
+The choice survives a stop or crash. The factory uses the command below for the chosen commit, tries a full start, then stops that start and restarts in the original terminal. It skips the later report on individual tickets.
+Run `new-version` to see the result and the reason for a failure. A refusal leaves the factory running. If the new version fails to start, the same rules for going back apply as below.
+The update clears its own pause and choice even when the previous version runs again. A project you closed to new starts stays closed.
 
 ## Update the factory
 
@@ -298,7 +300,9 @@ Leave the factory running, with its tickets open. In a second terminal, in the c
 pnpm factory:update
 ```
 
-1. It fetches `main` and reads with `gh` the checks that ran for its newest commit on `main` itself, the `ci` workflow among them. Then it installs that version in a temporary folder, fetches missing images and checks this machine and the database with it. The factory still runs.
+To choose an earlier commit on `main`, append its full commit ID. It must include the running version. If the running version already includes it, the command finishes without stopping anything.
+
+1. It fetches `main` and reads with `gh` the checks that ran for the chosen commit (by default the newest) on `main` itself, the `ci` workflow among them. Then it installs that version in a temporary folder, fetches missing images and checks this machine and the database with it. The factory still runs.
 2. It stops the factory as Ctrl-C does and waits until it has stopped. If the new version has database migrations, it also stops the local stack, even if you started that yourself, and copies the database into a new Docker volume. The start brings the stack back.
 3. It moves the checkout forward, installs and starts the factory again in this terminal. It says how long the factory was down. It names each project whose new tickets stay closed for now.
 4. After a bit more than a minute it says for each ticket that was open whether it goes on, and why if it doesn't. A ticket that waits for you to resume it doesn't go on, also if that was so before. One that started during the stop in a project that doesn't run now is named by its item ID. If a project ran before the update and takes no new tickets then, it says that the update is not complete, and the command later ends with exit code 1.
@@ -315,7 +319,7 @@ If the new version had begun with its database migrations, the previous version 
 
 The command writes each copy once and never puts it back or removes it, also not after an update that worked. Once you no longer need one, remove it with `docker volume rm`.
 
-If the factory doesn't run, or the command refuses because the installation isn't managed, update by hand with the factory stopped: `git pull`, `pnpm install` and `pnpm factory:up`. For an installed release, install the newer one instead.
+For an installed release, install the newer release instead.
 
 ## Maintenance on a managed installation
 

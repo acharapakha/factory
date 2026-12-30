@@ -131,7 +131,8 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
 - For an open item that went back, they report the return in the same code: the failed checks and whether the merge queue ran them, the reviewer's kinds of objection, a person or program, or why the round began again.
-  It stays until an approval asked for after the return has been given.
+  Numbered returns carry their stored ordinal as the repair round.
+  The return stays until an approval asked for after it has been given.
   A return without a recorded reason is reported as unknown.
   A round's reason leaves out file and check names.
   A failed check is named only after its names passed the scan, and in a repository that isn't known to be public only for the owner's own login.

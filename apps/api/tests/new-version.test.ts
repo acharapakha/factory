@@ -123,11 +123,8 @@ it("accepts only a verified installation owner and releases the pause on now or 
   const due = (await choose("once-idle")).answer;
   expect(due).toMatchObject({
     state: "due",
-    sentence: expect.stringContaining(
-      "Every ticket has ended. Update by hand: stop the factory with Ctrl-C, then run git merge --ff-only 012345678901, pnpm install --frozen-lockfile and pnpm factory:up.",
-    ),
+    sentence: "The factory is updating now. Open tickets go on after the restart.",
   });
-  expect(due.sentence).toMatch(/take the choice back with: factory new-version cancel\.$/);
   expect((await choose("once-idle")).answer).toEqual(due);
   expect(versions.paused()).toBe(true);
   origin.head = later.available;
@@ -135,11 +132,44 @@ it("accepts only a verified installation owner and releases the pause on now or 
   expect((await choose("now")).answer).toMatchObject({
     available: later.available,
     choice: "now",
-    sentence:
-      "Open tickets go on after the restart. Update by hand: stop the factory with Ctrl-C, then run git merge --ff-only cccccccccccc, pnpm install --frozen-lockfile and pnpm factory:up. If the new version does not start, go back to the earlier one and take the choice back with: factory new-version cancel.",
+    sentence: expect.stringContaining("Running agents are interrupted twice within a minute or two."),
   });
   expect(versions.paused()).toBe(false);
   expect((await choose("cancel")).answer.state).toBe("available");
+});
+
+it("sees the launcher claim a choice during a look and release it on failure", async () => {
+  const { env, run, origin } = checkout();
+  const file = join(env.FACTORY_DATA_ROOT, "new-version.json");
+  const versions = await openVersions(env, owns, empty, run);
+  serve(versions);
+  await versions.look();
+  await choose("once-idle");
+  origin.head = later.available;
+  const looking = versions.look();
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), state: "updating" }));
+  await looking;
+  await versions.look();
+  for (const choice of ["now", "cancel", "once-idle"] as const)
+    await expect(choose(choice)).rejects.toMatchObject({ problem: { code: "invalid_request" } });
+  expect(versions.paused()).toBe(true);
+  expect(await client().getNewVersion()).toMatchObject({
+    state: "updating",
+    available: first.available,
+    sentence: "The factory is updating now. Open tickets go on after the restart.",
+  });
+  writeFileSync(file, JSON.stringify({ state: "failed", reason: "Checks failed." }));
+  expect(versions.paused()).toBe(false);
+  expect(await client().getNewVersion()).toMatchObject({ state: "failed", sentence: "Checks failed." });
+  await versions.look();
+  await choose("now");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), state: "updating" }));
+  expect(versions.paused()).toBe(false);
+  serve(await openVersions(env, owns, empty, run));
+  expect(await client().getNewVersion()).toMatchObject({
+    state: "failed",
+    sentence: expect.stringContaining("previous one runs"),
+  });
 });
 
 // Why: A crash must preserve the pause, even with one person still to answer after all other work ends.
@@ -155,7 +185,12 @@ it("counts only work that can continue and retries verification on restart", asy
   serve(versions);
   await versions.look();
   await choose("now");
-  expect((await choose("once-idle")).answer.state).toBe("waiting");
+  expect((await choose("once-idle")).answer.sentence).toMatch(/EX-1.*1 other ticket stays open/);
+  for (let i = 2; i <= 11; i++) waitingFor.push({ projectId, itemId, ticket: `work-${i}` });
+  const { sentence } = await client().getNewVersion();
+  expect(sentence).toMatch(/EX-1.*work-10.*1 more/);
+  expect(sentence).not.toContain("work-11");
+  waitingFor.splice(1);
   expect((await choose("once-idle")).answer).toMatchObject({ state: "waiting", waitingFor, staysOpen });
   expect(statSync(join(env.FACTORY_DATA_ROOT, "new-version.json")).mode & 0o777).toBe(0o600);
   const again = await open();
@@ -164,7 +199,7 @@ it("counts only work that can continue and retries verification on restart", asy
   waitingFor.pop();
   expect(await client().getNewVersion()).toMatchObject({
     state: "due",
-    sentence: expect.stringContaining("stay open"),
+    sentence: expect.stringContaining("Open tickets go on"),
   });
   waitingFor.push({ projectId, itemId, ticket: "EX-2" });
   expect((await client().getNewVersion()).state).toBe("waiting");
