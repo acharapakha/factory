@@ -1794,6 +1794,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "intent",
   "intentRef",
   "interactiveAllowed",
+  "internet",
   "interpretation",
   "interruptKind",
   "invocationState",

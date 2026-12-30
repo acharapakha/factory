@@ -431,10 +431,12 @@ A tracker can require an explicit qualifier, as the folder of tickets does, and 
 An exact match can supply settings even when another tracker needs a login or gives no answer.
 A request can name installed providers for the draft's automatic models.
 The launcher checks those IDs against the installed model catalogue before discovery.
-Without `allowedHosts`, discovery skips package checks and the draft specifies `internet: open`.
-Only a verified owner channel can submit a request that specifies network hosts.
-With a list, discovery checks the root Node package registry requirements and refuses additions with missing hosts before setup.
-The draft specifies `internet: listed` and `found.approvedHosts` records the supplied list, even when empty.
+Only the verified owner outside a chat can specify `allowedHosts` or get `internet: open` by omitting the list.
+`RequestProject` stores the decision at acceptance and returns it on every reply.
+Chats, requests with an explicit list and older requests without a stored decision use `internet: listed`.
+Discovery skips package checks for open access.
+For listed access it checks the root Node package registry requirements and refuses additions with missing hosts before setup.
+For listed access, `found.approvedHosts` records the supplied list or an empty list if none was supplied.
 `found.allowedHosts` stays empty for older clients.
 The owner can see which required hosts were missing.
 For a live addition it asks project setup to initialize automatic admission at first activation.

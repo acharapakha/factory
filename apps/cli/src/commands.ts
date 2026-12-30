@@ -584,7 +584,7 @@ export function createCommands(
         });
         const send = () => submission.requestProject(body, request);
         // The same request can be sent twice, so a lost answer is no reason to leave the caller in doubt.
-        const { name, state } = await send().catch((error: unknown) => {
+        const { name, state, internet } = await send().catch((error: unknown) => {
           if (error instanceof ApiError || !sent) throw error;
           doubt = true;
           return send();
@@ -592,9 +592,7 @@ export function createCommands(
 
         const { state: last, stopped, project } = await follow(client, requestId, { name, state, ...input });
         if (stopped) return { status: "refused", ...stopped };
-        // A replay can predate the open default, and an older server can report an explicit empty list.
-        if (!earlier && !input.allowedHosts && !project.problem && !(project.found && "approvedHosts" in project.found))
-          project.now += ` ${OPEN_INTERNET_NOTICE}`;
+        if (internet === "open" && !project.problem) project.now += ` ${OPEN_INTERNET_NOTICE}`;
         const { now } = project;
         if (last !== "ready")
           return {

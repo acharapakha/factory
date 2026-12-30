@@ -207,7 +207,7 @@ export async function findProject(
   if (!parsed.ok) return answer(invalid);
   const { project } = parsed.value;
 
-  const { allowedHosts } = request;
+  const allowedHosts = request.internet === "open" ? undefined : (request.allowedHosts ?? []);
   const lookup = allowedHosts === undefined ? findGitHubRepository : findGitHubProject;
   const repository = await (outside.repository ?? lookup)(request.repository);
   if (!repository.ok) return answer(repository);

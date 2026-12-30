@@ -937,7 +937,7 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
   return { secrets, credentials, env, code, review };
 }
 
-async function find(first: string, linearTeam = "Docs", conditions?: Conditions, allowedHosts?: string[]) {
+async function find(first: string, linearTeam = "Docs", conditions?: Conditions, access?: "open" | string[]) {
   const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
   if (!login.ok) expect.unreachable();
   const {
@@ -954,7 +954,7 @@ async function find(first: string, linearTeam = "Docs", conditions?: Conditions,
     repository: "octo/docs",
     linearTeam,
     since: new Date().toISOString(),
-    ...(allowedHosts && { allowedHosts }),
+    ...(access === "open" ? { internet: "open" } : { allowedHosts: access }),
   };
   writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
   const draft = join(root, `${key}.draft.yaml`);
@@ -3403,11 +3403,11 @@ if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo
     expect(result.stdout).toMatch(/^\+new$/m);
   });
 
-  it("find requires package hosts only when the owner supplies a list", async () => {
+  it("find requires package hosts only for listed access", async () => {
     const { file, run } = project("first");
     await run();
     const packageHosts = ["registry.npmjs.org"];
-    const open = await find(file, "Docs", { packageHosts });
+    const open = await find(file, "Docs", { packageHosts }, "open");
     expect((await readDraft(open.draft)).launch.internet).toBe("open");
 
     const blocked = await find(file, "Docs", { packageHosts }, []);
@@ -3454,6 +3454,7 @@ helpers: true
       effort: "high",
       workType: "ticket_with_review",
       allowedHosts: [],
+      approvedHosts: [],
       skippedPaths: ["tools/release/**", "local/**"],
     });
     const { project: next, launch } = await readDraft(draft);
@@ -3491,8 +3492,8 @@ helpers: true
       reviewApproval: true,
       helpers: false,
       criticalPaths: ["**/keys/**"],
-      internet: "open",
-      allowedHosts: undefined,
+      internet: "listed",
+      allowedHosts: [],
     });
     const missing = await find(file, "Other");
     expect(missing.found).toStrictEqual({ ok: false, code: "team_not_found", matches: [{ key: "DOC", name: "Docs" }] });

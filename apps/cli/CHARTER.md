@@ -67,7 +67,7 @@ The separate read-only viewer draws activity and the latest command on the termi
   The receipt says only that the factory has the change, so the command looks for up to 20 seconds what comes of it, and exits 3 if that isn't clear by then.
   An open ticket refuses it and is named.
   If another project has the same profile name, this one gets a profile of its own, `p-` and the first eight characters of its ID.
-  For a new request without host flags, `project add` warns that the sandbox can send code to any public internet address and explains how to limit access.
+  When the factory reports `internet: open` on an addition or retry, `project add` warns that the sandbox can send code to any public internet address and explains how to limit access.
   The owner can repeat `--allowed-host <host>` to limit the project to named hosts.
   A refusal for missing package hosts tells the owner which flags to add.
   When an addition records a list, `project add` and `project list` name the hosts allowed at setup or say the list was empty.
