@@ -21,7 +21,7 @@ import { publishedTexts } from "../packages/connectors/github/src/published.ts";
 import { localStepUp, memoryStepUpStore } from "../packages/connectors/stepup-local/src/index.ts";
 import { digest, digestBytes } from "../packages/contracts/src/digest.ts";
 import { type BaseJoinRequest, validateRunId } from "../packages/contracts/src/index.ts";
-import { usageLines } from "../packages/contracts/src/words/index.ts";
+import { minute, usageLines } from "../packages/contracts/src/words/index.ts";
 import { criticalFindings } from "../packages/domain/policy/src/critical.ts";
 import { brokerActivities, pullRequestText } from "../packages/features/broker/src/activities/index.ts";
 import { publishedChange } from "../packages/features/broker/src/activities/published.ts";
@@ -179,7 +179,7 @@ describe(title, () => {
   });
 
   // Every poll starts fresh broker and GitHub bindings. The initial failed checks can outlive the POST.
-  for (const ending of ["green", "red", "refused"] as const) {
+  for (const ending of ["green", "red", "refused", "crash"] as const) {
     it(`the first poll is red, then the rerun is ${ending}`, async () => {
       const f = fixture();
       await f.ready();
@@ -193,6 +193,7 @@ describe(title, () => {
         repository: { url: root },
         head_sha: head,
         workflow_id: 1,
+        event: "pull_request",
         check_suite_id: 8,
         run_attempt: 1,
         status: "completed",
@@ -231,6 +232,7 @@ describe(title, () => {
               transport: async ({ method, url }) => {
                 if (method === "POST") {
                   posts.push(url);
+                  if (ending === "crash" || ending === "red") f.store.failCommit = true;
                   return new Response(null, { status: ending === "refused" ? 403 : 201 });
                 }
                 if (url === "https://api.github.com/user") return Response.json({ login: "owner" });
@@ -240,19 +242,16 @@ describe(title, () => {
               },
             });
           const input = { ...f.request("merge"), dispatchAttemptId: request.dispatchAttemptId };
-          if (ending === "red" && !posts.length) {
-            // The host accepted the POST but the worker lost the transaction that would have recorded the wait.
-            const lost = open();
-            f.host.rerunFailed = lost.rerunFailed;
-            f.store.failCommit = true;
-            await expect(f.dispatch(input)).rejects.toThrow("commit_failed");
-            await lost.dispose();
-            run.status = "queued";
-          }
           const github = open();
           f.host.rerunFailed = github.rerunFailed;
           try {
             const ask = brokerActivities(f.deps)["effect.dispatch.v1"];
+            if ((ending === "crash" || ending === "red") && f.store.op.rerun?.state === "due") {
+              // The POST succeeded, but its result was lost and GitHub still shows attempt one.
+              await expect(ask(input)).rejects.toThrow("commit_failed");
+              expect(f.store.op.failedChecks).toMatchObject([{ name: "test" }]);
+              if (ending === "red") run.status = "queued";
+            }
             const answer = await ask(input);
             expect(await ask(input)).toStrictEqual(answer);
             if (answer.receiptState === "observed") return dispatch(request);
@@ -269,7 +268,9 @@ describe(title, () => {
       await lab.item({ workDefinition: entry.definition, stagePlans }, activities, async (item) => {
         const first = await approvePending(lab, item);
         await item.called("effect.dispatch.v1", 3);
-        if (ending !== "refused") {
+        expect(posts).toHaveLength(0);
+        await item.sleep("1 minute");
+        if (ending === "green" || ending === "red") {
           const { ciWaitUntil } = Object(item.inputs("pipeline.recordTransition.v1").at(-1));
           const { wait } = readChange(f.store.op);
           if (!wait || !ciWaitUntil) expect.unreachable();
@@ -283,7 +284,9 @@ describe(title, () => {
           const status = summary({ ...facts, openApprovals: null, openQuestion: false }, await lab.env.currentTimeMs());
           expect(status.action).toBeUndefined();
           expect(status.now).toBe("A check on the pull request failed: test.");
-          expect(status.next).toBe("the factory runs the failed check once more.");
+          expect(status.next).toBe(
+            `the factory runs the failed check once more and waits until ${minute(ciWaitUntil)} for it.`,
+          );
           await item.sleep("1 minute");
           expect(item.inputs("gate.returnCi.v1")).toHaveLength(0);
           run.status = "completed";
@@ -300,7 +303,7 @@ describe(title, () => {
             };
           }
           await item.sleep("1 minute");
-        }
+        } else if (ending === "crash") await item.sleep("1 minute");
         expect(posts).toStrictEqual([`${run.url}/rerun-failed-jobs`]);
         if (ending === "green") {
           expect(item.inputs("gate.returnCi.v1")).toHaveLength(0);

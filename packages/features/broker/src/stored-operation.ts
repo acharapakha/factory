@@ -76,6 +76,10 @@ export function isOperation(body: unknown): body is BrokerOperation {
         validateId(a.decisionRef) &&
         validateId(a.evidenceRef),
     ) &&
+    optional(
+      body.rerun,
+      (r) => record(r) && (r.state === "due" || r.state === "sending" || r.state === "sent") && validateId(r.reason),
+    ) &&
     optional(failedChecks, (checks) =>
       all(checks, ({ name, kind, appId, times }) => text(name) && text(kind) && optional(appId, count) && count(times)),
     ) &&

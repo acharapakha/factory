@@ -74,7 +74,7 @@ Provides GitHub App and GitHub CLI authentication, branch pushes, pull requests,
   Before a merge or queue entry and when verifying the merged commit, the connector also reads the target branch's rulesets and classic protection.
   A missing check or one from the wrong app leaves the result pending with the check's name.
   Unreadable rules on a protected branch prevent the write and leave verification unavailable.
-- `rerunFailed` matches every failed check suite to an Actions workflow run on the approved head.
+- `rerunFailed` matches every failed check suite to a `pull_request` Actions workflow run on the approved head.
   Only a completed red first attempt can start another run of the failed jobs.
   Only this operation requests Actions write access.
   A run still in progress or already successful leaves the broker waiting for fresh checks.

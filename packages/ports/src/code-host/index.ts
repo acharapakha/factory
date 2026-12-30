@@ -672,8 +672,12 @@ export interface CodeHost {
     requiredChecks?: readonly string[],
     branch?: string,
   ): Promise<CodeHostResult<ChecksSummary>>;
-  /** Start failed jobs once on this commit, or observe a rerun already acknowledged while checks catch up. */
-  rerunFailed?(repo: CodeHostRepo, checks: ChecksSummary, observeOnly?: boolean): Promise<"running" | "not">;
+  /** Observe an acknowledged rerun while checks catch up. After a lost reply, require evidence that it started. */
+  rerunFailed?(
+    repo: CodeHostRepo,
+    checks: ChecksSummary,
+    observeOnly?: boolean | "reconcile",
+  ): Promise<"running" | "not">;
 }
 
 /** The plain `connector` export from an own code host's index.ts. */

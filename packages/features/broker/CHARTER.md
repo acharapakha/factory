@@ -130,9 +130,11 @@ It waits for unfinished target checks and answers `ci_base_failed` if every fail
 That wait ends when the target moves (`BASE_MOVED`), its checks pass or the workflow reaches its limit.
 With a merge queue, a failure specific to the change still counts even if the target moved.
 A change that repairs the target (`repairsTarget`) counts the failure as its own unless the queue's target has moved on.
-For a failure specific to the change, the broker immediately asks the host to run the failed jobs once more on the approved commit.
-While waiting for the result, the broker answers `proposed` with `ci_failed` and the names of the failed checks in `recoveryRef`.
-After that answer the broker only observes the rerun, even if the host still shows the first failure.
+For a failure specific to the change, the broker records the failed checks and the intent to rerun them and waits.
+On the next poll it checks the approval and head again and commits its claim before asking the host to run the failed jobs once more.
+While waiting, the broker answers `proposed` with `ci_failed` and the names of the failed checks in `recoveryRef`.
+After an acknowledgement the broker only observes the rerun, even if the host still shows the first failure.
+If the worker loses the result, the next poll needs evidence that the rerun started or the failure goes to the writer.
 Green checks allow the merge under the same approval.
 If the rerun fails or cannot start, the broker immediately denies the merge with the names of the failed checks.
 

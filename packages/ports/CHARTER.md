@@ -156,6 +156,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - Optional `rerunFailed(repo, checks, observeOnly)` asks for one more run of the failed jobs on that commit.
     It returns `running` while the checks need another poll and `not` if a rerun is unavailable, refused or failed.
     With `observeOnly` it never starts jobs.
+    After a lost reply, `"reconcile"` requires evidence that the rerun started.
   - `getChecks(repo, sha, requiredChecks)` reads checks on that commit alone.
     Every check named by the project must succeed.
     Before a merge or queue entry and when verifying the merged commit, the fourth argument names the branch whose required checks must also be present.

@@ -3016,7 +3016,7 @@ describe("approvals", () => {
     await record({ attempts: [attempt({ answer: { receiptState: "proposed", recoveryRef: "ci_failed:unit_test" } })] });
     expect(await end()).toBe(ownEnd);
     expect(await status()).toMatch(
-      /^A check on the pull request failed: unit_test\.\nNext: the factory runs the failed check once more\./,
+      /^A check on the pull request failed: unit_test\.\nNext: the factory runs the failed check once more and waits until .* UTC for it\./,
     );
     await record({ attempts: [attempt({ answer: { receiptState: "denied", recoveryRef: "ci_failed:unit_test" } })] });
     expect(await end()).toBe(ownEnd);

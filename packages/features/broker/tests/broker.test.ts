@@ -5,6 +5,7 @@ import {
   type CodeHostLiveFacts,
   type CodeHostResult,
   host_unreadable,
+  judgeChecks,
   type QueueStatus,
 } from "@acharapakha/factory-ports/code-host";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
@@ -569,8 +570,8 @@ describe("broker", () => {
     const f = await atMerge([]);
     const ask = mergeAsker(f);
     const calls: unknown[] = [];
-    f.host.rerunFailed = async (repo, checks) => {
-      calls.push([repo, checks.headSha]);
+    f.host.rerunFailed = async (repo, checks, observeOnly) => {
+      calls.push([repo, checks.headSha, observeOnly]);
       return "running";
     };
     f.remote.baseChecks = redTarget;
@@ -580,15 +581,65 @@ describe("broker", () => {
     expect(calls).toHaveLength(0);
     f.remote.baseChecks = { ok: true, value: { headSha: base, overall: "green", entries: [] } };
     expect(await ask(2, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
-    expect(await ask(3, "pending")).toStrictEqual(["proposed", "ci_failed:test"]);
-    expect(calls).toStrictEqual([[f.store.source.repo, head]]);
+    expect(calls).toHaveLength(0);
+    expect(f.store.op.rerun?.state).toBe("due");
+    expect(await ask(3, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(f.store.op.rerun?.state).toBe("sent");
+    expect(await ask(4, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(await ask(5, "pending")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(calls).toStrictEqual([
+      [f.store.source.repo, head, false],
+      [f.store.source.repo, head, true],
+    ]);
     const other = passedCheck("other");
     for (const entries of [[other], [other, { ...passedCheck("test"), conclusion: "skipped" }]] as const) {
       f.remote.facts.checks_on_head = checksOf({ entries });
-      expect(await ask(4, "green")).toStrictEqual(["proposed", "ci_check_missing:test"]);
+      expect(await ask(6, "green")).toStrictEqual(["proposed", "ci_check_missing:test"]);
     }
     delete f.remote.facts.checks_on_head;
     await f.send("merge");
+  });
+
+  it("an old wait for a manual rerun still gets one real rerun", async () => {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    const calls: unknown[] = [];
+    f.host.rerunFailed = async (_, __, observeOnly) => {
+      calls.push(observeOnly);
+      return "running";
+    };
+    await ask(0, "failed");
+    delete f.store.op.rerun; // A stored wait, even with a final check, proves no rerun.
+    expect(await ask(1, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(calls).toHaveLength(0);
+    expect(await ask(2, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(calls).toStrictEqual([false]);
+  });
+
+  it("a required check skipped on a red head must itself pass, even after losing the rerun reply", async () => {
+    const f = await atMerge();
+    const own = { ...passedCheck("test"), appId: 7 };
+    const skipped = { ...own, conclusion: "skipped" } as const;
+    const show = (entries: ChecksSummary["entries"]) => {
+      const required = f.store.source.requiredChecks;
+      f.remote.facts.checks_on_head = checksOf({
+        entries,
+        ...judgeChecks({ entries, required, suites: [], settled: true }),
+      });
+    };
+    show([skipped, { ...passedCheck("lint"), conclusion: "failure" }]);
+    f.host.rerunFailed = async () => {
+      f.store.failCommit = true;
+      return "running";
+    };
+    const ask = mergeAsker(f);
+    expect(await ask(0, "failed")).toStrictEqual(["proposed", "ci_failed:test:lint"]);
+    await expect(ask(1, "failed")).rejects.toThrow("commit_failed");
+    show([{ ...own, appId: 8 }, passedCheck("lint")]);
+    expect(await ask(2, "green")).toStrictEqual(["proposed", "ci_check_missing:test"]);
+    expect(f.sends).toHaveLength(2);
+    show([own, passedCheck("lint")]);
+    expect(await ask(3, "green")).toStrictEqual(["observed", undefined]);
   });
 
   it("does not start jobs for a moved pull request or after the CI deadline", async () => {
@@ -599,6 +650,7 @@ describe("broker", () => {
         calls++;
         return "running";
       };
+      expect(await mergeAsker(f)(0, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
       if (moved) f.remote.prHead = old;
       else f.store.waitsUntil = new Date(f.time.value).toISOString();
       expect((await mergeAsker(f)(0, "failed"))[0]).toBe(moved ? "denied" : "proposed");

@@ -296,6 +296,18 @@ describe("rerunning failed jobs", () => {
     expect(f.calls.filter((r) => r.method === "POST").map((r) => r.url)).toStrictEqual([url]);
   });
 
+  it("never reruns other events on the approved commit", async () => {
+    const f = fixture();
+    f.head.run.run_attempt = 1;
+    const host = f.open();
+    for (const event of ["workflow_dispatch", "deployment", "push", "pull_request_target", undefined]) {
+      Object.assign(f.head.run, { event });
+      expect(await host.rerunFailed(repo, f.input().checks)).toBe("not");
+    }
+    expect(f.calls.filter((r) => r.method === "POST")).toHaveLength(0);
+    await host.dispose();
+  });
+
   it("rereads after a lost reply, even before GitHub increments the attempt", async () => {
     for (const queued of [true, false]) {
       const f = fixture();

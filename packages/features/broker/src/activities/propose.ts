@@ -63,6 +63,7 @@ export async function propose(deps: BrokerDependencies, input: EffectProposal): 
       bindingDigest: bindingOf(source, steps),
       ...(kind === "merge" && source.openPr !== null && { verifiedPrNumber: source.openPr }),
       ...(prior?.failedChecks && { failedChecks: prior.failedChecks }),
+      ...(prior?.rerun && { rerun: prior.rerun }),
       steps,
       attempts: prior?.attempts ?? [],
       observations: prior?.observations ?? [],

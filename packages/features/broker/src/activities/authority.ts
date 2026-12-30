@@ -146,12 +146,15 @@ export function noteFailure(op: BrokerOperation, { headSha, entries }: ChecksSum
   const checks = new Map(
     (op.failedChecks ?? []).map((check) => [JSON.stringify([check.name, check.kind, check.appId]), check]),
   );
-  for (const entry of entries.filter(hasFailed)) {
+  // A skipped or neutral project requirement also makes the head red.
+  const refused = (e: CheckEntry) =>
+    hasFailed(e) || (finished(e) && !hasSucceeded(e) && op.source.requiredChecks.includes(e.name));
+  for (const entry of entries.filter(refused)) {
     const { name, kind, appId } = entry;
     const key = JSON.stringify([name, kind, appId]);
-    // One that still runs may fail as well. Only a skipped or neutral one never has to pass.
+    // One that still runs may fail as well.
     const alike = entries.filter(
-      (each) => sameCheck(entry)(each) && (each.status !== "completed" || hasFailed(each) || hasSucceeded(each)),
+      (each) => sameCheck(entry)(each) && (each.status !== "completed" || refused(each) || hasSucceeded(each)),
     );
     const times = Math.max(alike.length, checks.get(key)?.times ?? 0);
     checks.set(key, { name, kind, ...(appId !== undefined && { appId }), times });
@@ -223,7 +226,7 @@ export function ruledOut(op: BrokerOperation, current: Snapshot) {
 }
 
 /** Gate approval is compulsory even where the per-effect minimum is lower. */
-export async function check(
+export function check(
   op: BrokerOperation,
   attempt: Attempt,
   grant: BrokerApproval,
@@ -231,7 +234,7 @@ export async function check(
   current: Snapshot,
   target: string | null = null,
   failedInQueue = false,
-  rerun?: () => Promise<boolean>,
+  canRerun = false,
 ) {
   const { stepId, dispatchAttemptId } = attempt.request;
   const planned = step(op, stepId);
@@ -298,7 +301,7 @@ export async function check(
   if (event.type === "final_check_condition_unmet") {
     const awaited = awaitedChecks(op, current) ?? target;
     if (awaited) return awaited;
-    if (rerun && (await rerun())) return CI_FAILED;
+    if (canRerun) return CI_FAILED;
   }
   attempt.authorization = advance(auth, event);
   move(op, stepId, { type: event.type });
@@ -311,6 +314,18 @@ export async function check(
   }
   if (event.type !== "final_check_allowed") return event.type;
   return null;
+}
+
+/** Complete the failed final check that was left open while asking for another run. */
+export function denyRerun(op: BrokerOperation, attempt: Attempt) {
+  const auth = required(attempt.authorization, "missing_authorization");
+  if (auth.tag !== "rechecking") throw new Refusal("invalid_stored_operation");
+  const event = finalCheckEvent(auth, required(attempt.check, "missing_check"));
+  if (event.type !== "final_check_condition_unmet") throw new Refusal("invalid_stored_operation");
+  attempt.authorization = advance(auth, event);
+  move(op, attempt.request.stepId, { type: event.type });
+  attempt.reason = event.type;
+  op.approvalId = required(attempt.request.approval, "missing_approval").approvalId;
 }
 
 export function reservation(grant: BrokerApproval, attempt: Attempt) {

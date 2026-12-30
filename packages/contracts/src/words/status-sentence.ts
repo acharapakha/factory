@@ -103,7 +103,7 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
       if (code === "ci_failed" || code === "ci_return")
         return {
           now: fill(now.checkFailed, { names: failed.length ? `: ${failed.join(", ")}` : "" }),
-          next: code === "ci_failed" ? next.checkFailed : next.checkReturn,
+          next: code === "ci_failed" ? fill(next.checkFailed, { until }) : next.checkReturn,
         };
       return {
         now: fill(now.checks, { detail: missingCheck(reason) }),

@@ -228,6 +228,8 @@ export interface BrokerOperation {
   queued?: true;
   /** Every check of the merge that was ever read as failed. Each has to be seen as passed before the merge. */
   failedChecks?: FailedCheck[];
+  /** A lost reply while sending never permits a second write. */
+  rerun?: { state: "due" | "sending" | "sent"; reason: string };
   /** From a matching PR probe or the published change of a separate merge. */
   verifiedPrNumber?: number;
 }
