@@ -171,15 +171,13 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
     // A correction waits for its writer, so the other provider can still review it.
     if (wrote) chain = chain.filter((id) => profiles[id]?.provider === wrote);
   }
-  // The draw is the same at every step of an item. Where writer and reviewer have the same providers and none goes down
-  // or comes back, the writer's other candidate reviews. The order of one provider's own models stays.
+  // The draw is the same at every step of an item. The order of one provider's own models stays in the draw.
   const drawn = (id: string) => digest([itemId, profiles[id]?.provider ?? ""]);
   chain.sort((a, b) => drawn(a).localeCompare(drawn(b)));
   const reviews = role.roleId === "validator";
   const writers = reviews ? await stored(selection.writers()) : undefined;
   const providers = writers?.providers ?? [];
   const wrote = (id: string) => providers.includes(profiles[id]?.provider ?? "");
-  if (writers) chain.sort((a, b) => Number(wrote(a)) - Number(wrote(b)));
   const exclusions = role.distinctProviderFrom ?? [];
   const unproven =
     (reviews && (!providers.length || !providers.every(validateId))) ||
@@ -225,6 +223,9 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
       health: "healthy",
       ...(block && { accountBlock: block }),
     };
+  }
+  if (reviews && !exact) {
+    chain.sort((a, b) => Number(wrote(a)) - Number(wrote(b)) || (remaining[b] ?? -1) - (remaining[a] ?? -1));
   }
   const input = {
     binding: { ...configured, chain },

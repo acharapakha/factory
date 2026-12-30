@@ -297,6 +297,18 @@ describe("choose profile", () => {
     expect(await reviewers(second)).toStrictEqual(first.map((id) => `${id}-review`));
   });
 
+  it("each review picks the eligible provider with the most quota left", async () => {
+    const review = { role: "validator", wrote: "claude" } as const;
+    expect(
+      await choose(
+        { ...review, left: { claude: 100, codex: 10, agy: 20 } },
+        { ...review, left: { claude: 100, codex: 20, agy: 10 } },
+        { ...review, distinct: true, left: { claude: 100, agy: 1 } },
+        { ...review, empty: ["agy"], left: { agy: 90, codex: 10 } },
+      ),
+    ).toStrictEqual(["agy-review", "codex-review", "agy-review", "codex-review"]);
+  });
+
   it("review waits for another provider with a quota reset and falls back when none is eligible", async () => {
     const review = { role: "validator", wrote: "claude" } as const;
     expect(
