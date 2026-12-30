@@ -1,79 +1,108 @@
 import type { Sandbox } from "./container.ts";
 
-// Runs in the sandbox. The command owns every process except the keeper and this probe.
-// The name in stat can contain spaces, newlines and parentheses. Fields 14–17 include waited children.
-const probe = String.raw`
+// The first line is the keeper's baseline. Later totals include the command and its waited children.
+// Docker exec has a parent outside this PID namespace, so the keeper never reaps the monitor.
+const monitor = String.raw`
 const fs = require("node:fs");
-let ticks = 0, writes = 0;
-const pids = fs.readdirSync("/proc").filter(p => /^\d+$/.test(p) && p !== "1" && +p !== process.pid);
-if (!pids.length) process.exit(1);
-for (const pid of pids) {
-  const stat = fs.readFileSync("/proc/" + pid + "/stat", "utf8");
-  const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
-  ticks += +fields[11] + +fields[12] + +fields[13] + +fields[14];
-  const io = fs.readFileSync("/proc/" + pid + "/io", "utf8");
-  writes += +/^wchar: (\d+)$/m.exec(io)[1] + +/^write_bytes: (\d+)$/m.exec(io)[1];
+function sample(start) {
+  try {
+    let ticks = 0, writes = 0;
+    const pids = start ? ["1"] : fs.readdirSync("/proc").filter(p => /^\d+$/.test(p) && +p !== process.pid);
+    if (!start && pids.length < 2) throw Error("command absent");
+    for (const pid of pids) {
+      const stat = fs.readFileSync("/proc/" + pid + "/stat", "utf8");
+      // The name can contain spaces, newlines and parentheses. Fields 16 and 17 include reaped children.
+      const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+      if (pid !== "1") ticks += +fields[11] + +fields[12];
+      ticks += +fields[13] + +fields[14];
+      const io = fs.readFileSync("/proc/" + pid + "/io", "utf8");
+      writes += +/^wchar: (\d+)$/m.exec(io)[1] + +/^write_bytes: (\d+)$/m.exec(io)[1];
+    }
+    process.stdout.write(ticks + " " + writes + "\n");
+  } catch {
+    // A process can disappear while we read it.
+    process.stdout.write("?\n");
+  }
 }
-process.stdout.write(ticks + " " + writes);
+sample(true);
+setInterval(() => sample(false), 30000);
 `;
 
-async function measure({ runtime, containerId, scope }: Sandbox) {
-  const started = await runtime.exec(containerId, scope, { argv: ["node", "-e", probe], workdir: "/" });
-  if (!started.ok) return;
-  const { stdout, stderr, wait } = started.value;
-  async function read(stream: AsyncIterable<Uint8Array>) {
-    let text = "";
-    for await (const chunk of stream) {
-      if (text.length + chunk.length > 64) return;
-      text += Buffer.from(chunk).toString();
-    }
-    return text;
-  }
-  const [text, error, end] = await Promise.all([read(stdout), read(stderr), wait()]);
-  if (!end.ok || end.value.exitCode !== 0 || error !== "" || !text || !/^\d+ \d+$/.test(text)) return;
-  const [ticks, writes] = text.split(" ").map(Number);
-  if (ticks === undefined || writes === undefined || !Number.isSafeInteger(ticks) || !Number.isSafeInteger(writes))
-    return;
-  return { ticks, writes };
-}
-
-const intervalMs = 30_000;
+// Allow five seconds for scheduling and delivery. A timer can itself run late, so check the gap too.
+const maxGapMs = 35_000;
 
 export function watchActivity(
-  box: Sandbox,
+  { runtime, containerId, scope }: Sandbox,
   output: { readonly size: number; idleMs: number | undefined },
   stop: () => void,
 ) {
-  // The preceding sweep left no command processes. A failed reading loses that baseline.
-  let previous: Awaited<ReturnType<typeof measure>> = { ticks: 0, writes: 0 };
+  let previous: { ticks: number; writes: number; at: number } | undefined;
+  let quietSince = 0;
   let bytes = 0;
-  let reading = false;
-  let ended = false;
-  const timer = setInterval(async () => {
-    if (reading) {
-      previous = undefined;
+  let closed = false;
+  function missed() {
+    previous = undefined;
+    output.idleMs = undefined;
+  }
+  let timer = setTimeout(missed, maxGapMs);
+
+  function reading(line: string) {
+    if (closed) return;
+    clearTimeout(timer);
+    timer = setTimeout(missed, maxGapMs);
+    const at = performance.now();
+    const match = /^(\d{1,16}) (\d{1,16})$/.exec(line);
+    if (!match) return missed();
+    const ticks = Number(match[1]);
+    const writes = Number(match[2]);
+    if (!Number.isSafeInteger(ticks) || !Number.isSafeInteger(writes)) return missed();
+
+    if (!previous || at - previous.at >= maxGapMs || ticks < previous.ticks || writes < previous.writes) {
       output.idleMs = undefined;
-      return;
-    }
-    reading = true;
-    const current = await measure(box).catch(() => undefined);
-    reading = false;
-    if (ended) return;
-    if (output.size !== bytes) output.idleMs = 0;
-    else if (!current || !previous || current.ticks < previous.ticks || current.writes < previous.writes) {
-      output.idleMs = undefined;
-    } else if (current.writes !== previous.writes || current.ticks - previous.ticks >= 30) {
-      // Linux reports hundredths of a CPU second. Below 1% of one core allows for occasional wakeups.
+      quietSince = at;
+    } else if (output.size !== bytes || writes !== previous.writes || ticks - previous.ticks >= 30) {
+      // Linux reports hundredths of a CPU second. Allow for occasional wakeups.
       output.idleMs = 0;
+      quietSince = at;
     } else {
-      output.idleMs = (output.idleMs ?? 0) + intervalMs;
+      output.idleMs = Math.floor(at - quietSince);
       if (output.idleMs >= 300_000) stop();
     }
-    bytes = output.size;
-    previous = current;
-  }, intervalMs);
-  return () => {
-    ended = true;
-    clearInterval(timer);
+    // Output may have arrived before the monitor sent its baseline.
+    if (previous) bytes = output.size;
+    previous = { ticks, writes, at };
+  }
+
+  async function lines(stream: AsyncIterable<Uint8Array>) {
+    let line = "";
+    for await (const chunk of stream) {
+      for (const byte of chunk) {
+        if (byte === 10) {
+          reading(line);
+          line = "";
+        } else if (line.length < 34) line += String.fromCharCode(byte);
+      }
+    }
+    if (!closed) missed();
+  }
+
+  async function follow() {
+    const started = await runtime.exec(containerId, scope, { argv: ["node", "-e", monitor], workdir: "/" });
+    if (!started.ok) return false;
+    const { stdout, stderr, wait } = started.value;
+    async function diagnostics() {
+      for await (const _ of stderr) if (!closed) missed();
+    }
+    const [end] = await Promise.all([wait(), lines(stdout), diagnostics()]);
+    // The sweep normally kills the monitor. Only confirmation matters, not its exit code.
+    return end.ok;
+  }
+
+  return {
+    ended: follow().catch(() => false),
+    close() {
+      closed = true;
+      clearTimeout(timer);
+    },
   };
 }

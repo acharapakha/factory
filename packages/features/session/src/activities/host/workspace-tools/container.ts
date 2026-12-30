@@ -159,15 +159,16 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
     if (!started.ok) return lose();
     const { stdout, stderr, wait } = started.value;
     let early: Early | undefined;
-    let stop = (_: Early) => {};
-    const stopping = new Promise<void>((resolve) => {
-      stop = (why) => {
-        early ??= why;
-        resolve();
-      };
-    });
+    const stopping = Promise.withResolvers<void>();
+    function stop(why: Early) {
+      early ??= why;
+      stopping.resolve();
+    }
     const timer = limitMs === null ? undefined : setTimeout(() => stop("time_limit"), limitMs);
-    const unwatch = command.live && watchActivity({ runtime, containerId, scope }, kept, () => stop("idle"));
+    const monitor = command.live && watchActivity({ runtime, containerId, scope }, kept, () => stop("idle"));
+    void monitor?.ended.then((ok) => {
+      if (!ok) stopping.resolve();
+    });
     const onCancel = () => stop("cancelled");
     cancel.addEventListener("abort", onCancel);
     if (cancel.aborted) onCancel();
@@ -179,13 +180,15 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
       () => true,
       () => false,
     );
-    await Promise.race([drained, stopping]);
-    unwatch?.();
+    await Promise.race([drained, stopping.promise]);
+    monitor?.close();
+    // A monitor's exit inspection can still stop the container after its last byte.
+    const followed = Promise.all([drained, monitor?.ended]);
     clearTimeout(timer);
     cancel.removeEventListener("abort", onCancel);
-    const whole = !early && isWhole?.(kept.output().head) === true;
-    if (!whole && !(await endAll(drained))) return lose();
-    if (!(await drained)) return lose();
+    const whole = !monitor && !early && isWhole?.(kept.output().head) === true;
+    if (!whole && !(await endAll(followed))) return lose();
+    if ((await followed).includes(false)) return lose();
     const output = kept.output();
     if (early) return { kind: early, output };
     // Asking for the exit code takes half a second, and here it would add nothing.

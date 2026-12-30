@@ -565,11 +565,16 @@ A match withholds both texts for that command, and a failed or missing scan make
 Neither affects the independent tool answer or starts containment.
 A lost update, a newer command or the end of the turn can leave a command or its exit unseen.
 
-Every 30 seconds the host checks CPU time and writes by the command and its children inside the sandbox.
-It counts an interval as idle when they used less than 0.3 seconds of CPU time and neither wrote nor produced output.
-The snapshot's `idleMs` counts consecutive idle intervals in milliseconds, is zero on activity and is absent when activity is unknown.
-A missed or unreadable observation breaks the count.
-After five idle minutes the host ends the command with reason `idle` and tells the agent why in the tool answer.
+Each live command starts one Node monitor in the sandbox.
+It reports the keeper's starting counters and then sends one line every 30 seconds with CPU time and writes by the command and its descendants.
+The totals include work the keeper collects from reaped orphans and exclude the monitor itself.
+The host counts elapsed monotonic time between readings when CPU use rose by less than 0.3 seconds and there were no writes or command output.
+Activity resets `idleMs` to zero.
+An unreadable reading or a gap of 35 seconds makes `idleMs` unknown and absent until a fresh interval can be measured.
+The command never waits for a reading.
+The same sweep ends the command and its monitor, and the host must confirm that both have ended before another command can run.
+If the host cannot follow either to its end, it stops the container.
+After five idle minutes the host ends the command with reason `idle` and tells the agent why even when the scan withholds the output.
 The turn and workspace continue.
 
 ### Output checks
