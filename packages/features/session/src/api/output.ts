@@ -120,7 +120,11 @@ export function outputBuffer() {
     const entry = reports.get(runKey(current.logicalTurn.projectId, current.fence.runId));
     return entry?.execution === key(current) ? entry.report : undefined;
   }
-  return { publish, end, keep, nextRun, read, report };
+  function lastMessageAt(current: Execution) {
+    const turn = turns.get(runKey(current.logicalTurn.projectId, current.fence.runId));
+    return turn?.execution === key(current) ? turn.messages.at(-1)?.at : undefined;
+  }
+  return { publish, end, keep, nextRun, read, report, lastMessageAt };
 }
 
 export async function readRunOutput(
@@ -142,17 +146,29 @@ export async function readRunOutput(
 }
 
 /** Only for a visible working run. A later turn of that run cannot inherit the note. */
-export async function readAgentReport(
+export async function readAgentStatus(
   context: ProjectContext,
   runId: RunId,
   live: { output: ReturnType<typeof outputBuffer>; activity: ReturnType<typeof activityBuffer> },
-): Promise<AgentReport | undefined> {
+): Promise<{ finished: boolean; changedAt?: string; reports: AgentReport[] } | undefined> {
   const run = await readRunState(context, runId);
   const turn = run?.turn && isCurrent(run, run.turn) ? run.turn : null;
   live.output.keep(context.projectId, runId, turn);
   if (!turn) return;
+  const activity = live.activity.agentActivity(turn);
+  if (activity?.finished) return { finished: true, changedAt: activity.changedAt, reports: [] };
+
+  const start = activity?.startedAt;
   const report = live.output.report(turn);
-  if (report) return report;
-  const start = live.activity.read(turn)?.startedAt;
-  if (start && Date.now() - Date.parse(start) >= 600_000) return { runId, at: start };
+  const reports = report && (!start || Date.parse(report.at) >= Date.parse(start)) ? [report] : [];
+  const outputAt = live.output.lastMessageAt(turn);
+  const eventAt = activity?.lastEventAt;
+  const activeAt =
+    outputAt &&
+    (!start || Date.parse(outputAt) >= Date.parse(start)) &&
+    (!eventAt || Date.parse(outputAt) > Date.parse(eventAt))
+      ? outputAt
+      : eventAt;
+  if (activeAt && activeAt !== reports[0]?.at) reports.push({ runId, at: activeAt });
+  return { finished: false, ...(activity && { changedAt: activity.changedAt }), reports };
 }

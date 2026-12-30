@@ -21,7 +21,7 @@ import {
   roundRetryReason,
 } from "@acharapakha/factory-contracts/words";
 import { readChange, type StoredWait } from "@acharapakha/factory-features/broker/api";
-import { readAgentReport } from "@acharapakha/factory-features/session/api";
+import { readAgentStatus } from "@acharapakha/factory-features/session/api";
 import {
   acceptCommand,
   isOwner,
@@ -61,7 +61,9 @@ function taskRow(assignmentId: Task["assignmentId"], runs: Work["runs"]): Task {
   // Runs of one assignment follow each other: the open one is the present one. The last one began last.
   const run = runs.find(({ phase }) => !ENDED.includes(phase)) ?? runs.at(-1);
   if (!run) return { assignmentId, state: "unknown" };
-  const { runId, phase } = run;
+  const { runId } = run;
+  // A turn can release its reservation before its workflow records the next run phase.
+  const phase = run.phase === "in_turn" && !run.reserved ? "idle" : run.phase;
   const working = ["provisioning", "admitting", "in_turn", "idle", "recovering"].includes(phase);
   return {
     assignmentId,
@@ -81,7 +83,9 @@ function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): Wo
   const { item, movedAt, intake, traversal } = work;
   // Before its first transition the item is where its start put it, so the start's time counts.
   const begins = !item && neverBegan(work) === undefined ? intake?.record.sourceEvent.observedAt : undefined;
-  const lastTransitionAt = movedAt?.toISOString() ?? begins;
+  const { lastRunChangeAt } = work;
+  const latest = lastRunChangeAt && (!movedAt || lastRunChangeAt > movedAt) ? lastRunChangeAt : movedAt;
+  const lastTransitionAt = latest?.toISOString() ?? begins;
   const workTypeId = item?.workType ?? intake?.workType;
   return {
     projectId,
@@ -98,12 +102,6 @@ function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): Wo
     spend: { variant: "unknown" },
   };
 }
-
-/** Until when the item waits. After a failed check that can be earlier than the end that the item stored. */
-const endOf = (ciWaitUntil: string | null, wait: StoredWait | undefined) =>
-  ciWaitUntil !== null && wait?.until !== undefined && Date.parse(wait.until) < Date.parse(ciWaitUntil)
-    ? wait.until
-    : ciWaitUntil;
 
 /** What the broker and the slots say of items beyond their own state. */
 interface Outside {
@@ -124,13 +122,10 @@ async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(item
   });
 }
 
-function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work, { change }: Outside): WorkReason {
+function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkReason {
   const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
   const endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
-  // Once the rerun window closes the worker still has the item's own time to return the change.
-  const wait = change?.wait;
-  const rerun = wait?.until && Date.parse(wait.until) > Date.now() ? wait : undefined;
-  const ciWaitUntil = endOf(work.item?.ciWaitUntil ?? null, rerun);
+  const ciWaitUntil = work.item?.ciWaitUntil;
   return {
     projectId,
     itemId,
@@ -191,7 +186,7 @@ export function workNotMoving(context: ProjectContext, now: number) {
       const change = outside(itemId);
       const facts = {
         work: status,
-        reason: reasonOf(context, itemId, work, change),
+        reason: reasonOf(context, itemId, work),
         progress: progressOf(context, itemId, work, change),
       };
       if (!notMoving({ ...facts, openApprovals: null }, now)) continue;
@@ -227,7 +222,7 @@ const listOf = (context: ProjectContext, cursor: string | undefined, limit: numb
         ticket: { key, ...(title && { title }), labels: objective.labels },
         startedAt: startedAt.toISOString(),
         status: statusOf(context, itemId, work),
-        reason: reasonOf(context, itemId, work, outside(itemId)),
+        reason: reasonOf(context, itemId, work),
         progress: progressOf(context, itemId, work, outside(itemId)),
       };
     });
@@ -285,8 +280,9 @@ async function reviewOf(
 function waitsNow(wait: StoredWait, { status, ciWaitUntil }: { status: string; ciWaitUntil: string | null }) {
   // This wait has no end of its own, and no deadline is stored for it.
   if (wait.kind === "approval") return status === "running" && ciWaitUntil === null;
-  const end = endOf(ciWaitUntil, wait);
-  return wait.step === "sent" ? end === null : status === "running" && end !== null && Date.parse(end) > Date.now();
+  return wait.step === "sent"
+    ? ciWaitUntil === null
+    : status === "running" && ciWaitUntil !== null && Date.parse(ciWaitUntil) > Date.now();
 }
 
 function shown({
@@ -312,7 +308,7 @@ function shown({
 export function workBindings(
   db: Repositories,
   servingBuild: string,
-  live?: Parameters<typeof readAgentReport>[2],
+  live?: Parameters<typeof readAgentStatus>[2],
 ): readonly Binding[] {
   async function withReports(
     caller: ClientPrincipal,
@@ -320,28 +316,60 @@ export function workBindings(
     body: WorkStatus | WorkList,
     clean: Parameters<Handler>[5],
   ) {
-    if (!live || !clean || !(isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context)))) return body;
-    const items = "items" in body ? body.items.map((row) => row.status) : [body];
+    if (!live) return body;
+    const buffers = live;
+    const scan = isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context)) ? clean : undefined;
     const reports: AgentReport[] = [];
     let bytes = 2;
-    for (const { status, tasks } of items) {
-      if (tasks.variant !== "known") continue;
-      for (const { run } of tasks.items) {
+    let changed = false;
+
+    async function observe(status: WorkStatus): Promise<WorkStatus> {
+      const { tasks } = status;
+      if (tasks.variant !== "known") return status;
+      const items = [...tasks.items];
+      let { lastTransitionAt } = status;
+      for (const [index, task] of tasks.items.entries()) {
+        const { run } = task;
         if (!run) continue;
-        if (status !== "running" || run.phase !== "in_turn") {
-          live.output.keep(context.projectId, run.runId, null);
+        if (status.status !== "running" || run.phase !== "in_turn") {
+          buffers.output.keep(context.projectId, run.runId, null);
           continue;
         }
-        const report = await readAgentReport(context, run.runId, live).catch(() => undefined);
-        if (!report) continue;
-        const size = Buffer.byteLength(JSON.stringify(report)) + (reports.length ? 1 : 0);
-        if (bytes + size > MAX_REPORTS_BYTES || !(await clean(report))) continue;
-        bytes += size;
-        reports.push(report);
+        const observed = await readAgentStatus(context, run.runId, buffers).catch(() => undefined);
+        if (!observed) continue;
+        if (
+          observed.changedAt &&
+          (!lastTransitionAt || Date.parse(observed.changedAt) > Date.parse(lastTransitionAt))
+        ) {
+          lastTransitionAt = observed.changedAt;
+          changed = true;
+        }
+        if (observed.finished) {
+          items[index] = { ...task, run: { ...run, phase: "finishing" } };
+          changed = true;
+        }
+        if (!scan) continue;
+        for (const report of observed.reports) {
+          const size = Buffer.byteLength(JSON.stringify(report)) + (reports.length ? 1 : 0);
+          if (bytes + size > MAX_REPORTS_BYTES || !(await scan(report))) continue;
+          bytes += size;
+          reports.push(report);
+        }
       }
+      return { ...status, ...(lastTransitionAt && { lastTransitionAt }), tasks: { ...tasks, items } };
     }
-    if (!reports.length) return body;
-    return new JsonWithHeaders(body, { [AGENT_REPORTS_HEADER]: JSON.stringify(reports), "cache-control": "no-store" });
+
+    let result: WorkStatus | WorkList;
+    if ("items" in body) {
+      const items: WorkList["items"][number][] = [];
+      for (const row of body.items) items.push({ ...row, status: await observe(row.status) });
+      result = { ...body, items };
+    } else result = await observe(body);
+    if (!changed && !reports.length) return body;
+    return new JsonWithHeaders(result, {
+      ...(reports.length && { [AGENT_REPORTS_HEADER]: JSON.stringify(reports) }),
+      "cache-control": "no-store",
+    });
   }
 
   const read =

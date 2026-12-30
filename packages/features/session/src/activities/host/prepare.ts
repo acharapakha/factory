@@ -24,6 +24,7 @@ import {
   restoreWorkspace,
   retireWork,
   workLocation,
+  workMember,
 } from "./unfinished.ts";
 import { serveWorkspaceTools } from "./workspace-tools/index.ts";
 
@@ -49,22 +50,6 @@ export async function prepare(
   receipt: AssemblyReceipt,
   fresh: ReturnType<typeof freshStarts>,
   cleanup: (resources: Resources) => Promise<string[]>,
-) {
-  try {
-    return await prepareOnce(host, profiles, receipt, fresh, cleanup, true);
-  } catch (error) {
-    if (!(error instanceof Refusal) || error.message !== "unfinished_work_reset_failed") throw error;
-    return prepareOnce(host, profiles, receipt, fresh, cleanup, false);
-  }
-}
-
-async function prepareOnce(
-  host: SessionHostOptions,
-  profiles: ReadonlyMap<string, Checks>,
-  receipt: AssemblyReceipt,
-  fresh: ReturnType<typeof freshStarts>,
-  cleanup: (resources: Resources) => Promise<string[]>,
-  recoverWork: boolean,
 ) {
   const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
   const fence = { runId, attemptId, generation };
@@ -134,7 +119,7 @@ async function prepareOnce(
     const revision = source.repository?.baseRevision;
     const writable = resources.plan.workspace === "isolated_clone";
     const writer = content.writer && writable;
-    const slot = writer && revision && folders.workspace && workLocation(receipt, folders.workspace, revision);
+    const slot = writer && revision && folders.workspace && workLocation(receipt, folders.workspace);
     const conversationKey = conversationBinding(host, binding, check.providerAccountRef);
     const saved = await readConversation(host, receipt);
     let restart =
@@ -157,18 +142,21 @@ async function prepareOnce(
       const path = /^journal-[0-9a-f]{64}$/.test(name)
         ? mirrorPath(host.root, name)
         : join(dirname(host.root), "joined", name);
-      await mirror(join(folders.workspace, ".git"), review.baseRevision.length, sink.runGit).take(
-        path,
-        review.baseRevision,
-        4 * 1024 ** 3,
-      );
+      const git = mirror(join(folders.workspace, ".git"), review.baseRevision.length, sink.runGit);
+      await git.take(path, review.mergeHead ?? review.baseRevision, 4 * 1024 ** 3);
+      if (review.mergeHead) {
+        requireHost(review.fullBaseRevision, "launch_content_mismatch");
+        const merged = await git.merge(review.fullBaseRevision, review.mergeHead);
+        requireHost("clashes" in merged && merged.tree === review.baseRevision, "launch_content_mismatch");
+      }
     }
     if (writable && restart) {
-      if (slot && revision && folders.workspace && restart.directory && recoverWork) {
+      if (slot && revision && folders.workspace && restart.directory) {
         try {
           // Record where to park the workspace if interrupted immediately after restoring it.
-          resources.plan.work = { workspace: folders.workspace, revision, restoringDirectory: restart.directory };
-          await resources.save();
+          const work = { workspace: folders.workspace, revision, restoringDirectory: restart.directory };
+          await resources.save({ ...resources.plan, work });
+          resources.plan.work = work;
           if (!(await restoreWorkspace(folders.workspace, slot, restart.directory))) restart = undefined;
         } catch {
           throw new Refusal("unfinished_work_reset_failed");
@@ -226,15 +214,34 @@ async function prepareOnce(
       projectId,
       activeValues: () => values(true),
     };
-    const carried = await fresh.take(receipt, revision, writer ? box : undefined);
+    let keptNote: string | undefined;
+    let keptPath: string | undefined;
+    if (!restart && slot && revision && folders.workspace) {
+      const legacy = workLocation(receipt, folders.workspace, revision);
+      if (legacy) {
+        const name = await workMember(slot);
+        const old = !name && (await workMember(legacy));
+        keptPath = name ? join(slot, name) : old ? join(legacy, old) : undefined;
+        if (keptPath) {
+          const base = name ? name.slice(-revision.length) : revision;
+          keptNote = await fresh.recoverWork(resources, revision, keptPath, base, { box, output });
+        }
+        // The replacement must itself survive a crash as soon as the kept copy is retired.
+        const work = { workspace: folders.workspace, revision };
+        await resources.save({ ...resources.plan, work });
+        resources.plan.work = work;
+        if (keptPath)
+          requireHost(
+            await retireWork(keptPath, (line) =>
+              reportWork(host, "unfinished_work_remove_failed", `Assignment ${receipt.assignmentId}: ${line}`),
+            ),
+            "unfinished_work_remove_failed",
+          );
+      }
+    }
+    const carried = await fresh.take(receipt, revision, writer && !keptPath ? box : undefined, keptNote);
+    const recoveryNote = carried?.note ?? keptNote;
     if (carried && !restart) replacementReason ??= "stalled";
-    const kept =
-      !restart && (!carried || carried.captureFailed) && recoverWork && slot && revision
-        ? await fresh.recoverWork(resources, revision, slot, { box, output })
-        : undefined;
-    if (slot && revision && folders.workspace) await resources.saveWork({ workspace: folders.workspace, revision });
-    if (kept) await retireWork(kept.path, (line) => reportWork(host, "unfinished_work_remove_failed", line));
-    const recoveryNote = kept?.note ?? carried?.note;
     const continued =
       !restart && !recoveryNote && earlier
         ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection)
@@ -264,7 +271,13 @@ async function prepareOnce(
         hosts: source.hosts,
         ...(research && { research: true }),
         ...(review &&
-          workspace && { review: { baseRevision: review.baseRevision, headRevision: workspace.baseRevision } }),
+          workspace && {
+            review: {
+              baseRevision: review.baseRevision,
+              headRevision: workspace.baseRevision,
+              ...(review.fullBaseRevision && { fullBaseRevision: review.fullBaseRevision }),
+            },
+          }),
         scan: async (bytes) => {
           const reason = await scan(output, bytes);
           if (reason) await withhold(output, bytes, reason);
@@ -341,9 +354,7 @@ async function prepareOnce(
       },
     };
   } catch (error) {
-    const errors = await cleanup(resources);
-    if (errors.length && error instanceof Refusal && error.message === "unfinished_work_reset_failed")
-      throw new Refusal("cleanup_failed");
+    await cleanup(resources);
     throw error;
   }
 }

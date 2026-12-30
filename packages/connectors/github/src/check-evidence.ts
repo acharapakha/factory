@@ -5,11 +5,14 @@ import {
   type CheckEvidence,
   type CheckEvidenceReader,
   type CheckExecution,
+  type ChecksSummary,
   GIT_OBJECT_ID,
   hasFailed,
+  isFailedConclusion,
 } from "@acharapakha/factory-ports/code-host";
 import { isCheckConclusion, isPositiveInt, matchesUrl, type ReadSession } from "./facts.ts";
 import { readCheckpoint, record, type stepLog } from "./http.ts";
+import type { Writer } from "./write.ts";
 
 type ProtectedValues = readonly (string | { readonly email: string })[];
 
@@ -70,6 +73,63 @@ async function runs(session: ReadSession, sha: string) {
     )
   )
     return rows;
+}
+
+// A queued rerun can still be numbered 1. Its checks can show the old failure even after the rerun passed.
+const waitingForChecks = (run: Row) =>
+  run.status === "completed"
+    ? run.conclusion === "success"
+    : ["queued", "in_progress", "requested", "waiting", "pending"].includes(String(run.status));
+
+/** Match the whole failure before asking for any jobs, once per workflow run. */
+export async function rerunJobs(
+  session: ReadSession,
+  { headSha, overall, entries, failedSuites = [] }: ChecksSummary,
+  observeOnly: boolean | "reconcile",
+  branch: string,
+  prNumber: number,
+  send: (id: number) => ReturnType<Writer>,
+): Promise<"running" | "not"> {
+  if (overall !== "failed" || !GIT_OBJECT_ID.test(headSha)) return "not";
+  const suites = new Set(failedSuites.map(({ id }) => id));
+  for (const entry of entries.filter(hasFailed)) {
+    if (entry.kind !== "check_run" || !isPositiveInt(entry.suiteId)) return "not";
+    suites.add(entry.suiteId);
+  }
+  if (!suites.size) return "not";
+  const head = await runs(session, headSha);
+  if (!head) return "not";
+  const matches = (run: Row) => {
+    const pr = Array.isArray(run.pull_requests) && unique(run.pull_requests);
+    return run.event === "pull_request" && run.head_branch === branch && record(pr) && pr.number === prNumber;
+  };
+  const start: number[] = [];
+  for (const suite of suites) {
+    const run = unique(head.filter((r) => r.check_suite_id === suite));
+    if (!run || !matches(run)) return "not";
+    if (waitingForChecks(run)) continue;
+    if (
+      observeOnly === "reconcile" ||
+      run.status !== "completed" ||
+      run.run_attempt !== 1 ||
+      !isCheckConclusion(run.conclusion) ||
+      !isFailedConclusion(run.conclusion)
+    )
+      return "not";
+    if (!observeOnly) start.push(run.id);
+  }
+  for (const id of start) {
+    const result = await send(id);
+    if (result.ok) {
+      if (result.value.status !== 201) return "not";
+      continue;
+    }
+    if (result.error.kind !== "unavailable" || !result.error.retryable) return "not";
+    // A lost response may hide a queued rerun still numbered 1. Never repeat the write to find out.
+    const run = (await runs(session, headSha))?.find((r) => r.id === id);
+    if (!run || !matches(run) || !waitingForChecks(run)) return "not";
+  }
+  return "running";
 }
 
 /**

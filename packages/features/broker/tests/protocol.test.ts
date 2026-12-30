@@ -206,8 +206,12 @@ describe("protocol", () => {
   it("red CI supersedes the operation and cannot turn into a merge on replay", async () => {
     const f = await beforeMerge();
     f.remote.ci = "failed";
-    if ((await f.dispatch(f.request("merge"))).receiptState !== "proposed") expect.unreachable();
-    f.time.value += 30 * 60_000;
+    f.host.rerunFailed = async () => "running";
+    expect(await f.dispatch(f.request("merge"))).toMatchObject({
+      receiptState: "proposed",
+      recoveryRef: "ci_failed:test",
+    });
+    f.host.rerunFailed = async () => "not";
     const req = f.request("merge");
     const answer = await f.dispatch(req);
     if (answer.receiptState !== "denied") expect.unreachable();

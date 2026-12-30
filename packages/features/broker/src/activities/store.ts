@@ -11,7 +11,7 @@ import {
 import { finalCheckEvent } from "@acharapakha/factory-domain/effects";
 import type { Decision } from "@acharapakha/factory-domain/policy";
 import { effectTransaction, type ProjectContext, type Reads, StorageError } from "@acharapakha/factory-platform-db";
-import { isOperation, redUntil } from "../stored-operation.ts";
+import { isOperation } from "../stored-operation.ts";
 import { fingerprint, isBoundOperation, mergeDigest } from "./facts.ts";
 import { answered, Refusal } from "./records.ts";
 import type { PullRequestText } from "./request-text.ts";
@@ -194,16 +194,11 @@ export function readFailedMerge(body: unknown, request: FailedMergeRequest) {
   const fact = snapshot?.live?.checks_on_head;
   const pull = snapshot?.live?.pr_state;
   const visibility = snapshot?.live?.repo_visibility;
-  const until = redUntil(body, fact);
   // The queue's result is final. It belongs to the commit that the queue made of the approved one.
   const tested = attempt.refusal?.tested;
   const failed = tested
     ? body.queued && tested.overall === "failed" && tested.headSha !== source.headRevision
-    : snapshot?.facts.checks?.status === "red" &&
-      fact?.status === "known" &&
-      fact.checks?.overall === "failed" &&
-      until !== undefined &&
-      Date.parse(snapshot.facts.observedAt) >= until;
+    : snapshot?.facts.checks?.status === "red" && fact?.status === "known" && fact.checks?.overall === "failed";
   const { repo, branch, headRevision, baseBranch, baseRevision } = source;
   const representationDigest =
     proposal.steps.length === 1 ? source.expectedPreviousRepresentationDigest : body.steps[1]?.rendered?.digest;

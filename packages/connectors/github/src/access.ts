@@ -1,7 +1,7 @@
 import type { CodeHostGrantedPermissions, CodeHostResult } from "@acharapakha/factory-ports/code-host";
 import type { Reply } from "./http.ts";
 
-export type PermissionSet = "read" | "push" | "pr_write" | "merge";
+export type PermissionSet = "read" | "push" | "pr_write" | "merge" | "rerun";
 
 export interface Access {
   readonly token: { reveal(): string };

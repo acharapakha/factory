@@ -46,7 +46,7 @@ function readReports(header: string | null): AgentReport[] {
 }
 
 export interface CallOptions {
-  /** Live estimates for this list or status only. Empty also on an older server. */
+  /** Live activity and estimates for this list or status only. Empty also on an older server. */
   readonly onAgentReports?: (reports: readonly AgentReport[]) => void;
   readonly signal?: AbortSignal;
   /** For listSuggestionWork, receives each suggestion's own-layer commit in list order when the server gives them. */

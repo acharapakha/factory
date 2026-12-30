@@ -26,10 +26,11 @@ export async function agentReview(
   const run = await read.review(waiter.itemId, given);
   const answer = run?.answer;
   const other = run?.other;
+  const covered = run?.coveredHead ?? answer?.headRevision;
   const proof = bundle?.items.find((entry) => entry.ref.kind === "review_after_clean_join");
   const direct =
     answer &&
-    state.scope.steps.every((step) => step.artifactRevision === answer.headRevision) &&
+    state.scope.steps.every((step) => step.artifactRevision === covered) &&
     bundle?.items.some((entry) => entry.variant === "diff" && entry.digest === answer.diffDigest);
   const [assessment] = proof ? await read.shipRecords("assessment", state.scope.approvalId) : [];
   const original = fields(fields(assessment).reviewProof);
@@ -38,14 +39,14 @@ export async function agentReview(
     answer &&
     run &&
     proof.ref.provenanceRef === run.runId &&
-    original.headRevision === answer.headRevision &&
+    original.headRevision === covered &&
     original.diffDigest === answer.diffDigest &&
     Array.isArray(original.proofs) &&
     fields(original.proofs[0]).joined === proof.ref.id &&
-    digest({ headRevision: answer.headRevision, diffDigest: answer.diffDigest, proofs: original.proofs }) ===
-      proof.digest &&
+    covered &&
+    digest({ headRevision: covered, diffDigest: answer.diffDigest, proofs: original.proofs }) === proof.digest &&
     state.scope.steps.every((step) => step.artifactRevision === proof.ref.id) &&
-    (await read.changeSummary(waiter.itemId, answer.headRevision))?.diffDigest === answer.diffDigest;
+    (await read.changeSummary(waiter.itemId, covered))?.diffDigest === answer.diffDigest;
   if (
     others.length ||
     !answer ||

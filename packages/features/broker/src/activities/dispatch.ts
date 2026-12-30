@@ -9,6 +9,7 @@ import {
   type ChecksSummary,
   CI_FAILED,
   type CodeHostError,
+  type CodeHostLiveFacts,
   type CodeHostResult,
   HEAD_SHA_MOVED,
   HOST_REFUSED_MERGE,
@@ -27,6 +28,7 @@ import {
   CI_PENDING,
   check,
   covers,
+  denyRerun,
   failedChecks,
   hasMerged,
   IN_MERGE_QUEUE,
@@ -196,7 +198,9 @@ async function reserve(
   deps: BrokerDependencies,
   tx: BrokerTransaction,
   request: StepDispatchRequest,
-): Promise<StepDisposition | { send: Send; startedAt: Instant; merged: boolean }> {
+): Promise<
+  StepDisposition | { rerun: () => Promise<"running" | "not"> } | { send: Send; startedAt: Instant; merged: boolean }
+> {
   const op = operation(tx, request);
   const { stepId, dispatchAttemptId, approval: key } = request;
   const prior = op.attempts.find((a) => a.request.dispatchAttemptId === dispatchAttemptId);
@@ -204,9 +208,9 @@ async function reserve(
     if (!isDeepStrictEqual(prior.request, request)) throw new Refusal("idempotency_conflict");
     // The sender died or is still at work, so nobody knows whether the call left. A held attempt is only looked at again,
     // so a long hold leaves one attempt behind. It never sends: that takes a new one.
+    if (prior.reason === "rerun_sending" && op.rerun) return wait(prior, op.rerun.reason);
     if (prior.reason !== APPROVAL_HELD) return prior.answer ?? answer(request, "uncertain");
     delete prior.snapshot;
-    delete prior.waiting;
   }
   if (!matchesPlan(op)) throw new Refusal("invalid_stored_operation");
   if (request.operationKey !== op.plan.operationKey) throw new Refusal("scope_mismatch");
@@ -268,7 +272,7 @@ async function reserve(
     if (readTarget?.ok) observed = readTarget.value;
     // A lost enqueue may never have reached the host. A retry needs fresh checks.
     const needsChecks = !op.queued || observed?.current.status === "not_queued";
-    let poll: Attempt["waiting"];
+    let poll: Pick<CodeHostLiveFacts, "checkedAtMs" | "checks_on_head"> | undefined;
     // A conflicting pull request may never get checks.
     if (!observed) waiting = HOST_UNREADABLE;
     else if (needsChecks && !observed.pr.conflict) {
@@ -276,12 +280,10 @@ async function reserve(
       if (!read?.ok) waiting = HOST_UNREADABLE;
       else if (read.value.headSha !== headRevision) return refuse("final_check_condition_unmet");
       else {
-        const checkedAtMs = deps.clock.now();
-        const at = new Date(checkedAtMs).toISOString();
-        noteFailure(op, read.value, at);
-        waiting = waitingFor(op, read.value, at);
-        poll = { checkedAtMs, checks_on_head: { status: "known", checks: read.value } };
-        if (waiting) attempt.waiting = poll;
+        noteFailure(op, read.value);
+        waiting = waitingFor(op, read.value);
+        if (waiting === CI_PENDING && op.rerun) waiting = op.rerun.reason;
+        poll = { checkedAtMs: deps.clock.now(), checks_on_head: { status: "known", checks: read.value } };
       }
     }
     if (!waiting || recovering) {
@@ -373,12 +375,16 @@ async function reserve(
   // The host compares only the head when it merges. So two merges at once could land on a target that one wasn't approved for.
   if (planned.action === "merge" && !merged && !stops && (await tx.otherWrite())) return wait(attempt, CI_PENDING);
   // What rules the change out counts also while its approver is missing. Otherwise it could be undone unseen.
-  const redForGood = current && !awaitedChecks(op, current) && failedChecks(current);
-  const { repo, baseRevision, repairsTarget } = op.source;
+  const red = current && !awaitedChecks(op, current) && failedChecks(current);
+  const { repo, branch, baseRevision, repairsTarget } = op.source;
   const overtaken = op.viaQueue && current?.live && baseMoved(current.live, baseRevision);
   const target =
-    redForGood && (!repairsTarget || overtaken)
-      ? awaitedTarget(current, await deps.host.getChecks(repo, baseRevision))
+    red && (!repairsTarget || overtaken) ? awaitedTarget(current, await deps.host.getChecks(repo, baseRevision)) : null;
+  // Only a valid approval and an unchanged pull request can start jobs. A held attempt never sends.
+  const fact = current?.live?.checks_on_head;
+  const rerun =
+    !prior && !onlyApprover && red && fact?.status === "known" && deps.host.rerunFailed
+      ? { reason: red, checks: fact.checks, run: deps.host.rerunFailed.bind(deps.host) }
       : null;
   const reason = check(
     op,
@@ -387,7 +393,30 @@ async function reserve(
     onlyApprover ? { ...access, approverEligible: true } : access,
     current ?? planned,
     target,
+    false,
+    !!rerun,
   );
+  if (reason === CI_FAILED && rerun) {
+    if (!op.rerun) {
+      op.rerun = { state: "due", reason: rerun.reason };
+      return wait(attempt, rerun.reason);
+    }
+    const until = await tx.waitsUntil(request.scope);
+    if (until !== null && deps.clock.now() >= Date.parse(until)) return wait(attempt, rerun.reason);
+    const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
+    if (op.rerun.state === "due") {
+      op.rerun = { state: "sending", reason: rerun.reason };
+      attempt.reason = "rerun_sending";
+      return { rerun: () => rerun.run(repo, rerun.checks, false, branch, prNumber) };
+    }
+    const observeOnly = op.rerun.state === "sent" ? true : "reconcile";
+    if ((await rerun.run(repo, rerun.checks, observeOnly, branch, prNumber).catch(() => "not")) === "running") {
+      op.rerun.state = "sent";
+      return wait(attempt, rerun.reason);
+    }
+    denyRerun(op, attempt);
+    return refuse("final_check_condition_unmet", rerun.reason);
+  }
   if (reason && current && reason === (awaitedChecks(op, current) ?? target)) return wait(attempt, reason);
   if (reason) {
     const live = current?.live;
@@ -547,6 +576,24 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
     if (queue && (reply.receiptState === "denied" || reply.recoveryRef === APPROVAL_HELD)) await dequeue(deps, queue);
     return reply;
   };
+  if ("rerun" in reserved) {
+    // The failed checks and the claim to send are durable before the POST.
+    const result = await reserved.rerun().catch(() => "not");
+    const reply = await deps.store.transaction(operationId, async (tx) => {
+      const op = operation(tx, request);
+      const attempt = recordedAttempt(op, request);
+      if (attempt.answer) return attempt.answer;
+      const rerun = required(op.rerun, "missing_rerun");
+      if (result === "running") {
+        rerun.state = "sent";
+        return wait(attempt, rerun.reason);
+      }
+      denyRerun(op, attempt);
+      attempt.answer = { ...answer(request, "denied"), recoveryRef: rerun.reason };
+      return attempt.answer;
+    });
+    return stop(reply);
+  }
   if (!("send" in reserved)) return stop(reserved);
   const { send, startedAt, merged } = reserved;
   let until: string | null = null;

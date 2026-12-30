@@ -80,6 +80,14 @@ properties:
     required: [baseRevision, diffDigest, journalId]
     properties:
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+      fullBaseRevision:
+        description: Original base for generated file attributes and recreating a conflicted tree.
+        type: string
+        pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
+      mergeHead:
+        description: Recreate the conflicted tree at baseRevision from this reviewed head and fullBaseRevision.
+        type: string
+        pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
       previousMirror:
         description: Sealed journal or checked join holding the last reviewed commit for the comparison only.
         type: string

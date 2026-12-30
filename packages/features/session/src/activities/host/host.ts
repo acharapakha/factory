@@ -341,7 +341,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       end.resolve();
       const carried = recorded && earlier && loss.reason === earlier.reason && !stop.aborted ? earlier : undefined;
       if (carried) fresh.keep(request.fence.runId, carried);
-      if (owned && p && (p.exposed.aborted || carried?.patch)) await p.resources.saveWork(undefined);
+      if (owned && p?.exposed.aborted) await p.resources.saveWork(undefined);
       // Cleanup already in progress leaves its pending resources for teardown.
       const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
       if (stopped) {
@@ -507,7 +507,6 @@ export async function createSessionHost(options: SessionHostOptions) {
           return { sessionId, disposition: "absent" } as const;
         }
         if (!matches(active)) throw failure("attempt_superseded");
-        await active.resources.step("conversation_remove_failed", () => forgetConversation(host, runId));
         const errors = await cleanup(run, active.resources);
         if (errors.length) throw failure("cleanup_failed", errors);
         return { sessionId, disposition: "removed" } as const;

@@ -219,7 +219,31 @@ export const researchReport = declare<
     };
   },
 );
+export type ReviewPlan = NonNullable<Extract<C.RuntimeResolution, { variant: "resolved" }>["planOfReview"]>;
+/** Only the item workflow decides the work, before any session provisions its own runtime. */
+export const reviewPlan = declare<[string, string | null], { traversalId: string; plan: ReviewPlan }>(
+  "callback",
+  `select p.traversal_id,a.result from public.stage_runtime_pins p
+  join public.activity_results a on a.workflow_id='wi/'||p.item_id
+    and a.operation='releases.resolveRuntime.v1' and a.result->>'stageRuntimeRef'=p.stage_runtime_ref
+  where p.item_id=$1 and p.traversal_id=coalesce($2, (select route->-2->>'traversalId' from public.items_projection
+    where item_id=$1 and route->-2->>'stageId'='review' and route->-1->>'stageId'='ship'))
+    and a.result ? 'planOfReview' order by a.effect_seq desc limit 1`,
+  ({ traversal_id: traversalId, result }) => {
+    if (
+      !C.validateId(traversalId) ||
+      !C.validateRuntimeResolution(result) ||
+      result.variant !== "resolved" ||
+      !result.planOfReview
+    )
+      throw new Error("Invalid stored review decision");
+    return { traversalId, plan: result.planOfReview };
+  },
+);
 export interface StoredReview {
+  /** Same complete patch on the same or a proved new base. The answer still names the commit the reviewer saw. */
+  readonly coveredHead?: string;
+  readonly judgement?: ReviewPlan["kind"];
   readonly runId: C.RunId;
   /** The visit of the review stage. Once the item is elsewhere, the review is over. */
   readonly traversalId: string;
@@ -241,7 +265,7 @@ export type ReviewRow = StoredReview & {
   readonly focus: string | null;
 };
 /** The last review of the item by each assignment, the one that began last first. */
-export const lastReviews = declare<[string, string | null], ReviewRow>(
+export const lastReviews = declare<[string, string | null, string | null], ReviewRow>(
   "callback",
   `select * from (select distinct on (r.assignment_id) public.run_began_at(r.run_id) as began,
  v.launch_content->'review'->>'focus' as focus,r.run_id,r.traversal_id,f.run_state->>'tag' as phase,v.launch_content->'workspace'->>'baseRevision' as head_revision,
@@ -258,7 +282,8 @@ export const lastReviews = declare<[string, string | null], ReviewRow>(
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  join public.session_assemblies a on (a.project_id,a.run_id)=(r.project_id,r.run_id)
  join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
- where r.item_id=$1 and ($2::text is null or r.traversal_id=$2) and v.launch_content->'review' is not null
+ where r.item_id=$1 and ($2::text is null or r.traversal_id=$2) and r.traversal_id is distinct from $3
+ and v.launch_content->'review' is not null
  order by r.assignment_id,public.run_began_at(r.run_id) desc nulls last,r.run_id desc,a.generation desc
  ) reviews order by began desc nulls last,run_id desc`,
   ({

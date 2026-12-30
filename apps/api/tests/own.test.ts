@@ -464,6 +464,7 @@ describe("own", () => {
           return {
             rows: ["before-2", "before-1"].map((id) => ({
               item_id: id,
+              last_run_change_at: null,
               status: "failed",
               depth: 0,
               work_type: "ticket_without_validation",

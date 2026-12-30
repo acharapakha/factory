@@ -1,5 +1,6 @@
 import childProcess from "node:child_process";
-import { lstat, mkdir, open, opendir } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, opendir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { debuglog } from "node:util";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
@@ -409,7 +410,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
   }
 
   /** Merges by content alone: Git has no work tree here, so it writes and runs no file of either side. */
-  async function merge(main: string, change: string): Promise<{ tree: string } | { clashes: string[] }> {
+  async function merge(main: string, change: string): Promise<{ tree: string } | { tree: string; clashes: string[] }> {
     try {
       const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, change] as const;
       const [tree, ...rest] = text(await git(args)).split("\0");
@@ -417,8 +418,9 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
       return { tree };
     } catch (error) {
       if (!(error instanceof Clash)) throw error;
-      const [, ...files] = error.output.toString("utf8").split("\0");
-      return { clashes: [...new Set(files.filter(Boolean))] };
+      const [tree, ...files] = error.output.toString("utf8").split("\0");
+      requireValid(objectId(tree, length));
+      return { tree, clashes: [...new Set(files.filter(Boolean))] };
     }
   }
 
@@ -463,7 +465,48 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
     readBlobs,
     patchId,
     changedEntries,
+    whitespaceOnly: async (base: string, head: string) =>
+      !(await git([...diff, "-w", "--shortstat", base, head, "--"])).length,
     ancestry,
     read: (type: "commit" | "blob", id: string) => git(["cat-file", type, id]),
   };
+}
+
+/** Compare two sealed copies in an empty repository. Only the temporary store receives merge-tree objects. */
+export async function reviewChanges(
+  previous: { path: string; head: string; base: string },
+  current: { path: string; head: string; target?: string },
+  run: RunGit = execute,
+): Promise<{ files?: ChangeSummary["files"]; whitespaceOnly?: boolean; conflictTree?: string; unchanged?: boolean }> {
+  const { head, target } = current;
+  requireValid([head, previous.head, previous.base, target ?? head].every((id) => objectId(id, head.length)));
+  const stores = await Promise.all(
+    [previous.path, current.path].map(async (path) => quoted((await ownObjects(path)).objects)),
+  );
+  const cwd = await mkdtemp(join(tmpdir(), "review-"));
+  try {
+    const git = mirror(cwd, head.length, (request, done) =>
+      run({ ...request, env: { ...request.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: stores.join(":") } }, done),
+    );
+    await git.init();
+    let base = previous.head;
+    let conflictTree: string | undefined;
+    if (target) {
+      const result = await git.merge(target, previous.head);
+      if ("clashes" in result) conflictTree = result.tree;
+      // A fresh writer on the new target has no stored join. Apply the same proof as joinBase.
+      else if (result.tree === (await git.treeOf(head))) {
+        const unchanged =
+          (await git.descends(previous.base, target)) &&
+          (await git.changedEntries(previous.base, previous.head)) === (await git.changedEntries(target, head));
+        return { unchanged };
+      }
+      // Count only the writer's further edits towards a rewrite.
+      base = result.tree;
+    }
+    const { files } = await git.changes(base, head);
+    return { files, whitespaceOnly: await git.whitespaceOnly(base, head), ...(conflictTree && { conflictTree }) };
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 }

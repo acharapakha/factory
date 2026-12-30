@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { inspect } from "node:util";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
-import { type JoinRequest, joinBase, type PushHost } from "../src/activities/host/index.ts";
+import { type JoinRequest, joinBase, type PushHost, reviewChanges } from "../src/activities/host/index.ts";
 import { git, gitInput, runGit } from "./git.ts";
 import { failRemovals, interruptGit } from "./interrupt-git.ts";
 
@@ -99,6 +99,44 @@ function fixture(first: Files, changed: Files, moved: Files, format = "sha256") 
 }
 
 describe("join", () => {
+  it("uses the conflicted tree for a resolution, and the reviewed head for a clean overlap", async () => {
+    for (const clash of [true, false]) {
+      const pair = fixture(
+        { f: NINE },
+        { f: NINE.replace("1", "one"), kept: NINE },
+        { f: NINE.replace(clash ? "1" : "9", "other"), target: NINE },
+      );
+      const before = { path: pair.change, head: pair.headRevision, base: pair.baseRevision };
+      const head = clash ? pair.commit({ f: "resolved\n", kept: NINE }, "resolve") : pair.revision;
+      const current = { path: join(pair.source, ".git"), head };
+      const result = await reviewChanges(before, { ...current, target: pair.revision }, runGit);
+      if (clash) {
+        expect(result.conflictTree).toMatch(/^[a-f0-9]{64}$/);
+        expect(result.files).toMatchObject([{ path: "f", additions: 1 }]);
+        expect(result.whitespaceOnly).toBeFalse();
+      } else expect(result.conflictTree).toBeUndefined();
+      const delta = await reviewChanges(before, { path: pair.main, head: pair.revision }, runGit);
+      expect(delta.files?.map(({ path }) => path)).toEqual(["f", "kept", "target"]);
+    }
+  });
+
+  it("reproduces a fresh round on the new base only when all changed entries survive", async () => {
+    for (const overlap of [true, false]) {
+      const pair = fixture(
+        { f: NINE },
+        { f: NINE.replace("1", "one") },
+        overlap ? { f: NINE.replace("9", "nine") } : { g: "new" },
+      );
+      const joined = await pair.joined();
+      const result = await reviewChanges(
+        { path: pair.change, head: pair.headRevision, base: pair.baseRevision },
+        { path: joined.mirrorPath, head: joined.headRevision, target: pair.revision },
+        runGit,
+      );
+      expect(result.unchanged).toBe(!overlap);
+    }
+  });
+
   describe("proof of the base-relative change", () => {
     const base = "a".repeat(40);
     const approved = "b".repeat(40);

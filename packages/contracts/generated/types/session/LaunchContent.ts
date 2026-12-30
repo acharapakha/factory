@@ -67,6 +67,14 @@ export interface LaunchContent {
   review?: {
     baseRevision: string;
     /**
+     * Original base for generated file attributes and recreating a conflicted tree.
+     */
+    fullBaseRevision?: string;
+    /**
+     * Recreate the conflicted tree at baseRevision from this reviewed head and fullBaseRevision.
+     */
+    mergeHead?: string;
+    /**
      * Sealed journal or checked join holding the last reviewed commit for the comparison only.
      */
     previousMirror?: string;

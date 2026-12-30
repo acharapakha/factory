@@ -439,7 +439,7 @@ export function gitCommand(cwd: string, argv: readonly string[], input: Buffer =
     case "diff": {
       if (r.badDiff) throw new Exit();
       if (args.includes("--cached") && r.conflict === "restored") return "";
-      const ids = args.filter((arg) => commits.has(arg));
+      const ids = args.filter((arg) => commits.has(arg) || trees.has(arg));
       const left = treeOf(ids[0] ?? r.head),
         right = ids[1] ? treeOf(ids[1]) : files(cwd, n);
       return diff(left, right, n, args);

@@ -3,6 +3,7 @@ import {
   type ItemManifest,
   implementActivity,
   type ResolutionScope,
+  type RuntimeResolution,
   registerActivities,
   type SettingsSnapshotRequest,
   type SettingsSnapshotResult,
@@ -32,8 +33,13 @@ export interface PromotionHost {
   ): Promise<SettingsSnapshotResult>;
   /** Whether the writers of this project may ask for helpers. */
   readonly helpers?: boolean;
-  /** Whether the item is at its review, and the change is big enough for two reviewers. */
-  bigReview?(itemId: string, traversalId: string): Promise<boolean>;
+  /** Whether to start two reviewers and which earlier answers a return relies on. */
+  bigReview?(
+    itemId: string,
+    traversalId: string,
+  ): Promise<
+    boolean | { big?: boolean; planOfReview?: Extract<RuntimeResolution, { variant: "resolved" }>["planOfReview"] }
+  >;
 }
 
 function refuse(message: string, type = "invalid_request"): never {
@@ -106,15 +112,19 @@ async function resolveRuntime({ context, snapshot, helpers, bigReview }: Promoti
       )
     ).snapshotRef.id;
   // A revoked release fails here. "Parked" would leave the run waiting for a release that can't come.
+  const review = await stored(Promise.resolve(bigReview?.(itemId, traversalId)));
   const resolution = await stored(
     recordStageRuntime(context, scope, {
       stageRuntimeRef: `runtime-${digest(key).slice(7)}`,
       settingsSnapshotRef,
+      ...(scope.trigger.variant === "stage_entered" &&
+        typeof review === "object" &&
+        review.planOfReview && { planOfReview: review.planOfReview }),
       pinnedAt: new Date().toISOString(),
     }),
   );
   if (resolution.variant !== "resolved") return resolution;
-  const bigChange = await stored(Promise.resolve(bigReview?.(itemId, traversalId)));
+  const bigChange = typeof review === "object" ? review.big : review;
   return { ...resolution, ...(helpers && { helpers }), ...(bigChange && { bigChange }) };
 }
 

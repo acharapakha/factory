@@ -19,7 +19,7 @@ const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" }
 interface Script {
   readonly review?: WorkspaceToolsOptions["review"];
   /** What a command writes, once it is let go. */
-  readonly output?: (command: string, argv: readonly string[], stdin?: Uint8Array) => string | Promise<string>;
+  readonly output?: (command: string, argv: readonly string[], stdin?: Uint8Array) => string | Buffer | Promise<string>;
   readonly sweepExit?: number;
   /** Sweeps that come before the engine has started the command, and so find nothing. */
   readonly earlySweeps?: number;
@@ -260,19 +260,24 @@ describe("workspace tools", () => {
   it("a reviewer can read, search and run only the diff of the assigned commits", async () => {
     const base = "a".repeat(40);
     const head = "b".repeat(40);
+    const fullBaseRevision = "c".repeat(40);
     const diff = `git diff ${base} ${head}`;
     const { post, call, log } = await serve(cleanups, {
-      review: { baseRevision: base, headRevision: head },
+      review: { baseRevision: base, headRevision: head, fullBaseRevision },
       output: (command) => (command === "file" ? '{"ok":true,"text":"found"}' : "+added"),
     });
     const reply = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const { tools } = JSON.parse(await reply.text()).result;
     expect(tools.map(({ name }: { name: string }) => name)).toStrictEqual(["read_file", "search", "run"]);
-    expect(tools[2].description).toMatch(/binary.*unreadable.*ask_owner.*unsure/);
+    expect(JSON.stringify(tools)).not.toContain(fullBaseRevision);
+    expect(tools[2].description).toMatch(/binary.*start_byte.*unreadable.*ask_owner.*unsure/);
     expect(await call("write_file", { path: "a", content: "x" })).toMatch(/^-32602/);
     expect(await call("edit_file", { path: "a", old_text: "x", new_text: "y" })).toMatch(/^-32602/);
     for (const command of [
       "id",
+      `git diff ${fullBaseRevision} ${head}`,
+      `git diff --stat ${fullBaseRevision} ${head}`,
+      `git diff ${fullBaseRevision} ${head} -- a`,
       `git diff ${head} ${base}`,
       `git diff --stat ${head} ${base}`,
       `git diff --stat ${base} ${head} -- a`,
@@ -286,6 +291,9 @@ describe("workspace tools", () => {
     ])
       expect(await call("run", { command })).toMatch(/^Error: /);
     expect(await call("run", { command: diff, timeout_seconds: 1 })).toMatch(/^Error: /);
+    expect(await call("run", { command: diff, start_byte: 1 })).toMatch(/^Error: /);
+    for (const start_byte of [-1, 0.5, "1"])
+      expect(await call("run", { command: `${diff} -- a`, start_byte })).toMatch(/^Error: /);
     expect(log).toStrictEqual([]);
     expect(await call("read_file", { path: "a" })).toMatch(/found/);
     expect(await call("search", { pattern: "x" })).toMatch(/found/);
@@ -298,21 +306,59 @@ describe("workspace tools", () => {
       `git -c core.quotePath=false --literal-pathspecs diff --no-ext-diff --no-textconv --text ${base} ${head} --`,
       "sweep",
     ]);
+    expect(await call("run", { command: `${diff} -- a`, start_byte: 1 })).toMatch(/added/);
   });
 
-  // Only a new file can be reviewed in full from the checkout when the diff is cut.
-  it("a cut diff tells the reviewer when to read the file and when to report the gap", async () => {
+  // The checkout can't show removed lines, including those beyond both ends kept by the host.
+  it("a reviewer can follow a cut file diff to the end without losing text or exposing a split value", async () => {
     const review = { baseRevision: "a".repeat(40), headRevision: "b".repeat(40) };
-    const output = (command: string) =>
-      command.endsWith(" -- added")
-        ? `new file mode 100644\n${"+added\n".repeat(10_000)}`
-        : "-removed\n".repeat(100_000);
-    const { call } = await serve(cleanups, { review, output });
     const pins = `${review.baseRevision} ${review.headRevision}`;
-    const note = async (command: string) => (await call("run", { command })).split("\n")[0] ?? "";
-    expect(await note(`git diff ${pins} -- added`)).toMatch(/CUT:.*new file.*read_file.*whole.*ask_owner.*unsure/);
-    expect(await note(`git diff ${pins} -- large`)).toMatch(/CUT:.*ask_owner.*unsure/);
-    expect(await note(`git diff --stat ${pins}`)).toMatch(/CUT:.*file by file.*ask_owner.*unsure/);
+    const command = `git diff ${pins} -- a file`;
+    const patch = `-${"é".repeat(200_000)}\n-removed here\n${"+added\n".repeat(60_000)}`;
+    const { call } = await serve(cleanups, { review, output: () => patch });
+    let seen = "";
+    while (seen.length < patch.length) {
+      const start = Buffer.byteLength(seen);
+      const reply = await call("run", { command, ...(start && { start_byte: start }) });
+      const note = reply.split("\n", 1)[0] ?? "";
+      expect(note).not.toMatch(/ask_owner|unsure/);
+      const part = reply.match(/<untrusted-output [^>]+>\n([\s\S]*)\n<\/untrusted-output/)?.[1];
+      if (!part || Buffer.byteLength(part) > 40_000) expect.unreachable(note);
+      seen += part;
+      if (seen.length < patch.length) expect(note).toContain(`start_byte ${Buffer.byteLength(seen)}`);
+      else expect(note).not.toContain("CUT");
+    }
+    expect(seen).toBe(patch);
+    expect(await call("run", { command: `git diff --stat ${pins}` })).toMatch(/CUT:.*start_byte/);
+
+    const secret = "protected-value";
+    for (const [raw, shown] of [
+      [secret, secret],
+      ["protected\xffvalue", "protected\ufffdvalue"],
+    ] as const) {
+      const output = () => Buffer.from(`${"x".repeat(399_995)}${raw}${"y".repeat(400_000)}`, "latin1");
+      const { call: checked } = await serve(cleanups, { review, output }, async (bytes) =>
+        Buffer.from(bytes).includes(shown) ? "exact_match" : undefined,
+      );
+      for (const start_byte of [360_000, 400_000])
+        expect(await checked("run", { command, start_byte })).toMatch(/^Error: .*protected value/);
+    }
+
+    // Starting inside é produces a replacement character only on the page.
+    const { call: offset } = await serve(cleanups, { review, output: () => "évalue" }, async (bytes) =>
+      Buffer.from(bytes).includes("\ufffdvalue") ? "exact_match" : undefined,
+    );
+    expect(await offset("run", { command, start_byte: 1 })).toMatch(/^Error: .*protected value/);
+
+    // Indentation between the two halves can be longer than the scan margin.
+    const encoded = Buffer.from(secret).toString("base64");
+    const wrapped = `- ${encoded.slice(0, 10)}\n${" ".repeat(320 * 1024)}${encoded.slice(10)}\n`;
+    const { call: scanned } = await serve(cleanups, { review, output: () => wrapped }, async (bytes) => {
+      const found = scanExact(bytes, [secret]);
+      return found.ok && found.value.length === 0 ? undefined : "exact_match";
+    });
+    for (const start_byte of [0, 320_000])
+      expect(await scanned("run", { command, start_byte })).toMatch(/^Error: .*protected value/);
   });
 
   it("review diffs use the base commit to identify generated files", async () => {
@@ -375,12 +421,12 @@ describe("workspace tools", () => {
 
     const generatedPatch = await diff.file(generated);
     expect(generatedPatch).toMatch(/CUT:.*\n.*\+generated change/s);
-    expect(generatedPatch).not.toMatch(/unsure/);
-    expect(await diff.file(ordinary)).toMatch(/CUT:.*unsure/);
+    expect(generatedPatch).toMatch(/CUT:.*generated and CI checks it/);
+    expect(await diff.file(ordinary)).toMatch(/CUT:.*start_byte/);
 
     const fallback = await review(generatedRevision, undefined, true);
     expect(await fallback.full()).toMatch(/\+generated change/);
-    expect(await fallback.file(generated)).toMatch(/CUT:.*unsure/);
+    expect(await fallback.file(generated)).toMatch(/CUT:.*start_byte/);
 
     const scanned = await review(generatedRevision, async (bytes) =>
       Buffer.from(bytes).includes(generated) ? "exact_match" : undefined,

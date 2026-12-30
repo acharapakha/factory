@@ -30,8 +30,14 @@ import {
   publicationApprovalHolds,
   reviewApprovalHolds,
 } from "@acharapakha/factory-features/human-desk/api";
-import { failedChangeCheck, isBigChange, stageChange } from "@acharapakha/factory-features/pipeline/activities";
+import {
+  changeSize,
+  failedChangeCheck,
+  isBigChange,
+  stageChange,
+} from "@acharapakha/factory-features/pipeline/activities";
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
+import { reviewChanges } from "@acharapakha/factory-features/session/activities/host";
 import {
   type JoinedChange,
   joinedMirrors,
@@ -44,7 +50,13 @@ import {
   shipKey,
 } from "@acharapakha/factory-features/ship/activities";
 import { scanExact } from "@acharapakha/factory-platform/scan";
-import { carriedApproval, REPAIR_SOURCE, type Reads, StorageRefusal } from "@acharapakha/factory-platform-db";
+import {
+  carriedApproval,
+  REPAIR_SOURCE,
+  type Reads,
+  reviewDigest,
+  StorageRefusal,
+} from "@acharapakha/factory-platform-db";
 import type { Place } from "./code-hosts.ts";
 import { approverStillCounts, criticalFacts } from "./critical.ts";
 import { copies, copiesOf, type JoiningOptions, joinChange } from "./joining.ts";
@@ -176,6 +188,7 @@ export function shipping(
     publishedTexts,
     changedFiles,
   },
+  compare: typeof reviewChanges = reviewChanges,
 ): BrokerResolver & Pick<ShipResolver, "source" | "facts" | "join"> & ForRuns {
   const { repoId, baseRef, connectorInstanceId, place } = repository;
   const repo = { ...place.repo, defaultBranch: baseRef };
@@ -291,9 +304,14 @@ export function shipping(
   type Finished = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
   type Change = Finished & { readonly joined?: Finished; readonly joinedMirror?: string };
 
-  async function objections(change: Change, traversalId: string, read: Reads) {
-    const { itemId, headRevision, summary } = change;
-    const rows = await read.reviewRuns(itemId, traversalId);
+  type ReviewRuns = Awaited<ReturnType<Reads["reviewRuns"]>>;
+  async function objections(
+    { itemId, headRevision, summary }: Pick<Change, "itemId" | "headRevision" | "summary">,
+    traversalId: string,
+    read: Reads,
+    earlier?: ReviewRuns,
+  ) {
+    const rows = earlier ?? (await read.reviewRuns(itemId, traversalId));
     const source = digest(["review", itemId, traversalId]);
     let known: Labels = { untrusted: true, uSources: [source], sensitive: false, sSources: [] };
     for (const { answer, phase, runId, revoked, refusal } of rows) {
@@ -309,6 +327,132 @@ export function shipping(
       return;
     const text = JSON.stringify(reasons);
     if (await cleanFinding(Buffer.from(text), accountEmails, joining.scanner)) return { text, labels: known };
+  }
+
+  type Plan = NonNullable<Awaited<ReturnType<Reads["reviewPlan"]>>>;
+  const lines = (files: ChangeSummary["files"]) =>
+    changeSize(files.map(({ path, additions, deletions }) => ({ path, additions: additions + deletions }))).added;
+
+  async function previousReview(change: Change, traversalId: string, read: Reads) {
+    const { itemId, headRevision, baseRevision, summary } = change;
+    const second = traversalId.startsWith(SECOND_LOOK);
+    const rows = second
+      ? await read.reviewRuns(itemId, traversalId.slice(SECOND_LOOK.length))
+      : await read.reviewRuns(itemId, traversalId, true);
+    const prior = rows[0];
+    if (!prior || (second && prior.headRevision !== headRevision)) return {};
+    const base = prior.headRevision;
+    const previous = base === headRevision ? summary : await read.changeSummary(itemId, base);
+    if (previous?.repository !== repoId || previous.headRevision !== base) return {};
+
+    const objected = rows.some(({ answer }) => answer?.answer === "ask_owner");
+    const quoted =
+      objected && (await objections({ itemId, headRevision: base, summary: previous }, prior.traversalId, read, rows));
+    // A single objection can stop shipping, but cannot stand in for the other half of a review.
+    const complete =
+      rows.length === 1
+        ? prior.focus === null || prior.other?.answer?.answer === "approve"
+        : rows.length === 2 && rows.some((r) => r.focus === "correctness") && rows.some((r) => r.focus === "design");
+    if (
+      !complete ||
+      (objected && !quoted) ||
+      previous.truncated ||
+      summary.truncated ||
+      rows.some(
+        ({ launched, revoked, refusal, phase, headRevision, answer }) =>
+          !launched ||
+          revoked ||
+          refusal ||
+          phase !== "completed" ||
+          headRevision !== base ||
+          answer?.headRevision !== base ||
+          answer.diffDigest !== previous.diffDigest,
+      )
+    )
+      return { quoted };
+    // A replacement may have selected its runtime without reaching assembly.
+    const selected = await read.selectedRun(itemId, prior.traversalId);
+    if (!rows.some((row) => row.runId === selected)) return { quoted };
+    const pair = rows.length === 2 || !!prior.other;
+    const comparison = { baseRevision: base, fullBaseRevision: baseRevision };
+    if (second) return { quoted, comparison };
+    const priorDigest = reviewDigest(rows);
+    const input = { headRevision, diffDigest: summary.diffDigest, previous: prior.traversalId, priorDigest };
+    const saved = await read.reviewPlan(itemId, traversalId);
+    if (
+      saved &&
+      (saved.headRevision !== headRevision ||
+        saved.diffDigest !== summary.diffDigest ||
+        saved.previous !== prior.traversalId ||
+        saved.priorDigest !== priorDigest)
+    )
+      throw new Error("The earlier review changed during assignment");
+    const priorBase = previous.baseRevision;
+    const sameBase = priorBase === baseRevision;
+    const identical = !objected && previous.diffDigest === summary.diffDigest;
+    // The host hashes the complete binary patch with full blob IDs and modes. This proves identity only on the same base.
+    if (identical && sameBase) return { quoted, planOfReview: { ...input, kind: "mechanical" as const } };
+    const joins = await joinsOf(read, itemId);
+    const proved = !sameBase && joins.find((j) => j.proof?.approved === base && j.proof.target === baseRevision);
+    const start = proved ? proved.headRevision : base;
+    const moved = !sameBase && !proved;
+    const priorJoin = joins.find((j) => j.headRevision === start);
+    const previousMirror =
+      priorJoin?.mirror ?? (start !== headRevision ? await read.changeJournal(itemId, start) : undefined);
+    if (!previousMirror && start !== headRevision) {
+      joining.report("No sealed copy of the previous review. Reviewing the full change.");
+      return { quoted, pair };
+    }
+    const before = previous.files;
+    async function decide(): Promise<Plan> {
+      const delta =
+        previousMirror && start !== headRevision
+          ? await compare(
+              {
+                head: start,
+                base: priorBase,
+                path: priorJoin
+                  ? join(copiesOf(dataRoot, projectId), previousMirror)
+                  : join(dataRoot, projectId, "host", `${previousMirror}.git`),
+              },
+              { head: headRevision, path: change.mirrorPath, ...(moved && { target: baseRevision }) },
+            ).catch(() => {
+              joining.report(
+                "Cannot measure the review change. Check the sealed mirrors. Reviewing the difference directly.",
+              );
+              return undefined;
+            })
+          : { files: [], whitespaceOnly: true, conflictTree: undefined, unchanged: false };
+      if (
+        identical &&
+        !sameBase &&
+        (delta?.unchanged || (proved && (start === headRevision || delta?.files?.length === 0)))
+      )
+        return { ...input, kind: "mechanical", joinedBase: baseRevision };
+      const files = delta?.files;
+      // A replacement counts once on each side. At half, keep the short review.
+      if (files && !delta.whitespaceOnly && 2 * lines(files) > lines(before) + lines(summary.files))
+        return { ...input, kind: "rewrite" };
+      if (delta?.conflictTree) return { ...input, kind: "resolution", conflictTree: delta.conflictTree };
+      if (moved) return { ...input, kind: "join" };
+      const open = rows.filter((r) => r.answer?.answer === "ask_owner");
+      const focus = open.length === 1 && open[0]?.focus;
+      if (focus === "correctness" || focus === "design") return { ...input, kind: "item", only: focus };
+      return { ...input, kind: "item" };
+    }
+    const planOfReview = saved ?? (await decide());
+    if (planOfReview.kind === "rewrite") return { quoted, planOfReview, pair };
+    return {
+      quoted,
+      planOfReview,
+      pair,
+      comparison: {
+        ...comparison,
+        baseRevision: planOfReview.conflictTree ?? start,
+        ...(planOfReview.conflictTree && { mergeHead: start }),
+        ...(previousMirror && { previousMirror }),
+      },
+    };
   }
 
   /** The route drops prior passes on return. Their turns still identify the traversals, even without token counts. */
@@ -519,10 +663,17 @@ export function shipping(
     if (
       joined &&
       !run.refusal &&
-      (await reviewedBeforeJoin(read, itemId, traversalId, summary, run.headRevision, run.answer.diffDigest))
+      (await reviewedBeforeJoin(
+        read,
+        itemId,
+        traversalId,
+        summary,
+        run.coveredHead ?? run.headRevision,
+        run.answer.diffDigest,
+      ))
     )
       return run.answer.answer;
-    return run.headRevision === headRevision && run.answer.diffDigest === summary.diffDigest
+    return (run.coveredHead ?? run.headRevision) === headRevision && run.answer.diffDigest === summary.diffDigest
       ? run.answer.answer
       : ("missing" as const);
   }
@@ -882,25 +1033,15 @@ export function shipping(
       const writers = await writersOf(change, read);
       if (!writers) return undefined;
       const second = traversalId.startsWith(SECOND_LOOK);
-      const quoted = second && (await objections(change, traversalId.slice(SECOND_LOOK.length), read));
-      if (second && !quoted) return undefined;
-      // Use the gate's combined, unrevoked verdict. Individual answers cannot establish approval.
-      const previous = !second && itemRound(change.item) ? await read.review(itemId) : null;
-      const prior =
-        previous?.phase === "completed" &&
-        previous.answer?.answer === "approve" &&
-        previous.answer.headRevision === previous.headRevision &&
-        previous.headRevision;
-      let comparison: { baseRevision: string; previousMirror: string } | undefined;
-      if (prior && prior !== headRevision && (await read.changeSummary(itemId, prior))?.baseRevision === baseRevision) {
-        const previousMirror =
-          (await joinsOf(read, itemId)).find((j) => j.headRevision === prior)?.mirror ??
-          (await read.changeJournal(itemId, prior));
-        if (previousMirror) comparison = { baseRevision: prior, previousMirror };
-      }
+      const { quoted, comparison, planOfReview, pair } = await previousReview(change, traversalId, read);
+      const correction = quoted && planOfReview?.kind === "item";
       return {
         writers,
-        ...(quoted ? { objections: quoted } : isBigChange(summary.files) && { big: true }),
+        ...(quoted && { objections: quoted }),
+        ...(planOfReview && { planOfReview }),
+        ...((pair || (isBigChange(summary.files) && !second && !correction)) &&
+          planOfReview?.kind !== "mechanical" &&
+          !planOfReview?.only && { big: true }),
         workspace: { repository: repoId, baseRevision: headRevision },
         review: {
           baseRevision,

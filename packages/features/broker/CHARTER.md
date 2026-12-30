@@ -54,8 +54,9 @@ A dispatch gives `resolve` the text its operation was approved with, to keep it.
 `readFailedMerge(body, request)` gives the checks and verified pull request of the exact attempt that ended the operation for a failed check.
 A failed queue group keeps its own tested commit and checks beside the approved head.
 A merge that runs out of attempts ends with `ci_dispatch_exhausted` and gives no such proof.
-`readChange(body)` from `./api` gives a reader the operation's pull request, its merge commit and what its last answer waits for, after a failed check also until when.
+`readChange(body)` from `./api` gives a reader the operation's pull request, its merge commit and what its last answer waits for.
 It reads the broker's own calls and probes, never the title or text of the change.
+A denial for failed checks names them while the item is returning the change to the writer.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host.
@@ -116,23 +117,26 @@ Before polling checks the broker reads the pull request on each attempt.
 If that read fails, the broker waits with `host_unreadable` and skips the checks.
 A confirmed merge conflict on an open pull request voids the approval with `base_moved` at once, even for a merge queue.
 The code-host port judges the checks of the approved commit with `judgeChecks`, including any that the project requires.
-The broker records a wait as `proposed` without reserving a write.
+The broker records a wait as `proposed` without reserving the merge.
 The reason in `recoveryRef` tells the workflow what the merge awaits unless a check simply still runs.
-The broker verifies the pull request and base against the approval when the checks pass or a persistent failure needs diagnosis.
+The broker verifies the pull request and base against the approval when the checks pass or a failure needs diagnosis.
 Recovery of an uncertain write and observation of an existing queue entry can still find a completed merge.
 
-The wait starts when the checks first read as failed. It lasts five minutes if every failure in the latest reading
-has the conclusion `failure`, and 30 minutes otherwise. A person can run a failed check again
-meanwhile, and `recoveryRef` names it. That time is stored with the operation, so neither a restart nor another run that
-fails starts it again. Each check that failed is stored, too, also while others still run, and has to be seen as passed itself: the same name, kind
-and app. If it is gone or skipped, the merge waits with `ci_check_missing`, however green the rest is. Nobody can tell
-from the checks when a new run began, so one that is first seen after the wait still counts, unless the failure
-was read again before. Once the time is over, the broker reads the checks of the target commit under the change. If every failed check
-failed there as well, the merge waits on with `ci_base_failed`: a target that moves ends that wait as `BASE_MOVED`, and otherwise the
-workflow's own limit does. While the target's checks still run, it waits for them. With a merge queue a target that moved
-changes nothing else here: a check that was green on the old target goes back to the writer all the same. A change that repairs the target (`repairsTarget`)
-waits for neither: its failure counts as its own, unless the queue's target has moved on. A rerun that turns the same target commit green doesn't
-help the change, so its failure then counts as its own. Otherwise the denial names the failed checks in `recoveryRef`. Only what is fully green is merged, and whatever voids the approval still does so at once.
+The broker remembers each failed check even while others still run.
+Before a merge the same check must pass, with the same name, kind and app.
+If it disappears or is skipped, the merge waits with `ci_check_missing` even when the rest are green.
+As soon as all checks finish and any has failed, the broker reads the checks of the approved target commit.
+It waits for unfinished target checks and answers `ci_base_failed` if every failed check also failed there.
+That wait ends when the target moves (`BASE_MOVED`), its checks pass or the workflow reaches its limit.
+With a merge queue, a failure specific to the change still counts even if the target moved.
+A change that repairs the target (`repairsTarget`) counts the failure as its own unless the queue's target has moved on.
+For a failure specific to the change, the broker records the failed checks and the intent to rerun them and waits.
+On the next poll it checks the approval and head again and commits its claim before asking the host to run the failed jobs once more.
+While waiting, the broker answers `proposed` with `ci_failed` and the names of the failed checks in `recoveryRef`.
+After an acknowledgement the broker only observes the rerun, even if the host still shows the first failure.
+If the worker loses the result, the next poll needs evidence that the rerun started or the failure goes to the writer.
+Green checks allow the merge under the same approval.
+If the rerun fails or cannot start, the broker immediately denies the merge with the names of the failed checks.
 
 Once the time stored with the item, `ciWaitUntil`, is over, nothing is sent.
 The broker checks that deadline after reservation just before the call, releases the use and leaves the step `proposed` if time ran out.

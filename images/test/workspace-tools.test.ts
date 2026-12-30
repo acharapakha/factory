@@ -236,7 +236,7 @@ describe("workspace tools", () => {
     expect(await file("link")).toMatch(/new file mode 120000[\s\S]*\+a\.txt/);
     expect(await run.output("run", { command: `git diff --stat ${pins}` })).toMatch(/café\.ts/);
     expect(whole).toMatch(/a\/café\.ts/);
-    await run.refused("run", { command: `${diff} -- cafe.ts` }, /no changed file.*ask_owner.*unsure/);
+    await run.refused("run", { command: `${diff} -- cafe.ts` }, /no changed file.*--stat/);
     await run.refused("run", { command: `${diff} -- ../outside` }, /Exit code 128/);
   });
 

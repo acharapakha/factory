@@ -17,7 +17,7 @@ import type { HostAgent } from "./agent-comparison.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
-import { directoryIdentity, parkWork, retireWork, workLocation } from "./unfinished.ts";
+import { directoryIdentity, parkWork, workLocation } from "./unfinished.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
 
@@ -293,13 +293,15 @@ export class Resources {
     const used = plan.folders === "made" && (containerId !== undefined || recovery || uncertain || restored);
     if (network && used && !uncertain)
       await this.step("empty_folders_failed", async () => {
-        const { receipt } = plan;
-        const slot = work && workLocation(receipt, work.workspace, work.revision);
+        const slot = work && workLocation(plan.receipt, work.workspace);
         let kept = false;
-        if (work && slot && (!restoring || restored)) {
-          if (work.finalJournal && (await finished(host.root, work.finalJournal)))
-            await retireWork(slot, (line) => this.#report("unfinished_work_remove_failed", line));
-          else kept = await parkWork(host, work.workspace, slot, `${receipt.runId}.${this.operationId}`);
+        if (
+          work &&
+          slot &&
+          (!restoring || restored) &&
+          !(work.finalJournal && (await finished(host.root, work.finalJournal)))
+        ) {
+          kept = await parkWork(work.workspace, slot, `${plan.receipt.runId}.${work.revision.padStart(64, "0")}`);
           if (restored) requireHost(kept, "unfinished_work_keep_failed");
         }
         take(
@@ -369,6 +371,7 @@ function validPlan(p: unknown): p is Plan {
         typeof p.work.workspace === "string" &&
         "revision" in p.work &&
         typeof p.work.revision === "string" &&
+        /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(p.work.revision) &&
         (!("restoringDirectory" in p.work) ||
           (typeof p.work.restoringDirectory === "string" && /^\d+:\d+$/.test(p.work.restoringDirectory))) &&
         (!("finalJournal" in p.work) ||

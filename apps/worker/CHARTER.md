@@ -66,8 +66,17 @@ It asks the host to point out the ref when the carried summary has fewer files t
 When the diff cannot be carried, the writer starts from the refreshed base and its objective says that the earlier change and objection were left out.
 Shipping checks the pinned base of this round and retains the item's branch and pull request.
 A return or a second writer starts from the finished work of the current round.
-A later reviewer compares with the previous head only when a complete review on the same base approved that commit and its runtime still stands.
-Otherwise the reviewer sees the full change from the pinned base.
+A later reviewer gets the previous objections that pass the label and secret checks, quoted as untrusted data.
+It compares with the previous head only when the complete review still stands and every objection can be shown.
+A proved join supplies the comparison on a new base.
+Otherwise the reviewer checks the target's interaction with the change or the resolution against Git's conflicted tree.
+An identical complete patch can keep an approval on the same base or when Git reproduces it with identical changed entries on the new base.
+For a review item with one objector, that reviewer alone checks the whole correction and its effects for both concerns.
+The other approval covers only what stayed unchanged.
+A rewrite gets a full review when source additions and deletions exceed half the sum of those counts in both versions.
+After a conflict the worker measures edits from Git's conflicted tree.
+This uses the same source filter as change size and ignores whitespace-only differences for that decision.
+A missing trusted review or comparison copy requires a full review.
 The answer always covers the current head.
 The worker supplies the previous base for the head being compared and stores the Git host's proof when a clean join preserves the base-relative change.
 It includes protected paths recorded only in the joined history in the evidence supplied to the ship gate.
