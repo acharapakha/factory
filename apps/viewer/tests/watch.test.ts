@@ -9,6 +9,7 @@ const projectId = "proj-1";
 const runId = "run-1";
 const snapshot = {
   startedAt: "2026-01-02T03:04:06.000Z",
+  idleMs: 30000,
   view: { variant: "visible", command: "make", lines: ["first"], cut: false, partial: false },
   end: null,
 };
@@ -66,7 +67,7 @@ it("refreshes on unchanged activity and clears a failed read without ending the 
   const { display } = await follow(true, [reply, { bad: "private" }, { ...reply, snapshot: null }]);
   expect(display).toEqual([
     expect.objectContaining({ role: "reviewer" }),
-    { command: snapshot },
+    { command: { ...snapshot, elapsedMs: 37000 } },
     { command: "failed" },
     { command: null },
   ]);

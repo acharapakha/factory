@@ -81,7 +81,7 @@ Keep `project.yaml` or put all the files in `~/.factory/projects/`. Give that fo
 
 Startup prints the names and UUIDs. Use `--project <UUID>` in the terminal. The board shows the first project set up successfully, starting with `project.yaml` and then taking files in filename order. A ticket can start only once its worker and runner are both ready. If all projects are archived, only the API starts.
 
-With the owner's login, use `project list` to find a name or UUID, then `project stop <name>` or `project start <name>`. An open ticket prevents a stop. A stopped project stays readable and paused across restarts. A command for one of its earlier tickets, such as a cancel, is kept and delivered once the project runs again. Until then an update or a backup is refused and names the project. Starting it again uses the same worker and runner checks as a new project. Check `project list` for readiness. Edits to `allowedHosts` take effect without restarting the factory, including for a stopped project. If you edit other project settings, restart the factory before using `project start`. After a recovery-only start, run a full `pnpm factory:up` before using these commands.
+With the owner's login, use `project list` to find a name or UUID, then `project stop <name>` or `project start <name>`. An open ticket prevents a stop. A stopped project stays readable and paused across restarts. A command for one of its earlier tickets, such as a cancel, is kept and delivered once the project runs again. Until then a backup is refused and names the project. Starting it again uses the same worker and runner checks as a new project. Check `project list` for readiness. Edits to `internet` or `allowedHosts` take effect without restarting the factory, including for a stopped project. If you edit other project settings, restart the factory before using `project start`. After a recovery-only start, run a full `pnpm factory:up` before using these commands.
 
 A project that is asked for through the API needs neither a file nor a restart. The running launcher finds the repository and ticket source, copies the rules of the first served project, and runs setup. Then it writes `~/.factory/projects/<name>.yaml`, with the host list approved by the owner, and starts the worker and the runner. Discovery checks the default registry for a root Node package before setup and shows it if approval is missing. Use `--allowed-host <host>` on `factory project add` to approve each host, including any additional registries your repository uses. The other projects go on meanwhile. It never replaces a file, and serves at most three projects at once. The project counts as ready once the API has confirmed its runner's checks, within 30 seconds. If it doesn't fit the others any more by the time its setup is done, it stays out with the reason. A request never takes over a project that exists already. If any project has the repository or the team, even one that is archived or lost its file, the request is refused and names it. Only a project whose first setup failed doesn't count, so you can ask again. A project that was set up and then stayed out is yours to serve: the log names its draft in `~/.factory/project-requests`, kept for a week after a refusal. Move it to `~/.factory/projects/<name>.yaml` and start the factory again. If a start or a stop comes between, the next `pnpm factory:up` finishes the request. After `resume`, after 29 days without a new start, or if the checkout changed, start the factory again first. A file of your own still counts from the next start.
 
@@ -96,7 +96,7 @@ Ready tickets in the new project start automatically, one at a time. The provide
 The same queue carries changes of a project's tracker teams, model, effort and kind of work. The owner asks with `project change <name>` and `--team` (once for each team), `--model`, `--effort` or `--work-type`. The launcher closes the project for new tickets, refuses if one is open, and writes the next version of its file beside the old one. It ends the worker and the runner, runs setup with the new version, and only then puts it in the place of the file and starts them again. The other projects go on meanwhile. The new settings count for the next ticket. A team change must use the project's current tracker and workspace.
 
 - If setup fails, or you edited the file meanwhile, the earlier settings are set up again and the change is refused with the reason. If that doesn't work either, for example because GitHub is away, it is tried again every minute, and the project is down until then.
-- While a project goes back, an update or a backup is refused and names it with the reason. To go on without it, stop the factory first: the next full start uses the file that is there. No project can be added either if this is the only one that works, because an added project copies its rules from one that works.
+- While a project goes back, a backup is refused and names it with the reason. To go on without it, stop the factory first: the next full start uses the file that is there. No project can be added either if this is the only one that works, because an added project copies its rules from one that works.
 - Don't edit a project's file while a change of that project is going on: an edit in the very moment of the replacement would be lost.
 - After a crash the next full start uses the file that is there. If the project was going back and its setup fails in that start too, the log names the file that counts, and the next start tries again. A change that hadn't replaced it yet begins again, or is refused if you edited the file meanwhile.
 - If another project uses the same profile name, a changed model or effort gets a profile of this project's own, `p-` and the first eight characters of its ID, with a number if a copy of the project has that name too. One name means the same model everywhere.
@@ -235,7 +235,7 @@ After a crash, `pnpm factory:up` stops surviving programs recorded by the earlie
 | `Unset …`                                                                                 | Remove that variable from your shell. It is for tests.                               |
 | `An earlier start still runs …`                                                           | Run the `kill` command in the line.                                                  |
 | `The command of an earlier backup still runs …`                                           | Wait until it has ended, or run the `kill` command in the line. It may still write.  |
-| `The proxy's container of an earlier start is still there`                                | For `resume`, `stopped` or `up --after-update`, run the printed command.             |
+| `The proxy's container of an earlier start is still there`                                | For `resume` or a backup, run the printed command.                                   |
 | `… can't be used. Project file, line …`                                                   | Step 1. Correct that line.                                                           |
 | `The factory runs from its Git repository …`                                              | Clone with Git or install a release with its `build.json`.                           |
 | `Release file … was added`                                                                | Move that file out of the release's folder.                                          |
@@ -286,29 +286,32 @@ When ready, `waiting` and `new-version` show the manual steps. Stop the factory 
 The pause survives a restart on the old commit. Starting on the chosen commit or a newer one clears it and preserves any drain you set by hand.
 If the new version does not start, go back to the earlier one and take the choice back with `factory new-version cancel`.
 
-## Check an update before stopping the factory
+## Update the factory
 
-Leave the installed build running. In a separate checkout with the proposed version, install its dependencies and use the same Compose settings as the running stack, including overrides from `.env`. Run `node deploy/local/check.ts`.
+Leave the factory running, with its tickets open. In a second terminal, in the checkout that it runs from, use the same environment as at the start.
 
-The command checks the project file, local prerequisites, stack health and database compatibility. It leaves the running programs and database alone. On success it prints one line and exits 0.
+```sh
+pnpm factory:update
+```
 
-- `ready` means the installed schema matches.
-- `expand` means the new build adds migration steps. Back up the database before applying them.
+1. It fetches `main` and reads with `gh` the checks that ran for its newest commit on `main` itself, the `ci` workflow among them. Then it installs that version in a temporary folder, fetches missing images and checks this machine and the database with it. The factory still runs.
+2. It stops the factory as Ctrl-C does and waits until it has stopped. If the new version has database migrations, it also stops the local stack, even if you started that yourself, and copies the database into a new Docker volume. The start brings the stack back.
+3. It moves the checkout forward, installs and starts the factory again in this terminal. It says how long the factory was down. It names each project whose new tickets stay closed for now.
+4. After a bit more than a minute it says for each ticket that was open whether it goes on, and why if it doesn't. A ticket that waits for you to resume it doesn't go on, also if that was so before. One that started during the stop in a project that doesn't run now is named by its item ID. If a project ran before the update and takes no new tickets then, it says that the update is not complete, and the command later ends with exit code 1.
 
-If the check fails, keep the old build running. Even on success, check outstanding work separately with the installed build's `inventory` command. The candidate doesn't try provider logins or prove that work has ended.
+It cancels no ticket, closes no pull request and waits for no ticket. The command stays in the place of `pnpm factory:up`: Ctrl-C stops the factory.
 
-## Drain for a managed checkout update
+**It refuses, and the factory runs on,** if the checks or one of their results are missing, unfinished or not green, if the new version has database migrations and the installation isn't managed (see below) or another container uses the database volume, if the factory isn't a Git checkout, if the checkout has changes or commits of its own or isn't the one that the factory was started from, if a project is being added or changed, or if another update or backup runs.
 
-Keep the installed checkout as your working directory. Use the same environment as at startup and an owner login in `FACTORY_TOKEN`. The update commands cover the projects in `FACTORY_PROJECTS`, defaulting to the project files. If the running API serves fewer projects than have files, such as after suspending one, the command names the served ones and how to continue. A start ignores this variable: it serves the project files.
+New starts are usually closed for less than two minutes, but copying a large database takes longer. The stop is never forced: a write to the tracker that hangs can take up to 150 seconds to end. If the factory hasn't stopped after six minutes, the command says so and ends without changing the version.
 
-The drain waits for project additions to finish and saves the project IDs in `project-requests/hold.json`. Both forms of `stopped` check that set. It has no expiry. Repeat the drain to replace it after a timeout or a change to the files. Only opening admission again clears it: an `abort`, or a start with `--after-update` once every project that is not archived or suspended is ready, which runs the same command itself. Any other start leaves it, so no project is added in the middle of an update. The start then names the projects that are not ready, and the `abort` that ends the update with the others. Without a drain, a start with `--after-update` saves the set itself. It doesn't reopen admission while a project of the set has no project file. If an addition was interrupted, start the factory once so it can finish or refuse the request before updating, backing up or checking recovery.
+If the new version doesn't start, the command says why, goes back to the previous version and starts that with the same tickets and the same database.
 
-1. After checking the candidate, run `node "$candidate/deploy/local/update.ts" drain`. The owner must see every configured project. Each project's admission read must confirm that new starts are closed. Existing work can continue. If a project's revision changes during inspection, the command checks all work again. If admission is open, it stops. It waits up to an hour for project setup, open items, deliveries, approvals, effects, runs, turns, host cleanup and running workflows. A timeout leaves the old build running and starts closed.
-2. For the first update from a build with inventory but no admission commands, use `legacy` in place of `drain`. Start no tickets during this update. A build without inventory can't be checked this way: first update it to one that has the command and adds no migration steps. Never use this as a fallback for an unavailable admission read.
-3. Stop the verified old launcher. With only its stack running, repeat the check with `stopped`. It checks the start lock, recorded processes, API, tools and runner ports, and proxy before looking for late work. If work remains, restart the old build. Stop the stack and take a verified backup before expansion.
-4. Install the checked commit and start with `pnpm factory:up --after-update`. This closes admission before the API listens, including on the first upgrade. It reopens admission only after the API and the worker and runner of every project that is not archived or suspended are ready. Otherwise new starts remain closed: repair the project, then use `abort` below. If restoring a backup, restore its matching build too.
+If the new version had begun with its database migrations, the previous version can't be trusted with that database. The factory then stays stopped, with the new version in the checkout. The command names the volume with the copy from before the update, `<volume>-before-update-<ID>`. Put the reason right and run `pnpm factory:up`.
 
-To abandon an update while the API runs, use `node "$candidate/deploy/local/update.ts" abort` with the same owner login and settings. This reopens each writable project without changing its mode or limit. The command checks read-only projects against the database before skipping them. If it finds no writable project, it succeeds only when every project is archived, and says that there was nothing to reopen. An ordinary restart leaves the gate as it was. If reopening fails, the command tries to close admission again. If it cannot confirm that every project is closed, treat admission as open. With the API running, use `drain` to close it or `abort` to reopen it.
+The command writes each copy once and never puts it back or removes it, also not after an update that worked. Once you no longer need one, remove it with `docker volume rm`.
+
+If the factory doesn't run, or the command refuses because the installation isn't managed, update by hand with the factory stopped: `git pull`, `pnpm install` and `pnpm factory:up`. For an installed release, install the newer one instead.
 
 ## Maintenance on a managed installation
 
@@ -318,9 +321,8 @@ The private `maintenance/selection.json` in the factory home selects the data fo
 
 - Run `node deploy/local/maintenance.ts backup COMMAND [ARG...]` with a clean checkout. If the launcher is running, the helper defers backup during a project addition, checks for work before requesting a temporary stop and checks the project set again after the stop. It takes the start lock, checks again with only Postgres and Temporal running, stops the stack and runs the command under the lock. A busy or unreadable installation skips the command.
 - After every attempt, including a failure, run `node deploy/local/factory.ts resume --maintenance`. This starts the original installation only if a temporary restart is pending. If the launcher crashed or could not cancel the restart, check the installation before resuming manually. An ordinary successful resume also clears the request. To leave a temporarily stopped installation off, run `node deploy/local/maintenance.ts stop`.
-- For a managed update, keep the drain and verified launcher stop above. Use `node deploy/local/update.ts stopped COMMAND [ARG...]` in the installed checkout for the final inspection and offline work. It holds the same lock through the command. Without `init`, `stopped` still checks for work but refuses a command. Start with `--after-update` only after that command returns.
 
-Both commands pass `FACTORY_DATA_ROOT`, `FACTORY_POSTGRES_VOLUME` and `COMPOSE_FILE` to the offline program. Keep it in the foreground and keep its helpers in the same process group. On interruption the launcher waits for the group to stop before releasing the lock. The helper supplies no archive format or verification.
+The `backup` command passes `FACTORY_DATA_ROOT`, `FACTORY_POSTGRES_VOLUME` and `COMPOSE_FILE` to the offline program. Keep it in the foreground and keep its helpers in the same process group. On interruption the launcher waits for the group to stop before releasing the lock. The helper supplies no archive format or verification.
 
 ## Stop for a suspected secret
 
@@ -454,13 +456,13 @@ node deploy/local/factory.ts project inventory
 node deploy/local/factory.ts project idle
 ```
 
-A project whose setup was interrupted stays in `provisioning` and holds up updates, backups and new projects. Start the factory with its project file to finish it. If nobody will finish it, give it up with `node deploy/local/factory.ts project abandon <project UUID>`. That changes no project that has finished its setup.
+A project whose setup was interrupted stays in `provisioning` and holds up backups and new projects. Start the factory with its project file to finish it. If nobody will finish it, give it up with `node deploy/local/factory.ts project abandon <project UUID>`. That changes no project that has finished its setup.
 
 `inventory` prints JSON with a `projects` list and an `idle` flag. Each standard project has a `projectId`, `lifecycle`, `version`, `openWork` flag and `openKinds` list. The list of projects includes archived projects. The overall `openKinds` and `idle` also cover evaluation projects.
 
 Both commands name the kinds of work still open. These can be intakes, items, runs, deliveries, turns, approvals or effects. An effect can remain unsettled after its ticket ends. A plan with no pending step or invocation does not count.
 
-`idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** Close admission before checking for an update. A new ticket can otherwise start as soon as its project has been checked.
+`idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** A new ticket can otherwise start as soon as its project has been checked.
 
 An ended item with a retained stage turn still counts as work. The worker checks outstanding operations once a minute. After a verified push and pull request, it can give back the turn if no merge was sent or every attempt was refused. It checks that the branch still has the same commit and that the same pull request is open or closed without a merge. If GitHub is unavailable, the worker tries again on the next check. If GitHub rejects the login or access, the worker reports that the operation needs the owner.
 
@@ -513,7 +515,7 @@ The installer checks the download against the SHA-256 published by GitHub for `a
 
 If a new board does not start, it stays off and the factory goes on. Install the earlier version to bring it back. The factory starts an ended board only three times in one run, and each install while it runs uses one of them. Once the board stays off, also stop the factory and start it again.
 
-To get the newest release as part of a start, add the option. It also works together with `--after-update`.
+To get the newest release as part of a start, add the option.
 
 ```sh
 pnpm factory:up --newest-board
@@ -564,7 +566,7 @@ An earlier version of the factory can't read any login once this one exists, and
 ## Good to know
 
 - **Keep an account's address out of everything the factory publishes.** You don't have to: the factory works without it. If you want it, write one line for each account, at most 16, into `~/.factory/runner/account` with mode 0600, like `claude: you@example.com` or `codex: other@example.com`, with plain addresses of at least eight characters. Then restart. Every output is checked for these addresses, ignoring letter case. A line in another form is left out.
-- Set `allowedHosts: [registry.npmjs.org]` in a project file to allow that project's sandboxes to reach that host. An empty list allows no network. After the owner saves an edit to `allowedHosts`, new sandboxes read the changed list and open sandboxes keep their grants. If the list is absent, only `project.yaml` inherits the comma-separated `FACTORY_ALLOWED_HOSTS`. Don't list an address of an agent's provider: the agents' programs run on your machine, and a sandbox never needs one.
+- If a project must not send code elsewhere, keep the default `internet: listed`. Sandboxes can reach only hosts in `allowedHosts` over HTTPS. Use `allowedHosts: []` for no network. If the list is absent, only `project.yaml` inherits the comma-separated `FACTORY_ALLOWED_HOSTS`. With `internet: open`, sandboxes and environment builds ignore the list and can reach the public internet over HTTP and HTTPS. This computer, the local network and cloud metadata addresses stay out of reach. Edits apply to new sandboxes. Existing sandboxes keep their grants.
 - A stack that already ran before the start keeps running after it.
 - `FACTORY_PORT` is the first of the four ports that the factory uses (default `8090`). Choose it before the first start and keep it: open tickets stay with it, and so does the address of the API.
 - Each project runs with one repository, a worker and a runner. If either process fails, its partner stops. Other projects keep running.

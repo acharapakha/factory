@@ -1,29 +1,44 @@
 ---
 kind: app
 name: proxy
-purpose: Give each run's container a way out to its listed hosts and to nothing else.
+purpose: Give each run's container access only to the hosts its settings allow.
 imports: []
 external: []
 ---
 
 # proxy (app)
 
-Purpose: Give each run's container a way out to its listed hosts and to nothing else.
+Purpose: Give each run's container access only to the hosts its settings allow.
 
 ## Boundary
 
-One forward proxy for all runs. It accepts only `CONNECT <host>:443` and passes the TLS connection on unopened, so a client sees the real certificate and needs no certificate setting. It decides per connection from its settings. Which hosts a run may reach, the run's token and its network belong to the caller, who writes the settings.
+One forward proxy serves all runs.
+It accepts `CONNECT <host>:443` and passes the TLS connection on unopened, so a client sees the real certificate and needs no certificate setting.
+Only runs with `"hosts": "any"` may also send plain HTTP requests to absolute URLs of the form `http://<host>[:80]/path`.
+The caller supplies each run's hosts, token and network in the settings.
 
-A connection passes only if all of this holds. It is checked in this order, all of it before a connection to the outside is opened:
+Before opening an outside connection, the proxy checks the following conditions in order.
 
 1. It has the token of a run and arrived on that run's network.
-2. The host is on the run's list, exactly as written there, and the port is 443.
-3. The host has only public IPv4 addresses. The connection goes to the address that was checked, without a second lookup.
-4. The server name in the TLS greeting is the requested host. A greeting without a name, with two names or with an encrypted part is refused.
+2. The target is a valid DNS name on port 443 for CONNECT or port 80 for plain HTTP.
+   The name must match a list entry exactly unless the run specifies `"hosts": "any"`.
+3. Every IPv4 address returned for the host is public.
+   The proxy connects directly to a checked address without a second lookup.
+4. For CONNECT, the server name in the TLS greeting is the requested host.
+   A greeting without a name, with two names or with an encrypted part is refused.
 
-What it can't see: anything inside TLS. A listed host can receive data from the agent, and a host behind a shared front end could be asked for another site inside the connection. So list only hosts that you would trust with the run's files.
+Each plain HTTP request gets a fresh lookup and its own upstream connection.
+The proxy sets `Host` from the URL and removes hop-by-hop headers, including `Proxy-Authorization` and headers named by `Connection`.
+It returns redirects to the client, so a client following one must pass the checks again.
+Anyone on the path to the host can read or change plain HTTP traffic.
 
-Not supported, and refused: plain HTTP, other ports, addresses in place of names, name patterns, hosts with only an IPv6 address. Up to 256 connections per run; more are refused with `too_many`.
+The proxy can't see inside TLS.
+An allowed host can receive data from the agent, and a host behind a shared front end could be asked for another site inside the connection.
+List only hosts that you would trust with the run's files.
+Use `"hosts": "any"` only if the run may send those files to any public host.
+
+The proxy refuses other ports, addresses in place of names, name patterns and hosts with only an IPv6 address.
+Each run's proxy address admits up to 256 connections across both protocols and refuses more with `too_many`.
 
 ## Interface
 
@@ -42,14 +57,31 @@ Not supported, and refused: plain HTTP, other ports, addresses in place of names
 }
 ```
 
+Set `"hosts": "any"` in place of the list to allow any valid host name for CONNECT and plain HTTP.
+Replacing `"any"` with a list closes all plain HTTP connections and tunnels to hosts outside that list.
+Listed runs receive 405 for plain HTTP except for the local refusals page.
+
+An authenticated `GET http://refused.proxy.invalid/` returns the run's last 20 refusals since its previous read as plain text, one per line, then clears them.
+The proxy never resolves or connects to that name.
+Removing a run or moving it to another settings file discards its refusals.
+
 - The owner controls the folder and mounts it read-only. Node opens entries by path, so the owner must keep the folder and its parents stable. Replacing a folder with a link during a scan is outside this boundary.
 - A directory at startup selects folder mode. Otherwise the path names a single file, which may be created later. Changing the kind of path grants nothing. Folder mode reads only regular `settings.json` and lowercase `<project-uuid>.json` files and refuses symbolic links.
 - A file loses its grants if it exceeds 1 MiB, becomes invalid or unreadable, or disappears. The whole folder is refused above 64 settings files, 4 MiB of settings or 128 entries including temporary files. Repeating a token digest and address grants nothing for that pair.
-- Replace files by rename. The proxy checks twice a second and uses the last snapshot for new connections. Up to 32 unknown logins may wait for the next check for at most a second. Further unknown logins are refused immediately. It closes a tunnel within a second if its original file stops allowing it, even if another file allows it.
-- The container gets `HTTPS_PROXY=http://<token>@<proxyAddress>:8080`. The token is the user name and the password is empty.
+- Replace files by rename.
+  The proxy checks twice a second and uses the last snapshot for new connections.
+  Up to 32 unknown logins may wait for the next check for at most a second.
+  Further unknown logins are refused immediately.
+  It closes a connection within a second if its original file stops allowing it, even if another file allows it.
+- The sandbox gets `HTTP_PROXY` and `HTTPS_PROXY` set to `http://<token>@<proxyAddress>:8080`.
+  The token is the user name and the password is empty.
+  Only open runs also get `http_proxy` and `https_proxy` set to the same URL.
 - Each finished or refused connection is one JSON line on standard output with `host`, `sent`, `received` and `answer`. No header, content or token is logged. Any client chooses the host name in a refused line, so treat that name as untrusted text.
 - `{"settings":"applied","runs":1,"closed":2}` follows changed settings, once every connection that they no longer allow is closed. `refused` in place of `applied` means some settings could not be used. Only a successful initial load after the listener binds includes `"ready":true`.
-- Refusals before the tunnel opens carry the answer in `X-Proxy-Answer`: `no_run` (407), `host_not_listed` and `private_address` (403), `not_connect` (405), `name_not_found` (502), `too_many` (503). Later ones close the connection.
+- Refusal responses carry `X-Proxy-Answer` with `no_run` (407), `host_not_listed` or `private_address` (403), `not_connect` (405), `name_not_found` (502) or `too_many` (503).
+  The status line explains the refusal and includes the validated host and refused IP address when available.
+  Plain HTTP repeats the message in the body.
+  Refusals after CONNECT succeeds close the connection.
 
 The proxy runs as a container, because a run's network has no way to the host. It needs no image of its own. Create the settings folder first and mount the folder, not the file:
 
@@ -70,4 +102,7 @@ Then attach it to each run's network, read its address there and write the setti
 
 ## State
 
-In memory: the last settings and the open connections. A connection goes from checking to greeting, connecting and open, and from each of them to closed. Only connecting reaches out. Replacing the container closes every connection, and the new one reads the settings again.
+The proxy keeps the last settings, open connections and unread refusals in memory.
+A connection goes from checking to greeting (CONNECT only), connecting and open, and from each of them to closed.
+Only connecting reaches out.
+Replacing the container closes every connection and clears all refusals, and the new one reads the settings again.

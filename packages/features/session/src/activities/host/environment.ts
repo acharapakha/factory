@@ -5,7 +5,7 @@ import { connect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { validateItemId } from "@acharapakha/factory-contracts";
 import lifecycle from "../../../environment.machine.json" with { type: "json" };
-import type { SessionHostOptions } from "./bindings.ts";
+import type { SandboxHosts, SessionHostOptions } from "./bindings.ts";
 import { hash, privateParent, Refusal, read, replace, requireHost, take } from "./private.ts";
 import { attach, publish } from "./proxy.ts";
 
@@ -20,7 +20,7 @@ type Target = { itemId: string; repository: string; baseRevision: string };
 type Pin = Target & { image: string; brief: string };
 type Build = (input: {
   repository: string;
-  hosts: readonly string[];
+  hosts: SandboxHosts;
   network: {
     name: string;
     env: Record<"HTTP_PROXY" | "HTTPS_PROXY" | "http_proxy" | "https_proxy" | "NO_PROXY", string>;

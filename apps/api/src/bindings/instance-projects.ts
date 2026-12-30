@@ -41,7 +41,6 @@ import {
   type ProjectRequestState,
   type ProjectSettingsChange,
   privateFolder,
-  readHold,
   readPrivateText,
   readRequest,
   readState,
@@ -241,12 +240,6 @@ export function instanceProjects({
 
   function closedBecause(publication: Publication | undefined): Closed | undefined {
     if (!folder || readiness.launcherGone()) return "launcher_gone";
-    try {
-      // The launcher publishes a hold a moment after the update or backup has written it.
-      if (readHold(join(folder, "hold.json"))) return "maintenance";
-    } catch {
-      return "maintenance";
-    }
     // A launcher that doesn't publish this field carries out no requests.
     const additions = publication?.additions ?? { open: false, because: "restart_needed" };
     return additions.open ? undefined : additions.because;

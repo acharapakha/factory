@@ -305,6 +305,8 @@ Assembly checks `question_holds` for the item before selecting tools, including 
 
 The session host can check both without a token.
 A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal.
+With `shippedSkillDigests`, new assemblies pin the build's digest for each skill selected from the release.
+A selected skill missing from that build gives a stored refusal and a message naming it.
 A stage of the validator reviews the finished change that `reviewed(itemId, traversalId)` names, and fails when there is none.
 For a `big` one each of the two reviewers gets a `focus` and its own task.
 A reviewer returning alone to an objection keeps that assignment and checks both concerns on the entire correction.
@@ -569,6 +571,18 @@ A match withholds both texts for that command, and a failed or missing scan make
 Neither affects the independent tool answer or starts containment.
 A lost update, a newer command or the end of the turn can leave a command or its exit unseen.
 
+Each live command starts one Node monitor in the sandbox.
+It reports the keeper's starting counters and then sends one line every 30 seconds with CPU time and writes by the command and its descendants.
+The totals include work the keeper collects from reaped orphans and exclude the monitor itself.
+The host counts elapsed monotonic time between readings when CPU use rose by less than 0.3 seconds and there were no writes or command output.
+Activity resets `idleMs` to zero.
+An unreadable reading or a gap of 35 seconds makes `idleMs` unknown and absent until a fresh interval can be measured.
+The command never waits for a reading.
+The same sweep ends the command and its monitor, and the host must confirm that both have ended before another command can run.
+If the host cannot follow either to its end, it stops the container.
+After five idle minutes the host ends the command with reason `idle` and tells the agent why even when the scan withholds the output.
+The turn and workspace continue.
+
 ### Output checks
 
 `./activities/host` exports `handleOutput(host, input)` and its host and input types.
@@ -610,7 +624,11 @@ A clash still returns the conflicting files.
 
 `serveWorkspaceTools({ runtime, containerId, scope, token, scan, review })` returns `{ url, names, identicalFailures, endCalls, close }`.
 By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`.
-The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network.
+The description of `run` names the allowed hosts, describes public internet access for `hosts: "any"`, or says that there is no network.
+Only with `hosts: "any"` does `run` use Node in the sandbox to ask the run's proxy for recent refusals after a command.
+The request has two seconds and a failed lookup adds nothing to the answer.
+Host names can come from the command, so up to 20 scanned lines appear in their own untrusted frame under the fixed heading `Proxy refusals`.
+The command keeps its full 40,000-byte output budget.
 With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
 Then `run` calls Git directly with the pinned revisions and accepts only `git diff BASE HEAD`, `git diff --stat BASE HEAD` and `git diff BASE HEAD -- PATH`.
 A later review uses `fullBaseRevision` only for generated file attributes.
@@ -635,7 +653,10 @@ The agent's CLI on the host has no other way to act.
   The sandbox program opens each path before checking the open descriptor through `/proc/self/fd`.
   Without it the program may check resolved names only when the caller sets `osSandboxed` to confirm that the operating system enforces the same limits even if a path changes.
 - **One call at a time.** When a command ends, reaches its time limit or is cancelled, every process in the container but its first is killed. If that fails or isn't confirmed, or the command can't be followed to its end, the container is stopped, and each later call says so. A closed connection, a cancel notice and `close()` cancel. If the container could not be stopped, `close()` returns `container_not_stopped`, and the caller must remove it by force.
-- **Limits:** 40,000 bytes shown of each output, 1 MiB for a file, 64 MiB written by a command, 30 seconds for a file tool, 120 seconds for a command unless it asks for up to an hour. An answer says when it is cut.
+- **Limits:** 40,000 bytes shown of each output, 1 MiB for a file, 64 MiB written by a command and 30 seconds for a file tool.
+  The agent can ask for a time limit of up to an hour on a command.
+  Otherwise a working command can continue until the turn ends.
+  An answer says when it is cut.
 - **Output** passes `scan` whole, with a margin around each cut, before it leaves the host. Anything but a clean scan withholds it. It is framed as untrusted under a random number. The caller's `scan` also starts containment. An answer with a protected value also ends the turn as failed with `protected_value_shown`, because the agent has the value in its container and could commit it in another form. The same holds for the agent's own text, its commits and the result. The journal says so even after a stop, and a journal read waits until a running turn has ended and its last record is written, but not until its sandbox is cleared away. One value is an exception: the login for the run's own proxy is in the container's environment, so it is only withheld. The search goes on after a match, so that login can't hide another value. A turn ends only when every tool request is done, also one whose client is gone, and a value found by then decides how it ends. The margin is 256 KiB, which covers every encoding the scan undoes, with one exception: a value in base64 lines with so much indentation that it is longer than the margin. Across a cut, a part of it can be shown.
 - Not offered: more than one call at a time, processes that outlive their command, images and other binary files.
 

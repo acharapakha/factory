@@ -201,9 +201,9 @@ describe("images", () => {
     expect(calls.join("\n")).not.toMatch(/buildx|pull/);
 
     fail = true;
-    const update = await run("up", "--after-update");
-    expect(update.status).toBe(1);
-    expect(update.stderr).toMatch(/out of space/);
+    const unbuilt = await run("up");
+    expect(unbuilt.status).toBe(1);
+    expect(unbuilt.stderr).toMatch(/out of space/);
     expect(calls.filter((call) => call === "buildx build")).toHaveLength(1);
 
     fail = false;

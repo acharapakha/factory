@@ -191,7 +191,9 @@ export async function buildEnvironment(
           throw new Refusal("Add a working /bin/sh to your image.");
         if (/requires BuildKit|RUN\s+(--mount|<<)|heredoc/i.test(`${output}\n${file}`))
           throw new Refusal("Replace BuildKit-only syntax with classic Dockerfile instructions.");
-        throw new Refusal("Check the Dockerfile and the project's allowedHosts. Use https package sources.");
+        throw new Refusal(
+          "Check the Dockerfile and its package sources. With listed internet, only allowedHosts are reachable, over https.",
+        );
       }
       if (code) throw new Refusal("Supply an existing isolated Docker network.");
       return output;

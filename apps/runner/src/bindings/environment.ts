@@ -144,7 +144,7 @@ export function projectImages(
             const local = result.lines.filter((line) => line.startsWith("Remove leftover "));
             if (local.length) await log(local);
             const step = output.findLastIndex((line) => /^Step \d+\/\d+ : /.test(line));
-            const advice = step < 0 ? [] : hostAdvice(output.slice(step), hosts);
+            const advice = step < 0 || hosts === "any" ? [] : hostAdvice(output.slice(step), hosts);
             if (step >= 0) output[step] = `Failed step — ${output[step]}`;
             return { failure: await log([result.sentence, ...output], advice) };
           }

@@ -66,7 +66,7 @@ workspace_git diff --cached --binary --no-color --no-ext-diff --no-textconv --no
 size=$(wc -c < "$dir/patch")
 if [ "${"$"}{2:-}" = kept ] && [ "$size" -gt 0 ]; then
   tree=$(workspace_git write-tree)
-  workspace_git rev-list --objects --no-object-names "$tree" "^$1" |
+  workspace_git rev-list --objects --no-object-names "$tree" "^$1^{tree}" |
     workspace_git pack-objects --stdout > "$dir/pack"
   printf '%s %s %s\n' "$size" "$(wc -c < "$dir/pack")" "$tree"
   cat "$dir/pack"
@@ -177,6 +177,8 @@ const refusals = [
   "corrupt patch",
 ] as const;
 function reasonOf(end: CommandEnd | undefined) {
+  if (end?.kind === "idle")
+    throw new Error("The idle check must only run on agent commands, never on workspace recovery.");
   if (end?.kind !== "exited") return end?.kind ?? "the command did not run";
   const said = Buffer.from(end.output.head).toString();
   return refusals.find((words) => said.includes(words)) ?? "another reason";
