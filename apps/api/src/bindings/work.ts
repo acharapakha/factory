@@ -21,6 +21,7 @@ import type { JsonValue } from "@acharapakha/factory-contracts/digest";
 import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
+  ENVIRONMENT_FAILURE_HEADER,
   notMoving,
   readRoundRetry,
   returnReason,
@@ -34,7 +35,7 @@ import {
   type StoredFailedCheck,
   type StoredWait,
 } from "@acharapakha/factory-features/broker/api";
-import { parkedFolders } from "@acharapakha/factory-features/session/activities/host";
+import { environmentFailure, parkedFolders } from "@acharapakha/factory-features/session/activities/host";
 import { CANCELLED_WORK_MS, readAgentStatus } from "@acharapakha/factory-features/session/api";
 import {
   acceptCommand,
@@ -437,6 +438,10 @@ export function workBindings(
     return plan?.waitsFor ? { ...progress, waitsFor: plan.waitsFor } : progress;
   }
 
+  function canReadReports(caller: ClientPrincipal, context: ProjectContext) {
+    return isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context));
+  }
+
   async function withReports(
     caller: ClientPrincipal,
     context: ProjectContext,
@@ -445,7 +450,7 @@ export function workBindings(
   ) {
     if (!live) return body;
     const buffers = live;
-    const scan = isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context)) ? clean : undefined;
+    const scan = canReadReports(caller, context) ? clean : undefined;
     const reports: AgentReport[] = [];
     let bytes = 2;
     let changed = false;
@@ -517,7 +522,19 @@ export function workBindings(
       if (!found) return undefined;
       const { body, outside } = found;
       if ("tasks" in body) return withReports(caller, context, body, clean);
-      if ("endReason" in body) return checkNaming(caller, context, clean)(body, outside);
+      if ("endReason" in body) {
+        if (body.endReason === "environment_refused" && host && canReadReports(caller, context)) {
+          const root = join(host.data, context.projectId, "host");
+          const failure = await environmentFailure(root, id).catch(() => undefined);
+          if (failure && Buffer.byteLength(failure) <= (MAX_REPORTS_BYTES * 3) / 4 && (await clean?.(failure))) {
+            return new JsonWithHeaders(body, {
+              [ENVIRONMENT_FAILURE_HEADER]: Buffer.from(failure).toString("base64"),
+              "cache-control": "no-store",
+            });
+          }
+        }
+        return checkNaming(caller, context, clean)(body, outside);
+      }
       return after ? after(body) : body;
     };
 

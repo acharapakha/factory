@@ -9,6 +9,22 @@ const shown = `sha256:${"b".repeat(64)}`;
 describe("start", () => {
   afterEach(closeCliFixtures);
 
+  // Why: a waiting starter and a later ticket reader must get the same inert, quoted diagnostics.
+  it("shows untrusted output and the owner edit on a refused start and status", async () => {
+    const { run } = await setup("build-refused");
+    const started = await run("ticket", "start", "example", "--wait", "30");
+    const read = await run("ticket", "status", "item-1");
+    for (const result of [started, read]) {
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("Untrusted build output");
+      expect(result.stdout).toContain('"Step 2/3 : RUN install"');
+      expect(result.stdout).toContain('"Package \\"café\\" failed"');
+      expect(result.stdout).toContain("allowedHosts: [packages.example]");
+    }
+    const json = await run("status", "item-1", "--json");
+    expect(JSON.parse(json.stdout).untrustedBuildOutput).toContain('Package "café" failed');
+  });
+
   // Why: a second start must not look like a second item, and a refusal must say what to change.
   it("start says that a ticket is already at work and why one was refused", async () => {
     const running = await (await setup("running")).run("start", "DEMO-1", "--command-id", "intake-1");
