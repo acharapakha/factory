@@ -577,6 +577,15 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetRunCommand",
+    method: "GET",
+    path: "/v1/projects/{projectId}/runs/{id}/command",
+    scope: "project",
+    status: 200,
+    noStore: true,
+    input: null,
+  },
+  {
     operationId: "GetRunOutput",
     method: "GET",
     path: "/v1/projects/{projectId}/runs/{id}/output",

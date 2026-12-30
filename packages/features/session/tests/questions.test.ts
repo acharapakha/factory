@@ -1,15 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
+import { PassThrough } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import { validateLogicalTurn, validateProjectId, validateWorkStatus } from "@acharapakha/factory-contracts";
 import { statusSentence } from "@acharapakha/factory-contracts/words";
+import { EXACT_LIMITS, type Scanner } from "@acharapakha/factory-platform/scan";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, Refusal } from "../src/activities/host/index.ts";
 import { type HostQuestions, outputBuffer, serveHostQuestions } from "../src/api/index.ts";
-import { email, execution, fixtureHost, hash, scope } from "./host-fixture.ts";
+import { callTool, email, execution, fixtureHost, hash, scope } from "./host-fixture.ts";
 import { closeLiveOutputs, streamText, textTurn } from "./live-output.ts";
 import { Observer } from "./turn-observer.ts";
 
@@ -144,6 +147,36 @@ async function observeText(messages: string[][], waitFor: number, provider?: str
   return { ...f, snapshot, questions, ready: ready.promise };
 }
 
+async function runningCommand(command: string, scanner?: Scanner, memoryLimit = false) {
+  const f = await observeText([["Starting now."]], 1);
+  if (scanner) {
+    const sink = f.options.output(f.receipt);
+    f.options.output = () => ({ ...sink, scanner });
+  }
+  const stdout = new PassThrough();
+  const exec = f.options.containers.exec;
+  f.options.containers.exec = async (...args) => {
+    const result = await exec(...args);
+    if (!result.ok || !args[2].argv.includes(command)) return result;
+    const wait = memoryLimit
+      ? async () => ({ ok: true, value: { exitCode: 137, oomKilledDuringExec: true } }) as const
+      : result.value.wait;
+    return { ok: true, value: { ...result.value, stdout, wait } };
+  };
+  const turn = f.run();
+  await f.ready;
+  const answer = callTool(f, command);
+  let index = 1;
+  async function next(waitMs = 3000) {
+    const deadline = Date.now() + waitMs;
+    while (f.questions.length <= index && Date.now() < deadline) await sleep(10);
+    const update = f.questions[index++];
+    if (update?.state !== "command") expect.unreachable("No command snapshot arrived during the tool call");
+    return update.snapshot;
+  }
+  return { ...f, stdout, turn, answer, next };
+}
+
 function observeReports(messages: string[][]) {
   const buffer = outputBuffer();
   const ready = Promise.withResolvers<void>();
@@ -166,6 +199,239 @@ describe("questions", () => {
     await pending.disposeAsync();
   });
   afterEach(closeLiveOutputs);
+  // Why: A long command should be identifiable during silence and show completed lines before exit.
+  it(
+    "streams a live command from silence through its last line and measured exit",
+    async () => {
+      const f = await runningCommand("echo\nhello");
+      const silent = await f.next();
+      expect(silent.view).toStrictEqual({
+        variant: "visible",
+        command: "echo hello",
+        lines: [],
+        partial: false,
+        cut: false,
+      });
+      expect(silent.end).toBeNull();
+      f.stdout.write("first\nsecond");
+      expect(await f.next()).toMatchObject({ end: null, view: { lines: ["first"], partial: true } });
+      f.stdout.write(" line\n");
+      expect(await f.next()).toMatchObject({ end: null, view: { lines: ["first", "second line"], partial: false } });
+      f.stdout.end("last");
+      expect(await f.answer).toContain("Exit code 0");
+      const done = await f.next();
+      expect(done).toMatchObject({
+        startedAt: silent.startedAt,
+        view: { lines: ["first", "second line", "last"] },
+        end: { reason: "exited", exitCode: 0 },
+      });
+      expect(done.end?.durationMs).toBeGreaterThanOrEqual(1500);
+      f.finish();
+      await f.turn;
+    },
+    timeout,
+  );
+
+  // Why: A split value must stay private across both edges of the window, even after it scrolls out.
+  it(
+    "withholds a live command before a cut and never resumes that command",
+    async () => {
+      let largestScan = 0;
+      const f = await runningCommand("print", {
+        async scan(bytes) {
+          largestScan = Math.max(largestScan, bytes.length);
+          return { ok: true, value: [] };
+        },
+      });
+      await f.next();
+      f.stdout.write(`${"old line\n".repeat(35000)}previous-`);
+      expect(await f.next()).toMatchObject({ view: { variant: "visible", cut: true, partial: true } });
+      expect(largestScan).toBe(8192 + 16 * EXACT_LIMITS.maxValueBytes);
+      f.stdout.write(`bearer\n${"safe\n".repeat(1638)}`);
+      expect((await f.next()).view).toStrictEqual({ variant: "withheld" });
+      f.stdout.end("later line\n".repeat(30000));
+      expect(await f.answer).toContain("Exit code 0");
+      expect(await f.next()).toMatchObject({ end: { reason: "exited" }, view: { variant: "withheld" } });
+      f.finish();
+      await f.turn;
+      expect(JSON.stringify(f.updates)).not.toMatch(/previous-|bearer|later line/);
+      expect(f.errors).toStrictEqual([]);
+    },
+    timeout,
+  );
+
+  // Why: A newline can split a protected value whose continuation has yet to reach the scanner.
+  it(
+    "holds trailing long tokens until the output continues",
+    async () => {
+      const f = await runningCommand("print");
+      await f.next();
+      const encoded = Buffer.from("synthetic-protected-1").toString("base64");
+      const lines = ["123456789012345", "1234567890123456", "another-long-token", `payload: ${encoded.slice(0, 24)}`];
+      f.stdout.write(`${lines.join("\n")}\n`);
+      expect((await f.next()).view).toMatchObject({ lines: ["123456789012345"], partial: true, cut: false });
+      f.stdout.write("done now\n");
+      expect((await f.next()).view).toMatchObject({ lines: [...lines, "done now"], partial: false });
+      f.stdout.end();
+      await f.answer;
+      f.finish();
+      await f.turn;
+    },
+    timeout,
+  );
+
+  // Why: Running out of memory can truncate a protected value before its last byte.
+  it(
+    "reports a cut instead of completing the last line after a memory limit",
+    async () => {
+      const f = await runningCommand("print", undefined, true);
+      await f.next();
+      f.stdout.end("first\nprevious-beare");
+      await f.answer;
+      expect(await f.next()).toMatchObject({
+        view: { lines: ["first"], cut: true, partial: false },
+        end: { reason: "memory_limit" },
+      });
+      f.finish();
+      await f.turn;
+    },
+    timeout,
+  );
+
+  // Why: The owner can display a bounded tail as plain lines without executing terminal escapes.
+  it(
+    "keeps controls out of the command and its latest lines",
+    async () => {
+      const f = await runningCommand("echo\t\u200fhello\u001b");
+      f.stdout.end(`${"old\n".repeat(25)}last\u009b\u001b[2J\u0007\u202e\n`);
+      expect(await f.answer).toContain("Exit code 0");
+      let snapshot = await f.next();
+      if (!snapshot.end) snapshot = await f.next();
+      expect(snapshot.view).toStrictEqual({
+        variant: "visible",
+        command: "echo  hello ",
+        cut: true,
+        partial: false,
+        lines: [...Array<string>(19).fill("old"), "last  [2J  "],
+      });
+      f.finish();
+      await f.turn;
+    },
+    timeout,
+  );
+
+  // Why: A single long line has a readable tail only once the command finishes.
+  it(
+    "keeps the end of a long final line without splitting a character",
+    async () => {
+      const f = await runningCommand("print");
+      const tail = "a".repeat(8191);
+      f.stdout.write(`prefix🌍${tail}`);
+      let snapshot = await f.next();
+      if (snapshot.view.variant === "visible" && !snapshot.view.partial) snapshot = await f.next();
+      expect(snapshot).toMatchObject({ end: null, view: { lines: [], partial: true } });
+      f.stdout.end();
+      await f.answer;
+      expect((await f.next()).view).toMatchObject({ lines: [tail], cut: true, partial: false });
+      f.finish();
+      await f.turn;
+    },
+    timeout,
+  );
+
+  // Why: Flattening a command can itself form a protected pattern before the observer sees it.
+  it(
+    "checks the displayed command as well as the original",
+    async () => {
+      const f = await runningCommand("private\nphrase", {
+        async scan(bytes) {
+          if (!Buffer.from(bytes).includes("private phrase")) return { ok: true, value: [] };
+          return {
+            ok: true,
+            value: [{ kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 1, endColumn: 5 }],
+          };
+        },
+      });
+      f.stdout.end("ordinary output\n");
+      expect(await f.answer).toContain("ordinary output");
+      expect((await f.next()).view).toStrictEqual({ variant: "withheld" });
+      f.finish();
+      await f.turn;
+      expect(JSON.stringify(f.updates)).not.toContain("phrase");
+      expect(f.errors).toStrictEqual([]);
+    },
+    timeout,
+  );
+
+  async function timedScan(duration: number) {
+    let now = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    cleanups.defer(() => clock.mockRestore());
+    let scannedAt = 0;
+    const f = await runningCommand("check", {
+      async scan(bytes) {
+        if (Buffer.from(bytes).toString() === "check") {
+          now += duration;
+          scannedAt ||= Date.now();
+        }
+        return { ok: true, value: [] };
+      },
+    });
+    return { ...f, sinceScan: () => Date.now() - scannedAt };
+  }
+
+  // Why: A synchronous scan can finish after the deadline before the timeout callback gets to run.
+  it(
+    "discards a clean result that took five seconds to compute",
+    async () => {
+      const f = await timedScan(5000);
+      expect((await f.next()).view).toEqual({ variant: "unavailable" });
+      f.stdout.end();
+      await f.answer;
+      f.finish();
+      await f.turn;
+    },
+    timeout,
+  );
+
+  // Why: Repeated expensive scans share the command's event loop and can delay its answer.
+  it(
+    "waits ten times the scan duration before observing new output",
+    async () => {
+      const f = await timedScan(200);
+      await f.next();
+      f.stdout.write("progress\n");
+      expect((await f.next()).view).toMatchObject({ lines: ["progress"] });
+      expect(f.sinceScan()).toBeGreaterThanOrEqual(2000);
+      f.stdout.end();
+      await f.answer;
+      f.finish();
+      await f.turn;
+    },
+    timeout,
+  );
+
+  // Why: A scanner that ignores cancellation must neither freeze the view nor hold up the tool.
+  it(
+    "reports an unavailable command when the scanner never answers",
+    async () => {
+      const f = await runningCommand("check", {
+        async scan(bytes) {
+          if (Buffer.from(bytes).toString() === "check") await new Promise(() => {});
+          return { ok: true, value: [] };
+        },
+      });
+      f.stdout.end("ordinary output");
+      expect(await f.answer).toContain("ordinary output");
+      const snapshot = await f.next(7000);
+      expect(snapshot.view).toStrictEqual({ variant: "unavailable" });
+      f.finish();
+      await f.turn;
+      expect(f.errors).toStrictEqual([]);
+    },
+    timeout,
+  );
+
   describe("", () => {
     let resources: AsyncDisposableStack;
     let listener: Awaited<ReturnType<typeof open>>;
