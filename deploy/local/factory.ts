@@ -200,6 +200,8 @@ export interface Machine {
   readonly project: Project;
   /** Names the code that runs. */
   readonly build: string;
+  readonly commit?: string;
+  readonly checkout?: string;
   /** Local prerequisite settings for setup and the API. */
   readonly apiEnv: Env;
   readonly dockerSocket: string;
@@ -436,6 +438,11 @@ export function programs(
         cwd,
         env: {
           ...plain,
+          ...(machine.commit && { FACTORY_RUNNING_COMMIT: machine.commit }),
+          ...(machine.checkout && {
+            FACTORY_CHECKOUT: machine.checkout,
+            ...pick(env, ["GH_CONFIG_DIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK"]),
+          }),
           FACTORY_API_HOST: LOOPBACK,
           FACTORY_API_PORT: String(own.api),
           ...(projects[0] && mode(projects.find((p) => p.passthrough) ?? projects[0])),
@@ -1228,7 +1235,14 @@ async function lookAtMachine(
         commit: checkout.commit,
         projects,
         notices,
-        machine: { build: checkout.build, dockerSocket, scanner, apiEnv },
+        machine: {
+          build: checkout.build,
+          commit: checkout.commit,
+          ...(!cache && { checkout: repository }),
+          dockerSocket,
+          scanner,
+          apiEnv,
+        },
       }
     : { missing, projects };
 }

@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:configuration:ChooseNewVersionInput:1
+title: ChooseNewVersionInput
+$comment: "lifecycle: draft."
+type: object
+additionalProperties: false
+required: [requestId, choice]
+properties:
+  requestId: { type: string, format: uuid }
+  choice: { type: string, enum: [now, once-idle, cancel] }

@@ -17,7 +17,7 @@ describe("installed cache", () => {
       else mkdirSync(join(root, ".git"));
 
       const caller = { ...env, PLATFORM_SCAN_CACHE: join(at.home, "caller-cache") };
-      const { machine, projects, stack } = await prerequisites(at, caller, "start", undefined, system);
+      const { machine, projects, stack, commit } = await prerequisites(at, caller, "start", undefined, system);
       const project = projects[0];
       if (!project) expect.unreachable();
       const programs = plan(at, stack, { ...machine, project }, caller, {
@@ -26,6 +26,10 @@ describe("installed cache", () => {
         boardToken: "test",
       });
 
+      // Why: Only a checkout can ask Git for a newer main. Both must identify the running commit.
+      const api = programs.find((program) => program.name === "API")?.env;
+      expect(api?.FACTORY_RUNNING_COMMIT).toBe(commit);
+      expect(api?.FACTORY_CHECKOUT).toBe(installed ? undefined : root);
       const localCache = join(root, scan, ".cache");
       const privateCache = join(at.home, "scan-cache");
       const binary = join(installed ? privateCache : localCache, "gitleaks");

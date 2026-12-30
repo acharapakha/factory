@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:configuration:ChooseNewVersionResult:1
+title: ChooseNewVersionResult
+$comment: "lifecycle: draft."
+type: object
+additionalProperties: false
+required: [requestId, answer]
+properties:
+  requestId: { type: string, format: uuid }
+  answer: { $ref: "urn:factory:configuration:NewVersion:1" }
