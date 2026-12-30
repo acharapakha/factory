@@ -7,8 +7,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -18,8 +20,13 @@ import { dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { packRelease } from "../../../scripts/pack-release.ts";
-import { writeBuild } from "../build.ts";
+import { readBuild, recordReleaseVersion, writeBuild } from "../build.ts";
+import { CONNECTORS, type Connector } from "../connectors.ts";
 import { runInstalled } from "../installed.ts";
+import { firstProject } from "../setup.ts";
+import { cleanHomes, recoveryHome } from "./home.ts";
+import { startCommand } from "./start-command.ts";
+import { startMachine } from "./start-machine.ts";
 
 const WORKSPACE = realpathSync(join(import.meta.dirname, "../../.."));
 const FORBIDDEN_HELP_TEXT =
@@ -136,6 +143,137 @@ describe("installed", () => {
       expect(wrong.stdout).toBe("");
       expect(wrong.stderr).not.toMatch(FORBIDDEN_HELP_TEXT);
     }
+  });
+
+  it.each(["engine", "compose"])("checks Docker %s before starting first setup in a release", async (missing) => {
+    const { at, env, root, system } = startMachine();
+    registerTestCleanup(cleanHomes);
+    writeBuild(root, "a".repeat(40));
+    rmSync(join(at.home, "project.yaml"));
+    const calls: string[] = [];
+    const result = await startCommand(["up"], env, {
+      ...system,
+      run: async (file, args) => {
+        calls.push([file, ...args.slice(0, 2)].join(" "));
+        if (file === "docker" && args[0] === "info" && missing === "compose") return "26 50000000000 8";
+        return undefined;
+      },
+      firstProject: async () => {
+        calls.push("project discovery");
+        return "Project discovery ran.";
+      },
+    });
+    expect(result).toEqual({
+      status: 1,
+      stdout: "",
+      stderr: "Docker with Compose is required. Install or start Docker, then run factory up again.\n",
+    });
+    expect(calls).toEqual(
+      missing === "engine" ? ["docker info --format"] : ["docker info --format", "docker compose version"],
+    );
+  });
+
+  it("starts a relocated release with one repository and Markdown and reuses the project on restart", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-start-release-")));
+    registerTestCleanup(() => rmSync(root, { recursive: true, force: true }));
+    registerTestCleanup(cleanHomes);
+    const build = join(root, "build");
+    const release = join(root, "unpacked");
+    const cwd = join(root, "unrelated");
+    mkdirSync(build);
+    mkdirSync(cwd);
+    writeFileSync(join(build, "release-file"), "contents\n");
+    const commit = "b".repeat(40);
+    writeBuild(build, commit);
+    recordReleaseVersion(build, "1.4.0");
+    renameSync(build, release);
+
+    let discoveries = 0;
+    const connectors: Connector[] = [
+      { id: "codex", name: "Codex", purpose: "works tickets", worker: true, check: async () => ({ state: "ready" }) },
+      {
+        id: "github",
+        name: "GitHub",
+        purpose: "holds code",
+        check: async () => ({ state: "ready" }),
+        repositories: async () => [
+          {
+            name: "octo/docs",
+            settings: async () => ({
+              connector: "connector-github",
+              connectorInstanceId: "github:gh:github.com:octo",
+              externalRepoId: "octo:docs",
+              baseRef: "main",
+            }),
+          },
+        ],
+      },
+      ...CONNECTORS.filter(({ id }) => id === "tickets-folder"),
+    ];
+
+    const fixture = recoveryHome(undefined, undefined, {
+      repository: release,
+      firstProject: (at, env, repository, _connectors, system) => {
+        discoveries++;
+        return firstProject(at, env, repository, connectors, {
+          terminal: false,
+          say: system?.say ?? console.log,
+          async run(file, args) {
+            expect([file, ...args]).toEqual(["git", "-C", cwd, "remote", "get-url", "origin"]);
+            return undefined;
+          },
+        });
+      },
+      refreshModels: async () => ({
+        kept: {},
+        latest: { main: { provider: "codex", model: "test-model", effort: "high", modelClass: "coding" } },
+      }),
+    });
+    const { at, env } = fixture;
+    delete env.FACTORY_BOARD_APP;
+    delete env.FACTORY_LINEAR_PLUGIN;
+    delete env.FACTORY_CODEX_PROGRAM;
+    const project = join(at.home, "project.yaml");
+    rmSync(project);
+    fixture.writeFixture("bin/codex", "");
+    fixture.onProgram("scanner", (settings, args) => {
+      expect(args).toEqual([join(release, "packages/platform/scan/scripts/fetch-gitleaks.ts")]);
+      expect(settings.PLATFORM_SCAN_CACHE).toBe(join(at.home, "scan-cache"));
+    });
+    fixture.onProgram("runner", ({ FACTORY_PROJECTS, FACTORY_HOST_ID, FACTORY_PROFILES, FACTORY_CODEX_PROGRAM }) => {
+      expect(FACTORY_CODEX_PROGRAM).toBe(join(fixture.root, "bin/codex"));
+      expect(JSON.parse(FACTORY_PROFILES ?? "{}")).toMatchObject({ main: { provider: "codex" } });
+      return {
+        line: `Runner ready for ${FACTORY_PROJECTS} on host ${FACTORY_HOST_ID}\nAPI confirmed program checks for ${FACTORY_PROJECTS}: 1 passed.`,
+      };
+    });
+
+    const previous = process.cwd();
+    const start = async () => {
+      process.chdir(cwd);
+      try {
+        return await fixture.start("up");
+      } finally {
+        process.chdir(previous);
+      }
+    };
+    const first = await start();
+    expect(first.stdout).toContain("Code: octo/docs");
+    expect(first.stdout).toContain(join(at.data, "tickets/TASK"));
+    expect(first.stdout).toContain("Work: Codex.");
+    expect(first.stdout).toMatch(/API confirmed program checks .*: 1 passed/);
+    expect(first.stdout).toContain("The factory runs. API:");
+    expect(first.stdout).toContain("No board is installed");
+    const settings = readFileSync(project, "utf8");
+
+    const again = await start();
+    expect(again.stdout).toContain("The factory runs. API:");
+    expect(again.stdout).not.toContain("There is no project yet");
+    expect(discoveries).toBe(1);
+    expect(readFileSync(project, "utf8")).toBe(settings);
+    expect(existsSync(build)).toBe(false);
+    expect(existsSync(join(release, ".git"))).toBe(false);
+    expect(await readBuild(env, release)).toMatchObject({ commit, release: "1.4.0" });
   });
 
   it("an unpacked release archive reports its version and build and helps from an unrelated empty folder after the build folder is gone", async () => {

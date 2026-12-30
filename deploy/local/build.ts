@@ -9,6 +9,8 @@ const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 export const RELEASE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/;
 const stat = (file: string) => lstatSync(file, { throwIfNoEntry: false });
 
+export const hasReleaseManifest = (root = REPOSITORY) => !stat(join(root, ".git")) && !!stat(join(root, "build.json"));
+
 function contents(file: string, info = stat(file)) {
   if (info?.isFile()) return [info.mode & 0o100 ? "program" : "file", readFileSync(file)] as const;
   if (info?.isSymbolicLink()) return ["link", readlinkSync(file)] as const;

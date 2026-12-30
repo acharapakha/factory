@@ -1,12 +1,13 @@
 import { spawn } from "node:child_process";
 import type { EventEmitter } from "node:events";
 import { join } from "node:path";
+import { hasReleaseManifest } from "./build.ts";
 
 // A release sets this to <name>@sha256:<digest>. Until then we build from this checkout.
 const PUBLISHED_IMAGE = "";
 const LOCAL = "sandbox-base:local";
-const NO_DIGEST =
-  "Docker gives images built here no digest. Turn on its containerd image store and run: images/build.sh sandbox-base";
+const prepareLocal = hasReleaseManifest() ? "factory up" : "images/build.sh sandbox-base";
+const NO_DIGEST = `Docker gives images built here no digest. Turn on its containerd image store and run: ${prepareLocal}`;
 
 type Result = { ok: boolean; stdout: string; output: string; timedOut?: true };
 type Run = (file: string, args: string[], timeout: number) => Promise<Result>;
@@ -45,7 +46,7 @@ export async function sandboxImage(
     return {
       problem: published
         ? `There is no image ${published}. Run: docker pull ${published}`
-        : "There is no image sandbox-base:local. Run: images/build.sh sandbox-base",
+        : `There is no image sandbox-base:local. Run: ${prepareLocal}`,
     };
 
   report(`${published ? "Pulling" : "Building"} ${wanted}. This can take a few minutes.`);

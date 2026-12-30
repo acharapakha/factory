@@ -97,7 +97,11 @@ export const fixturePacks: typeof loadPacks = () => (shippedPacks ??= loadPacks(
 const defaultConfig = stackConfig();
 
 /** The checkout and private files used by local recovery scenarios. */
-export function recoveryHome(config = defaultConfig, standInFor?: typeof registerPrograms) {
+export function recoveryHome(
+  config = defaultConfig,
+  standInFor?: typeof registerPrograms,
+  startOverrides: Pick<StartSystem, "repository" | "firstProject" | "refreshModels"> = {},
+) {
   const user = home();
   const at = places(join(user, ".factory"));
   const root = join(user, "checkout");
@@ -672,6 +676,7 @@ export function recoveryHome(config = defaultConfig, standInFor?: typeof registe
       directory: projectDirectory,
       refreshModels: async () => ({ kept: {} }),
       tickets: async () => undefined,
+      ...startOverrides,
     };
     const status = await factoryCommand(args, settings, system).finally(() => {
       additionsReady.resolve();
