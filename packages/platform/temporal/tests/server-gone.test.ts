@@ -178,7 +178,7 @@ describe("server gone", () => {
       jest.advanceTimersByTime(1);
       await result;
       expect(asked.length).toBe(1);
-    }, 10_000);
+    });
 
     // Why: the SDK's own retry waits more than a second for a busy server, whatever the limit is. When the connection is
     // closed meanwhile, that retry ends the process with an error of its own.
@@ -202,7 +202,7 @@ describe("server gone", () => {
       jest.advanceTimersByTime(300);
       await result;
       expect(asked.length).toBe(1);
-    }, 10_000);
+    });
 
     // Why: a worker that was asked to stop must not make its build the one that new workflows start on.
     it("a stop ends the call, and after it none is made", async () => {
@@ -217,7 +217,7 @@ describe("server gone", () => {
       await cancelled;
       await expect(serveBuild("build", stop.signal)).rejects.toMatchObject({ name: "AbortError" });
       expect(asked.length).toBe(1);
-    }, 10_000);
+    });
 
     // Why: the SDK's worker waits without end for a server that is gone, and that held back the reason for the failed start.
     it("a failed start gives its reason, though a worker doesn't stop", async () => {
@@ -228,7 +228,7 @@ describe("server gone", () => {
         throw new Error("the start failed");
       });
       await endsAtLimit(running, asked, /the start failed/);
-    }, 10_000);
+    });
 
     // Why: what a worker says while it stops is a result of the first failure, and doesn't tell the owner what to do.
     it("the first failure is the reason, though a worker fails while it stops", async () => {
@@ -241,7 +241,7 @@ describe("server gone", () => {
         throw new Error("the start failed");
       });
       await expect(running).rejects.toThrow(/the start failed/);
-    }, 10_000);
+    });
 
     // Why: the others can't stop either when the server is gone, and nobody would learn that one worker had failed.
     it("a failed worker gives its reason, though another doesn't stop", async () => {
@@ -253,7 +253,7 @@ describe("server gone", () => {
         failed.reject(new Error("the worker failed"));
       });
       await endsAtLimit(running, asked, /the worker failed/);
-    }, 10_000);
+    });
 
     // Why: activities that run at a normal stop may take longer than ten seconds, and nothing has failed.
     it("a normal stop has no limit", async () => {
@@ -274,7 +274,7 @@ describe("server gone", () => {
       expect(over).toBe(false);
       done.resolve();
       await running;
-    }, 10_000);
+    });
   });
 
   // Why: local recovery and backup checks open a short-lived connection per pass; it must use only read-only RPCs and close on exit.
@@ -339,5 +339,5 @@ describe("server gone", () => {
     ]);
     expect(sessions.size).toBe(1);
     await Promise.all([...sessions].map((session) => (session.closed ? Promise.resolve() : once(session, "close"))));
-  }, 10_000);
+  });
 });

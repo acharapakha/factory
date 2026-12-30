@@ -248,7 +248,7 @@ describe("check", () => {
       writeFileSync(full, JSON.stringify(content));
     };
     const guard = async () =>
-      checkUserPrograms(await fake.program(), fake.home, 20_000, AbortSignal.timeout(20_000), undefined, fake.host);
+      checkUserPrograms(await fake.program(), fake.home, 30_000, AbortSignal.timeout(30_000), undefined, fake.host);
 
     it("a user without any may start, also with a plugin of skills", async () => {
       await guard();

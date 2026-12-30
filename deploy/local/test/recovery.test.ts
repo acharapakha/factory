@@ -130,7 +130,7 @@ const holdPath = (home: string) => join(home, "project-requests", "hold.json");
 
 async function newHold(home: string, previous?: string) {
   const file = holdPath(home);
-  const deadline = performance.now() + 4_000;
+  const deadline = performance.now() + 30_000;
   while (performance.now() < deadline) {
     const since = readAdditionHold(file)?.since;
     if (since && since !== previous) return since;

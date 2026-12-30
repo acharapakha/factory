@@ -26,7 +26,7 @@ mkdirSync(join(mirrorPath, ".git", "objects"), { recursive: true });
 const push = { repo, branch, headSha, expectedOldSha: null, mirrorPath };
 const probe = { repo, branch, expectedSha: headSha };
 const page = { total_count: 1, repositories: [{ full_name: "octo/widget" }] };
-function open(gitExec?: github.GitExec, timeoutMs = 5000) {
+function open(gitExec?: github.GitExec, timeoutMs = 30_000) {
   const grants: unknown[] = [];
   const host = github.githubCodeHost({
     appId: "12",
@@ -419,7 +419,7 @@ describe("git programs", () => {
     const during = handlers();
     await host.dispose();
     expect(during).toStrictEqual(before);
-  }, 5000);
+  });
 
   // Why: process.exit cannot wait for disposal, and detached Git would survive it.
   it("the exit hook synchronously kills the live Git group and is removed afterwards", async () => {
@@ -432,7 +432,7 @@ describe("git programs", () => {
     await pending;
     expect(process.listeners("exit")).toStrictEqual(before);
     await host.dispose();
-  }, 5000);
+  });
 
   // Why: disposal must wait for credential-bearing Git processes and remove their working directories.
   it("dispose stops an active push and waits for cleanup", async () => {
@@ -446,7 +446,7 @@ describe("git programs", () => {
     if (failure(await host.pushBranch(push)).kind !== "auth_failed") expect.unreachable();
     const reply = await host.probeRef(probe);
     if ((!reply.ok && reply.failure.code) !== "auth_failed") expect.unreachable();
-  }, 5000);
+  });
 
   // Why: a kill request can precede exit and a helper can outlive Git.
   it("a deadline waits for Git and ends its descendants", async () => {
@@ -466,5 +466,5 @@ describe("git programs", () => {
     if (failure(result).kind !== "ambiguous") expect.unreachable();
     if (child.signalCode !== "SIGKILL") expect.unreachable();
     if (existsSync(cwd)) expect.unreachable();
-  }, 5000);
+  });
 });

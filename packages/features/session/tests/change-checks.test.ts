@@ -654,7 +654,7 @@ describe("repository change checks", () => {
         early ? "withheld" : "one half",
         "withheld",
       ]);
-    }, 15_000);
+    });
 
   // Why: the first commit is finished work. A limit or an outage in the second go must not take it away.
   it("the first commit is kept when the second go doesn't come to an end", async () => {

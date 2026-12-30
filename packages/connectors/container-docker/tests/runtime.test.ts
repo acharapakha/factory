@@ -180,7 +180,7 @@ class Daemon {
   did = (prefix: string) => this.calls.some((call) => call.startsWith(prefix));
 }
 
-function setup(extra: Partial<DockerRuntimeOptions> = {}, ownLimits = false) {
+function setup(extra: Partial<DockerRuntimeOptions> = {}) {
   const dataRoot = realpathSync(mkdtempSync(join(tmpdir(), "runtime-")));
   registerTestCleanup(() => rmSync(dataRoot, { recursive: true, force: true }));
   const project = join(dataRoot, "projects/p");
@@ -193,7 +193,6 @@ function setup(extra: Partial<DockerRuntimeOptions> = {}, ownLimits = false) {
     instanceId: "local",
     socketPath: "/test.sock",
     proxyContainerId,
-    ...(!ownLimits && { keeperReadyTimeoutMs: 200 }),
     imagePolicy: {
       mode: "local_dev",
       localTrustedImages: {
@@ -363,7 +362,7 @@ describe("runtime", () => {
 
   // Why: a run whose container can't be prepared fails for good, and a busy machine can take longer than any read does.
   it("creating and starting may take 15 seconds, reading may not", async () => {
-    const { daemon, runtime } = setup({}, true);
+    const { daemon, runtime } = setup();
     stopClock();
     const held = slow(daemon, /^POST \/(networks|containers)\/.*(create|start)/, 15_000);
     const { id } = value((await sandbox(runtime)).box);
@@ -384,7 +383,7 @@ describe("runtime", () => {
     [31, false],
   ] as const)
     it(`a sandbox that needs ${seconds} seconds to become ready ${ready ? "starts" : "is refused"}`, async () => {
-      const { daemon, runtime } = setup({}, true);
+      const { daemon, runtime } = setup();
       stopClock();
       const { id } = value((await sandbox(runtime)).box);
       const held = slow(daemon, /^POST \/exec\//, seconds * 1000);
@@ -481,7 +480,7 @@ describe("runtime", () => {
     ],
   ] satisfies [string, string, (daemon: Daemon) => void][]) {
     it(`a sandbox with ${reason} is stopped and can never run an exec`, async () => {
-      const { daemon, runtime } = setup();
+      const { daemon, runtime } = setup(kind === "start_failed" ? { keeperReadyTimeoutMs: 200 } : {});
       const { id } = value((await sandbox(runtime)).box);
       arrange(daemon);
       if (error(await runtime.start(id, scope)).kind !== kind) expect.unreachable();
@@ -844,7 +843,7 @@ describe("runtime", () => {
     const exec = value(await runtime.exec(id, scope, { argv: ["agent"] }));
     for await (const _ of exec.stdout) break;
     expect(await exec.wait()).toStrictEqual({ ok: true, value: { exitCode: 0, oomKilledDuringExec: false } });
-  }, 5000);
+  });
 
   // Why: a crash between creating a probe and deleting it leaves an object no other process knows about.
   it("health checks remove this instance's probes once they are stale, and nothing else", async () => {

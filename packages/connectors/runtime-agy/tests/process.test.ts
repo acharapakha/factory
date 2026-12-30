@@ -536,7 +536,7 @@ describe("process", () => {
     await handle.interrupt("stop");
     await read;
     expect<unknown>(events).toStrictEqual([error("transient", "interrupted_stop")]);
-  }, 10_000);
+  });
 
   describe("the start", () => {
     // Why: this is the whole list. An argument or a variable more could open a route that no check has seen.

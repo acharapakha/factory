@@ -807,7 +807,7 @@ describe("connector", () => {
       fake.fault = null;
       expect(errorKind(await source.listWorkflowStates(TEAM))).toBe(operation === "read" ? "success" : "rate_limited");
       if (fake.commands.length !== 1) expect.unreachable();
-    }, 5000);
+    });
   }
 
   // Disposing during a read should not wait for the storage deadline.

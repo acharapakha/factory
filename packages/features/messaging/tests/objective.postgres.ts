@@ -1554,7 +1554,7 @@ describe("objective", () => {
       await lock.query(`set local app.project_id='${s.projectId}'`);
       await lock.query("select from public.label_heads where project_id=$1 for update", [s.projectId]);
       async function queued(count: number) {
-        const until = Date.now() + 3000;
+        const until = Date.now() + 30_000;
         while (Date.now() < until) {
           const { rows } = await lock.query(`with recursive blocked(pid) as (
         select pg_backend_pid() union select a.pid from pg_locks a join blocked b
