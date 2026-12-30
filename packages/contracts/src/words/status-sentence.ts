@@ -84,10 +84,13 @@ function missingCheck(reason: string | undefined): string {
   }
 }
 
+const failedCheck = (code: string | undefined) => code === "ci_failed" || code === "ci_return";
+const waitOver = (until: string | undefined, at: number) => until !== undefined && Date.parse(until) <= at;
+
 /** What the item waits for outside the factory's own work. */
 function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobody: string): Sentence | undefined {
   const { waitsFor, pullRequest } = progress;
-  const over = ciWaitUntil !== undefined && Date.parse(ciWaitUntil) <= at;
+  const over = waitOver(ciWaitUntil, at);
   const time = ciWaitUntil === undefined ? "" : minute(ciWaitUntil);
   const until = time ? fill(words.status.until, { time }) : "";
   const inTime = time ? fill(words.status.by, { time }) : words.status.inTime;
@@ -101,11 +104,10 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
       if (over) break;
       const [code, ...failed] = reason?.split(":") ?? [];
       if (code === "in_merge_queue") return { now: now.mergeQueue, next: fill(next.mergeQueue, { nobody, inTime }) };
-      if (code === "ci_failed")
+      if (failedCheck(code))
         return {
           now: fill(now.checkFailed, { names: failed.length ? `: ${failed.join(", ")}` : "" }),
-          next: fill(next.checkFailed, { until }),
-          action: "end",
+          next: code === "ci_failed" ? fill(next.checkFailed, { until }) : next.checkReturn,
         };
       return {
         now: fill(now.checks, { detail: missingCheck(reason) }),
@@ -222,7 +224,16 @@ export function notMoving(facts: Facts, at: number) {
     status === "unknown"
   )
     return;
-  const missing = facts.progress.waitsFor?.kind === "workflow_missing";
+  const { kind, reason } = facts.progress.waitsFor ?? {};
+  // The factory is still retrying the check or deciding whether to send it back.
+  if (
+    status === "running" &&
+    kind === "checks" &&
+    failedCheck(reason?.split(":")[0]) &&
+    !waitOver(facts.reason.ciWaitUntil, at)
+  )
+    return;
+  const missing = kind === "workflow_missing";
   if (
     !missing &&
     tasks.variant === "known" &&

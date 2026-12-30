@@ -302,7 +302,6 @@ function replies(scenario: string) {
   let reads = 0;
   let ticketReads = 0;
   let reviewRead = false;
-  let reasons = 0;
   const bindings: Binding[] = [
     [
       "GetWorkStatus",
@@ -390,10 +389,6 @@ function replies(scenario: string) {
       () => ({
         projectId: "proj-1",
         itemId: "item-1",
-        // A check fails right after the first look at the reason. The item itself doesn't move.
-        ...(scenario === "red-between" && {
-          ciWaitUntil: ++reasons === 1 ? "2099-01-02T07:04:05.000Z" : "2099-01-02T05:04:05.000Z",
-        }),
         ...((scenario === "ended" || (scenario.endsWith("-meanwhile") && reads > 1)) && { endReason: "ci_failed" }),
         ...(scenario === "closed-unproven" && { endReason: "workflow_end_unproven:op-1" }),
         ...(scenario === "cancelled" && { endReason: "owner_cancelled" }),
@@ -507,7 +502,6 @@ function replies(scenario: string) {
             pullRequest: { ...pull, url },
             waitsFor: { kind: "checks", reason: "ci_failed:unit_test:ci-ok" },
           },
-          "red-between": { pullRequest: { ...pull, url }, waitsFor: { kind: "checks", reason: "ci_failed:unit_test" } },
           "host-wait": { pullRequest: { variant: "unknown" }, waitsFor: { kind: "code_host" } },
           "held-merge": { pullRequest: { ...pull, url }, waitsFor: { kind: "approval" } },
           "slot-wait": { pullRequest: { variant: "none" }, waitsFor: { kind: "run_slot" } },

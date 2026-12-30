@@ -524,8 +524,15 @@ describe("publication", () => {
     f.store.source.requiredChecks = [];
     await f.ready();
     f.remote.ci = "failed";
+    f.remote.facts.checks_on_head = {
+      status: "known",
+      checks: {
+        headSha: head,
+        overall: "pending",
+        entries: [{ name: "test", kind: "check_run", status: "completed", conclusion: "failure" }],
+      },
+    };
     if ((await f.dispatch(f.request("merge"))).receiptState !== "proposed") expect.unreachable();
-    const wait = readChange(f.store.op).wait;
     const grant = f.store.grant;
     if (!grant) expect.unreachable();
     grant.state = { tag: "voided", cause: "revoked", scope: grant.state.scope };
@@ -543,8 +550,6 @@ describe("publication", () => {
       recoveryRef: "ci_check_missing:test",
     });
     if (f.sends.length !== 0) expect.unreachable();
-    if (!wait?.until) expect.unreachable();
-    f.time.value = Date.parse(wait.until);
     delete f.remote.facts.checks_on_head;
     if ((await f.dispatch(f.request("merge"))).receiptState !== "denied") expect.unreachable();
   });
@@ -620,9 +625,6 @@ describe("publication", () => {
     const f = mergeOnly();
     await f.ready();
     f.remote.ci = "failed";
-    const waiting = f.request("merge");
-    if ((await f.dispatch(waiting)).receiptState !== "proposed") expect.unreachable();
-    f.time.value += 5 * 60_000;
     const request = f.request("merge");
     if ((await f.dispatch(request)).receiptState !== "denied") expect.unreachable();
     const key = {
@@ -642,7 +644,6 @@ describe("publication", () => {
       representationDigest: f.remote.bodyDigest,
       checks: { overall: "failed" },
     });
-    expect(broker.readFailedMerge(op, { ...key, dispatchAttemptId: waiting.dispatchAttemptId })).toBe(null);
     expect(broker.readFailedMerge({ ...op, source: { ...op.source, openPr: 8 } }, key)).toBe(null);
     expect(broker.readFailedMerge({ ...op, verifiedPrNumber: 8 }, key)).toBe(null);
     const repo = { ...op.source.repo, name: "other" };

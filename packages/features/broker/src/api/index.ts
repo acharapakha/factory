@@ -1,7 +1,7 @@
 import { CI_FAILED, HOST_UNREADABLE } from "@acharapakha/factory-ports/code-host";
 import { APPROVAL_HELD } from "../activities/authority.ts";
 import type { BrokerOperation } from "../activities/types.ts";
-import { isOperation, redUntil } from "../stored-operation.ts";
+import { isOperation } from "../stored-operation.ts";
 
 /** The pull request of an operation, as the broker's own calls and probes recorded it. */
 export type StoredPullRequest =
@@ -17,13 +17,11 @@ export type StoredPullRequest =
 
 /** What the last answer about a step waits for. */
 export interface StoredWait {
-  /** `proposed` was never sent and is asked for again. `sent` went out, and only the host can tell what became of it. */
-  readonly step: "proposed" | "sent";
+  /** A denied merge can still be on its way back to the writer. */
+  readonly step: "proposed" | "sent" | "denied";
   readonly kind: "checks" | "code_host" | "approval";
   /** What is missing, when it is more than a check that still runs. */
   readonly reason?: string;
-  /** Until when a new run of the failed checks counts. The item's own wait may end before. */
-  readonly until?: string;
 }
 
 function pullRequestOf(op: BrokerOperation): StoredPullRequest {
@@ -65,20 +63,13 @@ function pullRequestOf(op: BrokerOperation): StoredPullRequest {
 function waitOf(op: BrokerOperation): StoredWait | undefined {
   const { attempts, observations, plan } = op;
   const last = attempts.at(-1);
-  if (last?.answer?.receiptState === "proposed") {
+  const { receiptState, recoveryRef: reason } = last?.answer ?? {};
+  if (receiptState === "denied" && reason?.split(":")[0] === CI_FAILED)
+    return { step: "denied", kind: "checks", reason: reason.replace(CI_FAILED, "ci_return") };
+  if (last && receiptState === "proposed") {
     if (last.reason === HOST_UNREADABLE) return { step: "proposed", kind: "code_host" };
     if (last.reason === APPROVAL_HELD) return { step: "proposed", kind: "approval" };
-    const { recoveryRef: reason } = last.answer;
-    const until =
-      reason?.split(":")[0] === CI_FAILED
-        ? redUntil(op, last.waiting?.checks_on_head ?? (last.refusal ?? last).snapshot?.live?.checks_on_head)
-        : undefined;
-    return {
-      step: "proposed",
-      kind: "checks",
-      ...(reason !== undefined && { reason }),
-      ...(until !== undefined && { until: new Date(until).toISOString() }),
-    };
+    return { step: "proposed", kind: "checks", ...(reason !== undefined && { reason }) };
   }
   const sent = plan.steps.find(({ receipt: { tag } }) => tag === "observed" || tag === "reconciling");
   const probe = observations.findLast(({ stepId }) => stepId === sent?.stepKey)?.result;

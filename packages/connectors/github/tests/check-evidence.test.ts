@@ -61,6 +61,7 @@ function fixture(timeoutMs = 15000, hostname = "github.com") {
       run_number: id,
       event: "pull_request",
       head_branch: "topic",
+      pull_requests: [{ number: 7 }],
       head_sha: sha,
       status: "completed",
       conclusion,
@@ -267,6 +268,88 @@ function twice() {
   };
   return { ...f, older, read, suite, suites, commit };
 }
+
+describe("rerunning failed jobs", () => {
+  it("only starts completed first attempts, once per failed suite", async () => {
+    const f = fixture();
+    const run = f.head.run;
+    const url = `${run.url}/rerun-failed-jobs`;
+    f.answers.set(url, () => new Response(null, { status: 201 }));
+    const ask = async () => {
+      const host = f.open();
+      try {
+        return await host.rerunFailed(repo, f.input([entry, aggregate]).checks, false, "topic", 7);
+      } finally {
+        await host.dispose();
+      }
+    };
+    run.run_attempt = 1;
+    expect(await ask()).toBe("running");
+    run.status = "queued";
+    expect(await ask()).toBe("running");
+    run.run_attempt = 2;
+    run.status = "in_progress";
+    expect(await ask()).toBe("running");
+    run.status = "completed";
+    expect(await ask()).toBe("not");
+    run.conclusion = "success";
+    expect(await ask()).toBe("running"); // the checks still show the old failure
+    expect(f.calls.filter((r) => r.method === "POST").map((r) => r.url)).toStrictEqual([url]);
+  });
+
+  it("never reruns other events, branches or pull requests on the approved commit", async () => {
+    const f = fixture();
+    f.head.run.run_attempt = 1;
+    const host = f.open();
+    for (const event of ["workflow_dispatch", "deployment", "push", "pull_request_target", undefined]) {
+      Object.assign(f.head.run, { event });
+      expect(await host.rerunFailed(repo, f.input().checks, false, "topic", 7)).toBe("not");
+    }
+    for (const pull_requests of [undefined, [], [{ number: 8 }], [{ number: 7 }, { number: 8 }]]) {
+      Object.assign(f.head.run, { event: "pull_request", pull_requests });
+      expect(await host.rerunFailed(repo, f.input().checks, false, "topic", 7)).toBe("not");
+    }
+    Object.assign(f.head.run, { head_branch: "other", pull_requests: [{ number: 7 }] });
+    expect(await host.rerunFailed(repo, f.input().checks, false, "topic", 7)).toBe("not");
+    expect(f.calls.filter((r) => r.method === "POST")).toHaveLength(0);
+    await host.dispose();
+  });
+
+  it("rereads after a lost reply, even before GitHub increments the attempt", async () => {
+    for (const queued of [true, false]) {
+      const f = fixture();
+      const run = f.head.run;
+      run.run_attempt = 1;
+      f.answers.set(`${run.url}/rerun-failed-jobs`, () => {
+        if (queued) run.status = "queued";
+        throw new DOMException("lost", "TimeoutError");
+      });
+      const host = f.open();
+      expect(await host.rerunFailed(repo, f.input().checks, false, "topic", 7)).toBe(queued ? "running" : "not");
+      expect(f.calls.filter((r) => r.url.includes("/actions/")).map((r) => r.method)).toStrictEqual([
+        "GET",
+        "POST",
+        "GET",
+      ]);
+      await host.dispose();
+    }
+  });
+
+  it("a failure outside Actions or a mismatched commit prevents even a partial rerun", async () => {
+    const f = fixture();
+    f.head.run.run_attempt = 1;
+    const host = f.open();
+    for (const extra of [
+      { ...entry, suiteId: 99 },
+      { ...entry, kind: "commit_status" as const },
+    ])
+      expect(await host.rerunFailed(repo, f.input([entry, extra]).checks, false, "topic", 7)).toBe("not");
+    f.head.run.head_sha = baseSha;
+    expect(await host.rerunFailed(repo, f.input().checks, false, "topic", 7)).toBe("not");
+    expect(f.calls.filter((r) => r.method === "POST")).toHaveLength(0);
+    await host.dispose();
+  });
+});
 
 describe("check evidence", () => {
   afterEach(() => jest.useRealTimers());

@@ -55,7 +55,7 @@ import {
 import { type ItemRun, RuntimeRevoked } from "./item-run.ts";
 import { beginRepair, waitForRepair } from "./main-repair.ts";
 import { type EndReason, reported } from "./reasons.ts";
-import { roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
+import { firstPollCiWaitEnabled, roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import type { Approval, ShipPhase } from "./types.ts";
 
 /** A void sends the operation back to the gate with fresh facts; at this many the owner has to look. */
@@ -963,8 +963,9 @@ async function failedCheck(
   if (back.value.edge.to.variant !== "stage") return stop(reported(failed));
 
   await run.running();
-  // Storage takes a finding back only while the item waits for CI. A hold ended that wait, so it begins anew.
-  if (afterHold) await run.waitsForCi((now() + CI_WAIT.maxMs) as Instant);
+  // Storage takes a finding back only during a CI wait. A first-poll denial has none, and a hold cleared it.
+  if (afterHold || (state.ciWaitUntil === null && firstPollCiWaitEnabled()))
+    await run.waitsForCi((now() + CI_WAIT.maxMs) as Instant);
   if (state.ciWaitUntil !== null && now() >= state.ciWaitUntil) return stop("ci_wait_exhausted");
   const request = { ...stageRequest(run, scope), operationId, approvalId, dispatchAttemptId };
   const answer = await run.outlast(orNull(run.call.returnCi(request)));
