@@ -4,9 +4,10 @@ import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import { type ActivityRow, validateLogicalTurn } from "@acharapakha/factory-contracts";
+import * as db from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, publishTurns } from "../src/activities/host/index.ts";
-import { activityBuffer, outputBuffer } from "../src/api/index.ts";
+import { activityBuffer, outputBuffer, readRunCommand } from "../src/api/index.ts";
 import { execution, turn } from "./host-fixture.ts";
 
 const { logicalTurn, fence } = execution;
@@ -21,10 +22,92 @@ const row = (sequence: number): ActivityRow => ({
   status: "working",
 });
 
+function commandRead() {
+  const { projectId } = logicalTurn;
+  const { runId } = fence;
+  spyOn(db, "isOwner").mockReturnValue(true);
+  const state = {
+    fence,
+    active: true,
+    terminal: false,
+    ended: false,
+    reason: "new_attempt",
+    state: { tag: "in_turn", runId, attachActive: false, turn: logicalTurn },
+    revision: 1,
+    turn: { logicalTurn, fence },
+  } as const;
+  const run = spyOn(db, "readRunState").mockResolvedValue(state);
+  const output = outputBuffer();
+  const publish = (lines: string[] | "withheld", startedAt = 1) =>
+    output.publish({
+      logicalTurn,
+      fence,
+      state: "command",
+      snapshot: {
+        startedAt: new Date(startedAt).toISOString(),
+        end: null,
+        view:
+          lines === "withheld"
+            ? { variant: "withheld" }
+            : { variant: "visible", command: "print:", lines, partial: false, cut: false },
+      },
+    });
+  const read = (clean: Parameters<typeof readRunCommand>[3]) => readRunCommand({ projectId }, runId, output, clean);
+  return { publish, read, end: () => run.mockResolvedValue({ ...state, turn: null }) };
+}
+
 describe("activity", () => {
   afterEach(() => {
     mock.restore();
     jest.useRealTimers();
+  });
+
+  // Why: A value known only to the API can span lines and must stay hidden even after scrolling away.
+  it("withholds the command when the displayed lines match together", async () => {
+    const { publish, read } = commandRead();
+    const encoded = Buffer.from("synthetic-protected-1").toString("base64");
+    const lines = [encoded.slice(0, 24), encoded.slice(24)];
+    publish(lines);
+    const clean = async (value: unknown) => value !== ["print:", ...lines].join("\n");
+    expect((await read(clean))?.snapshot?.view).toEqual({ variant: "withheld" });
+    publish(["later"]);
+    expect((await read(clean))?.snapshot?.view).toEqual({ variant: "withheld" });
+  });
+
+  // Why: A reservation can end while the reader's scan is in flight.
+  it("returns no snapshot when the turn ends during the scan", async () => {
+    const { publish, read, end } = commandRead();
+    publish(["working"]);
+    const answer = await read(async () => {
+      end();
+      return true;
+    });
+    expect(answer).toMatchObject({ turn: null, snapshot: null });
+  });
+
+  // Why: A newer command replaces the buffer's only record of withholding.
+  it("returns no snapshot when the command is withheld and replaced during the scan", async () => {
+    const { publish, read } = commandRead();
+    publish(["first"]);
+    const answer = await read(async (value) => {
+      if (typeof value === "string") publish(["next"], 2);
+      else if (value.snapshot) publish("withheld");
+      return true;
+    });
+    expect(answer?.snapshot).toBeNull();
+  });
+
+  // Why: A later refusal must win over a pending read, while ordinary progress must still allow a checked answer.
+  it("keeps a checked snapshot through new lines unless the command was withheld", async () => {
+    const { publish, read } = commandRead();
+    publish(["first"]);
+    const during = (next: string[] | "withheld") =>
+      read(async () => {
+        publish(next);
+        return true;
+      });
+    expect((await during(["second"]))?.snapshot?.view).toMatchObject({ lines: ["first"] });
+    expect((await during("withheld"))?.snapshot?.view).toEqual({ variant: "withheld" });
   });
 
   it("a replay cannot renew activity and a fresh heartbeat can resume it without restoring expired rows", () => {

@@ -373,6 +373,11 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
   Silence leaves the window intact.
   Final timing clears it.
   A restart loses it.
+- The same private `output` channel accepts the latest scanned workspace command for a live execution.
+  Each snapshot replaces the last in memory and expires with the turn.
+  `readRunCommand(context, runId, output, clean)` checks the verified owner, the reservation and the fence before applying the API's scan to the answer.
+  A match hides this command even if later lines would pass.
+  Commands never enter agent messages or progress reports.
 - `readRunOutput(context, runId, output)` requires the verified owner's context. Both publication and reading check the live reservation and fence. An ended or replaced turn has no readable text. Show these untrusted statements as plain text with controls escaped. They prove nothing.
 - `readRunActivity(context, runId, activity)` takes a freshly authorized owner context and that same buffer. It reads the stored phase and fence on every call. Only a matching live reservation in `in_turn` can show observations. Without observations the answer has `absent` freshness and no rows.
 - `split` sends a bounded ticket list from the private runner to the API after checking the live turn and its labels.
@@ -544,6 +549,21 @@ Missing, failed or late scans stop release.
 **Limit:** a fragment already shown before another message completes a secret cannot be recalled.
 
 One scan runs at a time beside the turn, with five seconds for each message and room for eight waiting messages. A full queue drops the newest message and marks a gap. Its text still counts in later scans. The turn never waits for this view and a failed observation cannot fail it. The independent final transcript check still applies.
+
+### Live commands
+
+The host observes the workspace `run` command, including a review's requested Git diff.
+File helpers, review preparation and cleanup commands are private to the host.
+Only the latest command can send a changed snapshot, at most once per second.
+The host checks the original command and the latest output with the same exact and pattern scans as live messages.
+The output scan includes up to 64 KiB before the last 8 KiB, and only deeply indented base64 lines can exceed that margin of 16 times the maximum protected value length.
+The host checks the displayed text again after replacing controls and shortening it to one command line and up to 20 output lines.
+Only complete lines appear while running.
+A normal exit completes the last line too, showing its tail if the line alone exceeds 8 KiB.
+As with any streamed text, a fragment shorter than 16 characters can appear while a value is still being written.
+A match withholds both texts for that command, and a failed or missing scan makes them unavailable after at most five seconds.
+Neither affects the independent tool answer or starts containment.
+A lost update, a newer command or the end of the turn can leave a command or its exit unseen.
 
 ### Output checks
 

@@ -2008,6 +2008,41 @@ export function startedServiceTests(cli: {
       expect(liveOutput()?.nextRun(projectId)).toBeUndefined();
     });
 
+    // Why: Only the current owner may see a command, and some values are known only to the API.
+    it("live commands are private to the owner and disappear with the reservation", async () => {
+      const { owner, enableChat, client, asProgram, grant, phase, runId, replace, observations, logicalTurn, fence } =
+        await watchService();
+      await phase("in_turn");
+      await grant(1);
+      expect((await owner.getProjectCapabilities()).operations).toContain("GetRunCommand");
+      const read = async () => (await owner.getRunCommand(runId)).snapshot;
+      expect(await read()).toBeNull();
+      const startedAt = new Date().toISOString();
+      const publish = (command: string) =>
+        observations().output?.({
+          logicalTurn,
+          fence,
+          state: "command",
+          snapshot: {
+            startedAt,
+            view: { variant: "visible", command, lines: [], cut: false, partial: false },
+            end: null,
+          },
+        });
+      await publish("pwd");
+      expect(await read()).toMatchObject({ view: { command: "pwd" } });
+      for (const viewer of [client(enableChat()), await asProgram()])
+        await expect(viewer.getRunCommand(runId)).rejects.toThrow(
+          expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "access_denied"),
+        );
+      await publish(runnerKey);
+      expect((await read())?.view).toStrictEqual({ variant: "withheld" });
+      await publish("pwd");
+      expect((await read())?.view).toStrictEqual({ variant: "withheld" });
+      await replace();
+      expect(await read()).toBeNull();
+    });
+
     // A second scan at the public address protects values known only to the API.
     it("live output needs the owner's own login and stays with the served project", async () => {
       const other = openMemoryProject();
