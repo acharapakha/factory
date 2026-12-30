@@ -102,6 +102,25 @@ describe("earlier try", () => {
     expect(await lastChange(first, reads({}, { joins: [foreign] }))).toBe(headRevision);
   });
 
+  // Why: a partial attempt with no sealed summary must leave the complete earlier diff available to the next round.
+  it("carries the same complete diff after a writer finishes without a sealed change", async () => {
+    const round = { traversalId: "writer", baseRevision: moved, headRevision: joined, reason: "no_change_summary" };
+    const db = {
+      ...reads({}, { joins: [join] }),
+      item: async () => ({ ...item, route: [{ stageId: "writer", traversalId: "writer", round }] }),
+      traversalRuns: async () => [{ ...run, headRevision: null }],
+      continuation: async () => null,
+    };
+    const { itemId } = run;
+    if (!validateItemId(itemId)) expect.unreachable();
+    expect(await lastChange(itemId, db)).toBe(joined);
+    const next = await ship.workspace(
+      { itemId, assignmentId: run.assignmentId, traversalId: "writer", runId: run.runId },
+      db,
+    );
+    expect(next?.earlier?.diffDigest).toBe(joinedDiff);
+  });
+
   const unusable: Partial<ChangeSummary>[] = [
     { truncated: true },
     { labels: { ...labels, sensitive: true, sSources: ["private"] } },

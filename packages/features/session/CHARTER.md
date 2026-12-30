@@ -337,6 +337,9 @@ The read-only researcher can also return a triage finding or a single test for t
   With `workspace.earlier` the host lays the stored diff of the preceding round over a writer's fresh clone as uncommitted changes, with conflict markers where it clashes, and the first turn is told so, with any quoted reviewer objection.
   A diff that is gone or can't be laid down leaves the clean clone and omits the objection.
   The run takes over `earlier.labels` when its assembly is stored.
+  With `workspace.pushed` the host takes the last pushed commit from a sealed local copy into `refs/factory/last-pushed` without moving the checkout.
+  The first turn points to the ref when the worker found fewer files in the carried change.
+  A refused join is explained in the new round's rules with a step the writer can take.
   Resolve repository IDs to local paths and approved hosts.
   Supply skill files as relative names, executable bits and bytes.
   Use the private content store for launch, since the run has no bound bearer yet.
@@ -350,6 +353,10 @@ The read-only researcher can also return a triage finding or a single test for t
 - Supply private output sinks, the list of rotated secrets and a scanner. `facts` returns trusted failures, staged requests and outstanding waits. A normal end without a wait is a result. What a reviewer says after its last tool call is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff. The host scans it, gives it to `keepArtifact` and seals its digest in the journal. Anything else is no answer: the host reports `review_unanswered`, and the run still completes.
 - Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request. The host checkpoints measured counts for each attempt before reading the next event and removes its checkpoint if a later measurement is invalid or the write fails. When the stream ends, it sends the valid totals it has in memory. An omitted cache-write count in any measurement leaves the total cache-write count unknown. The host seals and cleans up the turn while the request runs. The activity waits for the request afterward, up to cancellation or the host's deadline. On startup it lists its own old checkpoints and recovers them in the background, one at a time. Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store. Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
+  Before that check can reset the workspace, or when the writer ends with a delegation request, the host looks for applied carried paths that are still staged, edited or untracked.
+  It gives the writer the usual correction in the same session and lists the paths after scanning them.
+  The writer can commit the remaining work or restore it.
+  If the carried paths are still dirty, the host reports the incomplete work and seals a normal completion without a change summary or delegation request, so the existing round restart carries the last finished diff again.
   The command runs for up to ten minutes in a fresh home in the writer's sandbox, on the finished commit with ignored files kept and `BASE` set to the pinned revision.
   It applies the same loopback proxy bypass to checks in existing sandboxes.
   The root scripts used during the check come from the base, including scripts called by `check:changed`.
@@ -418,7 +425,10 @@ A clash still returns the conflicting files.
 - Supply the pinned scanner, the compiled policy's protected paths, masked directory roots, contract test paths, exact paths amended for this item and head, and all prior PoC records for the repository.
   The host checks the combined diff and individual changes, including commit metadata and raw changed blobs.
   A protected file in the combined diff goes on, because the ship gate names it to whoever approves.
-  One that only an earlier commit touched, or that a link leads to, is refused.
+  A join also names a protected path touched only in the history going out with the push as a modified file with zero added or deleted lines.
+  The staged diff still describes the net tree change.
+  A direct push check still refuses an intermediate protected path missing from its combined diff.
+  Unsafe links and links to protected paths are still refused.
   The host scans whole parts in portions of at most 8 MiB and refuses a single part above 8 MiB or a total above 64 MiB.
   Every portion must pass, the scan digest covers all parts, and private quarantine holds at most the portion that failed.
   A scan failure or finding withholds the push and requests containment.

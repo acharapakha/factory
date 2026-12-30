@@ -10,6 +10,37 @@ import { type CommandEnd, commandRunner, type Sandbox } from "./workspace-tools/
 const limitMs = 30_000;
 const maxBytes = EXACT_LIMITS.maxInputBytes;
 
+/** Includes staged changes even where the worktree has been restored, and additions left untracked. */
+export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal) {
+  const end = await commandRunner(box).run(
+    {
+      argv: [
+        "git",
+        "-c",
+        "core.fsmonitor=false",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+      ],
+      workdir: "/workspace",
+      limitMs,
+      keep: { head: maxBytes, tail: 0 },
+    },
+    signal,
+  );
+  requireHost(
+    end.kind === "exited" && end.exitCode === 0 && !end.outOfMemory && !end.output.dropped,
+    "carried_work_unreadable",
+  );
+  return Buffer.from(end.output.head)
+    .toString()
+    .split("\0")
+    .filter(Boolean)
+    .map((entry) => entry.slice(3));
+}
+
 // Start with the tracked files at HEAD, then include edits, deletions and new files without touching the real index.
 const capture = String.raw`exec 2>/dev/null
 dir=$(mktemp -d /tmp/index.XXXXXXXX)

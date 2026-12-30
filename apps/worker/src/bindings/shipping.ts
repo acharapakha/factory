@@ -654,12 +654,31 @@ export function shipping(
       const continueFrom = await read.continuation(scope.runId);
       const head = fresh && round.headRevision;
       const earlier = head && !continueFrom ? await this.carry(scope.itemId, head, read) : undefined;
+      const pushed = !scope.delegation && (fresh || start || continueFrom) && (await lastPush(scope.itemId, read));
+      const journal = pushed && !pushed.mirror && (await read.changeJournal(scope.itemId, pushed.headRevision));
+      const mirror = pushed && (pushed.mirror || journal);
+      const carriedHead = (earlier && head) || continueFrom?.headRevision || start?.headRevision;
+      let suggest = false;
+      if (pushed && mirror && carriedHead && carriedHead !== pushed.headRevision) {
+        const [carried, published] = await Promise.all([
+          read.changeSummary(scope.itemId, carriedHead),
+          read.changeSummary(scope.itemId, pushed.headRevision),
+        ]);
+        suggest = !!(
+          carried &&
+          !carried.truncated &&
+          published &&
+          !published.truncated &&
+          carried.files.length < published.files.length
+        );
+      }
       return {
         repository,
         baseRevision: round?.baseRevision ?? baseRevision,
         ...(start && { start }),
         ...(continueFrom && { continueFrom }),
         ...(earlier && { earlier }),
+        ...(pushed && mirror && { pushed: { headRevision: pushed.headRevision, mirror, ...(suggest && { suggest }) } }),
       };
     },
     async earlier({ itemId, assignmentId, traversalId }, read) {

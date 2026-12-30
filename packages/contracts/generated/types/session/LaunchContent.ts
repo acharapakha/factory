@@ -37,6 +37,17 @@ export interface LaunchContent {
       headRevision: string;
       journalId: string;
     };
+    /**
+     * The last commit pushed for this ticket and the local sealed copy that holds it.
+     */
+    pushed?: {
+      headRevision: string;
+      mirror: string;
+      /**
+       * The carried change has fewer files than this commit.
+       */
+      suggest?: boolean;
+    };
   };
   /**
    * Read only the intake revision, with no network and at most the checkpoint tool. The host supplies the identity.

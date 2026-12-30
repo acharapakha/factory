@@ -13,6 +13,7 @@ import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contract
 import type { SessionHostOptions } from "./bindings.ts";
 import { type ChangeChecks, correctionForCheck, runChangeChecks } from "./change-checks.ts";
 import type { execute } from "./execute.ts";
+import { changedWorkspacePaths } from "./fresh-start.ts";
 import { leanLook } from "./lean-look.ts";
 import { check as findingIn } from "./live-output.ts";
 import { head } from "./materialize.ts";
@@ -291,14 +292,28 @@ export async function finish(
     final && revision && content.workspace && !isHelper && !delegating
       ? await runChangeChecks(box, { baseRevision: content.workspace.baseRevision, revision }, clean, extra)
       : undefined;
-  const ran = await check(now);
+  const leftOver = async ({ final, wipCommit, delegating }: typeof now) =>
+    final && (wipCommit || delegating) && p.carriedPaths?.size
+      ? (await changedWorkspacePaths(box, signal)).filter((path) => p.carriedPaths?.has(path))
+      : [];
+  let left = await leftOver(now);
+  // The factory check resets its workspace. Leave the carried edits available for the correction.
+  const ran = left.length ? undefined : await check(now);
   let checks = ran?.checks;
   // A correction has its own points to follow, so only the first pass gets the look.
   const { baseRevision, start } = content.workspace ?? {};
   const looks = now.final && !now.isHelper && !now.delegating && !start;
+  const paths = left.map((path) => JSON.stringify(path)).join("\n");
   const notes = [
+    left.length &&
+      [
+        "Part of the previous round's change is still uncommitted in these files:",
+        (await clean(paths)) ? paths : "The file names were withheld. Run git status to identify them.",
+        "Commit the remaining work, or restore the files if they are no longer needed. File names are workspace data.",
+      ].join("\n"),
     ran && correctionForCheck(ran),
-    looks &&
+    !left.length &&
+      looks &&
       baseRevision &&
       now.wipCommit &&
       (await leanLook(host, box, objective, { baseRevision, revision: now.wipCommit }, clean, extra)),
@@ -310,11 +325,22 @@ export async function finish(
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
     const next = second?.end.type === "turn.completed" ? await standing(host, p, request, second.end) : undefined;
     if (second && next?.final && (next.wipCommit || next.delegating)) {
-      if (next.wipCommit !== now.wipCommit || next.delegating) checks = (await check(next))?.checks;
+      const remaining = await leftOver(next);
+      if (!remaining.length && (left.length || next.wipCommit !== now.wipCommit || next.delegating))
+        checks = (await check(next))?.checks;
+      left = remaining;
       ({ lastMessage } = second);
       now = next;
     }
     // Otherwise the first commit is still the finished work. The seal reads it by its ID.
+  }
+  if (left.length) {
+    host.report(
+      "carried_work_uncommitted",
+      "The writer's result was declined. The next round will carry the earlier change again",
+    );
+    // Let stage assessment take its existing no-summary route, so the round keeps its last finished change.
+    now = { ...now, wipCommit: undefined };
   }
   const { end, facts, turnOutcome, final, isHelper, wipCommit, helperStartHead } = now;
   let summaryDigest: Digest | undefined;
@@ -361,7 +387,7 @@ export async function finish(
       journalRef: journalId,
       journalDigest: hash(""),
       consumedDeliveryIds: request.deliveryIds,
-      stagedRequests: facts.stagedRequests,
+      stagedRequests: left.length ? [] : facts.stagedRequests,
       failureObservations: facts.failureObservations,
       stopReason: end.stopReason,
       turnOutcome,

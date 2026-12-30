@@ -663,7 +663,13 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
   };
   if (stage.round?.traversalId === traversalId) {
     const { reason, headRevision } = stage.round;
-    content.rules = `Previous round ended with ${reason}.\n${content.rules}`;
+    const previous =
+      reason === "join_refused:protected_path"
+        ? "The join with the target branch failed the protected-path check. Inspect symlinks in the change and in any previously pushed commits. Remove or redirect an unsafe link in your change, and tell the owner if an unsafe link is already in pushed history. If an earlier commit made a protected edit the ticket no longer needs, restore the target version and commit the restoration along with the rest of the correction. Protected paths touched in the history going out with the push are named for approval."
+        : reason.startsWith("join_refused:")
+          ? `The join with the target branch failed the pre-push check (${reason.slice("join_refused:".length)}). Check the carried change against the refreshed target, address the reported cause, and commit the corrected change. If the cause is outside the change, explain what blocks it.`
+          : `Previous round ended with ${reason}.`;
+    content.rules = `${previous}\n${content.rules}`;
     if (headRevision && workspace && !reviews) {
       const note = await stored(readTogether(context, (read) => previousCheckFailure(read, itemId, headRevision)));
       if (note) content.rules += `\n${note}`;

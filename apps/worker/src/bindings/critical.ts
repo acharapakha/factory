@@ -46,6 +46,8 @@ interface Change {
   /** The ticket of the item and its comments. */
   readonly ownSources: readonly string[];
   readonly checks: ChangeSummary["checks"];
+  readonly summary: Pick<ChangeSummary, "files">;
+  readonly joined?: object;
 }
 
 /** What the rules for critical changes look at. `paths` are those that the project file calls critical. */
@@ -56,10 +58,19 @@ export async function criticalFacts(
   compare: typeof changedFiles = changedFiles,
 ) {
   const { mirrorPath, baseRevision, headRevision, ownSources } = change;
-  const files = await compare({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
-  if (!files.ok) throw new host_unreadable("The files of the finished change can't be read now");
+  const compared = await compare({ mirrorPath, baseSha: baseRevision, headSha: headRevision }, contentMatters);
+  if (!compared.ok) throw new host_unreadable("The files of the finished change can't be read now");
+  const files = compared.value.slice();
+  if (change.joined) {
+    // The sealed joined summary also names protected paths with no net diff. Include them in the approval evidence.
+    const comparedPaths = new Set(files.map(({ path }) => path));
+    for (const { path, status, additions, deletions, binary } of change.summary.files ?? []) {
+      if (status === "modified" && additions === 0 && deletions === 0 && !binary && !comparedPaths.has(path))
+        files.push({ path, change: "changed" });
+    }
+  }
   const facts = {
-    files: files.value,
+    files,
     paths: criticalPaths,
     ownSources,
     commands: (change.checks ?? []).filter(({ command }) => command !== "pnpm run check:changed"),
@@ -74,7 +85,7 @@ export async function criticalFacts(
   if (firstFailed.baseRevision !== baseRevision) {
     // What the target branch got meanwhile is nobody's correction. A file of the change that both touched stays named.
     const before = await changed(firstFailed.baseRevision, firstFailed.headRevision);
-    const own = new Set([...before, ...files.value.map(({ path }) => path)]);
+    const own = new Set([...before, ...compared.value.map(({ path }) => path)]);
     paths = paths.filter((path) => own.has(path));
   }
   return { ...facts, afterRed: { headRevision: firstFailed.headRevision, paths } };

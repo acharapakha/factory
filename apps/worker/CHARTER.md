@@ -51,6 +51,8 @@ Owns the process of the control worker: its settings, its connections, and the b
 
 The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
 The writer receives an eligible diff with its labels and any verified, scanned objection to the same change.
+For an open pull request, the worker names the last verified push and its sealed local copy in the continuing writer's launch.
+It asks the host to point out the ref when the carried summary has fewer files than the pushed summary.
 When the diff cannot be carried, the writer starts from the refreshed base and its objective says that the earlier change and objection were left out.
 Shipping checks the pinned base of this round and retains the item's branch and pull request.
 A return or a second writer starts from the finished work of the current round.
@@ -58,6 +60,7 @@ A later reviewer compares with the previous head only when a complete review on 
 Otherwise the reviewer sees the full change from the pinned base.
 The answer always covers the current head.
 The worker supplies the previous base for the head being compared and stores the Git host's proof when a clean join preserves the base-relative change.
+It includes protected paths recorded only in the joined history in the evidence supplied to the ship gate.
 It uses that proof to describe the original review on the pull request.
 Sandbox results identify the writer's commit, and the repository checks run on the joined commit.
 

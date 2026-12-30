@@ -4,7 +4,7 @@ import type { LaunchContent } from "@acharapakha/factory-contracts";
 import { skillDigest } from "@acharapakha/factory-contracts/digest";
 import { SAFE_ID } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
-import { objectId } from "./git.ts";
+import { mirror, objectId } from "./git.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
@@ -27,6 +27,26 @@ export async function localSource(host: SessionHostOptions, { workspace, review,
     ? { path: mirrorPath(host.root, start.journalId), baseRevision: start.headRevision }
     : { path, baseRevision };
   return { repository, hosts: research ? [] : hosts };
+}
+
+export const LAST_PUSHED_REF = "refs/factory/last-pushed";
+
+/** Import a trusted copy without running Git in the source or moving the writer's HEAD. */
+export async function keepPushed(
+  root: string,
+  workspace: string,
+  { headRevision, mirror: name, suggest }: NonNullable<NonNullable<LaunchContent["workspace"]>["pushed"]>,
+  runGit: ReturnType<SessionHostOptions["output"]>["runGit"],
+) {
+  const path =
+    name.startsWith("journal-") && /^journal-[0-9a-f]{64}$/.test(name)
+      ? mirrorPath(root, name)
+      : join(dirname(root), "joined", name);
+  const git = mirror(join(workspace, ".git"), headRevision.length, runGit);
+  await git.take(path, headRevision, 4 * 1024 ** 3);
+  await git.updateRef(LAST_PUSHED_REF, headRevision);
+  if (suggest)
+    return `The carried change has fewer files than the last commit pushed to this ticket's open pull request. Inspect \`git show ${LAST_PUSHED_REF}\` for missing work and recover only the changes the ticket still needs.`;
 }
 
 export async function stageSkills(host: SessionHostOptions, root: string, skills: LaunchContent["skills"]) {

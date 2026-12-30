@@ -32,6 +32,7 @@ import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import * as platformDb from "@acharapakha/factory-platform-db";
 import { parse } from "yaml";
+import { criticalFacts } from "../src/bindings/critical.ts";
 import { reviewSource } from "../src/bindings/review-return.ts";
 import { shipping, writesIn } from "../src/bindings/shipping.ts";
 import { fixture, ids, intake, proposal, service } from "./fixtures.ts";
@@ -1054,6 +1055,61 @@ describe("shipped commit", () => {
     await expect(foreign.source(stage(), db)).rejects.toThrow(/publication/);
     const correction = read({ publications: async () => [saved], traversalRuns: async () => [prior] });
     await expect(ship.source(stage(), correction)).rejects.toThrow(/non_fast_forward/);
+  });
+
+  // Why: after losing carried files, the next writer needs the verified published head alongside the smaller diff.
+  it("points a continuing writer to the saved push when the carried change has fewer files", async () => {
+    const saved = await publication();
+    const round = {
+      traversalId: "writer",
+      baseRevision,
+      headRevision: prior.headRevision,
+      reason: "no_change_summary",
+    };
+    const carried = { path: "carried.ts", status: "added" as const, additions: 1, deletions: 0, binary: false };
+    const mirror = `journal-${"1".repeat(64)}`;
+    const db = read({
+      item: async () => ({ ...item, route: [{ stageId: "writer", traversalId: "writer", round }] }),
+      publications: async () => [saved],
+      continuation: async () => null,
+      changeJournal: async (_, revision) => (revision === headRevision ? mirror : undefined),
+      changeSummary: async (_, revision) => ({
+        ...change,
+        headRevision: revision,
+        files: revision === headRevision ? [carried, { ...carried, path: "missing.ts" }] : [carried],
+      }),
+    });
+    if (!validateItemId(itemId)) expect.unreachable();
+    const workspace = await resolver().workspace(
+      { itemId, assignmentId: run.assignmentId, traversalId: "writer", runId: run.runId },
+      db,
+    );
+    expect(workspace?.earlier?.diffDigest).toBe(change.diffDigest);
+    expect(workspace?.pushed).toEqual({ headRevision, mirror, suggest: true });
+    round.headRevision = headRevision;
+    const whole = await resolver().workspace(
+      { itemId, assignmentId: run.assignmentId, traversalId: "writer", runId: run.runId },
+      db,
+    );
+    expect(whole?.pushed).toEqual({ headRevision, mirror });
+  });
+
+  // Why: a join's history-only protected path needs evidence even though Git's net comparison omits it.
+  it("binds the protected history named by the joined summary into the gate evidence", async () => {
+    const path = "CHARTER.md";
+    const joined = {
+      mirrorPath: "/sealed",
+      baseRevision,
+      headRevision,
+      ownSources: [],
+      checks: undefined,
+      summary: { files: [{ path, status: "modified" as const, additions: 0, deletions: 0, binary: false }] },
+    };
+    const compare = async () => ({ ok: true as const, value: [] });
+    expect((await criticalFacts({ ...joined, joined: {} }, [], undefined, compare)).files).toEqual([
+      { path, change: "changed" },
+    ]);
+    expect((await criticalFacts(joined, [], undefined, compare)).files).toEqual([]);
   });
 
   // A later join may supersede an unpushed intermediate commit but must still contain the last proven push.

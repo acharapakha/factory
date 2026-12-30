@@ -371,6 +371,132 @@ describe("repository change checks", () => {
     expect(w.f.inputs[1]?.objective.text ?? "").toMatch(/pnpm run check:changed` ended with exit code 1/);
   });
 
+  // Why: the factory must ask about staged and unstaged carried work before its check can reset either.
+  it.each([false, true])(
+    "gives a partial writer a correction before accepting its commit (finished %s)",
+    async (finished) => {
+      const w = writer(objective("Keep the API compatible."));
+      const workspace = w.f.launch.workspace;
+      if (!workspace) expect.unreachable();
+      workspace.earlier = { diffDigest: digest("earlier diff"), labels: publicLabels };
+      w.f.launch.writer = true;
+      w.f.options.reproduction = {
+        read: async () => Buffer.from("earlier diff"),
+        open: async () => expect.unreachable(),
+      };
+      const exec = w.f.options.containers.exec;
+      let status = "M  value.mjs\0A  added.mjs\0 M tests/new.test.mjs\0";
+      w.f.options.containers.exec = async (id, scope, command) => {
+        if (!command.argv.includes("--porcelain=v1")) return exec(id, scope, command);
+        return ok({
+          id: "status",
+          stdout: (async function* () {
+            yield Buffer.from(status);
+          })(),
+          stderr: (async function* () {})(),
+          wait: async () => ok({ exitCode: 0, oomKilledDuringExec: false }),
+          cancel: async () => ok({ terminated: true, method: "container_stop" }),
+        });
+      };
+      let goes = 0;
+      w.f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+        if (++goes === 1) status = "A  added.mjs\0 M tests/new.test.mjs\0?? unrelated\0";
+        else if (finished) {
+          w.write("added.mjs", "export const value = 3;\n");
+          w.write("tests/missing.test.mjs", "");
+          w.f.state.head = w.commit();
+          status = "";
+        }
+        yield { type: "turn.completed", stopReason: "end" };
+      };
+      const host = await w.f.open();
+      await host.ready();
+      const content = { objective: objective("Keep the API compatible."), messages: [] };
+      const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 60 * 60_000 });
+      const result = await activity.run(host.run, { ...execution, turnContentDigest: digest(content) });
+      expect(result).toMatchObject({ variant: "completed", turnOutcome: "result" });
+      expect(result.wipCommit).toBe(finished ? w.f.state.head : undefined);
+      const note = w.f.inputs[1]?.objective.text ?? "";
+      expect(note).toContain('"added.mjs"');
+      expect(note).toContain('"tests/new.test.mjs"');
+      expect(note).toContain("Commit the remaining work, or restore the files");
+      expect(note).not.toContain("unrelated");
+      expect(w.ran).toHaveLength(finished ? 1 : 0);
+      if (!finished) expect(w.f.errors).toContain("carried_work_uncommitted");
+      await host.end();
+    },
+  );
+
+  it("gives a delegating writer a correction and completes without its request while carried work is dirty", async () => {
+    const f = fixtureHost();
+    const baseRevision = "a".repeat(40);
+    const diffDigest = digest("earlier diff");
+    f.launch.workspace = { repository: "repo", baseRevision, earlier: { diffDigest, labels: publicLabels } };
+    f.launch.writer = true;
+    f.state.head = baseRevision;
+    f.options.reproduction = {
+      read: async () => Buffer.from("earlier diff"),
+      open: async () => expect.unreachable(),
+    };
+    const exec = f.options.containers.exec;
+    f.options.containers.exec = async (id, scope, command) => {
+      const result = await exec(id, scope, command);
+      if (!result.ok || !command.argv.includes("--porcelain=v1")) return result;
+      return ok({
+        ...result.value,
+        stdout: (async function* () {
+          yield Buffer.from("M  carried.mjs\0?? added.mjs\0");
+        })(),
+      });
+    };
+    f.options.facts = async () => ({
+      stagedRequests: [{ logicalTurn: execution.logicalTurn, publicationSlot: 1 }],
+      failureObservations: [],
+    });
+
+    const host = await f.open();
+    expect((await host.ready()).earlierChangeResult).toEqual({ variant: "applied" });
+    const result = await host.run(execution);
+    expect(f.inputs).toHaveLength(2);
+    expect(f.inputs[1]?.objective.text).toContain(
+      'Part of the previous round\'s change is still uncommitted in these files:\n"carried.mjs"\n"added.mjs"',
+    );
+    expect(result).toMatchObject({
+      variant: "completed",
+      turnOutcome: "result",
+      stagedRequests: [],
+      failureObservations: [],
+    });
+    expect(result.wipCommit).toBeUndefined();
+    expect(await host.read()).toMatchObject({ variant: "found", phase: "completed", result });
+    expect(f.steps).not.toContain("stage");
+    expect(f.errors).toContain("carried_work_uncommitted");
+    await host.end();
+  });
+
+  // Why: a writer recovering missing work can inspect the published commit without a network or a different checkout.
+  it("provisions the last pushed commit under a local ref and names it to the writer", async () => {
+    const w = writer(objective("Recover the missing work."), {});
+    const workspace = w.f.launch.workspace;
+    if (!(workspace && w.f.state.head)) expect.unreachable();
+    const headRevision = w.f.state.head;
+    const mirror = `journal-${"1".repeat(64)}`;
+    git(w.f.root, "clone", "--bare", "-b", "work", w.f.workspace, join(w.f.root, `${mirror}.git`));
+    git(w.f.workspace, "reset", "--hard", workspace.baseRevision);
+    w.f.launch.writer = true;
+    workspace.pushed = { headRevision, mirror, suggest: true };
+    const host = await w.f.open();
+    await host.ready();
+    expect(git(w.f.workspace, "rev-parse", "HEAD")).toBe(workspace.baseRevision);
+    expect(git(w.f.workspace, "rev-parse", "refs/factory/last-pushed")).toBe(headRevision);
+    const content = { objective: objective("Recover the missing work."), messages: [] };
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 60 * 60_000 });
+    await activity.run(host.run, { ...execution, turnContentDigest: digest(content) });
+    expect(w.f.inputs[0]?.objective.text).toContain("git show refs/factory/last-pushed");
+    await host.end();
+  });
+
   // Why: without the cause the writer and whoever reviews the card have to run everything again to find it. The output is
   // untrusted and can hold secrets.
   for (const name of ["shown", "long", "networked", "secret", "exact", "unscanned"])

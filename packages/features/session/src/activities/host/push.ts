@@ -474,7 +474,8 @@ function checkScope(scope: NonNullable<PushInput["scope"]>, { scopeResult }: Col
 
 function checkPaths(
   input: PushInput,
-  { changed, combined, symlinks, targets, unsafeLink }: Collected,
+  { changed, symlinks, targets, unsafeLink }: Collected,
+  unnamed: readonly string[],
 ): Result<Digest, PushError> {
   const { protectedPaths, maskedPaths, contractTests, amendedTests } = input;
   function redirects(rules: readonly string[]) {
@@ -492,12 +493,8 @@ function checkPaths(
   }
   const masks = maskedPaths.map((root) => `${root}/**`);
   if (matchProtected(changed, masks).length || redirects(masks)) return err({ kind: "masked_path" });
-  // The ship gate names a protected file of the change to whoever approves it. A file that only an earlier commit
-  // touched, or that a link leads to, would not be named, so that change stops here.
-  const named = new Set(combined.files.map(({ path }) => path));
-  const unnamed = matchProtected(changed, protectedPaths).some(({ path }) => !named.has(path));
   const leadsToOne = matchProtected([...symlinks, ...targets], protectedPaths).length > 0;
-  if (unsafeLink || unnamed || leadsToOne || redirects(protectedPaths)) return err({ kind: "protected_path" });
+  if (unsafeLink || unnamed.length || leadsToOne || redirects(protectedPaths)) return err({ kind: "protected_path" });
   const tests = matchProtected(changed, contractTests);
   if (
     matchProtected(symlinks, contractTests).length ||
@@ -573,6 +570,10 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   }
   const { combined, commits } = collected;
   const diffDigest = digestBytes(combined.patch);
+  const named = new Set(combined.files.map(({ path }) => path));
+  const historical = matchProtected(collected.changed, input.protectedPaths)
+    .map(({ path }) => path)
+    .filter((path) => !named.has(path));
   const summary: ChangeSummary = {
     repository,
     baseRevision,
@@ -582,7 +583,19 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
     diffDigest,
     truncated: false,
     commitCount: commits.length,
-    files: combined.files,
+    files: host.joined
+      ? [
+          ...combined.files,
+          // The gate names these paths on the approval. The diff bytes still describe only the net change.
+          ...[...new Set(historical)].map((path) => ({
+            path,
+            status: "modified" as const,
+            additions: 0,
+            deletions: 0,
+            binary: false,
+          })),
+        ]
+      : combined.files,
   };
   if (!validateContract("urn:factory:ship:ChangeSummary:1", summary).ok) return err({ step: "summary" });
 
@@ -600,7 +613,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
     const scoped = checkScope(input.scope, collected);
     if (!scoped.ok) return scoped;
   }
-  const paths = checkPaths(input, collected);
+  const paths = checkPaths(input, collected, host.joined ? [] : historical);
   if (!paths.ok) return paths;
   const poc = await checkPoc(input, collected);
   if (!poc.ok) return poc;
