@@ -532,7 +532,7 @@ describe("view programs", () => {
     const screen = await watching.screen(60);
     expect(screen).not.toMatch(/[^\n -~]|hidden/u);
     expect(screen.split("\n").filter((s) => s.includes("Running.") || s.includes("phase="))).toEqual([
-      "Running.",
+      "Running. Activity unknown.",
       "| phase=stopped",
       expect.stringMatching(/^\| Running\./),
     ]);
@@ -552,7 +552,7 @@ describe("view programs", () => {
     for (let sequence = 0; sequence <= VIEW_ROW_LIMIT; sequence++) value(view.append(handle, { sequence }));
     await shown(watching, (s) => s.includes("sequence=200"));
     expect(await watching.screen(50, 7)).toContain(
-      "[updates dropped]\nsequence=200\nCommand > build\nRunning.\nEarlier output omitted.\n| four\n| five",
+      "[updates dropped]\nsequence=200\nCommand > build\nRunning. Activity unknown.\nEarlier output omitted.\n| four\n| five",
     );
   });
 
@@ -568,7 +568,22 @@ describe("view programs", () => {
     }
     await show(null, "No command yet.");
     const visible = { variant: "visible", command: "check", lines: ["old text"], cut: false, partial: true } as const;
-    await show({ view: visible, end: null }, "Waiting for the rest of a line.");
+    const running = { view: visible, end: null };
+    const screen = await show({ ...running, elapsedMs: 37000 }, "Waiting for the rest of a line.");
+    expect(screen).toContain("Command > check\nRunning for 37s. Activity unknown.");
+    await show({ ...running, elapsedMs: 40000, idleMs: 0 }, "Running for 40s. Active.");
+    await show(
+      { ...running, elapsedMs: 70000, idleMs: 30000 },
+      "Running for 1m 10s. No activity seen for less than a minute.",
+    );
+    await show(
+      { ...running, elapsedMs: 195000, idleMs: 155000 },
+      "Running for 3m 15s. No activity seen for 2 minutes.",
+    );
+    await show(
+      { view: visible, end: { reason: "idle", durationMs: 330000, exitCode: null } },
+      "Stopped for inactivity after 330000 ms.",
+    );
     const end = { reason: "time_limit", durationMs: 2000, exitCode: null } as const;
     const withheld = await show({ view: { variant: "withheld" }, end }, "may contain a protected value");
     expect(withheld).toContain("Reached the time limit after 2000 ms.");
