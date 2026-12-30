@@ -9,8 +9,13 @@ try {
   const [projectId, runId] = process.argv.slice(2);
   if (!process.connected || !projectId || !runId) throw new Error();
   const [binding]: unknown[] = await once(process, "message", { signal: stop.signal });
-  const { baseUrl, token, root } = binding as { baseUrl: string; token: string; root: string };
-  const result = await watch({ baseUrl, token, projectId }, runId, root, stop);
+  const {
+    baseUrl,
+    token,
+    root,
+    commands = false,
+  } = binding as { baseUrl: string; token: string; root: string; commands?: boolean };
+  const result = await watch({ baseUrl, token, projectId, commands }, runId, root, stop);
   if (result !== "closed" && stop.signal.reason !== "closed") {
     process.exitCode = 1;
     if (process.connected) process.send?.(result);

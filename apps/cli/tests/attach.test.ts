@@ -13,6 +13,7 @@ const projectId = "proj-1";
 describe("attach", () => {
   afterEach(closeCliFixtures);
 
+  // Why: the viewer needs the discovered login and optional command read even if the environment changes.
   it("attach keeps the discovery binding when the environment changes", async () => {
     let reads = 0;
     const env = { FACTORY_API_URL: "", FACTORY_TOKEN: "synthetic-viewer" };
@@ -29,7 +30,13 @@ describe("attach", () => {
         return res.end(JSON.stringify({ versions, authorizedChoices: [projectId], operations: [] }));
       if (req.url === "/v1/projects/proj-1/capabilities") {
         return res.end(
-          JSON.stringify({ versions, projectId, name: "demo", operations: ["GetRunActivity"], channels: [] }),
+          JSON.stringify({
+            versions,
+            projectId,
+            name: "demo",
+            operations: ["GetRunActivity", "GetRunCommand"],
+            channels: [],
+          }),
         );
       }
       expect(req.url).toBe("/v1/projects/proj-1/runs/run-1/activity");
@@ -41,6 +48,7 @@ describe("attach", () => {
     const { status, stdout, stderr } = await runRegistry(registry, ["--project", projectId, "attach", "run-1"], []);
     const output = stdout + stderr;
     viewer.expectCleaned();
+    expect(viewer.commands()).toBe(true);
     expect(output).not.toMatch(/synthetic-viewer|pipeline_ask|future_role/);
     expect(status, output).toBe(0);
     expect(reads).toBe(1);
