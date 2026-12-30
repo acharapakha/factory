@@ -35,6 +35,14 @@ async function refused(own: URL, reason: RegExp) {
 }
 
 describe("skills", () => {
+  // An open ticket reads a shipped skill only at its starting digest, so a file change stops its runs. Change a digest here only when those tickets can continue.
+  it("the shipped skills keep their digests", async () => {
+    expect((await listSkills()).map((s) => [s.name, s.digest])).toStrictEqual([
+      ["least-change", "sha256:b0a0eeda9b0bb75fece9e589f5a328093c674dadf3eedfcbe613f0f502062798"],
+      ["tdd", "sha256:83bc4e045789f42dbd6fa8bff94d4ddbc16eaec87186b34949af89728f76be1c"],
+    ]);
+  });
+
   // A session host refuses files whose digest differs from the pinned one.
   it("the shipped skills are listed with the digest a session host computes", async () => {
     const skills = await listSkills();
