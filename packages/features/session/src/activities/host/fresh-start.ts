@@ -1,14 +1,14 @@
 import { addAbortListener } from "node:events";
-import { basename, join } from "node:path";
+import { basename, dirname } from "node:path";
 import type { AssemblyReceipt, Digest, EarlierChangeResult } from "@acharapakha/factory-contracts";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SessionHostOptions } from "./bindings.ts";
 import type { Resources } from "./cleanup.ts";
 import type { OutputHost } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
-import { Refusal, requireHost } from "./private.ts";
+import { requireHost } from "./private.ts";
 import { scan, withhold } from "./scan.ts";
-import { reportWork, retireWork, workMember } from "./unfinished.ts";
+import { reportWork } from "./unfinished.ts";
 import { type CommandEnd, commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
 const limitMs = 30_000;
@@ -63,7 +63,16 @@ workspace_git add -A
 # Even a text diff can contain NULs when a path has the diff attribute. Send its size first.
 workspace_git diff --cached --binary --no-color --no-ext-diff --no-textconv --no-renames "$1" -- |
   head -c ${maxBytes + 1} > "$dir/patch"
-wc -c < "$dir/patch"
+size=$(wc -c < "$dir/patch")
+if [ "${"$"}{2:-}" = kept ] && [ "$size" -gt 0 ]; then
+  tree=$(workspace_git write-tree)
+  workspace_git rev-list --objects --no-object-names "$tree" "^$1" |
+    workspace_git pack-objects --stdout > "$dir/pack"
+  printf '%s %s %s\n' "$size" "$(wc -c < "$dir/pack")" "$tree"
+  cat "$dir/pack"
+else
+  printf '%s\n' "$size"
+fi
 cat "$dir/patch"
 # Send literal paths and the new index blobs, even for links.
 workspace_git diff --cached --raw --no-abbrev --no-renames -z "$1" -- |
@@ -75,6 +84,59 @@ while read -r -d '' oldmode mode old oid status; do
     printf '\0'
   fi
 done`;
+
+// The recovered tree is the worktree side of a conflict so even binary edits remain available in /workspace.
+const restoreTree = String.raw`export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
+git unpack-objects -q
+git update-index -q --refresh
+git read-tree -m -u HEAD "$2"
+git read-tree -m -u "$1" "$2" HEAD
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+# The worktree must have the merged entries and our side of unresolved paths, including deletions.
+git ls-files --stage -z |
+while IFS= read -r -d '' record; do
+  info=${"$"}{record%%$'\t'*}
+  path=${"$"}{record#*$'\t'}
+  case "${"$"}{info##* }" in
+    0|2) printf '%s\t%s\0' "${"$"}{info% *}" "$path";;
+  esac
+done | GIT_INDEX_FILE="$dir/index" git update-index -z --index-info
+export GIT_INDEX_FILE="$dir/index"
+expected=$(git write-tree)
+git add -A
+test "$expected" = "$(git write-tree)"`;
+
+const verifyPatch = `dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+export GIT_INDEX_FILE="$dir/index"
+git read-tree HEAD
+git add -A
+test "$1" = "$(git write-tree)"`;
+
+function succeeded(end: CommandEnd | undefined) {
+  return end?.kind === "exited" && !end.outOfMemory && end.exitCode === 0 && !end.output.dropped;
+}
+
+function workspaceCommand(box: Sandbox, argv: string[], stdin?: Uint8Array) {
+  return commandRunner(box)
+    .run(
+      { argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs, keep: { head: 4096, tail: 0 } },
+      AbortSignal.timeout(limitMs),
+    )
+    .catch(() => undefined);
+}
+
+async function resetWorkspace(box: Sandbox, revision: string) {
+  const end = await workspaceCommand(box, [
+    "sh",
+    "-ec",
+    'git reset --quiet --hard "$1" && git clean -ffdxq && git status --porcelain --ignored',
+    "sh",
+    revision,
+  ]);
+  return succeeded(end) && end?.kind === "exited" && !end.output.head.length;
+}
 
 // The host wrote the index, and in the container each file has another owner and time. Without a refresh Git takes every
 // file for a changed one and refuses. Files with conflict markers count as laid down. The agent has to join them.
@@ -94,6 +156,12 @@ function reasonOf(end: CommandEnd | undefined) {
   if (end?.kind !== "exited") return end?.kind ?? "the command did not run";
   const said = Buffer.from(end.output.head).toString();
   return refusals.find((words) => said.includes(words)) ?? "another reason";
+}
+
+function recoveryFailure(end: CommandEnd | undefined) {
+  if (end?.kind === "exited" && end.outOfMemory) return "out of memory";
+  const reason = reasonOf(end);
+  return reason === "another reason" && end?.kind === "exited" ? `Git exited with code ${end.exitCode}` : reason;
 }
 
 interface Earlier {
@@ -132,7 +200,7 @@ export function freshStarts(host: SessionHostOptions) {
         argv: ["bash", "-eo", "pipefail", "-c", capture, "bash", revision, ...(kept ? ["kept"] : [])],
         workdir: "/workspace",
         limitMs,
-        keep: { head: maxBytes, tail: 0 },
+        keep: { head: kept ? maxBytes * 2 : maxBytes, tail: 0 },
       },
       signal,
     );
@@ -140,17 +208,32 @@ export function freshStarts(host: SessionHostOptions) {
     const bytes = result.output.head;
     const header = bytes.indexOf(10);
     if (header < 0 || signal.aborted) return;
-    const size = Number(Buffer.from(bytes.subarray(0, header)).toString());
-    const body = bytes.subarray(header + 1);
-    if (size === 0 && !body.length) return Buffer.alloc(0);
-    if (!Number.isSafeInteger(size) || size <= 0 || size >= body.length || body.at(-1) !== 0) return;
+    const [patchSize, packSize, tree] = Buffer.from(bytes.subarray(0, header)).toString().trim().split(/ +/);
+    const size = Number(patchSize);
+    const packed = Number(packSize ?? 0);
+    const body = bytes.subarray(header + 1 + packed);
+    if (size === 0 && !body.length && !packed) return { patch: Buffer.alloc(0) };
+    if (
+      kept &&
+      (!tree ||
+        tree.length !== revision.length ||
+        !/^[a-f0-9]+$/.test(tree) ||
+        !Number.isSafeInteger(packed) ||
+        packed <= 0 ||
+        packed > maxBytes)
+    )
+      return;
+    if (!Number.isSafeInteger(size) || size <= 0 || size >= body.length || body.length > maxBytes || body.at(-1) !== 0)
+      return;
     const finding = await scan(p.output, body);
     if (finding) {
       if (!signal.aborted) found(withhold(p.output, body, finding));
       return;
     }
-    // Don't retain the raw files with the patch.
-    return Buffer.from(body.subarray(0, size));
+    return {
+      patch: Buffer.from(body.subarray(0, size)),
+      ...(kept && tree && { tree, pack: Buffer.from(bytes.subarray(header + 1, header + 1 + packed)) }),
+    };
   }
 
   async function captureWork(p: Prepared, reason: Earlier["reason"], stop: AbortSignal) {
@@ -172,7 +255,7 @@ export function freshStarts(host: SessionHostOptions) {
         using _stop = addAbortListener(stop, () => stopped.resolve());
         await Promise.race([withheld, stopped.promise]).catch(() => {});
       }
-      if (patch && !until.aborted) earlier.patch = patch;
+      if (patch && !until.aborted) earlier.patch = patch.patch;
       else if (!stop.aborted && !p.exposed.aborted) report("progress_capture_failed");
     }
     return earlier;
@@ -191,15 +274,7 @@ export function freshStarts(host: SessionHostOptions) {
     patch: Uint8Array,
     argv = ["git", "apply", "--whitespace=nowarn", "-"],
   ) {
-    const runner = commandRunner(writer);
-    const run = (argv: string[], stdin?: Uint8Array) =>
-      runner
-        .run(
-          { argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs, keep: { head: stdin ? 4096 : 0, tail: 0 } },
-          AbortSignal.timeout(limitMs),
-        )
-        .catch(() => undefined);
-    const result = await run(argv, patch);
+    const result = await workspaceCommand(writer, argv, patch);
     if (result?.kind === "exited" && !result.outOfMemory && result.exitCode === 0) {
       report("The earlier change was applied");
       return;
@@ -208,31 +283,16 @@ export function freshStarts(host: SessionHostOptions) {
     report("progress_apply_failed");
     report(`The earlier change was not applied: ${reason}`);
     // Git can fail while it writes. A refused provision exhausts recovery, so prove a clean start first.
-    const reset = await run([
-      "sh",
-      "-ec",
-      'git reset --quiet --hard "$1" && git clean -ffdxq && git status --porcelain --ignored',
-      "sh",
-      revision,
-    ]);
-    requireHost(
-      reset?.kind === "exited" && !reset.outOfMemory && reset.exitCode === 0 && !reset.output.dropped,
-      "progress_apply_failed",
-    );
+    requireHost(await resetWorkspace(writer, revision), "progress_apply_failed");
     return reason;
   }
 
-  async function recoverWork(resources: Resources, revision: string, slot: string, p: Capture) {
-    const note = (line: string) => reportWork(host, "unfinished_work_unusable", line);
-    const name = await workMember(slot).catch(async () => {
-      note("The kept folder could not be opened");
-      await retireWork(slot, () => {});
-    });
-    if (!name) return;
-    const path = join(slot, name);
+  async function recoverWork(resources: Resources, revision: string, path: string, base: string, p: Capture) {
+    const { assignmentId } = resources.plan.receipt;
+    const note = (code: string, line: string) => reportWork(host, code, `Assignment ${assignmentId}: ${line}`);
     const { containers } = host;
     const network = resources.network;
-    if (!network) return;
+    requireHost(network, "unfinished_work_unusable");
     const { operationId, scope } = resources.workBox;
     const signal = AbortSignal.timeout(limitMs);
     const timedOut = Promise.withResolvers<undefined>();
@@ -246,7 +306,7 @@ export function freshStarts(host: SessionHostOptions) {
           networkId: network.id,
           workspace: "read_only_clone",
           temporaryHome: true,
-          keptWork: `${basename(slot)}/${name}`,
+          keptWork: `${basename(dirname(path))}/${basename(path)}`,
           env: {},
         })
         .catch(() => undefined);
@@ -262,7 +322,7 @@ export function freshStarts(host: SessionHostOptions) {
         const output = { ...p.output, quarantine: async () => {} };
         return collect(
           { box: { runtime: containers, containerId: id, scope }, output },
-          revision,
+          base,
           signal,
           (ends) => void ends.catch(() => {}),
           true,
@@ -276,16 +336,37 @@ export function freshStarts(host: SessionHostOptions) {
         await containers.remove(id, scope, { force: true }).catch(() => {});
       }
     };
-    const patch = await readPatch().catch(() => undefined);
-    if (!patch) note("The kept workspace could not be read or its changes failed the checks");
-    else if (patch.length) {
-      const reason = await apply(p.box, revision, patch).catch(async () => {
-        await retireWork(path, note);
-        throw new Refusal("unfinished_work_reset_failed");
-      });
-      if (!reason) return { path, note: `The earlier attempt was interrupted. ${restored} ${goAhead}` };
+    const work = await readPatch().catch(() => undefined);
+    if (!work)
+      note("unfinished_work_unusable", "the kept workspace could not be read or its changes failed the checks.");
+    requireHost(work, "unfinished_work_unusable");
+    if (!work.patch.length) return;
+    requireHost(work.pack && work.tree, "unfinished_work_unusable");
+    const resume = `The earlier attempt was interrupted. ${restored}`;
+    if (revision === base) {
+      const applied = await workspaceCommand(p.box, ["git", "apply", "--whitespace=nowarn", "-"], work.patch);
+      const verified =
+        succeeded(applied) && succeeded(await workspaceCommand(p.box, ["sh", "-ec", verifyPatch, "sh", work.tree]));
+      if (verified) return `${resume} ${goAhead}`;
+      const reason = succeeded(applied) ? "the worktree did not verify" : recoveryFailure(applied);
+      note("unfinished_work_apply_failed", `the kept workspace patch could not be applied (${reason}).`);
+      const reset = await resetWorkspace(p.box, revision);
+      if (!reset) note("unfinished_work_unusable", "the workspace could not be reset after applying the kept patch.");
+      requireHost(reset, "unfinished_work_unusable");
     }
-    return { path };
+    const restoredTree = await workspaceCommand(
+      p.box,
+      ["bash", "-eo", "pipefail", "-c", restoreTree, "bash", base, work.tree],
+      work.pack,
+    );
+    if (!succeeded(restoredTree)) {
+      note(
+        "unfinished_work_unusable",
+        `the kept workspace files could not be restored and verified (${recoveryFailure(restoredTree)}).`,
+      );
+      requireHost(false, "unfinished_work_unusable");
+    }
+    return `${resume} Check \`git status\` and resolve any unmerged paths. Their worktree version is from the earlier attempt. ${goAhead}`;
   }
 
   /** Lays the last finished change over this round's target. */
@@ -306,7 +387,12 @@ export function freshStarts(host: SessionHostOptions) {
     return { result: { variant: "applied" }, note };
   }
 
-  async function take(receipt: AssemblyReceipt, revision: string | undefined, writer: Sandbox | undefined) {
+  async function take(
+    receipt: AssemblyReceipt,
+    revision: string | undefined,
+    writer: Sandbox | undefined,
+    keptNote?: string,
+  ) {
     const { runId, projectId, assignmentId } = receipt;
     const earlier = held.get(runId);
     held.delete(runId);
@@ -319,11 +405,11 @@ export function freshStarts(host: SessionHostOptions) {
       return;
     const why = earlier.reason === "progress_silent" ? "showed no activity" : "repeated the same failing call";
     let note = `The earlier attempt was stopped because it ${why}.`;
+    if (keptNote) return { note: `${note} ${keptNote}` };
     if (writer && revision) {
       if (!earlier.patch || (earlier.patch.length && (await apply(writer, revision, earlier.patch))))
         return {
           note: `${note} The earlier changes could not be kept. Start from the clean workspace and take a different step.`,
-          captureFailed: !earlier.patch,
         };
       if (earlier.patch.length) note += ` ${restored}`;
     }

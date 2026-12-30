@@ -8,6 +8,7 @@ import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-run
 import { closeHostFixtures, execution, fixtureHost, hash, lookup, text, turn } from "./host-fixture.ts";
 
 const revision = "1".repeat(40);
+const moved = "2".repeat(40);
 const retry = { ...execution, fence: lookup.fence, logicalTurn: turn(2) };
 const third = {
   ...retry,
@@ -15,21 +16,21 @@ const third = {
   logicalTurn: turn(3),
 };
 
-function writer(root?: string, target = execution) {
+function writer(root?: string, target = execution, base = revision) {
   const f = fixtureHost(root, target);
   const runs = join(f.root, "runs");
   const workspace = join(runs, target.fence.runId, "workspace");
   const file = join(workspace, "tracked");
   const extra = join(workspace, "new");
-  f.launch.workspace = { repository: "repo", baseRevision: revision };
+  f.launch.workspace = { repository: "repo", baseRevision: base };
   f.launch.writer = true;
-  f.state.head = revision;
+  f.state.head = base;
   const prepare = f.options.workspace.prepare;
   f.options.workspace.prepare = async (request) => {
     const result = await prepare(request);
     if (!result.ok || !request.repository) return result;
     mkdirSync(join(workspace, ".git"), { recursive: true });
-    writeFileSync(file, "base");
+    writeFileSync(file, base === moved ? "target edit" : "base");
     writeFileSync(join(workspace, ".git", "config"), "fresh");
     return ok({ ...result.value, workspace });
   };
@@ -39,7 +40,16 @@ function writer(root?: string, target = execution) {
   };
   const { createSandbox, exec } = f.options.containers;
   const mounted = new Map<string, string>();
-  const engine = { unreadable: false, captures: 0, ignoredBytes: 0 };
+  let captured: { tracked: string; added: string } | undefined;
+  const engine = {
+    unreadable: false,
+    captures: 0,
+    ignoredBytes: 0,
+    rejectPatch: false,
+    skipPatch: false,
+    rejectTree: false,
+    conflicts: false,
+  };
   function kept() {
     const folder = join(runs, "kept");
     if (!existsSync(folder)) return [];
@@ -63,9 +73,10 @@ function writer(root?: string, target = execution) {
     const path = mounted.get(id);
     let output: Uint8Array | undefined;
     let exitCode = 0;
+    let error = "";
     if (path && argv[0] === "bash" && command.workdir === "/workspace") {
       engine.captures++;
-      expect(argv).toContain(revision);
+      expect([revision, moved]).toContain(argv[6] as string);
       expect(argv[4]).toContain("GIT_DIR=/workspace/.git GIT_WORK_TREE=/kept");
       expect(readFileSync(join(workspace, ".git", "config"), "utf8")).toBe("fresh");
       if (engine.unreadable) exitCode = 1;
@@ -74,21 +85,51 @@ function writer(root?: string, target = execution) {
       else {
         const tracked = readFileSync(join(path, "tracked"), "utf8");
         const added = readFileSync(join(path, "new"), "utf8");
-        const patch = JSON.stringify({ tracked, added });
-        output = Buffer.from(`${Buffer.byteLength(patch)}\n${patch}tracked\0${tracked}\0new\0${added}\0`);
+        captured = { tracked, added };
+        const patch = JSON.stringify(captured);
+        const size = Buffer.byteLength(patch);
+        output = Buffer.from(`${size} ${size} ${revision}\n${patch}${patch}tracked\0${tracked}\0new\0${added}\0`);
       }
     } else if (argv[0] === "git" && argv[1] === "apply") {
       expect(stdin).toBeInstanceOf(Uint8Array);
       const { tracked, added } = JSON.parse(Buffer.from(stdin as Uint8Array).toString());
-      writeFileSync(file, tracked);
-      writeFileSync(extra, added);
+      if (engine.rejectPatch) {
+        exitCode = 1;
+        error = "patch does not apply: private file";
+      } else if (!engine.skipPatch) {
+        writeFileSync(file, tracked);
+        writeFileSync(extra, added);
+      }
+    } else if (argv[2]?.includes('test "$1" = "$(git write-tree)"')) {
+      exitCode =
+        existsSync(extra) &&
+        readFileSync(extra, "utf8") === captured?.added &&
+        readFileSync(file, "utf8") === captured?.tracked
+          ? 0
+          : 1;
+    } else if (argv[2]?.includes("git reset --quiet --hard")) {
+      writeFileSync(file, base === moved ? "target edit" : "base");
+      rmSync(extra, { force: true });
+    } else if (argv[4]?.includes("git unpack-objects -q")) {
+      expect(stdin).toBeInstanceOf(Uint8Array);
+      const { tracked, added } = JSON.parse(Buffer.from(stdin as Uint8Array).toString());
+      if (engine.rejectTree) {
+        writeFileSync(file, "incomplete recovery");
+        exitCode = 1;
+      } else {
+        engine.conflicts = argv[6] !== base;
+        writeFileSync(file, tracked);
+        writeFileSync(extra, added);
+      }
     } else return exec(id, scope, command);
     return ok({
       id: "exec",
       stdout: (async function* () {
         if (output) yield output;
       })(),
-      stderr: (async function* () {})(),
+      stderr: (async function* () {
+        if (error) yield Buffer.from(error);
+      })(),
       wait: async () => ok({ exitCode, oomKilledDuringExec: false }),
       cancel: async () => ok({ terminated: true, method: "container_stop" }),
     });
@@ -179,6 +220,35 @@ describe("unfinished writer work", () => {
     next.restored();
   });
 
+  for (const base of [revision, moved])
+    it(`recovers changes across two interruptions when patch application fails (target ${base[0]})`, async () => {
+      const first = writer();
+      const host = await first.open();
+      await host.ready();
+      first.edit("first edit");
+      await host.end();
+
+      const next = writer(first.root, retry, base);
+      next.engine.rejectPatch = true;
+      const nextHost = await next.open();
+      await nextHost.ready();
+      next.restored("first edit");
+      if (base === moved) expect(next.engine.conflicts).toBe(true);
+      else {
+        expect(next.advice).toContain(
+          "Assignment assignment: the kept workspace patch could not be applied (patch does not apply).",
+        );
+        expect(next.advice.join(" ")).not.toContain("private file");
+      }
+      next.edit("second edit");
+      await nextHost.end();
+
+      const last = writer(first.root, third, base);
+      last.engine.skipPatch = true;
+      await (await last.open()).ready();
+      last.restored("second edit");
+    });
+
   it("takes the newest state after a second interruption", async () => {
     const f = writer();
     const host = await f.open();
@@ -245,7 +315,7 @@ describe("unfinished writer work", () => {
     expect(readFileSync(next.extra, "utf8")).toBe("uncommitted");
   });
 
-  it("starts clean and removes an unusable kept workspace", async () => {
+  it("retains an unreadable workspace for the next recovery attempt", async () => {
     const f = writer();
     const host = await f.open();
     await host.ready();
@@ -254,12 +324,45 @@ describe("unfinished writer work", () => {
 
     const next = writer(f.root, retry);
     next.engine.unreadable = true;
-    await (await next.open()).ready();
+    const nextHost = await next.open();
+    expect(await nextHost.calls["session.provision.v1"](next.receipt)).toMatchObject({
+      variant: "provision_failed",
+      failingCheck: "unfinished_work_unusable",
+    });
     expect(next.engine.captures).toBe(1);
     expect(next.errors).toContain("unfinished_work_unusable");
-    expect(next.kept()).toEqual([]);
-    expect(readFileSync(next.file, "utf8")).toBe("base");
-    expect(existsSync(next.extra)).toBe(false);
+    expect(next.kept()).toHaveLength(1);
+    await nextHost.end();
+
+    const last = writer(f.root, third);
+    await (await last.open()).ready();
+    last.restored();
+  });
+
+  it("keeps the original when restoring files fails partway", async () => {
+    const first = writer();
+    const host = await first.open();
+    await host.ready();
+    first.edit();
+    await host.end();
+
+    const next = writer(first.root, retry);
+    next.engine.rejectPatch = true;
+    next.engine.rejectTree = true;
+    const nextHost = await next.open();
+    expect(await nextHost.calls["session.provision.v1"](next.receipt)).toMatchObject({
+      variant: "provision_failed",
+      failingCheck: "unfinished_work_unusable",
+    });
+    await nextHost.end();
+    const [kept] = next.kept();
+    expect(kept).toBeDefined();
+    if (!kept) expect.unreachable();
+    expect(readFileSync(join(kept, "tracked"), "utf8")).toBe("committed");
+
+    const last = writer(first.root, third);
+    await (await last.open()).ready();
+    last.restored();
   });
 
   it("recovers edits alongside a 9 MiB ignored artifact", async () => {
@@ -319,12 +422,13 @@ describe("unfinished writer work", () => {
       next.steps.push("remove-preparation");
       throw new Error("preparation sandbox removal failed");
     };
-    const ready = nextHost.ready();
+    const ready = nextHost.calls["session.provision.v1"](next.receipt);
     await reading.promise;
     deadline.abort();
     const ending = nextHost.end();
-    await ready;
-    expect(await ending).toMatchObject({ disposition: "removed" });
+    expect(await ready).toMatchObject({ variant: "provision_failed", failingCheck: "unfinished_work_unusable" });
+    expect(next.kept()).toHaveLength(1);
+    expect(await ending).toMatchObject({ disposition: "absent" });
     expect(next.steps.filter((step) => step.startsWith("remove-") || step === "network")).toEqual([
       "remove-preparation",
       `remove-${next.sandboxes[0]?.operationId}`,
