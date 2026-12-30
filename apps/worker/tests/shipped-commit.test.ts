@@ -697,15 +697,18 @@ describe("shipped commit", () => {
       committedTurn: secondWriterTurn(prior.headRevision),
     };
     expect(await ship.source(stage(), store([unchanged], kept))).toMatchObject({ headRevision: prior.headRevision });
-    const returnedUnchanged = store([unchanged], {
-      ...kept,
-      item: dbAfterReturn.item,
-      returns: async () => [{ kind: "review_return", approvalId: "yes", recordId: "back", number: 1 }],
-    });
-    expect(await ship.earlier({ ...request, traversalId: "again" }, returnedUnchanged)).toEqual({
-      headRevision: prior.headRevision,
-      journalId: journal(prior.runId),
-    });
+    for (const kind of ["review_return", "automatic_return"] as const) {
+      const returnedUnchanged = store([unchanged], {
+        ...kept,
+        item: dbAfterReturn.item,
+        returns: async () => [{ kind, approvalId: "yes", recordId: "back", number: 1 }],
+        shipRecord: async () => ({ body: { ...proof, assignmentId } }),
+      });
+      expect(await ship.earlier({ ...request, traversalId: "again" }, returnedUnchanged)).toEqual({
+        headRevision: prior.headRevision,
+        journalId: journal(prior.runId),
+      });
+    }
     const red = store([unchanged], {
       ...kept,
       changeSummary: async (_, head) => ({

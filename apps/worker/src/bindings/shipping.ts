@@ -729,7 +729,12 @@ export function shipping(
       const pass = await read.earlierPass(itemId, round && second ? null : assignmentId, traversalId);
       if (second && !stage) throw new StorageRefusal("invalid_request", "the writing stage is missing from the route");
       let change: Finished | null | undefined;
-      if (item && second && stage?.stageId === second && (round ? pass === round.traversalId : !pass && !pushed)) {
+      if (
+        item &&
+        second &&
+        stage?.stageId === second &&
+        (round ? pass === round.traversalId : !pass && (!pushed || pushed.latest))
+      ) {
         const [first, next] = item.route;
         if (first?.stageId !== "implement" || next !== stage)
           throw new StorageRefusal("invalid_request", "the second writer has no matching earlier pass");
