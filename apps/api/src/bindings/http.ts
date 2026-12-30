@@ -338,6 +338,8 @@ export function httpHandler(
     };
     const cleanResult = async (value: unknown) => {
       const result = await scan(value, route.operationId === "AskTicket");
+      if (route.operationId === "GetRunCommand" && result !== "clean" && result !== "quarantined")
+        throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
       if (route.operationId === "SubmitDirection" && result !== "clean" && result !== "quarantined")
         throw new OperationProblem(result);
       return result === "clean";
@@ -350,6 +352,7 @@ export function httpHandler(
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const scansResult =
       route.operationId === "AskTicket" ||
+      route.operationId === "GetRunCommand" ||
       researchRead ||
       route.operationId === "GetWorkStatus" ||
       route.operationId === "GetWorkReason" ||

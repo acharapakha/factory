@@ -1,5 +1,11 @@
 # Client contract changes
 
+## 1.6.0
+
+- Owners can use the draft `getRunCommand(id)` to read the latest scanned command and output lines of the live turn.
+  Show them as untrusted plain text.
+  A null snapshot means no command has been observed, and a null end means it was running at the last observation.
+
 ## 1.4.0
 
 - Owners can ask about a ticket with `askTicket(id, body)` and follow the question with `getTicketChat(id)`. All starts of the ticket share the same history, sources and costs. Poll while the state is `answering`.

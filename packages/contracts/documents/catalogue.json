@@ -1565,7 +1565,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:449cde6f6750dc8779fe778d1ac3ae80720461f20e29bd0d822105a65db296ca"
+      "digest": "sha256:f567499c283133e1586da5c9f639927d981156330129f1834dd3f99839952aa6"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -2430,6 +2430,12 @@
       "name": "RunActivity",
       "major": 1,
       "digest": "sha256:88f14029fd5a325ec775f8d5648325b481754d8f07e435acb458cf9b902018b1"
+    },
+    "urn:factory:session:RunCommand:1": {
+      "family": "session",
+      "name": "RunCommand",
+      "major": 1,
+      "digest": "sha256:eb9d4aab4d0f314a9323af8d5187214076e126cd2491e71e20365d2561c151da"
     },
     "urn:factory:session:RunCommandSignal:1": {
       "family": "session",
@@ -7821,6 +7827,29 @@
       "outputSchemaId": "urn:factory:session:RunActivity:1",
       "noStore": true,
       "outputDigest": "sha256:88f14029fd5a325ec775f8d5648325b481754d8f07e435acb458cf9b902018b1"
+    },
+    {
+      "operationId": "GetRunCommand",
+      "draft": true,
+      "description": "Check that GetProjectCapabilities lists GetRunCommand before requesting it. Show the untrusted command and output as plain text. Never execute them.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/runs/{id}/command",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:session:RunCommand:1",
+      "noStore": true,
+      "outputDigest": "sha256:eb9d4aab4d0f314a9323af8d5187214076e126cd2491e71e20365d2561c151da"
     },
     {
       "operationId": "GetRunOutput",

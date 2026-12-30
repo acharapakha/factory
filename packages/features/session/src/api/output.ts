@@ -1,7 +1,7 @@
-import type { ProjectId, RunId, RunOutput } from "@acharapakha/factory-contracts";
+import type { ProjectId, RunCommand, RunId, RunOutput } from "@acharapakha/factory-contracts";
 import { type AgentReport, progressLine } from "@acharapakha/factory-contracts/words";
 import { isOwner, type ProjectContext, readRunState } from "@acharapakha/factory-platform-db";
-import type { Execution, OutputSample } from "../samples.ts";
+import type { CommandSnapshot, Execution, OutputSample } from "../samples.ts";
 import { type activityBuffer, isCurrent, key } from "./activity.ts";
 
 type Snapshot = Pick<RunOutput, "state" | "omitted" | "messages">;
@@ -17,6 +17,7 @@ interface Latest {
   omitted?: true;
   failure?: "withheld" | "unavailable";
   report?: AgentReport;
+  command?: CommandSnapshot;
 }
 
 const runKey = (projectId: ProjectId, runId: RunId) => JSON.stringify([projectId, runId]);
@@ -36,6 +37,15 @@ export function outputBuffer() {
       latest = { projectId, runId, execution, sequence: 0 };
       reports.delete(id);
       reports.set(id, latest);
+    }
+    if (update.state === "command") {
+      const previous = latest.command;
+      const snapshot = update.snapshot;
+      latest.command =
+        previous?.startedAt === snapshot.startedAt && previous.view.variant === "withheld"
+          ? { ...snapshot, view: previous.view }
+          : snapshot;
+      return;
     }
     if (latest.failure) return;
     if (update.state === "report") {
@@ -124,7 +134,43 @@ export function outputBuffer() {
     const turn = turns.get(runKey(current.logicalTurn.projectId, current.fence.runId));
     return turn?.execution === key(current) ? turn.messages.at(-1)?.at : undefined;
   }
-  return { publish, end, keep, nextRun, read, report, lastMessageAt };
+  function command(current: Execution) {
+    const entry = reports.get(runKey(current.logicalTurn.projectId, current.fence.runId));
+    return entry?.execution === key(current) ? entry.command : undefined;
+  }
+  return { publish, end, keep, nextRun, read, report, lastMessageAt, command };
+}
+
+async function liveTurn(context: ProjectContext, runId: RunId) {
+  if (!isOwner(context)) return undefined;
+  const run = await readRunState(context, runId);
+  if (!run || run.state.runId !== runId) return undefined;
+  return run.turn && isCurrent(run, run.turn) ? run.turn : null;
+}
+
+export async function readRunCommand(
+  context: ProjectContext,
+  runId: RunId,
+  output: ReturnType<typeof outputBuffer>,
+  clean: (answer: RunCommand) => Promise<boolean>,
+): Promise<RunCommand | undefined> {
+  const turn = await liveTurn(context, runId);
+  if (turn === undefined) return undefined;
+  output.keep(context.projectId, runId, turn);
+  const snapshot = turn && output.command(turn);
+  const answer = {
+    projectId: context.projectId,
+    runId,
+    turn: turn?.logicalTurn.logicalTurnSeq ?? null,
+    snapshot: snapshot ?? null,
+  };
+  if (await clean(answer)) return answer;
+  if (!turn || !snapshot || snapshot.view.variant !== "visible") return undefined;
+  // A later tail can arrive during the API scan. Keep the refusal for the same command only.
+  const current = output.command(turn);
+  if (current?.startedAt === snapshot.startedAt) current.view = { variant: "withheld" };
+  snapshot.view = { variant: "withheld" };
+  return (await clean(answer)) ? answer : undefined;
 }
 
 export async function readRunOutput(
@@ -132,10 +178,8 @@ export async function readRunOutput(
   runId: RunId,
   output: ReturnType<typeof outputBuffer>,
 ): Promise<RunOutput | undefined> {
-  if (!isOwner(context)) return undefined;
-  const run = await readRunState(context, runId);
-  if (!run || run.state.runId !== runId) return undefined;
-  const turn = run.turn && isCurrent(run, run.turn) ? run.turn : null;
+  const turn = await liveTurn(context, runId);
+  if (turn === undefined) return undefined;
   return {
     projectId: context.projectId,
     runId,

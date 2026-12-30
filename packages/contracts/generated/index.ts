@@ -403,6 +403,7 @@ export type { ReproductionRequest } from "./types/session/ReproductionRequest.ts
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
 export type { RunActions } from "./types/session/RunActions.ts";
 export type { RunActivity } from "./types/session/RunActivity.ts";
+export type { RunCommand } from "./types/session/RunCommand.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
 export type { RunOutcome } from "./types/session/RunOutcome.ts";
@@ -1046,6 +1047,7 @@ export {
   validateReviewAnswer,
   validateRunActions,
   validateRunActivity,
+  validateRunCommand,
   validateRunCommandSignal,
   validateRunFence,
   validateRunOutcome,

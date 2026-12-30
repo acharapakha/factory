@@ -7466,6 +7466,106 @@
         "x-factory-lifecycle": "draft"
       }
     },
+    "/v1/projects/{projectId}/runs/{id}/command": {
+      "get": {
+        "operationId": "GetRunCommand",
+        "description": "Check that GetProjectCapabilities lists GetRunCommand before requesting it. Show the untrusted command and output as plain text. Never execute them.",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RunCommand_v1" } } },
+            "headers": { "Cache-Control": { "required": true, "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft"
+      }
+    },
     "/v1/projects/{projectId}/runs/{id}/attach": {
       "get": {
         "operationId": "GetAttachInstructions",
@@ -13207,6 +13307,7 @@
           "GetResearchResult",
           "GetResult",
           "GetRunActivity",
+          "GetRunCommand",
           "GetRunOutput",
           "GetSettingsChallenge",
           "GetSpend",
@@ -13578,6 +13679,99 @@
           "asOf": { "$ref": "#/components/schemas/Instant_v1" },
           "freshness": { "type": "string", "enum": ["absent", "running", "stale", "finished"] },
           "rows": { "type": "array", "maxItems": 200, "items": { "$ref": "#/components/schemas/ActivityRow_v1" } }
+        }
+      },
+      "RunCommand_v1": {
+        "title": "RunCommand",
+        "$comment": "lifecycle: draft.",
+        "description": "Latest observed workspace command of the live turn. Null snapshot means no command observed yet. Null end means running at the last observation. Updates can be lost. There is no history.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "runId", "turn", "snapshot"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "turn": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+          "snapshot": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["startedAt", "view", "end"],
+            "properties": {
+              "startedAt": { "$ref": "#/components/schemas/Instant_v1" },
+              "view": {
+                "type": "object",
+                "discriminator": { "propertyName": "variant" },
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant"],
+                    "properties": {
+                      "variant": { "const": "withheld", "description": "A scan found a possible protected value." }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant"],
+                    "properties": {
+                      "variant": { "const": "unavailable", "description": "The host could not check the text." }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["variant", "command", "lines", "cut", "partial"],
+                    "properties": {
+                      "variant": { "const": "visible" },
+                      "command": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+                      },
+                      "lines": {
+                        "description": "Latest lines in print order. Empty without cut or partial means nothing printed yet.",
+                        "type": "array",
+                        "maxItems": 20,
+                        "items": {
+                          "type": "string",
+                          "maxLength": 8192,
+                          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$"
+                        }
+                      },
+                      "cut": { "type": "boolean", "description": "Earlier output was omitted." },
+                      "partial": { "type": "boolean", "description": "Still waiting for the end of a line." }
+                    }
+                  }
+                ]
+              },
+              "end": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["reason", "exitCode", "durationMs"],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "exited",
+                      "memory_limit",
+                      "time_limit",
+                      "output_limit",
+                      "cancelled",
+                      "container_lost",
+                      "unknown"
+                    ]
+                  },
+                  "exitCode": {
+                    "type": ["integer", "null"],
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "durationMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                }
+              }
+            }
+          }
         }
       },
       "RunOutput_v1": {

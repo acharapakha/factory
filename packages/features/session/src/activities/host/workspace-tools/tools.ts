@@ -1,7 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { ScanReason } from "../scan.ts";
-import { type Command, type CommandEnd, commandRunner, keepAll, type Output, type Sandbox } from "./container.ts";
+import {
+  type Command,
+  type CommandEnd,
+  commandRunner,
+  keepAll,
+  type Output,
+  type Sandbox,
+  type WatchCommand,
+} from "./container.ts";
 import { type FileInput, type FileProblem, type FileReply, type FileRequest, fileTool } from "./file-tool.ts";
 
 const fileTimeLimitMs = 30_000;
@@ -190,6 +198,7 @@ export function framed(text: string) {
 }
 
 export interface ToolOptions extends Sandbox {
+  readonly watch?: WatchCommand;
   /** What the container's network allows, for the agent to know. The proxy decides. */
   readonly hosts?: readonly string[];
   readonly research?: boolean;
@@ -275,7 +284,7 @@ function reviewDiff({ baseRevision, headRevision, fullBaseRevision }: NonNullabl
 // /tmp runs no programs, so tools get a temporary folder in the home. Without one, the command still runs.
 const writerShell = `exec 2>&1; mkdir -p "$HOME/tmp" 2>/dev/null && export TMPDIR="$HOME/tmp"; exec bash -c -- "$1"`;
 
-export function workspaceTools({ scan, review, research, hosts, ...sandbox }: ToolOptions) {
+export function workspaceTools({ scan, review, research, hosts, watch, ...sandbox }: ToolOptions) {
   const runner = commandRunner(sandbox);
   const diff = review && reviewDiff(review);
   const readers = definitions.filter(({ name }) => name === "read_file" || name === "search");
@@ -420,6 +429,8 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
     if (!request) return refusal("only the git diff commands in the review instructions are allowed");
     let { argv, onCut } = request;
     const keep = { head: shownHead + scanMargin, tail: shownBytes - shownHead + scanMargin };
+    const execute = (keep: Command["keep"]) =>
+      runner.run({ argv, workdir: "/workspace", limitMs, keep, ...(watch && { live: { command, watch } }) }, cancel);
     const git = (argv: string[], stdin?: Buffer) =>
       runner.run({ argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs, keep }, cancel);
     let omitted = "";
@@ -442,7 +453,7 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
       }
     } else if (diff) {
       // Wrapped values can span more than the scan margin. Check the whole command on every page.
-      const end = await runner.run({ argv, workdir: "/workspace", limitMs, keep: keepAll }, cancel);
+      const end = await execute(keepAll);
       if (end.kind !== "exited") return refusal(early(end, limitMs));
       const bytes = end.output.head;
       const scanned = [bytes.toString()];
@@ -472,7 +483,7 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
       }
       return page(note, bytes.toString("utf8", from, to), false);
     }
-    const end = await git(argv);
+    const end = await execute(keep);
     if (end.kind === "container_lost") return refusal(early(end, limitMs));
     if (end.kind !== "exited")
       return showOutput(`Error: the command was ${early(end, limitMs)}`, end.output, true, onCut, omitted, rawNames);

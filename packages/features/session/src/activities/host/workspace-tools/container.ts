@@ -6,7 +6,13 @@ export interface Sandbox {
   readonly scope: Extract<ContainerScope, { kind: "sandbox" }>;
 }
 
+export type WatchCommand = (
+  command: string,
+  output: { readonly size: number; recent(limit: number): Buffer },
+) => ((end?: CommandEnd) => void) | undefined;
+
 export interface Command {
+  readonly live?: { command: string; watch: WatchCommand };
   readonly argv: readonly string[];
   readonly stdin?: Uint8Array;
   readonly workdir: string;
@@ -74,6 +80,21 @@ function collector({ head, tail }: Command["keep"]) {
   let last = Buffer.alloc(0);
   let total = 0;
   return {
+    get size() {
+      return total;
+    },
+    // Copy only the scan window, even for a review that keeps the whole diff.
+    recent(limit: number) {
+      const parts: Uint8Array[] = [last.subarray(-limit)];
+      let left = limit - last.length;
+      for (let i = first.length - 1; i >= 0 && left > 0; i--) {
+        const part = first[i];
+        if (!part) break;
+        parts.push(part.subarray(-left));
+        left -= part.length;
+      }
+      return Buffer.concat(parts.reverse());
+    },
     /** True while the output may go on. */
     add(chunk: Uint8Array): boolean {
       total += chunk.length;
@@ -123,8 +144,11 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
     return false;
   }
 
-  async function execute(command: Command, cancel: AbortSignal): Promise<CommandEnd> {
-    const kept = collector(command.keep);
+  async function execute(
+    command: Command,
+    cancel: AbortSignal,
+    kept: ReturnType<typeof collector>,
+  ): Promise<CommandEnd> {
     if (cancel.aborted) return { kind: "cancelled", output: kept.output() };
     if (lost) return { kind: "container_lost" };
     const { argv, stdin, workdir, limitMs, isWhole } = command;
@@ -172,7 +196,17 @@ export function commandRunner({ runtime, containerId, scope }: Sandbox) {
 
   return {
     run(command: Command, cancel: AbortSignal): Promise<CommandEnd> {
-      const next = last.then(() => execute(command, cancel));
+      const next = last.then(async () => {
+        const kept = collector(command.keep);
+        const finish = command.live?.watch(command.live.command, kept);
+        let end: CommandEnd | undefined;
+        try {
+          end = await execute(command, cancel, kept);
+          return end;
+        } finally {
+          finish?.(end);
+        }
+      });
       last = next.catch(() => undefined);
       return next;
     },

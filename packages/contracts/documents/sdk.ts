@@ -129,6 +129,7 @@ import {
   validateOpenRunFolderResult,
   validateRunActions,
   validateRunActivity,
+  validateRunCommand,
   validateRunOutput,
 } from "../generated/validators/session.js";
 import {
@@ -1368,6 +1369,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.runId === id,
         undefined,
         { schemaId: "urn:factory:session:RunOutput:1", noStore: true },
+      );
+    },
+    async getRunCommand(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/runs/${segment(id)}/command`,
+        "GET",
+        200,
+        validateRunCommand,
+        call,
+        (result) => result.runId === id,
+        undefined,
+        { schemaId: "urn:factory:session:RunCommand:1", noStore: true },
       );
     },
     async getAttachInstructions(id: string, call?: CallOptions) {

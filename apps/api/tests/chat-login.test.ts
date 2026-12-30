@@ -87,6 +87,7 @@ const REFUSED = [
   "OpenRunFolder",
   "GetRunActions",
   "GetRunActivity",
+  "GetRunCommand",
   "GetRunOutput",
   "GetWorkPath",
   "GetWorkTiming",
