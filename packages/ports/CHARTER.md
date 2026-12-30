@@ -47,7 +47,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
   The cases shared with `scripts/check-connector.ts` use only Node's built-in modules and the port.
   That script is dev-only too and may use Node's built-in modules.
   The command line program starts it as a process of its own for a user who develops a connector, and never imports it.
-  The example in `guide/` takes only types from the ports and may use Node's built-in modules.
+  The examples in `guide/` take only types from the ports and may use Node's built-in modules.
 
 ## Interface
 
@@ -160,11 +160,12 @@ The typed contracts the factory uses for any product a user might swap: trackers
   An incomplete observation is an error.
   `enqueuePr` uses that pull request ID and the approved head, and `dequeuePr` removes an entry.
   Only the merge probe proves delivery.
-- `./code-host/conformance` exports `codeHostConformance(label, open)` for every connector.
-  `codeHostCases(open)` returns the same cases for checking faulty connectors.
-  It checks declarations, rendering, sanitization, ref leases, exploratory guards and pull request updates.
-  It exercises recovery by operation ID, ambiguous history, guarded merges, drift, probe failures and lost replies.
-  It also checks fresh `liveFacts` and secret handling.
+- `./code-host` exposes `CodeHostConnector` for a plain `connector` export with `id`, `title` and `open({ secret })`.
+  It exposes `CodeHostGaps` for unavailable merge queues, host checks, branch protection and repository visibility.
+- The locked code-host check exercises rendering, mirror freshness, ref leases, exploratory guards, pull request writes, merge-target reads, exact merge proofs, fresh live facts, lost replies and secret handling.
+  The stand-in declares the same gaps in each fixture and supplies a required answer for each.
+  `./code-host/conformance` registers the full suite in Bun, including GitHub's duplicate historical pull request scenario.
+  `codeHostCases(open)` returns those full cases for checking faulty connectors.
 - `./comms`: the `Comms<Body>` effect port, one owner notice through one channel binding. `Body` is the notice's structured content in its labelled envelope; the feature and each connector bind it to the generated contract type.
   - The caller owns the durable `CommsOperation`: the target (project, binding, binding revision, target reference, recipient), notice key, step key, entry and its revision, input digest and render digest. It hands all of it to `send` and to `probe`, so a connector keeps no memory and a restart changes no answer.
   - `capabilities()` declares the channel's flags, `maxBytes` of plain text and its `owner_notice` effect declaration. `health()` is `ok` only while a notice could be sent.

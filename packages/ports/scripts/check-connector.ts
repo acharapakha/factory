@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { codeHostSharedCases, type OpenCodeHost } from "../src/conformance/code-host.ts";
 import { caseFailure } from "../src/conformance/failure.ts";
 import { type ConformanceProvider, providerCases } from "../src/conformance/provider.ts";
 import { type OpenWorkSource, workSourceCases } from "../src/conformance/work-source.ts";
@@ -21,6 +22,7 @@ const SUITES = new Map<
 >([
   ["work-source", (open, reportGaps) => workSourceCases(open as OpenWorkSource, reportGaps)],
   ["worker-runtime", (open) => workerRuntimeCases(open as OpenRuntime<RuntimeValues>, 15_000)],
+  ["code-host", (open, reportGaps) => codeHostSharedCases(open as OpenCodeHost, reportGaps)],
 ]);
 const SCRIPT = fileURLToPath(import.meta.url);
 
@@ -71,10 +73,10 @@ export async function checkConnector(
     const { open, provider } = await loadModule(file);
     if (typeof open !== "function") return fail(`${file} exports no function \`open\`.`);
 
-    let trackerGaps: readonly string[] = [];
+    let gaps: readonly string[] = [];
     const cases = [
       ...suite(open, (names) => {
-        trackerGaps = names;
+        gaps = names;
       }),
     ];
     const skipped: string[] = [];
@@ -95,7 +97,8 @@ export async function checkConnector(
       }
     }
     if (skipped.length) writeError(`Not checked: ${skipped.join(", ")}.`);
-    if (trackerGaps.length) writeError(`Declared tracker gaps: ${trackerGaps.join(", ")}.`);
+    if (gaps.length)
+      writeError(`Declared ${kind === "work-source" ? "tracker" : "code host"} gaps: ${gaps.join(", ")}.`);
     return status;
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));

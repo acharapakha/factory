@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { toolClient } from "./tool-client.ts";
 
 const EXAMPLE = join(import.meta.dirname, "../../../packages/ports/guide/work-source");
+const HOST_EXAMPLE = join(EXAMPLE, "../code-host");
 const home = mkdtempSync(join(tmpdir(), "connector-home-"));
 const own = join(home, ".factory/own/connectors");
 let agent: Awaited<ReturnType<typeof toolClient>>;
@@ -15,6 +16,11 @@ let agent: Awaited<ReturnType<typeof toolClient>>;
 const runSuite: NonNullable<Parameters<typeof toolClient>[1]> = async (kind, folder, collect) => {
   if (kind === "worker-runtime") {
     collect("Not checked: models, signed out, quota.\n");
+    return { late: false, passed: true };
+  }
+  if (kind === "code-host") {
+    expect(folder).toBe(join(own, "code-host"));
+    collect("Declared code host gaps: branchProtection, hostChecks, mergeQueue, repoVisibility.\n");
     return { late: false, passed: true };
   }
   expect(kind).toBe("work-source");
@@ -81,6 +87,26 @@ describe("connector", () => {
     expect(runtime.text).toContain(readFileSync(join(EXAMPLE, "../../src/conformance/worker-runtime.ts"), "utf8"));
     expect(runtime.text).toContain("export function providerConformance");
     expect(runtime.text).toContain("export interface ConformanceProvider");
+  });
+
+  // Why: an agent needs the port and copyable files when it asks for the code-host guide.
+  it("serves the code-host skill, port and example through MCP", async () => {
+    const { text } = await whole("connector_guide", { kind: "code-host" });
+    expect(text).toContain("name: build-connector");
+    expect(text).toContain("export interface CodeHostConnector");
+    for (const file of ["connector.yaml", "index.ts", "conformance.ts"]) {
+      expect(text).toContain(readFileSync(join(HOST_EXAMPLE, file), "utf8"));
+    }
+  });
+
+  // Why: the passing check shows the four code-host gaps in plain words on the result line.
+  it("reports code-host gaps through MCP", async () => {
+    cpSync(HOST_EXAMPLE, join(own, "code-host"), { recursive: true });
+    const { isError, json } = await agent.call("connector_check", { id: "code-host" });
+    expect(isError, JSON.stringify(json)).toBe(false);
+    expect(json.message).toBe(
+      "All cases passed: code-host (code-host). Declared code host gaps: which branches are protected, checks from the host, a merge queue, who can see the repository.",
+    );
   });
 
   it("the worker-runtime guide gives the absolute RuntimeFault import path on its first page", async () => {
@@ -180,9 +206,9 @@ throw new Error("broken at the end");
     expect(await said("absent")).toBe(`There is no folder ${join(own, "absent")}.`);
     mkdirSync(join(own, "bare"));
     const file = join(own, "bare/connector.yaml");
-    const known = "the known kinds are: work-source, worker-runtime.";
+    const known = "the known kinds are: work-source, worker-runtime, code-host.";
     expect(await said("bare")).toBe(`${file} needs a line \`kind: <kind>\`; ${known}`);
-    writeFileSync(join(own, "bare/connector.yaml"), "kind: code-host\n");
+    writeFileSync(join(own, "bare/connector.yaml"), "kind: calendar\n");
     expect(await said("bare")).toBe(`${file} names an unknown kind; ${known}`);
   });
 });

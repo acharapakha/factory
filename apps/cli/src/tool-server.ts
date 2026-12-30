@@ -4,7 +4,7 @@ import { text } from "node:stream/consumers";
 import { type AgentReport, changeText } from "@acharapakha/factory-contracts/words";
 import { type CallToolResult, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import { agentBinding, chatLoginCheck } from "./commands.ts";
-import type { RunSuite } from "./connector.ts";
+import { CONNECTOR_GUIDE_KINDS, type RunSuite } from "./connector.ts";
 import { INTRO, LOGIN, RULES } from "./guide.ts";
 import { ticketBody } from "./intake.ts";
 import { REQUEST_ID } from "./project.ts";
@@ -369,7 +369,11 @@ export function toolServer(env: NodeJS.ProcessEnv = process.env, suite?: RunSuit
     "connector_guide",
     "How to build a connector for the user's own tool: the steps, the types of the interface and an example. Read it all before you write one. Continue with next as from until next is absent.",
     {
-      kind: { type: "string", enum: ["work-source", "worker-runtime"], description: "A tracker or an agent program." },
+      kind: {
+        type: "string",
+        enum: [...CONNECTOR_GUIDE_KINDS],
+        description: "A tracker, an agent program or a code host.",
+      },
       from,
     },
     ["kind"],

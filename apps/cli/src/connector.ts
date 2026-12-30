@@ -11,23 +11,24 @@ import { factoryHome } from "./commands.ts";
 import type { Outcome, Verb } from "./index.ts";
 
 const ports = fileURLToPath(new URL("../../../packages/ports/", import.meta.url));
-const KINDS = ["work-source", "worker-runtime"];
-const KNOWN = `the known kinds are: ${KINDS.join(", ")}.`;
+export const CONNECTOR_GUIDE_KINDS = ["work-source", "worker-runtime", "code-host"] as const;
+const KNOWN = `the known kinds are: ${CONNECTOR_GUIDE_KINDS.join(", ")}.`;
 const LIMIT_MS = 120_000;
 /** The report ends the output, so only the end is kept: a connector can log without end. */
 const KEPT = 1_000_000;
 
 const refused = (code: string, sentence: string) => ({ status: "refused", code, sentence }) as const;
 
-/** The skill and the types, and for `work-source` the example. */
+/** The skill, the port and either the example or the runtime suites. */
 function guide(kind: string): Outcome {
-  if (!KINDS.includes(kind)) return refused("unknown_kind", `There is no guide for this kind; ${KNOWN}`);
+  if (!CONNECTOR_GUIDE_KINDS.some((known) => known === kind))
+    return refused("unknown_kind", `There is no guide for this kind; ${KNOWN}`);
   const files = [
     "guide/build-connector/SKILL.md",
     `src/${kind}/index.ts`,
-    ...(kind === "work-source"
-      ? ["connector.yaml", "index.ts", "conformance.ts"].map((name) => `guide/work-source/${name}`)
-      : ["src/worker-runtime/conformance.ts", "src/conformance/worker-runtime.ts", "src/conformance/provider.ts"]),
+    ...(kind === "worker-runtime"
+      ? ["src/worker-runtime/conformance.ts", "src/conformance/worker-runtime.ts", "src/conformance/provider.ts"]
+      : ["connector.yaml", "index.ts", "conformance.ts"].map((name) => `guide/${kind}/${name}`)),
   ];
   if (!files.every((file) => fs.existsSync(path.join(ports, file))))
     return refused("guide_unavailable", `The guide's files are missing in ${ports}.`);
@@ -89,7 +90,8 @@ async function check(
   const file = path.join(folder, "connector.yaml");
   const kind = fs.existsSync(file) ? /^kind:[ \t]*(\S+)[ \t]*$/m.exec(fs.readFileSync(file, "utf8"))?.[1] : undefined;
   if (kind === undefined) return refused("kind_missing", `${file} needs a line \`kind: <kind>\`; ${KNOWN}`);
-  if (!KINDS.includes(kind)) return refused("unknown_kind", `${file} names an unknown kind; ${KNOWN}`);
+  if (!CONNECTOR_GUIDE_KINDS.some((known) => known === kind))
+    return refused("unknown_kind", `${file} names an unknown kind; ${KNOWN}`);
   if (!fs.existsSync(path.join(ports, "scripts/check-connector.ts")))
     return refused("check_unavailable", `The check script is missing in ${ports}.`);
 
@@ -100,7 +102,7 @@ async function check(
   if (late) return refused("check_timeout", `The check of ${id} took more than 2 minutes and was stopped.`);
   if (passed) {
     const { gaps, skipped } = connectorCheckNotes(kind, output);
-    const text = `${skipped ? "Checked" : "All"} cases passed: ${id} (${kind}).${gaps ? ` Declared tracker gaps: ${gaps}.` : ""}${skipped ? ` ${skipped}` : ""}`;
+    const text = `${skipped ? "Checked" : "All"} cases passed: ${id} (${kind}).${gaps ? ` Declared ${kind === "work-source" ? "tracker" : "code host"} gaps: ${gaps}.` : ""}${skipped ? ` ${skipped}` : ""}`;
     return { status: "ok", data: { passed, message: text }, text };
   }
   // The report ends with the failed cases. A folder that can't be checked gets one sentence instead.

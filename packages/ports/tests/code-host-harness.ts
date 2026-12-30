@@ -301,6 +301,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
 
   let nextPrNumber = 1;
   let mergeMutationCount = 0;
+  let pushMutationCount = 0;
   let timedOutMerge: number | undefined;
   let nextProbeFault: ConformanceProbeFaultKind | null = null;
   let nextWriteTimeout: ConformanceWriteTimeoutTarget | null = null;
@@ -447,6 +448,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
         };
       }
       if (fault === "push-races-on-shared-lease") await Promise.resolve();
+      pushMutationCount++;
       refs.set(req.branch, req.headSha);
       pushedCommits.add(req.headSha);
       for (const pr of prs.values()) {
@@ -1085,6 +1087,7 @@ export async function openReferenceCodeHost(fault?: FaultyConnectorName): Promis
       nextWriteTimeout = target;
     },
     getMergeMutationCount: async () => mergeMutationCount,
+    getPushMutationCount: async () => pushMutationCount,
     serveRepository: async () => {},
     dispose: async () => {},
   };

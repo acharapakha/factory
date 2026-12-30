@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -116,7 +116,16 @@ async function acceptConnector(
     if (!found) throw missing(home);
     const { connectorKind: kind, digest, why } = found;
     const folder = join(root, "connectors", name);
-    if (!kind) throw new Error(`${folder}/connector.yaml needs the line kind: work-source or kind: worker-runtime.`);
+    if (!kind) {
+      const manifest = join(copy, "connector.yaml");
+      const declared = existsSync(manifest)
+        ? /^kind:[ \t]*(\S+)[ \t]*$/m.exec(readFileSync(manifest, "utf8"))?.[1]
+        : undefined;
+      if (declared === "code-host") {
+        throw new Error("You can check a code-host connector, but the factory cannot accept it yet.");
+      }
+      throw new Error(`${folder}/connector.yaml needs the line kind: work-source or kind: worker-runtime.`);
+    }
     const { failed, report = "" } = await check(kind, copy);
     if (failed.length)
       throw new Error([`The check of ${name} failed, so it can't be accepted:`, ...failed].join("\n  "));
