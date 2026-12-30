@@ -272,6 +272,7 @@ export function startedServiceTests(cli: {
         if (!runner) throw new Error("Runner not configured");
         return hostStore({ db, principal: gateway, projectId: project.projectId, ...runner });
       },
+      liveOutput: () => runner?.output,
       enableChat: () => {
         credentials.set("synthetic-chat", chat);
         return "synthetic-chat";
@@ -716,10 +717,9 @@ export function startedServiceTests(cli: {
     }
   }
 
-  function startRun(project: Project) {
-    const runId = "watch-run";
+  function startRun(project: Project, runId = "watch-run", assignmentId = "writer") {
     if (!validateRunId(runId)) throw new Error("Invalid fixture run");
-    const logicalTurn = { projectId: project.projectId, assignmentId: "writer", logicalTurnSeq: 1 };
+    const logicalTurn = { projectId: project.projectId, assignmentId, logicalTurnSeq: 1 };
     const fence = { runId, generation: 1, attemptId: "attempt-1" };
     if (!validateLogicalTurn(logicalTurn) || !validateFence(fence)) throw new Error("Invalid run fixture");
     const row: RunRow = { fence, state: { runId, tag: "requested" } };
@@ -906,6 +906,169 @@ export function startedServiceTests(cli: {
         expect(status.code, status.output).toBe(0);
         expect(status.output).not.toMatch(/synthetic-runner-key|synthetic-postgres-password|30 % done/);
       }
+    });
+
+    it("twenty working agents keep every latest report in status until each step ends", async () => {
+      const service = await watchService();
+      const { owner, grant, factory, seedItem, items, traversalRuns, observations, liveOutput, projectId } = service;
+      // End the default fixture run before starting the twenty working agents.
+      service.setReserved(false);
+      const itemId = "item-twenty";
+      await grant(1);
+      await seedItem(itemId);
+      items.set(itemId, {
+        item_id: itemId,
+        status: "running",
+        depth: 0,
+        work_type: "ticket-first",
+        cohort: { variant: "stable" },
+        manifest_id: null,
+        fact_ref: "started",
+        revision: "1",
+        route: [{ stageId: "implement", traversalId: "visit", traversalSeq: 1 }],
+        edges: [],
+        links: [],
+        end_reason: null,
+        ci_wait_until: null,
+      });
+      const words = [
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+      ];
+      const store = observations();
+      const agents = words.map((word, index) => {
+        const n = index + 1;
+        // Long valid run IDs push twenty reports past 4 KiB on the wire.
+        const runId = `run-${String(n).padStart(2, "0")}-${"a".repeat(60)}`;
+        const assignmentId = `part-${String(n).padStart(2, "0")}`;
+        const agent = startRun(service, runId, assignmentId);
+        agent.phase("in_turn");
+        const entry = {
+          item_id: itemId,
+          traversal_id: "visit",
+          run_id: runId,
+          assignment_id: assignmentId,
+          provider: "codex" as const,
+          phase: "in_turn",
+          head_revision: null,
+        };
+        traversalRuns.push(entry);
+        const activity = `implementing delegated part ${word} of the repository`;
+        const line = `Progress: ${activity} | ${n * 4}% | ${25 - n} min`;
+        return { ...agent, entry, activity, line, percent: n * 4, minutes: 25 - n };
+      });
+      for (const { logicalTurn, fence, line } of agents) {
+        expect(
+          await store.output?.({
+            logicalTurn,
+            fence,
+            state: "text",
+            message: { sequence: 1, text: `Details.\n${line}`, at: new Date().toISOString(), cut: false },
+          }),
+        ).toBe(true);
+      }
+      const first = agents[0] ?? expect.unreachable();
+      const last = agents.at(-1) ?? expect.unreachable();
+      expect((await owner.getRunOutput(first.runId)).messages).toStrictEqual([]);
+      expect((await owner.getRunOutput(last.runId)).messages.length).toBe(1);
+
+      let reported: readonly { runId: string; line?: string }[] = [];
+      await owner.getWorkStatus(itemId, {
+        onAgentReports: (rows) => {
+          reported = rows;
+        },
+      });
+      expect(reported.map((r) => [r.runId, r.line])).toStrictEqual(agents.map((a) => [a.runId, a.line]));
+
+      const status = await factory("status", itemId);
+      expect(status.code, status.output).toBe(0);
+      expect(status.output).toContain("20 agents are working on the change.");
+      for (const [index, { activity, percent, minutes }] of agents.entries()) {
+        expect(status.output).toContain(
+          `Agent ${index + 1}: ${activity}, ${percent} % done, about ${minutes} more minutes`,
+        );
+      }
+
+      for (const [index, agent] of agents.entries()) {
+        if (index < 10) {
+          await store
+            .timing?.({
+              logicalTurn: agent.logicalTurn,
+              fence: agent.fence,
+              startMs: 100,
+              endMs: 200,
+              toolMs: 50,
+              callCount: 1,
+              incomplete: false,
+            })
+            .catch(() => {});
+          agent.phase("completed");
+          agent.entry.phase = "completed";
+        } else if (index < 15) {
+          agent.setReserved(false);
+          agent.phase("completed");
+          agent.entry.phase = "completed";
+        } else {
+          agent.setReserved(false);
+        }
+      }
+      const finished = await factory("status", itemId);
+      expect(finished.code, finished.output).toBe(0);
+      expect(liveOutput()?.nextRun(projectId)).toBeUndefined();
+
+      // Even if a turn ends without timing and nobody reads its ticket, the next live message sweeps it.
+      const orphan = startRun(service, "orphan-run", "orphan-part");
+      orphan.phase("in_turn");
+      expect(
+        await store.output?.({
+          logicalTurn: orphan.logicalTurn,
+          fence: orphan.fence,
+          state: "text",
+          message: { sequence: 1, text: "Progress: finishing | 95% | 1 min", at: new Date().toISOString(), cut: false },
+        }),
+      ).toBe(true);
+      orphan.setReserved(false);
+      orphan.phase("completed");
+      const active = startRun(service, "active-run", "active-part");
+      active.phase("in_turn");
+      expect(
+        await store.output?.({
+          logicalTurn: active.logicalTurn,
+          fence: active.fence,
+          state: "text",
+          message: { sequence: 1, text: "Progress: starting | 5% | 15 min", at: new Date().toISOString(), cut: false },
+        }),
+      ).toBe(true);
+      await store
+        .timing?.({
+          logicalTurn: active.logicalTurn,
+          fence: active.fence,
+          startMs: 100,
+          endMs: 200,
+          toolMs: 50,
+          callCount: 1,
+          incomplete: false,
+        })
+        .catch(() => {});
+      expect(liveOutput()?.nextRun(projectId)).toBeUndefined();
     });
 
     // A second scan at the public address protects values known only to the API.
