@@ -72,9 +72,7 @@ export async function runLaunch(
     writeReadiness,
     (line) => lines.push(line),
     () => {},
-    () => [],
     {
-      afterUpdate: false,
       managed: false,
       room: { memory: 14 * 2 ** 30, processors: 8 },
       refresh,

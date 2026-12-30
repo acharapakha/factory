@@ -262,10 +262,8 @@ export function testPrograms({
   env,
   outside,
   issued,
-  update,
 }: Pick<Awaited<ReturnType<typeof machine>>, "at" | "stack" | "facts" | "env" | "outside"> & {
   issued: Awaited<ReturnType<typeof startLogins>>;
-  update?: "partial" | "full" | undefined;
 }): Program[] {
   const { project } = facts;
   const entry = inRepository("scripts/first-ticket-program.ts");
@@ -274,12 +272,9 @@ export function testPrograms({
     API: [process.execPath, entry, "api"],
     worker: [process.execPath, entry, "worker"],
   };
-  return plan(at, stack, facts, env, { stackRuns: true, afterUpdate: !!update, ...issued }).map((program) => ({
+  return plan(at, stack, facts, env, { stackRuns: true, ...issued }).map((program) => ({
     ...program,
-    command:
-      update === "partial" && program.name === "runner"
-        ? ([process.execPath, "-e", "process.exit(75)"] as const)
-        : (standIns[program.name] ?? program.command),
+    command: standIns[program.name] ?? program.command,
     env: {
       ...program.env,
       ...(program.name in standIns && { FIRST_TICKET_OUTSIDE: outside }),

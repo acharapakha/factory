@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,9 +13,8 @@ import { summary, workText } from "../apps/cli/src/status-text.ts";
 import { Lab as WholePath } from "../apps/worker/tests/whole-path/lab.ts";
 import { TABLE } from "../apps/worker/tests/whole-path/table.ts";
 import { places, plan } from "../deploy/local/factory.ts";
+import { inventoryBlockers } from "../deploy/local/maintenance.ts";
 import { type Program, type SupervisorSystem, supervise } from "../deploy/local/supervisor.ts";
-import { webRequests } from "../deploy/local/test/releases.ts";
-import { inventoryBlockers, reopen, waitForUpdate } from "../deploy/local/update.ts";
 import { githubCodeHost } from "../packages/connectors/github/src/index.ts";
 import { publishedTexts } from "../packages/connectors/github/src/published.ts";
 import { localStepUp, memoryStepUpStore } from "../packages/connectors/stepup-local/src/index.ts";
@@ -358,17 +357,10 @@ describe(title, () => {
       const { entry, stagePlans } = shippedType(reviewed ? "ticket-with-review" : "ticket-first");
       await lab.item({ workDefinition: entry.definition, stagePlans }, scenario.activities, async (item) => {
         const { host } = scenario;
-        const admission = standInAdmission(item.itemId);
-        await expect(updateWith()).resolves.toBeUndefined();
-        expect(admission.draining).toBe(true);
-        await admission.reopen();
-        expect(admission.draining).toBe(false);
+        expect(blockersWith()).toStrictEqual([]);
         const publishId = await approvePending(lab, item);
         const first = await pending(lab, item, publishId);
-        await expect(updateWith(first.approvalId)).rejects.toThrow(/approvals: 1/);
-        admission.active = true;
-        await expect(admission.update()).rejects.toThrow(new RegExp(item.itemId));
-        expect(admission.draining).toBe(true);
+        expect(blockersWith(first.approvalId)).toStrictEqual([`${PROJECT} approvals: 1`]);
         expect(host.sent).toStrictEqual(["publish-1 push", "publish-1 pr"]);
         host.head += 1;
         await item.resolveApproval("denied", { ...first, sentBack: true });
@@ -407,9 +399,6 @@ describe(title, () => {
         }
         const result = await item.result();
         expect(result.item.tag).toBe("closed");
-        admission.active = false;
-        await expect(admission.update()).resolves.toBeUndefined();
-        expect(admission.draining).toBe(true);
         expect(result.edgeCounters.ship_sent_back).toBe(1);
         expect(await item.runStarts()).toHaveLength(reviewed ? 4 : 2);
         expect(host.sent.filter((effect) => effect.endsWith(" merge"))).toStrictEqual([
@@ -525,38 +514,7 @@ class ProgramHandle extends EventEmitter {
   }
 }
 
-function standInAdmission(itemId: string) {
-  const state = { draining: true, active: false, revision: 1 };
-  const owner = { baseUrl: "http://127.0.0.1:1234", token: "fixture-owner" };
-  const fetch = spyOn(webRequests, "fetch").mockImplementation(async (input, init) => {
-    const url = new URL(String(input));
-    expect(url.origin).toBe(owner.baseUrl);
-    expect(url.pathname.split("/")[3]).toBe(PROJECT);
-    if (init?.method === "POST") {
-      const command: { payload?: { draining?: unknown } } = JSON.parse(String(init.body));
-      const draining = command.payload?.draining;
-      if (typeof draining !== "boolean") expect.unreachable();
-      state.draining = draining;
-      state.revision += 1;
-      throw new TypeError("command committed before reply was lost");
-    }
-    return Response.json({
-      projectId: PROJECT,
-      mode: "manual",
-      maxOpen: 1,
-      revision: state.revision,
-      draining: state.draining,
-      activeItemIds: state.active ? [itemId] : [],
-    });
-  });
-  registerTestCleanup(() => fetch.mockRestore());
-  return Object.assign(state, {
-    reopen: () => reopen(owner, [PROJECT]),
-    update: () => waitForUpdate(owner, [PROJECT], async () => [], 0),
-  });
-}
-
-function updateWith(approval?: string) {
+function blockersWith(approval?: string) {
   const project = {
     projectId: PROJECT,
     lifecycle: "active",
@@ -568,12 +526,7 @@ function updateWith(approval?: string) {
     effects: [],
     approvals: approval === undefined ? [] : [approval],
   };
-  return waitForUpdate(
-    undefined,
-    [PROJECT],
-    async () => inventoryBlockers(JSON.stringify({ state: "complete", projects: [project] }), [PROJECT]).found,
-    0,
-  );
+  return inventoryBlockers(JSON.stringify({ state: "complete", projects: [project] }), [PROJECT]).found;
 }
 
 async function checkPullRequestText(reviewed: boolean) {
