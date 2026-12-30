@@ -52,6 +52,9 @@
       ],
       "@acharapakha/factory-features/pipeline/activities": ["./packages/features/pipeline/src/activities/index.ts"],
       "@acharapakha/factory-features/pipeline/workflows": ["./packages/features/pipeline/src/workflows/index.ts"],
+      "@acharapakha/factory-features/projects/activities/host": [
+        "./packages/features/projects/src/activities/host/index.ts"
+      ],
       "@acharapakha/factory-features/projects/api": ["./packages/features/projects/src/api/index.ts"],
       "@acharapakha/factory-features/promotion/activities": ["./packages/features/promotion/src/activities/index.ts"],
       "@acharapakha/factory-features/recovery/activities": ["./packages/features/recovery/src/activities/index.ts"],

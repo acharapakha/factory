@@ -1499,6 +1499,7 @@ describe("objective", () => {
     expect(await put(content)).toBe(receipt.launchContentDigest);
     expect(await put(run.assembly)).toBe(receipt.assemblyDigest);
     expect<unknown>(await s.readers.readLaunch(receipt)).toStrictEqual({
+      itemId: run.assembly.itemId,
       receipt,
       content,
       factoryTools: ["evidence_read", "get_work_context", "pipeline_read", "record_evidence"],

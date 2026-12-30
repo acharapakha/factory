@@ -38,6 +38,16 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
           })),
         },
       },
+      // Why: a refused environment ends only the start. No agent has failed the ticket.
+      {
+        itemId: "item-2",
+        ticket: { identifier: "SECOND", objective: { labels } },
+        startedAt,
+        work: {
+          intake: { record: { disposition: "dismissed", rejectionRef: "environment_refused" } },
+          runs: [],
+        },
+      },
     ],
     itemEffects: async () => new Map(),
     waitingForSlot: async () => new Set(),
@@ -81,6 +91,10 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
   expect(linked.headers.get(AGENT_REPORTS_HEADER)).toBe(JSON.stringify([report]));
   expect(linked.headers.get(AGENT_REPORTS_HEADER)).toBe(original.headers.get(AGENT_REPORTS_HEADER));
   const page = await linked.json();
+  expect(page.items[1]).toMatchObject({
+    status: { status: "cancelled" },
+    reason: { endReason: "environment_refused" },
+  });
   expect(page.items[0].ticket.url).toBe(url);
   expect(page.items[0].status).toEqual((await original.json()).items[0].status);
   expect(page.items[0].status.lastTransitionAt).toBe(changedAt);

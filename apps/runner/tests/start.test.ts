@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseHosts, parseRunnerConfig } from "../src/bindings/runner.ts";
 import { ACCOUNT, installCodex, KEY, MAIN, machine, PROJECT, versionReads } from "./machine.ts";
 import { closeMachineFiles } from "./machine-programs.ts";
 import { connected, fakeAnswers, run } from "./workers.ts";
@@ -59,6 +60,23 @@ async function startBeside(
 
 describe("start", () => {
   afterEach(closeMachineFiles);
+  // Why: sharing an image between projects would run code selected by another owner.
+  it("keeps the project's environment separate on a shared runner", () => {
+    const { env } = machine();
+    const projectIds = [PROJECT, second];
+    const host = { profiles: MAIN, allowedHosts: [] };
+    const environment = { devcontainer: ".devcontainer.json" };
+    delete env.FACTORY_PROFILES;
+    env.FACTORY_PROJECTS = projectIds.join(",");
+    env.FACTORY_PROJECT_HOSTS = JSON.stringify({ [PROJECT]: { ...host, environment }, [second]: host });
+    const result = parseHosts(env, parseRunnerConfig(env));
+    if (!("projects" in result)) expect.unreachable();
+    expect([...result.projects.values()].map((settings) => settings.environment)).toEqual([
+      { run: "container", ...environment },
+      undefined,
+    ]);
+  });
+
   it("the runner reads the program before it connects", async () => {
     const { env } = machine();
     const output = await start({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` }, () => {

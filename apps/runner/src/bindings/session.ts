@@ -28,6 +28,7 @@ import {
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import { readSkill } from "@acharapakha/factory-platform/skills";
 import type { ProviderConnector, ProviderOpen } from "@acharapakha/factory-ports/worker-runtime";
+import { projectImages } from "./environment.ts";
 import { sandboxHosts } from "./network.ts";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
@@ -223,18 +224,18 @@ export async function openSessionHost(
   if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
   const container = proxy && (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();
   if (container === "") throw new Error("The proxy's container is not known. Start the proxy first");
-  const containers = dockerRuntime({
+  const docker = {
     dataRoot,
     socketPath: settings.dockerSocket,
     // A runner that starts again finds the containers of the one before by this name.
     instanceId: `factory-${hostId}`,
     profileDir: fileURLToPath(new URL("../../../../images/sandbox-base", import.meta.url)),
-    imagePolicy: {
-      mode: "manifest",
-      approvedDigests: { "sandbox-base": [image] },
-    },
     ...(container && { proxyContainerId: container }),
-  });
+  };
+  const runtime = (approved: string) =>
+    dockerRuntime({ ...docker, imagePolicy: { mode: "manifest", approvedDigests: { "sandbox-base": [approved] } } });
+  const images = projectImages(settings, root, readers, runtime);
+  const containers = runtime(image);
   if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
 
   await recoverReproductions(containers.value, dataRoot, projectId, hostId);
@@ -275,7 +276,7 @@ export async function openSessionHost(
   // When no profile is available, the last line must also tell the owner what to do.
   let advice: string[] | undefined = [];
   await using opening = new AsyncDisposableStack();
-  const host = await (dependencies.createHost ?? createSessionHost)({
+  const options: SessionHostOptions = {
     // Scheduling applies the project limit before a run reaches this host.
     ...session,
     root,
@@ -321,7 +322,7 @@ export async function openSessionHost(
         report(error.message);
         throw error;
       }),
-    readLaunch: readers.readLaunch,
+    readLaunch: images.readLaunch,
     async readTurn(execution) {
       // The host compares this with what it was told to run. A file can't tell what was reserved for this attempt.
       const stored = await answers.turn(execution);
@@ -388,9 +389,10 @@ export async function openSessionHost(
           await pause(1_000);
         }
       },
-      open: (repository) =>
+      open: async (repository, itemId) =>
         openTestRunner({
           ...settings,
+          image: await images.image(itemId),
           projectId,
           hostId,
           repository,
@@ -406,7 +408,9 @@ export async function openSessionHost(
       if (next) advice?.push(next);
       report(`Session host: ${code}${next ? `. ${next}` : ""}`);
     },
-  });
+  };
+  const host = await (dependencies.createHost ?? createSessionHost)(options);
+  await images.serve(options, scanner.value, key, opening);
 
   // An unavailable program rules out only its own profile.
   const probe = registerActivities(host.activities)["session.probe.v1"];

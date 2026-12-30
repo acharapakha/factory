@@ -21,6 +21,7 @@
     "./messaging/activities/host": "./messaging/src/activities/host/index.ts",
     "./pipeline/activities": "./pipeline/src/activities/index.ts",
     "./pipeline/workflows": "./pipeline/src/workflows/index.ts",
+    "./projects/activities/host": "./projects/src/activities/host/index.ts",
     "./projects/api": "./projects/src/api/index.ts",
     "./promotion/activities": "./promotion/src/activities/index.ts",
     "./recovery/activities": "./recovery/src/activities/index.ts",

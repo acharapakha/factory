@@ -10,7 +10,12 @@ import {
   repositoryPath,
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
-import { canAbandonTurn, hostClean, readAccountEmails } from "@acharapakha/factory-features/session/activities/host";
+import {
+  canAbandonTurn,
+  hostClean,
+  readAccountEmails,
+  requestEnvironment,
+} from "@acharapakha/factory-features/session/activities/host";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
@@ -135,14 +140,26 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       accountEmails: () => readAccountEmails(config.accountFile),
       report,
       host,
-      async updateSource() {
+      async updateSource(itemId?: string) {
         const path = repositoryPath(dataRoot, projectId, repoId);
         // The mirror checks read access itself. Reopen the login even after a successful check.
         const source = openHost();
         const copied = await source
           .mirrorRepository({ repo: place.repo, branch: baseRef, path })
           .finally(() => source.dispose?.());
-        if (copied.ok) return ok({ repository: repoId, baseRevision: copied.value.revision });
+        if (copied.ok) {
+          const target = { repository: repoId, baseRevision: copied.value.revision };
+          // Only intake supplies an item. A later round or join may fetch a different target.
+          if (
+            itemId &&
+            config.environment &&
+            !(await requestEnvironment(join(dataRoot, projectId, "host"), { itemId, ...target }).catch(() => false))
+          ) {
+            report(`Item ${itemId} could not start. Check the runner log for the project environment and start again.`);
+            return err("environment_refused");
+          }
+          return ok(target);
+        }
         const { kind } = copied.error;
         // GitHub may answer again. Everything else needs a person.
         if (kind === "unavailable" || kind === "rate_limited") {

@@ -13,6 +13,7 @@ imports:
     connector-workspace-clone,
     contracts,
     feature-messaging,
+    feature-projects,
     feature-session,
     kernel,
     platform-otel,
@@ -41,6 +42,10 @@ Owns host-runner process startup, the check of its environment, and binding host
 - **Environment:** the runner starts only when every variable is on its allowlist: the settings above and what a plain login shell sets. Any other name is refused and named, never its value. Start it with a clean environment (`env -i`). A package-manager script adds variables of its own, so there is no `start` script.
 - **Activities:** each project has its own session host and registers its activities only in that project's namespace. A host that cannot recover is named and left out. The ready line lists only the projects being served. The runner refuses to start when an activity that the contracts place on a host has no answer.
 - **Project settings.** For separate hosts, `FACTORY_PROJECT_HOSTS` is a JSON object with exactly the UUIDs in `FACTORY_PROJECTS`. Each entry supplies `profiles` and `allowedHosts` in place of the shared profile and host variables. It refuses `FACTORY_HELPERS`, which counts for one project. With several projects, hosts in the shared `FACTORY_ALLOWED_HOSTS` are refused. If one project has no available profile, other projects can still register.
+- **Project environment.** The runner reads `FACTORY_ENVIRONMENT` for one project or `environment` in each project host.
+  It imports only the projects host parser.
+  Before admission it builds from the fetched target and keeps a private image pin by item for every session and reproduction.
+  See [the admission paths](../../packages/features/session/environment.md).
 - **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
   A new sandbox reads its `allowedHosts`, or uses the legacy environment fallback if the field is absent.
   An unreadable policy fails sandbox preparation with a fixed message.

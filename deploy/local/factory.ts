@@ -35,6 +35,7 @@ import { uuid } from "../../packages/contracts/src/formats.ts";
 import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { whyOwnWorkTypeCannotRun } from "../../packages/features/intake/src/api/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
+import { type ProjectEnvironment, projectEnvironment } from "../../packages/features/projects/src/environment.ts";
 import { namesNoModel, readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import {
@@ -194,6 +195,7 @@ export interface Project {
   readonly reviewApproval: boolean;
   /** Whether the agent that writes a change may split it among helpers. */
   readonly helpers: boolean;
+  readonly environment?: ProjectEnvironment;
 }
 /** What a project needs on this machine. */
 export interface Machine {
@@ -515,6 +517,7 @@ export function programs(
         ...same,
         ...mode(project),
         FACTORY_REVIEW_APPROVAL: project.reviewApproval ? project.projectId : "false",
+        ...(project.environment && { FACTORY_ENVIRONMENT: "on" }),
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
         ...ownEnv(at),
         FACTORY_ACCOUNT_FILE: accountFile(at),
@@ -572,10 +575,11 @@ export function programs(
 
 export type Programs = ReturnType<typeof programs>;
 
-function runnerProfiles({ profiles, helpers }: Project, env: NodeJS.ProcessEnv, legacy: boolean): Env {
+function runnerProfiles({ profiles, helpers, environment }: Project, env: NodeJS.ProcessEnv, legacy: boolean): Env {
   const fallback = legacy ? env.FACTORY_ALLOWED_HOSTS?.split(",").flatMap((host) => host.trim() || []) : undefined;
   return {
     FACTORY_PROFILES: JSON.stringify(profiles),
+    ...(environment && { FACTORY_ENVIRONMENT: JSON.stringify(environment) }),
     ...(helpers && { FACTORY_HELPERS: "on" }),
     ...(fallback?.every(isAllowedHost) && { FACTORY_ALLOWED_HOSTS: fallback.join(",") }),
   };
@@ -672,6 +676,8 @@ export function readProject(at: Places): Project | string[] {
     (!namesNoModel(input) && (!input.profileId || !input.model || !input.effort))
   )
     return [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
+  const environment = projectEnvironment(input.environment);
+  if (typeof environment === "string") return [environment];
   const parsed = readProfiles(input);
   if (!parsed.ok)
     return [`${file} has invalid profile settings. Run: node apps/api/src/main.ts project check '${file}'`];
@@ -686,6 +692,7 @@ export function readProject(at: Places): Project | string[] {
     passthrough,
     reviewApproval,
     helpers,
+    ...(environment && { environment }),
   };
 }
 
