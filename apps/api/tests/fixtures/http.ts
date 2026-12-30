@@ -8,12 +8,12 @@ export const baseUrl = "http://127.0.0.1:8080";
 
 // Keep requests in memory, including duplicate header lines that fetch would combine.
 export function service(...args: Parameters<typeof httpHandler>) {
-  jest.useFakeTimers({ doNotFake: ["performance"] });
+  jest.useFakeTimers();
   fixtureCleanups.push(() => {
     jest.useRealTimers();
   });
   const handle = httpHandler(...args);
-  async function send(path: string, init: RequestInit = {}, duplicate: Record<string, string[]> = {}, pending = false) {
+  function begin(path: string, init: RequestInit = {}, duplicate: Record<string, string[]> = {}) {
     const url = new URL(path, baseUrl);
     const body = typeof init.body === "string" ? init.body : "";
     const headers = new Headers(init.headers);
@@ -28,19 +28,18 @@ export function service(...args: Parameters<typeof httpHandler>) {
       headersDistinct: { ...Object.fromEntries(Array.from(headers, ([key, value]) => [key, [value]])), ...duplicate },
       trailers: {},
     });
-    if (!pending) {
-      request.push(Buffer.from(body));
-      request.push(null);
-    }
+    fixtureCleanups.push(() => request.destroy());
+
     const output = new Headers();
     let answer: Response | undefined;
+    const continued = Promise.withResolvers<void>();
     const response = Object.assign(new EventEmitter(), {
       destroyed: false,
       headersSent: false,
       destroy() {
         this.destroyed = true;
       },
-      writeContinue() {},
+      writeContinue: continued.resolve,
       setHeader(name: string, value: string) {
         output.set(name, value);
       },
@@ -55,11 +54,23 @@ export function service(...args: Parameters<typeof httpHandler>) {
         };
       },
     });
-    await handle(request, response);
-    if (!answer) throw new Error("Connection closed");
-    return answer;
+    const reply = handle(request, response).then(() => {
+      if (!answer) throw new Error("Connection closed");
+      return answer;
+    });
+    function finish() {
+      if (body) request.push(Buffer.from(body));
+      request.push(null);
+    }
+    return { reply, continued: continued.promise, request, finish };
   }
-  return send;
+
+  function send(path: string, init?: RequestInit, duplicate?: Record<string, string[]>) {
+    const { reply, finish } = begin(path, init, duplicate);
+    finish();
+    return reply;
+  }
+  return Object.assign(send, { begin });
 }
 
 export function serveSdk(...args: Parameters<typeof httpHandler>) {
