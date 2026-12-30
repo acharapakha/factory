@@ -334,8 +334,9 @@ export function shipping(
     read: Reads,
     review: NonNullable<Awaited<ReturnType<Reads["review"]>>>,
     summary: ChangeSummary,
+    maxBytes?: number,
   ) {
-    const objection = reviewFinding(review.answer, summary, Infinity);
+    const objection = reviewFinding(review.answer, summary, maxBytes);
     if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner))) return;
     const provenanceId = digest(["review", itemId, review.traversalId, review.runId]);
     let known: Labels = { untrusted: true, sensitive: false, uSources: [provenanceId], sSources: [] };
@@ -963,7 +964,7 @@ export function shipping(
       if (review?.phase !== "completed" || review.refusal || review.answer?.answer !== "ask_owner") return;
       const summary = await read.changeSummary(itemId, review.headRevision);
       if (!summary || summary.headRevision !== review.headRevision) return;
-      return safeObjection(itemId, read, review, summary);
+      return safeObjection(itemId, read, review, summary, Infinity);
     },
     async join({ itemId, traversalId, pushed }, read) {
       const finished = await finishedChange(itemId, traversalId, read);

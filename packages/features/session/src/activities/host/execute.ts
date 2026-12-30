@@ -130,8 +130,10 @@ export async function execute(
   interrupted(signal);
   const { restart, replacementReason } = p;
   const finding = content.workspace?.earlier?.objection;
+  // A cut finding shares its summary and first reasons with the full quote in the objective.
+  const prefix = finding?.replace(/\],"omittedReasons":[1-9]\d*}$/, "");
   const preparationNote =
-    finding && text.objective.includes(JSON.stringify({ finding }))
+    finding && text.objective.includes(JSON.stringify({ finding: prefix }).slice(0, -2))
       ? p.note?.replace(earlierQuote(finding), "")
       : p.note;
   p.note = undefined;
