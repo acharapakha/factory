@@ -191,6 +191,7 @@ async function ticketFacts(
   const thread = await writerConversation(ctx, latest).catch(() => undefined);
   for (const q of thread?.entries ?? [])
     if (q.variant === "question" && q.state === "open") add(`q${q.sequence}`, "Awaiting owner answer", q, q.openedAt);
+  const repeat = ["state"];
   for (const start of starts) {
     const n = start.ticket?.tryNumber;
     for (const { number, log, ...request } of await readTicketReturns(ctx, start.itemId)) {
@@ -200,7 +201,11 @@ async function ticketFacts(
       if (log && found?.ok && found.value) lookups.push({ label: `${label} failed CI log`, read: () => artifact(log) });
     }
     const timing = await workTiming(ctx, start.itemId);
-    if (timing) add(`t${n}`, `Time for try ${n}`, timing, timing.endedAt ?? now);
+    if (timing) {
+      const timingId = `t${n}`;
+      add(timingId, `Time for try ${n}`, timing, timing.endedAt ?? now);
+      if (start.itemId === latest) repeat.push(timingId);
+    }
   }
   if (ci) add("ci", "CI checks", ci, ci.at);
   if (spend) add("price", "Total work cost", spend.total);
@@ -261,7 +266,7 @@ async function ticketFacts(
       const lastLines = recent?.join("\n").trimEnd().split("\n").slice(-3).join("\n");
       add(`a${i}`, label, { runId, phase, freshness, latest, state: output?.state, lastLines }, activity?.asOf);
     }
-  return { facts, lookups };
+  return { facts, lookups, repeat };
 }
 
 export function ticketChatBindings(

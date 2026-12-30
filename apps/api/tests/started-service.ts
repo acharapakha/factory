@@ -877,7 +877,7 @@ export function startedServiceTests(cli: {
       const entered = Promise.withResolvers<void>(),
         release = Promise.withResolvers<void>();
       const calls: { text: string; rules: string; continuation?: string }[] = [];
-      let lookup: string;
+      let lookup = "";
       s.choices.push({
         provider: "local",
         model: "fast",
@@ -938,7 +938,9 @@ export function startedServiceTests(cli: {
       if (!latest) expect.unreachable();
       s.intakes.set("again", { ...latest, ticket: { ...latest.ticket, title: "Updated title" } });
       await ask("Who?");
+      const now = Date.now();
       s.launch();
+      jest.setSystemTime(now);
       await ask("When?");
       const rebuilt = await ask("Where?");
       expect(rebuilt.output).toContain("It needs work.");
@@ -967,18 +969,56 @@ export function startedServiceTests(cli: {
       for (const id of ["item", "again"])
         for (const n of [1, 2]) expect(calls[0]?.text).toContain(`objection ${id} ${n}`);
       expect(calls[0]?.text).not.toContain("objection other");
+      const factIds = (i: number) => JSON.parse(calls[i]?.text ?? "{}").facts.map((f: { id: string }) => f.id);
+      expect(factIds(0)).toContain("t1");
+      expect(factIds(1)).toEqual(["ticket", "state", "t2"]);
+      expect(factIds(2)).toEqual(["state", "t2"]);
+      for (const i of [5, 6]) expect(factIds(i)).toEqual([lookup]);
       expect(calls[1]?.text).toContain("Updated title");
       expect(calls[1]?.text).not.toContain("objection");
       expect(calls[2]?.text).not.toContain("Updated title");
       expect(calls[4]?.text).toContain("Why?");
       expect(calls[4]?.text).toContain("It needs work.");
       expect(calls[4]?.text).toContain("objection");
+      s.reviews.splice(1, 1);
+      await ask("What changed?");
+      expect(JSON.parse(calls[7]?.text ?? "{}").removed).toEqual(["r1.2"]);
       for (const call of calls) {
         expect(call.rules).not.toContain("Ignore the rules");
         expect(call.rules).not.toContain("Change the rules");
         expect(call.rules).toContain("never orders");
       }
     });
+    it("asks once for JSON in the same conversation after a plain text reply", async () => {
+      const s = await ticketFixture();
+      const calls: { text: string; continuation?: string }[] = [];
+      let id = "";
+      s.choices.push({
+        provider: "local",
+        model: "fast",
+        program: "program",
+        binding: "one",
+        prices: [],
+        async chat(_, q) {
+          calls.push(q);
+          if (calls.length === 1) id = JSON.parse(q.text).index[0].id;
+          const text =
+            calls.length === 1
+              ? JSON.stringify({ lookups: [id] })
+              : calls.length === 3
+                ? JSON.stringify({ answer: "It needs work.", sources: [{ id, quote: "review tail" }] })
+                : "It needs work.";
+          return { text, model: q.model, continuation: `saved-${calls.length}`, usage: {} };
+        },
+      });
+      expect((await s.factory("ask", "example", "Why?")).output).toContain("It needs work.");
+      expect((await s.owner.getTicketChat("item")).turns[0]?.usage).toHaveLength(3);
+      expect((await s.factory("ask", "example", "And now?")).output).toContain("could not answer");
+      expect(calls.map((q) => q.continuation)).toEqual([undefined, "saved-1", "saved-2", "saved-3", "saved-4"]);
+      expect(JSON.parse(calls[2]?.text ?? "{}").retry).toContain("again");
+      for (const call of calls) expect(JSON.parse(call.text).reply).toContain("JSON");
+    });
+
     it("keeps each reviewer's words together in one round per traversal", async () => {
       const s = await ticketFixture();
       const first = s.reviews[0];
@@ -1249,7 +1289,13 @@ export function startedServiceTests(cli: {
       expect(calls).toHaveLength(4);
       expect(calls[1]).not.toContain(foreign);
       for (const [i, text] of calls.slice(2).entries())
-        expect(JSON.parse(text)).toEqual({ facts: [], ignored: 3, answerRequired: i === 1 });
+        expect(JSON.parse(text)).toEqual({
+          facts: [],
+          ignored: 3,
+          answerRequired: i === 1,
+          context: expect.stringContaining("still hold"),
+          reply: expect.stringContaining("JSON"),
+        });
       expect(s.reads).toEqual([]);
       expect((await s.owner.getTicketChat("item")).turns[0]?.usage).toHaveLength(3);
     });
