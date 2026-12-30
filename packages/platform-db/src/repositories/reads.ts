@@ -232,7 +232,8 @@ export function reads(tx: Tx, projectId: string) {
       }
       return reports;
     },
-    researchReport: async (itemId: string) => (await tx.query(researchReport, known(itemId), null))[0] ?? null,
+    researchReport: async (itemId: string, traversalId: string | null = null) =>
+      (await tx.query(researchReport, known(itemId), traversalId === null ? null : known(traversalId)))[0] ?? null,
     direction: async (itemId: string) => (await tx.query(direction, known(itemId)))[0] ?? null,
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     /** The individual answers before combining or shortening the reasons of a big change. */
@@ -347,6 +348,33 @@ export function reads(tx: Tx, projectId: string) {
   });
 }
 export type Reads = ReturnType<typeof reads>;
+
+/** Only a completed review by another provider of this exact report can decide a plan. */
+export async function readPlanAnswer(
+  read: Reads,
+  itemId: string,
+  traversalId: string,
+  report: { runId: string; traversalId: string; resultDigest: string | null },
+  revision: string | undefined,
+  evenRevoked = false,
+) {
+  const review = await read.review(itemId, evenRevoked);
+  if (
+    review?.traversalId !== traversalId ||
+    review.phase !== "completed" ||
+    !review.answer ||
+    review.answer.diffDigest !== report.resultDigest ||
+    review.answer.headRevision !== revision
+  )
+    return null;
+  const [writers, reviewers] = await Promise.all([
+    read.traversalRuns(itemId, report.traversalId),
+    read.traversalRuns(itemId, traversalId),
+  ]);
+  const author = writers.find(({ runId }) => runId === report.runId);
+  const reviewer = reviewers.find(({ runId }) => runId === review.runId);
+  return author && reviewer && author.provider !== reviewer.provider ? { ...review, answer: review.answer } : null;
+}
 
 /** Runs `work` on one read-only snapshot: all its reads see the same commit. */
 export function readTogether<T>(ctx: ProjectContext, work: (read: Reads) => Promise<T>): Promise<T> {

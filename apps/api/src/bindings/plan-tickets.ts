@@ -13,7 +13,6 @@ import {
   checkRules,
   formats,
   type ProjectId,
-  type ReviewAnswer,
   validateId,
   validateItemId,
   validateLabels,
@@ -26,6 +25,8 @@ import {
   isProjectActive,
   type ProjectContext,
   type Reads,
+  readPlanAnswer,
+  readProjectSetup,
   readTogether,
 } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
@@ -33,6 +34,7 @@ import type { WorkSource, WorkSourceError } from "@acharapakha/factory-ports/wor
 import type { Repositories } from "./commands.ts";
 import { gateway, StartError } from "./database.ts";
 import type { ProjectSourceItem } from "./project-source.ts";
+import { trackerPermission } from "./tracker-updates.ts";
 
 interface Permission {
   readonly projectId: ProjectId;
@@ -73,10 +75,7 @@ interface ChangedPlanTicket {
   readonly differs: CreatedTicket["differs"];
 }
 
-type PlanReview =
-  | { readonly state: "passed"; readonly digest: string }
-  | { readonly state: "failed"; readonly reasons?: ReviewAnswer["reasons"]; readonly detail?: string }
-  | { readonly state: "no_second_provider" };
+type PlanReview = { readonly state: "passed"; readonly digest: string };
 
 type PlanStatus =
   | {
@@ -87,11 +86,13 @@ type PlanStatus =
       readonly links: number;
       readonly review: PlanReview;
       readonly moved?: readonly string[];
+      readonly ready?: true;
       readonly changed?: readonly ChangedPlanTicket[];
     }
   | {
       readonly state: "refused";
       readonly reason: string;
+      readonly reportDigest?: string;
       readonly detail?: string;
       readonly problems?: readonly string[];
     }
@@ -112,6 +113,7 @@ type PlanStatus =
       readonly detail?: string;
       readonly key?: string;
       readonly created: readonly CreatedTicket[];
+      readonly changed?: readonly ChangedPlanTicket[];
       readonly retry?: readonly string[];
     };
 
@@ -241,6 +243,7 @@ interface CandidatePlan {
   readonly intake: Intake;
   readonly deliveredAtMs: number;
   readonly reviewTraversalId?: string;
+  readonly active: boolean;
 }
 
 const planStorage = {
@@ -255,17 +258,27 @@ const planStorage = {
           const { item, intake, movedAt } = work;
           if (!item || !intake || !validateItemId(itemId)) continue;
           if (item.workType !== "research" || ticket.title?.startsWith("Plan:") !== true) continue;
-          if (item.status !== "delivered" && item.status !== "closed") continue;
+          const active = item.status === "running";
+          if (!active && item.status !== "delivered" && item.status !== "closed") continue;
           const last = item.route.at(-1);
+          if (active && last?.stageId !== "review") continue;
           if (last?.stageId !== "investigate" && last?.stageId !== "review") continue;
           if (last.stageId === "review" && item.route.at(-2)?.stageId !== "investigate") continue;
+          if (
+            active &&
+            !(await read.stageOutputs(itemId)).some(
+              (o) => o.traversalId === last.traversalId && o.outputId === "report",
+            )
+          )
+            continue;
           const end = item.status === "closed" ? await read.deliveredAt(itemId) : (movedAt ?? null);
           const deliveredAtMs = end?.getTime() ?? null;
-          if (deliveredAtMs === null || deliveredAtMs <= sinceMs) continue;
+          if (!active && (deliveredAtMs === null || deliveredAtMs <= sinceMs)) continue;
           found.push({
             itemId,
             intake,
-            deliveredAtMs,
+            active,
+            deliveredAtMs: deliveredAtMs ?? 0,
             ...(last.stageId === "review" && { reviewTraversalId: last.traversalId }),
           });
         }
@@ -279,31 +292,27 @@ const planStorage = {
     context: ProjectContext,
     itemId: string,
     traversalId: string,
-    report: { runId: string; traversalId: string; resultDigest: string | null },
+    report: { artifactId: string; runId: string; traversalId: string; resultDigest: string | null },
     revision: string,
-  ): Promise<PlanReview> {
+    active: boolean,
+  ) {
     return readTogether(context, async (read) => {
-      const review = await read.review(itemId);
-      if (!review || review.traversalId !== traversalId) return { state: "no_second_provider" };
-      const [writers, reviewers] = await Promise.all([
-        read.traversalRuns(itemId, report.traversalId),
-        read.traversalRuns(itemId, traversalId),
-      ]);
-      const author = writers.find(({ runId }) => runId === report.runId);
-      const reviewer = reviewers.find(({ runId }) => runId === review.runId);
-      if (!author || !reviewer || author.provider === reviewer.provider) return { state: "no_second_provider" };
-      const { answer } = review;
-      if (review.phase !== "completed" || !answer)
-        return { state: "failed", detail: "No valid review answer was recorded." };
-      if (answer.diffDigest !== report.resultDigest || answer.headRevision !== revision)
-        return { state: "failed", detail: "The review covers a different plan." };
-      return answer.answer === "approve"
-        ? { state: "passed", digest: answer.diffDigest }
-        : { state: "failed", reasons: answer.reasons };
+      if (active) {
+        const item = await read.item(itemId);
+        if (item?.status !== "running" || item.route.at(-1)?.traversalId !== traversalId) return null;
+        const outputs = await read.stageOutputs(itemId);
+        if (
+          !outputs.some(
+            (o) => o.traversalId === traversalId && o.outputId === "report" && o.outputRef === report.artifactId,
+          )
+        )
+          return null;
+      }
+      return readPlanAnswer(read, itemId, traversalId, report, revision, active);
     });
   },
 };
-/** Publishes finished plans once and promotes tickets after an independent pass. */
+/** Publishes independently approved plans and records when their tickets are ready. */
 export function planTickets(
   env: NodeJS.ProcessEnv,
   db: Repositories,
@@ -311,6 +320,7 @@ export function planTickets(
   dataRoot: string | undefined,
   files: Pick<ArtifactStore, "get"> | undefined,
   checks: Parameters<typeof scanJson>[1],
+  configured: readonly ProjectId[],
   storage = planStorage,
   wait = (ms: number, signal: AbortSignal) => pause(ms, "plans", { signal, ref: false }),
 ) {
@@ -324,7 +334,7 @@ export function planTickets(
   const artifactStore = files;
   const bootMs = Date.now();
   const plansRoot = join(dataRoot, "plans");
-  const projects = [...allowed.keys()];
+  const projects = [...new Set([...configured, ...allowed.keys()])];
   const principal = gateway(env);
   const controller = new AbortController();
   const { signal } = controller;
@@ -344,19 +354,23 @@ export function planTickets(
     if (!opened.ok || !(await storage.isProjectActive(opened.value))) return;
     const context = opened.value;
     const permission = allowed.get(projectId);
-    if (!permission) return;
-    const setup = await source(context);
-    if (signal.aborted || !setup || setup.project.connectorInstanceId !== permission.connectorInstanceId) return;
+    const setup = permission && (await source(context));
+    const storedSetup = permission && !setup ? await readProjectSetup(context) : undefined;
+    if (signal.aborted) return;
+    const enabled = trackerPermission(
+      permission,
+      setup?.project.connectorInstanceId ??
+        storedSetup?.setup.configuration.connectors.find(({ port }) => port === "work-source")?.connectorInstanceId,
+      setup?.project.allowedTeamIds ?? storedSetup?.setup.allowedTeamIds,
+    );
 
     const projectFolder = join(plansRoot, projectId);
     await ensurePrivateDir(projectFolder);
 
-    const enabled = (teamId: string) =>
-      permission.teamIds.includes(teamId) && setup.project.allowedTeamIds.includes(teamId);
     const current = async () =>
       (await db.resolveScope(principal, projectId)).ok &&
       (await storage.isProjectActive(context)) &&
-      (await source(context))?.reader === setup.reader;
+      (await source(context))?.reader === setup?.reader;
 
     const candidates = await storage.candidates(context, sinceMs);
     const activeKeys = new Set(
@@ -374,12 +388,12 @@ export function planTickets(
     };
     const teamFacts = new Map<string, Awaited<ReturnType<WorkSource["liveFacts"]>>>();
 
-    for (const { itemId, intake, reviewTraversalId } of candidates) {
+    for (const { itemId, intake, reviewTraversalId, active } of candidates) {
       if (signal.aborted) return;
       const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
-      if (connectorInstanceId !== permission.connectorInstanceId) continue;
       const teamId = intake.ticket.tracker?.teamId;
-      if (!teamId || !enabled(teamId)) continue;
+      const permitted = teamId !== undefined && enabled({ connectorInstanceId, teamId });
+      if (!active && (!permitted || !setup)) continue;
 
       const statusFile = join(projectFolder, `${itemId}.json`);
       const journalFile = join(projectFolder, `${itemId}.journal.json`);
@@ -388,25 +402,38 @@ export function planTickets(
         logOnce(projectId, itemId, "status_unreadable");
         continue;
       }
-      if (existing?.state === "published" || existing?.state === "refused") continue;
+      if (existing?.state === "published" || (!active && existing?.state === "refused")) continue;
 
       const itemKey = `item ${itemId}`;
-      const teamKey = `team ${teamId}`;
+      const teamKey = teamId && `team ${teamId}`;
       const explicitRetry =
         existing?.state === "stopped" &&
         existing.key !== undefined &&
         Array.isArray(existing.retry) &&
         existing.retry.includes(existing.key);
-      if (!explicitRetry && (waiting(retries.get(itemKey)) || waiting(retries.get(teamKey)))) continue;
+      if (!explicitRetry && (waiting(retries.get(itemKey)) || (teamKey && waiting(retries.get(teamKey))))) continue;
 
       const stored = await storage.report(context, itemId).catch(() => "unreadable" as const);
       if (signal.aborted) return;
-      if (stored === null) {
-        await writePrivateJson(statusFile, {
+      if (
+        existing?.state === "refused" &&
+        stored &&
+        stored !== "unreadable" &&
+        existing.reportDigest === stored.resultDigest
+      )
+        continue;
+      const reportDigest = stored && stored !== "unreadable" ? stored.resultDigest : null;
+      const refuse = (status: Omit<Extract<PlanStatus, { state: "refused" }>, "state" | "reportDigest">) =>
+        writePrivateJson(statusFile, {
           state: "refused",
+          ...status,
+          ...(reportDigest && { reportDigest }),
+        } satisfies PlanStatus);
+      if (stored === null) {
+        await refuse({
           reason: "report_unavailable",
           detail: "No committed research report was found for this plan.",
-        } satisfies PlanStatus);
+        });
         logOnce(projectId, itemId, "report_unavailable");
         continue;
       }
@@ -427,16 +454,15 @@ export function planTickets(
               reason: "untrusted_and_sensitive",
               detail: "The report is labelled both untrusted and sensitive, so nothing is written to the tracker.",
             };
-        await writePrivateJson(statusFile, status);
+        await refuse(status);
         logOnce(projectId, itemId, status.reason);
         continue;
       }
       if (stored.resultDigest === null) {
-        await writePrivateJson(statusFile, {
-          state: "refused",
+        await refuse({
           reason: "report_unavailable",
           detail: "The stored research report has no valid digest.",
-        } satisfies PlanStatus);
+        });
         logOnce(projectId, itemId, "report_unavailable");
         continue;
       }
@@ -447,11 +473,10 @@ export function planTickets(
           backOff(itemKey);
           continue;
         }
-        await writePrivateJson(statusFile, {
-          state: "refused",
+        await refuse({
           reason: "report_unavailable",
           detail: `The report artifact could not be verified (${file.error.kind}).`,
-        } satisfies PlanStatus);
+        });
         logOnce(projectId, itemId, `report_${file.error.kind}`);
         continue;
       }
@@ -463,14 +488,30 @@ export function planTickets(
         report.runId !== stored.runId ||
         report.traversalId !== stored.traversalId
       ) {
-        await writePrivateJson(statusFile, {
-          state: "refused",
+        await refuse({
           reason: "report_unavailable",
           detail: "The stored artifact is not a valid report for this plan.",
-        } satisfies PlanStatus);
+        });
         logOnce(projectId, itemId, "report_unavailable");
         continue;
       }
+
+      if (!reviewTraversalId) continue;
+      const approvedReview = () =>
+        storage.review(context, itemId, reviewTraversalId, stored, report.sourceRevision, active).catch(() => {
+          backOff(itemKey);
+          return null;
+        });
+      const approved = await approvedReview();
+      if (approved?.answer.answer !== "approve") continue;
+      const review: PlanReview = { state: "passed", digest: approved.answer.diffDigest };
+
+      if (!permitted || !teamId || !teamKey) {
+        await refuse({ reason: "plan_publication_disabled" });
+        logOnce(projectId, itemId, "plan_publication_disabled");
+        continue;
+      }
+      if (!setup) continue;
 
       const list = readTicketList(report.body.findings);
       if (!list.ok) {
@@ -481,19 +522,17 @@ export function planTickets(
           continue;
         }
         if (scanned !== "clean") {
-          await writePrivateJson(statusFile, {
-            state: "refused",
+          await refuse({
             reason: "quarantined",
             detail: "The ticket list failed the secret check.",
-          } satisfies PlanStatus);
+          });
           logOnce(projectId, itemId, "quarantined");
           continue;
         }
-        await writePrivateJson(statusFile, {
-          state: "refused",
+        await refuse({
           reason: "invalid_ticket_list",
           problems: list.problems,
-        } satisfies PlanStatus);
+        });
         logOnce(projectId, itemId, list.problems.join("; "));
         continue;
       }
@@ -506,11 +545,10 @@ export function planTickets(
         continue;
       }
       if (scanned !== "clean") {
-        await writePrivateJson(statusFile, {
-          state: "refused",
+        await refuse({
           reason: "quarantined",
           detail: "A planned ticket failed the secret check.",
-        } satisfies PlanStatus);
+        });
         logOnce(projectId, itemId, "quarantined");
         continue;
       }
@@ -523,11 +561,10 @@ export function planTickets(
       if (!planTicket.ok) {
         if (projectFailure(planTicket.error.kind)) throw new Error(planTicket.error.kind);
         if (planTicket.error.kind === "not_found" || planTicket.error.kind === "scope_violation") {
-          await writePrivateJson(statusFile, {
-            state: "refused",
+          await refuse({
             reason: "plan_ticket_not_in_team",
             detail: "The plan's ticket could not be found in its permitted team.",
-          } satisfies PlanStatus);
+          });
           logOnce(projectId, itemId, "plan_ticket_not_in_team");
           continue;
         }
@@ -538,13 +575,12 @@ export function planTickets(
       if (
         planTicket.value.id !== sourceObjectId ||
         planTicket.value.teamId !== teamId ||
-        !enabled(planTicket.value.teamId)
+        !enabled({ connectorInstanceId, teamId: planTicket.value.teamId })
       ) {
-        await writePrivateJson(statusFile, {
-          state: "refused",
+        await refuse({
           reason: "plan_ticket_not_in_team",
           detail: "The plan's ticket is no longer in its permitted team.",
-        } satisfies PlanStatus);
+        });
         logOnce(projectId, itemId, "plan_ticket_not_in_team");
         continue;
       }
@@ -590,25 +626,8 @@ export function planTickets(
         continue;
       }
 
-      let review: PlanReview;
-      try {
-        review = reviewTraversalId
-          ? await storage.review(context, itemId, reviewTraversalId, stored, report.sourceRevision)
-          : { state: "no_second_provider" };
-      } catch {
-        backOff(itemKey);
-        continue;
-      }
-      if (review.state === "failed" && review.reasons) {
-        const scanned = await scanJson(review.reasons, checks, { signal });
-        if (scanned === "scan_timeout" || scanned === "POLICY_STORE_UNAVAILABLE") {
-          if (signal.aborted) return;
-          backOff(itemKey);
-          continue;
-        }
-        if (scanned !== "clean") review = { state: "failed", detail: "The review reasons failed the secret check." };
-      }
       if (!(await current()) || signal.aborted) return;
+      if (active && (await approvedReview())?.answer.answer !== "approve") continue;
 
       const linearProjectId = planTicket.value.projectId;
       // Consume retry permission on disk before dispatching so a crash mid-call cannot create a ticket twice.
@@ -621,7 +640,7 @@ export function planTickets(
 
       const attempted = new Set<string>();
       const certainlyFailed = new Set<string>();
-      const rewrittenAtCreation = new Set<string>();
+      const alreadyStarted = new Set<string>();
       let lastErrorKind: WorkSourceError["kind"] | undefined;
 
       const keyFromMarker = (markerKey: string | undefined): string | undefined => {
@@ -645,6 +664,12 @@ export function planTickets(
         async getIssue(ref) {
           const res = await publisher.getIssue(ref);
           if (!res.ok) lastErrorKind = res.error.kind;
+          else if (
+            !res.value.archived &&
+            (res.value.state.category === "started" || res.value.state.category === "completed")
+          )
+            alreadyStarted.add(res.value.id);
+          else alreadyStarted.delete(res.value.id);
           return res;
         },
         async createIssue(input) {
@@ -658,9 +683,6 @@ export function planTickets(
             lastErrorKind = res.error.kind;
             if (key !== undefined && res.error.kind !== "ambiguous_uncertain" && res.error.kind !== "conflict") {
               certainlyFailed.add(key);
-            }
-            if (key !== undefined && res.error.kind === "ambiguous_uncertain") {
-              rewrittenAtCreation.add(key);
             }
           }
           return res;
@@ -693,24 +715,33 @@ export function planTickets(
         teamId,
         ...(linearProjectId !== undefined && { projectId: linearProjectId }),
         journalFile,
-        todo: review.state === "passed",
-        checkRevision: review.state === "passed",
+        todo: true,
+        checkRevision: true,
         keepUnknown: true,
         retry: initialRetry,
       });
 
       if (published.ok) {
+        const changed: ChangedPlanTicket[] = published.created.flatMap(({ key, identifier }) => {
+          const differs = published.changed?.find((ticket) => ticket.key === key)?.differs;
+          return differs?.length ? [{ key, identifier, differs }] : [];
+        });
+        const ready = published.created.every(
+          ({ key, issueId }) => published.moved.includes(key) || alreadyStarted.has(issueId),
+        );
+        if (active && !ready) {
+          await writePrivateJson(statusFile, {
+            state: "stopped",
+            reason: "tickets_not_ready",
+            created: published.created,
+            ...(changed.length > 0 && { changed }),
+          } satisfies PlanStatus);
+          backOff(itemKey);
+          logOnce(projectId, itemId, "tickets_not_ready");
+          continue;
+        }
         retries.delete(itemKey);
         retries.delete(teamKey);
-        const changed: ChangedPlanTicket[] = published.created.flatMap(({ key, identifier, differs }) => {
-          const differences =
-            review.state === "passed"
-              ? published.changed?.find((ticket) => ticket.key === key)?.differs
-              : rewrittenAtCreation.has(key)
-                ? undefined
-                : differs;
-          return differences?.length ? [{ key, identifier, differs: differences }] : [];
-        });
         await writePrivateJson(statusFile, {
           state: "published",
           teamId,
@@ -718,6 +749,7 @@ export function planTickets(
           created: published.created,
           links: published.links,
           review,
+          ...(ready && { ready: true }),
           ...(published.moved.length > 0 && { moved: published.moved }),
           ...(changed.length > 0 && { changed }),
         } satisfies PlanStatus);

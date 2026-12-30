@@ -311,7 +311,7 @@ export function leaseRelease(
 
 /** How a stage leaves its gates. An escalation has a finding of no kind, which routing always escalates. */
 export type GateExit =
-  | { readonly result: "clean"; readonly evidence?: StageEvidence }
+  | { readonly result: "clean"; readonly evidence?: StageEvidence; readonly planApproved?: true }
   | {
       readonly result: "shipped";
       readonly revisionRef: Id;
@@ -615,7 +615,14 @@ export type NextStage =
       readonly note?: EndReason | undefined;
       readonly counters: EdgeCounters;
     }
-  | { readonly to: "stopped"; readonly afterMerge?: true; readonly reason: EndReason; readonly counters: EdgeCounters };
+  | { readonly to: "plan_publication"; readonly counters: EdgeCounters }
+  | {
+      readonly to: "stopped";
+      readonly terminal?: true;
+      readonly afterMerge?: true;
+      readonly reason: EndReason;
+      readonly counters: EdgeCounters;
+    };
 
 /** Where an exited stage leads. A route this workflow cannot take stops the item with its reason. */
 export function nextStage(

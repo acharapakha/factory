@@ -6,6 +6,7 @@ import type {
   ResolutionScope,
   RunStart,
   Scope,
+  StageRequest,
   StageRuntime,
   StageTurnRequest,
   UntrustedReproduction,
@@ -13,7 +14,14 @@ import type {
 import type { AssignmentId, RunId } from "@acharapakha/factory-contracts/kernel";
 import { reconcileBackoffMs } from "@acharapakha/factory-domain/effects";
 import { type StageState, secondReviewer, type ValidWorkType } from "@acharapakha/factory-domain/work";
-import { ApplicationFailure, CancellationScope, ParentClosePolicy, sleep, uuid4 } from "@temporalio/workflow";
+import {
+  ApplicationFailure,
+  CancellationScope,
+  ParentClosePolicy,
+  sleep,
+  uuid4,
+  workflowInfo,
+} from "@temporalio/workflow";
 import {
   type GateExit,
   isOver,
@@ -28,7 +36,7 @@ import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
 import { ItemEnded, type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { reported } from "./reasons.ts";
-import { unlimitedReturnsEnabled } from "./round-patch.ts";
+import { planReviewReturnsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import { type DeliveryPlace, finishPublication, recordedNo, ship } from "./ship-stage.ts";
 import type { Approval, StagePlan, TaskPlan } from "./types.ts";
 
@@ -48,7 +56,8 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
   const traversalId = earlierReview ? `trv_second_look_${earlierReview}` : `${prefix}${uuid4()}`;
   const scope = { projectId, itemId, traversalId };
   const previous = state.stage?.traversal.stageId;
-  const returned = def.definition.edges.some(
+  const returnRoutes = def.definition.typeId === "research" ? run.correctionRoutes(def) : def;
+  const returned = returnRoutes.definition.edges.some(
     (edge) =>
       edge.from === previous &&
       edge.to.variant === "stage" &&
@@ -197,7 +206,39 @@ async function routeStage(run: ItemRun, def: ValidWorkType, traversalId: Id, exi
   if (exited.tag !== "exited") throw ApplicationFailure.nonRetryable("the stage did not exit", "invalid_transition");
   state.stage = exited;
   state.closedTraversalId = traversalId;
-  const next = nextStage(run.correctionRoutes(def), exited, exit, state.edgeCounters, state.stagePlans);
+  const routes = run.correctionRoutes(def);
+  const nextFor = (result: GateExit) =>
+    nextStage(
+      routes,
+      { ...exited, findings: "findingId" in result ? [result.findingId] : [] },
+      result,
+      state.edgeCounters,
+      state.stagePlans,
+    );
+  let next = nextFor(exit);
+  if (def.definition.typeId === "research" && next.to === "delivered" && planReviewReturnsEnabled()) {
+    // At this boundary an approved report is pinned before the API can publish it.
+    // Once the stage has exited, revocation cannot start a second review while it publishes.
+    exit = await assess(
+      run,
+      { projectId: state.projectId, itemId: state.itemId, traversalId },
+      { result: "clean" },
+      "review",
+    );
+    if (exit.result === "clean" && exit.planApproved && exit.evidence) {
+      await run.recordOutputs(exit.evidence);
+      state.planPublicationTraversalId = traversalId;
+      return { to: "plan_publication", counters: state.edgeCounters };
+    }
+    if (exit.result === "finding") {
+      const { reason } = exit;
+      if (reason === "plan_review_unavailable")
+        return { to: "stage", stageId: "review", returnReason: reason, counters: state.edgeCounters };
+      if (reason === "plan_reviewer_missing" || reason === "report_withheld")
+        return { to: "stopped", terminal: true, reason, counters: state.edgeCounters };
+    }
+    next = nextFor(exit);
+  }
   const plan = state.stagePlans[exited.traversal.stageId];
   if (
     state.secondLookAt &&
@@ -215,6 +256,54 @@ async function routeStage(run: ItemRun, def: ValidWorkType, traversalId: Id, exi
     ];
   }
   return next;
+}
+
+/** Poll the same approved report across runs. Only a matching receipt can deliver it. */
+export async function resumePlanTickets(run: ItemRun, def: ValidWorkType, traversalId: Id): Promise<NextStage | null> {
+  const { state } = run;
+  const { projectId, itemId, edgeCounters: counters } = state;
+  const exited = state.stage;
+  if (exited?.tag !== "exited")
+    throw ApplicationFailure.nonRetryable("The plan review did not exit", "invalid_transition");
+  for (let delay = 60_000; ; delay = Math.min(delay * 2, 60 * 60_000)) {
+    await run.running();
+    const assessment = await run.during(
+      orNull(
+        run.call.assessStage({
+          projectId,
+          itemId,
+          traversalId,
+          stageId: "review",
+          requestId: uuid4(),
+          planCheck: "publication",
+        }),
+      ),
+    );
+    if (assessment && assessment.variant !== "pending") {
+      state.awaitedEvidence = null;
+      if (assessment.variant === "passed") return { to: "delivered", evidence: assessment.evidence, counters };
+      if (assessment.variant === "finding" && assessment.reasonRef === "plan_ticket_list_invalid") {
+        const { findingId } = assessment;
+        return nextStage(
+          run.correctionRoutes(def),
+          { ...exited, findings: [findingId] },
+          { result: "finding", findingId, kind: "local_fix", reason: "plan_ticket_list_invalid" },
+          counters,
+          state.stagePlans,
+        );
+      }
+      const reason =
+        assessment.variant === "finding" && assessment.reasonRef
+          ? reported(assessment.reasonRef)
+          : "plan_publication_refused";
+      return { to: "stopped", terminal: true, reason, counters };
+    }
+    if (assessment) state.awaitedEvidence = assessment.evidenceRef;
+    // Keep at least one timer between polls even when the new run will also have a small history budget.
+    await run.waitUntil(() => false, delay);
+    const { historyLength, continueAsNewSuggested } = workflowInfo();
+    if (historyLength >= state.historySoftLimit || continueAsNewSuggested) return null;
+  }
 }
 
 /** A revocation can interrupt a poll. Ask again with the same claim in case it already succeeded. */
@@ -271,6 +360,7 @@ async function assess(
   run: ItemRun,
   { projectId, itemId, traversalId }: Parameters<typeof selectRuntime>[1],
   exit: Extract<GateExit, { result: "clean" | "shipped" }>,
+  planCheck?: StageRequest["planCheck"],
 ): Promise<GateExit> {
   const { state } = run;
   const shipped = exit.result === "shipped";
@@ -285,13 +375,14 @@ async function assess(
       stageId: state.nextStageId,
       requestId: uuid4(),
       ...accepted,
+      ...(planCheck && { planCheck }),
       ...(untrustedReproduction && { untrustedReproduction }),
     });
     const assessment = await (shipped ? run.finish(call) : run.during(call));
     state.awaitedEvidence = assessment.variant === "pending" ? assessment.evidenceRef : null;
     switch (assessment.variant) {
       case "passed":
-        return { ...exit, evidence: assessment.evidence };
+        return { ...exit, evidence: assessment.evidence, ...(assessment.planApproved && { planApproved: true }) };
       case "pending":
         if (state.workDefinition.typeId === "bug") {
           const { reproduction } = assessment;

@@ -19,3 +19,6 @@ properties:
   requestId: { $ref: "urn:factory:common:Id:1" }
   untrustedReproduction: { $ref: "urn:factory:session:UntrustedReproduction:1" }
   acceptedRevisionRef: { $ref: "urn:factory:common:Id:1" }
+  planCheck:
+    description: Verify the independent review, or wait for publication of the report approved in this traversal.
+    enum: [review, publication]

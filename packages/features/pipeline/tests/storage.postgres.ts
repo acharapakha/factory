@@ -295,7 +295,7 @@ async function writtenResults(workType: "research" | "bug", title?: string) {
       requestId: crypto.randomUUID(),
     });
   const { context: verified } = await openOwner(project);
-  return { files, seal, judge, owner: verified, context, itemId, record, sourceRevision, asOwner, projectId };
+  return { files, seal, judge, owner: verified, context, itemId, record, sourceRevision, asOwner, projectId, assess };
 }
 
 describe("storage", () => {
@@ -1030,7 +1030,10 @@ describe("storage", () => {
     });
 
   it("plan assessment passes brief and delivers without an owner direction when the direction is decided", async () => {
-    const { seal, judge, owner, context, itemId, record } = await writtenResults("research", "Plan: Parse durations");
+    const { seal, judge, owner, context, itemId, record, projectId, assess } = await writtenResults(
+      "research",
+      "Plan: Parse durations",
+    );
     const decided = await seal("direction");
     const declined = await submitDirection(
       owner,
@@ -1050,6 +1053,16 @@ describe("storage", () => {
     const report = await seal("report");
     const last = await judge(report);
     if (last.variant !== "passed") expect.unreachable();
+    expect(
+      await assess({
+        projectId,
+        itemId,
+        stageId: "investigate",
+        traversalId: report.traversalId,
+        requestId: "without-review",
+        planCheck: "review",
+      }),
+    ).toMatchObject({ variant: "finding", kind: "rejected", reasonRef: "plan_reviewer_missing" });
     await record({ ...move, effectSeq: 3, expectedRevision: 2, toState: "delivered", stageEvidence: last.evidence });
     expect((await readStageOutputs(context, itemId)).map((o) => o.outputId)).toStrictEqual(["brief", "report"]);
   });

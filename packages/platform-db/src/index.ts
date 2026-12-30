@@ -124,7 +124,7 @@ export {
   type StoredSetup,
 } from "./repositories/projects.ts";
 export { readQuotaAccount, recordQuotaActivity } from "./repositories/quota.ts";
-export { type Reads, readApproval, readEffect, readTogether } from "./repositories/reads.ts";
+export { type Reads, readApproval, readEffect, readPlanAnswer, readTogether } from "./repositories/reads.ts";
 export {
   acceptCommand,
   acceptCommandAfter,

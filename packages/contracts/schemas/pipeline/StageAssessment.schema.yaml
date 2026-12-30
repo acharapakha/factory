@@ -15,6 +15,9 @@ oneOf:
     properties:
       variant: { const: passed }
       evidence: { $ref: "urn:factory:pipeline:StageEvidence:1" }
+      planApproved:
+        description: Record this evidence before publishing the approved plan.
+        const: true
   - type: object
     additionalProperties: false
     required: [variant, evidenceRef]

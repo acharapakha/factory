@@ -106,6 +106,165 @@ describe("WorkItemWorkflow", () => {
     expect<unknown>(observed).toStrictEqual(expected);
   });
 
+  it("retries objected plans and waits for approved tickets to be ready", async () => {
+    const current = await Lab.open();
+    const { definition: workDefinition } = shippedType("research").entry;
+    const researcher = (id: string) => stage({ ...task(id), roleMode: "code" });
+    let objections = 2;
+    let ready = false;
+    let revision = 0;
+    let refusedDelivery = false;
+    try {
+      await current.item(
+        {
+          workDefinition,
+          stagePlans: {
+            brief: researcher("brief"),
+            investigate: researcher("planner"),
+            review: stage(task("reviewer")),
+          },
+        },
+        {
+          "pipeline.readRound.v1": async () => ({ status: "running", revision, denied: false, implemented: false }),
+          "pipeline.recordTransition.v1": async ({ itemId, toState }) => {
+            if (toState === "delivered" && !refusedDelivery) {
+              refusedDelivery = true;
+              throw ApplicationFailure.nonRetryable("Failed to record delivery", "storage_unavailable");
+            }
+            return { itemId, revision: ++revision, recordedAt: AT };
+          },
+          "pipeline.assessStage.v1": async ({ requestId, planCheck, ...scope }) => {
+            if (planCheck === "review" && objections-- > 0)
+              return { variant: "finding", kind: "local_fix", findingId: requestId, reasonRef: "plan_review_objected" };
+            if (planCheck === "publication" && !ready)
+              return { variant: "pending", evidenceRef: "tracker-publication" };
+            return {
+              variant: "passed",
+              ...(planCheck === "review" && { planApproved: true }),
+              evidence: {
+                ...scope,
+                assessmentRef: requestId,
+                outputs: [{ outputId: scope.stageId === "brief" ? "brief" : "report", outputRef: requestId }],
+                checkpoints: [],
+              },
+            };
+          },
+        },
+        async (item) => {
+          const retry = await item.until("backoff", (s) => s.roundRetry !== undefined);
+          expect(retry.round?.delayMs).toBe(60_000);
+          expect(retry.roundRetry?.reason).toBe("plan_review_objected");
+          await item.sleep("1 minute");
+          await item.until("tracker publication", (s) => s.awaitedEvidence === "tracker-publication");
+          const moves = records(item);
+          expect(moves.flatMap(({ enteredStage }) => enteredStage?.stageId ?? [])).toEqual([
+            "brief",
+            "investigate",
+            "review",
+            "investigate",
+            "review",
+            "investigate",
+            "review",
+          ]);
+          expect(moves.filter(({ stageEvidence }) => stageEvidence?.stageId === "review")).toHaveLength(1);
+          expect(moves.some(({ toState }) => toState === "delivered")).toBe(false);
+          ready = true;
+          await item.sleep("1 minute");
+          expect((await item.result()).item.tag).toBe("closed");
+          expect(records(item).filter(({ toState }) => toState === "delivered")).toHaveLength(2);
+          expect(records(item).filter(({ enteredStage }) => enteredStage)).toHaveLength(7);
+        },
+      );
+    } finally {
+      await current.env.teardown();
+    }
+  });
+
+  for (const failure of ["missing reviewer", "review unavailable", "invalid list", "publication disabled"] as const) {
+    it(`handles a plan with ${failure} on the current route`, async () => {
+      const current = await Lab.open();
+      const { definition: workDefinition } = shippedType("research").entry;
+      const researcher = (id: string) => stage({ ...task(id), roleMode: "code" });
+      let failed = false;
+      let ready = false;
+      try {
+        await current.item(
+          {
+            workDefinition,
+            historySoftLimit: 1,
+            stagePlans: {
+              brief: researcher("brief"),
+              investigate: researcher("planner"),
+              review: failure === "missing reviewer" ? stage() : stage(task("reviewer")),
+            },
+          },
+          {
+            "pipeline.assessStage.v1": async ({ requestId, planCheck, ...scope }) => {
+              const reason =
+                planCheck === "review"
+                  ? failure === "missing reviewer"
+                    ? "plan_reviewer_missing"
+                    : failure === "review unavailable"
+                      ? "plan_review_unavailable"
+                      : undefined
+                  : planCheck === "publication"
+                    ? failure === "invalid list"
+                      ? "plan_ticket_list_invalid"
+                      : failure === "publication disabled"
+                        ? "plan_publication_disabled"
+                        : undefined
+                    : undefined;
+              if (reason && !failed) {
+                failed = true;
+                return {
+                  variant: "finding",
+                  kind: reason === "plan_ticket_list_invalid" ? "local_fix" : "rejected",
+                  findingId: requestId,
+                  reasonRef: reason,
+                };
+              }
+              if (planCheck === "publication" && !ready) return { variant: "pending", evidenceRef: "pending-tickets" };
+              return {
+                variant: "passed",
+                ...(planCheck === "review" && { planApproved: true }),
+                evidence: {
+                  ...scope,
+                  assessmentRef: requestId,
+                  outputs: [{ outputId: scope.stageId === "brief" ? "brief" : "report", outputRef: requestId }],
+                  checkpoints: [],
+                },
+              };
+            },
+          },
+          async (item) => {
+            if (failure === "review unavailable" || failure === "invalid list") {
+              const pending = await item.until("plan publication", (s) => s.awaitedEvidence === "pending-tickets");
+              await item.sleep("1 minute");
+              await item.until("continued publication wait", (s) => s.continuedRuns > pending.continuedRuns);
+              ready = true;
+              await item.sleep("1 minute");
+              expect((await item.result()).item.tag).toBe("closed");
+            } else {
+              expect((await item.result()).item).toMatchObject({
+                tag: "failed",
+                reasonRef: failure === "missing reviewer" ? "plan_reviewer_missing" : "plan_publication_disabled",
+              });
+            }
+            expect(records(item).flatMap(({ enteredStage }) => enteredStage?.stageId ?? [])).toEqual([
+              "brief",
+              "investigate",
+              ...(failure === "missing reviewer" ? [] : ["review"]),
+              ...(failure === "review unavailable" ? ["review"] : []),
+              ...(failure === "invalid list" ? ["investigate", "review"] : []),
+            ]);
+          },
+        );
+      } finally {
+        await current.env.teardown();
+      }
+    });
+  }
+
   // A signal only prompts a read. The stored choice must still reach the next stage if its signal is lost.
   it("research checks on signal and recovers a lost direction signal without shipping", async () => {
     const { entry } = shippedType("research");
@@ -369,6 +528,7 @@ describe("WorkItemWorkflow", () => {
       },
       async (item) => {
         expect((await item.result()).item.tag).toBe("closed");
+        await lab.replayWithCurrent(item);
         const { context, owner } = await decided.ensure(item.itemId);
         expect(
           records(item)

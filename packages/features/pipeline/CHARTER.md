@@ -383,6 +383,13 @@ with fixed kinds and carry no turn content or decision evidence.
 - Research waits for a direction signal and checks the stored choice, except when a plan's first stage commits an already decided direction.
   A decline cancels the item.
   Delivery requires the chosen brief or decided plan direction and a verified report from the same route.
+  A completed independent review of the current plan can return it to investigation, with the same backoff as other returns.
+  For a plan the progress check compares the report findings across passes.
+  An unavailable review is retried on the same investigation, and a missing reviewer ends the plan with a reason.
+  An approved report is recorded in its review traversal, and the item waits there for a matching publication receipt, carrying that traversal across workflow runs.
+  An invalid ticket list returns to investigation for correction and another review.
+  Other final publication refusals end the item with their reason, and delivery requires a receipt that the tickets are ready.
+  The `plan-review-returns` patch preserves the commands already recorded by earlier workflows.
 - **Refused at the start:** a plan with gates, outputs or checkpoints that this workflow does not carry or record, a stage that would be repeated after its own failure, and a person's setup step in a stage that has a time limit or whose failure leads to another stage.
 
 ## State

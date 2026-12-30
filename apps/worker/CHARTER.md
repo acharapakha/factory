@@ -100,6 +100,7 @@ Sandbox results identify the writer's commit, and the repository checks run on t
 - `src/bindings/service.ts` puts everything together. `serve(config, report, outside)` takes another code host for a test on this machine.
 - While serving the project, the worker inspects stage turns once a minute independently of the relay. It uses workflow history, checks the host marker and asks the broker to probe outstanding operations. It reports lost items for owner cancellation and retries failed inspections.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. The worker serves the GitHub read step. It judges local reports. Migrations get a final refusal.
+- The worker reads private plan publication receipts for the current report digest and exposes only readiness or a fixed refusal reason to the workflow.
 - For each new session the worker reads the skills in `skills/` of the user's own folder.
   Its log says in one sentence which skill can't be used and why, and which one a run goes on without because a deny names it.
 - `src/bindings/check-log.ts` binds the scanner to the code host's check logs, which GitHub's entry reads on github.com only.

@@ -92,6 +92,7 @@ describe("entries", () => {
       "readLedger",
       "readMailbox",
       "readOpenIntake",
+      "readPlanAnswer",
       "readPresentation",
       "readProjectSetup",
       "readProjectStatus",

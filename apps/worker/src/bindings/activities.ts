@@ -1,12 +1,15 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import {
   ActivityContractError,
   type ActivityHandler,
+  type Digest,
   type ImplementedActivity,
   implementActivity,
+  validateItemId,
 } from "@acharapakha/factory-contracts";
 import type { Clock, Instant } from "@acharapakha/factory-contracts/kernel";
 import { type ActivityName, activityNames } from "@acharapakha/factory-contracts/temporal";
@@ -93,6 +96,52 @@ export const clock: Clock = {
     return time;
   },
 };
+
+/** The API writes this private receipt after all approved tickets have been linked and moved. */
+export async function planPublication(
+  { dataRoot, projectId }: Pick<ControlOptions, "dataRoot" | "projectId">,
+  itemId: string,
+  digest: Digest,
+) {
+  if (!validateItemId(itemId)) throw new Error("Invalid plan item ID");
+  const file = await open(
+    join(dataRoot, "plans", projectId, `${itemId}.json`),
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!file) return "pending";
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.uid !== (process.geteuid?.() ?? stat.uid) || (stat.mode & 0o077) !== 0)
+      throw new Error("Unreadable plan publication receipt");
+    const status = JSON.parse(await file.readFile("utf8"));
+    if (
+      status?.state === "published" &&
+      status.review?.state === "passed" &&
+      status.review.digest === digest &&
+      status.ready === true
+    )
+      return "ready";
+    if (status?.state === "refused" && status.reportDigest === digest) {
+      switch (status.reason) {
+        case "invalid_ticket_list":
+          return "plan_ticket_list_invalid";
+        case "plan_publication_disabled":
+          return "plan_publication_disabled";
+        case "plan_ticket_not_in_team":
+          return "plan_ticket_not_in_team";
+        case "quarantined":
+          return "plan_tickets_quarantined";
+        default:
+          return "plan_publication_refused";
+      }
+    }
+    return "pending";
+  } finally {
+    await file.close();
+  }
+}
 
 /** The host wrote these on this machine. The worker only reads them. */
 function journalFiles({ dataRoot, projectId, files }: ControlOptions): JournalFiles {
@@ -289,6 +338,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         closeApprovals: (itemId) => closeItemApprovals(context, itemId),
         isAccepted: acceptedLookup(context),
         readResult: journalFiles(options).readResult,
+        planPublication: (itemId, digest) => planPublication(options, itemId, digest),
         workTypes,
         writes,
       }),

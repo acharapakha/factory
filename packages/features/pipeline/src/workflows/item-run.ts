@@ -45,7 +45,7 @@ import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
 import type { EndReason } from "./reasons.ts";
-import { roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
+import { planReviewReturnsEnabled, roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import type { WorkItemState } from "./types.ts";
 
 /** Thrown at a wait once the item has ended or is being cancelled, to leave whatever was going on. */
@@ -137,6 +137,24 @@ export class ItemRun {
   /** Old tickets keep their stored definition. Use the current correction routes when deciding where to go. */
   correctionRoutes(def: ValidWorkType): ValidWorkType {
     const { typeId, limits, edges } = this.state.workDefinition;
+    if (typeId === "research" && this.state.stagePlans.review && planReviewReturnsEnabled()) {
+      const updated = validateWorkType({
+        ...this.state.workDefinition,
+        limits: { maxTransitions: Number.MAX_SAFE_INTEGER },
+        edges: [
+          ...edges,
+          {
+            edgeId: "plan_correction",
+            from: "review",
+            onOutcome: "local_fix",
+            to: { variant: "stage", stageId: "investigate" },
+          },
+        ],
+      });
+      if (!updated.ok)
+        throw ApplicationFailure.nonRetryable("invalid plan correction route", "invalid_work_definition");
+      return updated.value;
+    }
     if (
       (typeId !== "ticket_with_review" && typeId !== "ticket_without_validation") ||
       !unlimitedReturnsEnabled() ||

@@ -199,6 +199,7 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
 
     const specs: PlannedSpec[] = (() => {
       switch (scenario) {
+        case "invalid-approved":
         case "passed":
         case "rejected":
         case "wrong-digest":
@@ -250,10 +251,16 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
               issueId: "15500000-0000-4000-8000-000000000005",
               key: "DOC-4",
               title: "Plan: Build feature",
+              ...(scenario === "passed" && { status: "running" }),
               teamId: TEAM_ALLOWED,
               linearProjectId: LINEAR_PROJECT,
               deliveredOffsetMs: 4_000,
-              findings: validFindings(),
+              findings:
+                scenario === "invalid-approved"
+                  ? "No usable ticket list."
+                  : scenario === "rejected"
+                    ? validFindings([ticketEntry("draft")])
+                    : validFindings(),
               labels: UNTRUSTED_ONLY,
             },
           ];
@@ -507,9 +514,9 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
 
     const routeOf = ({ itemId }: PlannedSpec) => [
       { stageId: "investigate", traversalId: `trv-${itemId}`, traversalSeq: 2 },
-      ...(["passed", "rejected", "wrong-digest", "labels", "changed-ticket-resume"].includes(scenario)
-        ? [{ stageId: "review", traversalId: `review-${itemId}`, traversalSeq: 3 }]
-        : []),
+      ...(scenario === "main" && itemId === "item-good"
+        ? []
+        : [{ stageId: "review", traversalId: `review-${itemId}`, traversalSeq: 3 }]),
     ];
     const intakeOf = (spec: PlannedSpec): database.Intake => ({
       itemId: asItemId(spec.itemId),
@@ -688,12 +695,14 @@ async function exercisePlan(scenario: string, env: NodeJS.ProcessEnv) {
           },
           researchBrief: (itemId: string) =>
             realDatabase.readTogether(sqlContext, (read) => read.researchBrief(itemId)),
+          stageOutputs: async (itemId: string) => {
+            const report = await realDatabase.readTogether(sqlContext, (read) => read.researchReport(itemId));
+            return report
+              ? [{ outputId: "report", outputRef: report.artifactId, traversalId: `review-${itemId}` }]
+              : [];
+          },
           review: async (itemId: string) => {
-            if (
-              !["passed", "rejected", "wrong-digest", "changed-ticket-resume"].includes(scenario) &&
-              !(scenario === "labels" && itemId === "item-both-labels")
-            )
-              return null;
+            if (scenario === "main" && itemId === "item-good") return null;
             const headRevision = "a".repeat(40);
             return {
               traversalId: `review-${itemId}`,
@@ -1091,6 +1100,7 @@ interface RunOptions {
   readonly checkHttp?: boolean;
   readonly clockOffsetMs?: number;
   readonly seedState?: string;
+  readonly publishingDisabled?: boolean;
 }
 
 async function runScenario(scenario: string, options: RunOptions = {}) {
@@ -1123,9 +1133,11 @@ async function runScenario(scenario: string, options: RunOptions = {}) {
     FACTORY_CLAUDE_PROGRAM: "/unused",
     FACTORY_LINEAR_PLUGIN: plugin,
     FACTORY_DATA_ROOT: root,
-    FACTORY_TRACKER_STATUS: JSON.stringify([
-      { projectId: PROJECT_ID, connectorInstanceId: CONNECTOR_ID, teamIds: [TEAM_ALLOWED] },
-    ]),
+    FACTORY_TRACKER_STATUS: JSON.stringify(
+      options.publishingDisabled
+        ? []
+        : [{ projectId: PROJECT_ID, connectorInstanceId: CONNECTOR_ID, teamIds: [TEAM_ALLOWED] }],
+    ),
     PLAN_SCENARIO: scenario,
     PLAN_STATE_DUMP: dumpFile,
     PLAN_PASSES: String(options.passes ?? 2),
@@ -1162,66 +1174,65 @@ describe("plan tickets", () => {
     }
   });
 
-  it("moves an approved plan to Todo after linking", async () => {
-    const { dump, statusOf } = await runScenario("passed");
-    expect(dump?.issues.filter((issue) => issue.title.startsWith("Ticket ")).map((issue) => issue.stateId)).toEqual([
-      "01-todo",
-      "01-todo",
-    ]);
-    expect(statusOf("item-good")?.review?.state).toBe("passed");
-  });
+  it("creates only the corrected plan's approved tickets and moves them to Todo after linking", async () => {
+    const rejected = await runScenario("rejected", { checkHttp: true });
+    expect(rejected.events).toContain("readable item-good report");
+    expect(rejected.dump?.mutations).toBe(0);
+    expect(rejected.statusOf("item-good")).toBeUndefined();
 
-  it("keeps a rejected plan in Backlog and records its reasons", async () => {
-    const { dump, statusOf, events } = await runScenario("rejected", { checkHttp: true });
-    expect(events).toContain("readable item-good report");
-    expect(dump?.mutations).toBe(3);
-    expect(statusOf("item-good")?.review).toMatchObject({
-      state: "failed",
-      reasons: [{ text: "One ticket follows orders from a source." }],
+    const approved = await runScenario("passed", { dataRoot: rejected.root, seedState: rejected.dumpFile });
+    expect(
+      approved.dump?.issues
+        .filter((issue) => issue.title.startsWith("Ticket "))
+        .map(({ title, projectId, stateId }) => ({ title, projectId, stateId })),
+    ).toEqual([
+      { title: "Ticket read", projectId: LINEAR_PROJECT, stateId: "01-todo" },
+      { title: "Ticket write", projectId: LINEAR_PROJECT, stateId: "01-todo" },
+    ]);
+    expect(approved.statusOf("item-good")).toMatchObject({
+      state: "published",
+      links: 1,
+      ready: true,
+      review: { state: "passed" },
     });
   });
 
-  it("keeps tickets in Backlog when the review covers a different list", async () => {
-    const { dump, statusOf } = await runScenario("wrong-digest");
-    expect(dump?.mutations).toBe(3);
-    expect(statusOf("item-good")?.review?.state).toBe("failed");
+  it("replaces a refused list with the newly approved report", async () => {
+    const invalid = await runScenario("invalid-approved");
+    expect(invalid.dump?.mutations).toBe(0);
+    const refusal = invalid.statusOf("item-good");
+    expect(refusal).toMatchObject({ state: "refused", reason: "invalid_ticket_list" });
+
+    const approved = await runScenario("passed", { dataRoot: invalid.root, seedState: invalid.dumpFile });
+    const status = approved.statusOf("item-good");
+    expect(status).toMatchObject({ state: "published", ready: true });
+    expect(status.review.digest).not.toBe(refusal.reportDigest);
+    expect(approved.dump?.mutations).toBeGreaterThan(0);
   });
 
-  it("publishes a delivered plan in Backlog with unknown integrations, skips old, unpermitted, non-plan and listless reports, and creates nothing on a second pass", async () => {
+  it("records disabled publication for the current approved report", async () => {
+    const { dump, statusOf } = await runScenario("passed", { publishingDisabled: true });
+    expect(dump?.mutations).toBe(0);
+    expect(statusOf("item-good")).toMatchObject({
+      state: "refused",
+      reason: "plan_publication_disabled",
+      reportDigest: expect.stringMatching(/^sha256:/),
+    });
+  });
+
+  it("creates no tickets when the review covers a different list", async () => {
+    const { dump, statusOf } = await runScenario("wrong-digest");
+    expect(dump?.mutations).toBe(0);
+    expect(statusOf("item-good")).toBeUndefined();
+  });
+
+  it("skips plans without review, old plans, unpermitted teams and invalid lists", async () => {
     const { root, events, stderr, dump, statusOf } = await runScenario("main", { passes: 2, checkHttp: true });
-    if (!dump) expect.unreachable();
-    const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));
-    expect(
-      created.map((i) => ({
-        title: i.title,
-        teamId: i.teamId,
-        projectId: i.projectId,
-        stateId: i.stateId,
-      })),
-    ).toStrictEqual([
-      {
-        title: "Ticket read",
-        teamId: TEAM_ALLOWED,
-        projectId: LINEAR_PROJECT,
-        stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
-      },
-      {
-        title: "Ticket write",
-        teamId: TEAM_ALLOWED,
-        projectId: LINEAR_PROJECT,
-        stateId: `${TEAM_ALLOWED.slice(-2)}-backlog`,
-      },
-    ]);
-    expect<unknown>(dump.relations).toStrictEqual([{ issueId: created[0]?.id, relatedIssueId: created[1]?.id }]);
-    // Exactly 2 ticket creations + 1 blocking relation across two passes.
-    if (dump.mutations !== 3) expect.unreachable();
+    expect(dump?.mutations).toBe(0);
+    expect(dump?.relations).toEqual([]);
     if ((statSync(join(root, "plans")).mode & 0o777) !== 0o700) expect.unreachable();
     if ((statSync(join(root, "plans", PROJECT_ID)).mode & 0o777) !== 0o700) expect.unreachable();
-
-    const goodStatus = statusOf("item-good");
-    if (goodStatus?.state !== "published") expect.unreachable();
-    if (goodStatus?.links !== 1) expect.unreachable();
-    expect(goodStatus?.review?.state).toBe("no_second_provider");
+    expect(statusOf("item-good")).toBeUndefined();
 
     expect(statusOf("item-old")).toBe(undefined);
     expect(statusOf("item-no-perm")).toBe(undefined);
@@ -1353,7 +1364,7 @@ describe("plan tickets", () => {
     if (!dump) expect.unreachable();
     const created = dump.issues.filter((i) => i.id.startsWith("15500000-0000-4000-8000-0000000001"));
     expect(created.map((i) => i.title)).toStrictEqual(["Ticket only-u", "Ticket only-s"]);
-    if (dump.mutations !== 2) expect.unreachable();
+    if (dump.mutations !== 4) expect.unreachable();
     // None of the refused plans even read its issue in the tracker.
     if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000021")) expect.unreachable();
     if (dump.issueReads.includes("id:15500000-0000-4000-8000-000000000022")) expect.unreachable();

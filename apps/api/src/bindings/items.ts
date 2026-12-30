@@ -129,7 +129,7 @@ export async function openItems(
       throw error;
     });
   const source = async (context: ProjectContext) => (archived.has(context.projectId) ? undefined : tickets(context));
-  const plans = planTickets(env, db, source, data, files, checks);
+  const plans = planTickets(env, db, source, data, files, checks, readiness.configured);
   const delivery = {
     start() {
       statusDelivery.start();

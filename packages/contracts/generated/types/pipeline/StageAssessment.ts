@@ -9,6 +9,10 @@ export type StageAssessment =
   | {
       variant: "passed";
       evidence: StageEvidence;
+      /**
+       * Record this evidence before publishing the approved plan.
+       */
+      planApproved?: true;
     }
   | {
       variant: "pending";
