@@ -80,7 +80,7 @@ export function queueAnswers(now = Date.now) {
     const working = new Map(["usual", "one-open", "tracker-failed"].includes(scenario) ? [["id-1", "EX-1"]] : []);
     const answer = {
       at: lastRefreshAt === undefined ? ago(3) : new Date(lastRefreshAt).toISOString(),
-      list: withQueueWork(list(tickets), working, new Map()),
+      list: withQueueWork(list(tickets), { working, takenOver: new Map() }, new Map()),
     };
     switch (scenario) {
       case "no-tracker":

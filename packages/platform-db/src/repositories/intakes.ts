@@ -257,16 +257,17 @@ export function readOpenIntake(ctx: ProjectContext): Promise<sql.Intake | undefi
 }
 
 /** The tracker's tickets that the project works on, in one read. Unlike for a start, a delivered item is done here. */
-export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promise<ReadonlyMap<string, string>> {
+export async function ticketsAtWork(tx: Tx, connectorInstanceId: string) {
+  const keys = (rows: readonly sql.Intake[]) =>
+    new Map(rows.map(({ record, ticket }) => [record.sourceObject.sourceObjectId, ticket.identifier]));
+  const takenOver = keys(await tx.query(sql.heldTickets, connectorInstanceId));
   const working = (await activeTries(tx.query)).filter(
-    (found) => found.status !== "delivered" && found.record.sourceObject.connectorInstanceId === connectorInstanceId,
+    ({ status, record: { sourceObject } }) =>
+      status !== "delivered" &&
+      sourceObject.connectorInstanceId === connectorInstanceId &&
+      !takenOver.has(sourceObject.sourceObjectId),
   );
-  return new Map(
-    [...working, ...(await tx.query(sql.heldTickets, connectorInstanceId))].map(({ record, ticket }) => [
-      record.sourceObject.sourceObjectId,
-      ticket.identifier,
-    ]),
-  );
+  return { working: keys(working), takenOver };
 }
 
 type OwnerStart = [

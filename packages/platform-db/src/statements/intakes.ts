@@ -376,6 +376,8 @@ export interface TrackerUpdate {
   readonly claims: number;
   /** Read back the outstanding claim without retrying it. */
   readonly verifyOnly?: boolean;
+  /** A confirmed takeover needs a fresh read before another update is queued. */
+  readonly recheck?: boolean;
 }
 interface TrackerFacts {
   intakeId: string;

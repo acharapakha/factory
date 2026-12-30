@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { QueueTicket } from "@acharapakha/factory-ports/work-source";
-import { readQueue } from "../src/api/index.ts";
+import { readQueue, withQueueWork } from "../src/api/index.ts";
 
 const ticket = (key: string, more: Partial<QueueTicket> = {}): QueueTicket => ({
   key,
@@ -18,6 +18,13 @@ const read = (...tickets: readonly QueueTicket[]) =>
   });
 
 describe("queue", () => {
+  it("a taken-over ticket leaves its dependents ready once the tracker closes it", async () => {
+    const queue = await read(ticket("EX-2", { dependsOn: [{ key: "EX-1", sourceId: "one", state: "closed" }] }));
+    if (!queue.ok) expect.unreachable();
+    const work = { working: new Map(), takenOver: new Map([["one", "EX-1"]]) };
+    expect(withQueueWork(queue.value.list, work, queue.value.ids).tickets[0]?.ready).toBe(true);
+  });
+
   // Why: a tracker numbers "no priority" as 0, which would otherwise come before what is urgent, and equal ages need a stable key tie-breaker.
   it("tickets are ordered by priority, those without one last, then by age and key", async () => {
     const queue = await read(

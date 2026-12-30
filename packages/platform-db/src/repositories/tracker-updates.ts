@@ -29,6 +29,17 @@ async function reconcile(
   if (desired === "pause" || (!desired && update?.state === "needs_owner")) return;
   if (update?.desired === desired) return update;
   if (update) await tx.query(sql.supersedeTrackerUpdates, source.itemId, update.state, update.desired);
+  if (facts.takenOver && desired === "started" && previous === desired)
+    return {
+      ...source,
+      desired,
+      expectedStateId,
+      targetStateId: null,
+      state: "pending",
+      reason: null,
+      claims: 0,
+      recheck: true,
+    };
   if (!desired || previous === desired) return;
   const queued = await tx.query(sql.queueTrackerUpdate, project, source.itemId, intakeId, desired, expectedStateId);
   if (queued.length !== 1) invalid("Tracker update was not queued");
@@ -90,7 +101,7 @@ export function reconcileTrackerUpdates(
 }
 
 type Decision =
-  | { state: "sending" | "confirmed"; targetStateId: string }
+  | { state: "sending" | "confirmed"; targetStateId: string; fromTodo?: string }
   | { state: "verifying" | "pending" }
   | { state: "needs_owner"; reason: string };
 
@@ -129,9 +140,11 @@ export function advanceTrackerUpdate(
       );
       if (recorded) return;
     }
-    if (!facts?.update) return;
-    const { update } = facts;
+    if (!facts || (seen.recheck && facts.update)) return;
+    const update = seen.recheck ? await reconcile(tx, ctx.projectId, facts, decide) : facts.update;
     if (
+      !update ||
+      !!update.recheck !== !!seen.recheck ||
       update.issueId !== seen.issueId ||
       update.teamId !== seen.teamId ||
       update.connectorInstanceId !== seen.connectorInstanceId ||
@@ -143,10 +156,22 @@ export function advanceTrackerUpdate(
     if (update.desired === seen.desired) {
       if (update.state !== seen.state || update.claims !== seen.claims) return;
     } else if (!missing || update.state !== "pending") return;
-    const current = await reconcile(tx, ctx.projectId, facts, decide, missing);
+    const current = update.recheck ? update : await reconcile(tx, ctx.projectId, facts, decide, missing);
     if (!current || (!missing && current.desired !== seen.desired)) return;
     const next: Decision | undefined = missing ? { state: "needs_owner", reason: observe.missing } : observe(current);
     if (!next) return;
+    if (current.recheck) {
+      if (next.state !== "sending" || !validateId(next.fromTodo)) return;
+      const [queued] = await tx.query(
+        sql.queueTrackerUpdate,
+        ctx.projectId,
+        current.itemId,
+        facts.intakeId,
+        current.desired,
+        next.fromTodo,
+      );
+      if (!queued) return;
+    }
     const target = "targetStateId" in next ? next.targetStateId : current.targetStateId;
     const reason = next.state === "needs_owner" ? next.reason : null;
     if (

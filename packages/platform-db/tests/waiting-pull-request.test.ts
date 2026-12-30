@@ -186,7 +186,7 @@ describe("waiting pull request", () => {
     await wait();
     if ((await start("one")).resultingRef?.kind !== "running_item") expect.unreachable();
     if ((await db.readOpenIntake(ctx))?.itemId !== "one") expect.unreachable();
-    expect((await db.readTogether(ctx, (read) => read.ticketsAtWork("tracker"))).get("one")).toBe("one");
+    expect((await db.readTogether(ctx, (read) => read.ticketsAtWork("tracker"))).working.get("one")).toBe("one");
   });
 
   // A completed publication cannot settle another write whose result is still unknown.

@@ -56,9 +56,10 @@ export async function readQueue(
 /** Match a running try by source ID even after a rename. Fall back to keys for trackers without IDs. */
 export function withQueueWork(
   list: TicketList,
-  working: ReadonlyMap<string, string>,
+  { working, takenOver }: { working: ReadonlyMap<string, string>; takenOver: ReadonlyMap<string, string> },
   ids: ReadonlyMap<string, string>,
 ): TicketList {
+  const held = new Set(takenOver.values());
   const local = new Map<string, LocalCandidateState>();
   for (const key of working.values()) if (!ids.has(key)) local.set(key, "working");
   for (const [key, id] of ids) if (working.has(id)) local.set(key, "working");
@@ -66,7 +67,9 @@ export function withQueueWork(
     ...list,
     tickets: list.tickets.map((ticket) => {
       const { state, ready, dependsOn } = assessCandidate(ticket, local);
-      return { ...ticket, state: state === "working" ? "started" : ticket.state, ready, dependsOn };
+      const id = ids.get(ticket.key);
+      const owned = id ? takenOver.has(id) : held.has(ticket.key);
+      return { ...ticket, state: owned || state === "working" ? "started" : ticket.state, ready, dependsOn };
     }),
   };
 }

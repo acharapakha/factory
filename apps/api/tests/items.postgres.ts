@@ -718,8 +718,23 @@ describe("items", () => {
       if (end === "cancelled") expect(move).toEqual({ issueId: restart.issueId, stateId: "working" });
       else expect(move).toBeUndefined();
       expect((await start("again")).decline?.recovery).toEqual({ variant: "ref", recoveryRef: "ticket_taken_over" });
-      const working = await readTogether(context, (read) => read.ticketsAtWork(restart.connectorInstanceId));
-      expect(working.has(restart.issueId)).toBe(true);
+      const { working, takenOver } = await readTogether(context, (read) =>
+        read.ticketsAtWork(restart.connectorInstanceId),
+      );
+      expect(working.has(restart.issueId)).toBe(false);
+      expect(takenOver.has(restart.issueId)).toBe(true);
+      if (end === "failed") {
+        const [again] = await trackerUpdates(context);
+        if (!again) expect.unreachable();
+        expect(await observeTrackerUpdate(context, again, { ...observed, stateId: "done" })).toBeUndefined();
+        expect(
+          await observeTrackerUpdate(context, again, {
+            ...observed,
+            stateId: "ready",
+            states: [...observed.states, { teamId: "team", id: "ready", category: "unstarted", name: "Todo" }],
+          }),
+        ).toEqual({ issueId: restart.issueId, stateId: "working" });
+      }
       // The fixture still lists this ticket as Todo.
       expect((await member.getTicketQueue()).answer?.list.tickets[0]?.state).toBe("started");
       expect(

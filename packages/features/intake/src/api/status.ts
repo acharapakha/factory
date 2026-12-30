@@ -106,6 +106,11 @@ export function observeTrackerUpdate(
       return { state: "needs_owner", reason: "state_mapping" };
     if (read.stateId === targetStateId) return { state: "confirmed", targetStateId };
     if (read.authorized !== true) return { state: "needs_owner", reason: "not_authorized" };
+    if (current.recheck) {
+      if (read.states?.some((s) => s.teamId === read.teamId && s.id === read.stateId && s.category === "unstarted"))
+        return { state: "sending", targetStateId, fromTodo: read.stateId };
+      return;
+    }
     if (read.stateId !== current.expectedStateId) return { state: "needs_owner", reason: "state_conflict" };
     if (current.verifyOnly) return { state: "pending" };
     if (current.claims >= MAX_CLAIMS) return { state: "needs_owner", reason: "write_not_applied" };

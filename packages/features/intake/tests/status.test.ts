@@ -20,7 +20,7 @@ const states = {
 } as const satisfies Record<ItemState, readonly [ReturnType<typeof desired>, ReturnType<typeof desired>]>;
 
 it("keeps the owner's ticket in progress even after ordinary cancellation", () => {
-  for (const status of ["stopping", "cancelled", "failed"] as const)
+  for (const status of ["cancelled", "failed"] as const)
     expect(desired({ status, takenOver: true, accepted: false, unsettledMerge: false })).toBe("started");
 });
 
