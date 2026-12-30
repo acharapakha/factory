@@ -19,6 +19,8 @@ const APP: ConformanceSeedAuthor = { accountId: "app-factory", actorKind: "app" 
 const STATES = [
   { id: "open", category: "unstarted" },
   { id: "done", category: "completed" },
+  { id: "backlog", category: "backlog" },
+  { id: "cancelled", category: "canceled" },
 ] as const;
 
 export const open = (async (_canaries: Parameters<OpenWorkSource>[0]) => {
@@ -121,7 +123,7 @@ export const open = (async (_canaries: Parameters<OpenWorkSource>[0]) => {
       audience: true,
       queueLabelNames: true,
     },
-    workflowStateIdsByCategory: { unstarted: "open", completed: "done" },
+    workflowStateIdsByCategory: { unstarted: "open", completed: "done", backlog: "backlog", canceled: "cancelled" },
     mutationDispatchCount: () => writes,
     seedIssue: async ({
       description,

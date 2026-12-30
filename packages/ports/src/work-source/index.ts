@@ -440,8 +440,17 @@ export interface QueueTicket {
   readonly dependsOn: readonly QueueDependency[];
 }
 
+export interface QueueObservation {
+  readonly sourceId: string;
+  readonly state: "open" | "done" | "cancelled" | "unknown";
+}
+
 /** What `listQueue` saw. A list or a count that is cut, or that changed while it was read, says that it is not complete. */
 export interface WorkSourceQueue {
+  /** Direct observations for requested IDs. A failed or missing lookup gives "unknown"; omit IDs that were not read. */
+  readonly observations?: readonly QueueObservation[];
+  /** Queue reads between direct lookups when batching. The default is one. */
+  readonly observationCycleReads?: number;
   readonly tickets: readonly QueueTicket[];
   readonly complete: boolean;
   /** Open tickets that nobody has marked as to do yet (`triage` and `backlog`), as a number only. */
@@ -714,7 +723,7 @@ export interface WorkSource {
   getIssue(ref: WorkSourceIssueRef): Promise<WorkSourceResult<WorkSourceIssue>>;
   listIssues(query: ListIssuesQuery): Promise<WorkSourceResult<IssuePage>>;
   /** The open tickets of the allowed teams, in no promised order, without their texts and comments. */
-  listQueue(): Promise<WorkSourceResult<WorkSourceQueue>>;
+  listQueue(observeIds?: readonly string[]): Promise<WorkSourceResult<WorkSourceQueue>>;
   listWorkflowStates(teamId: string): Promise<WorkSourceResult<readonly WorkflowStateInfo[]>>;
   authenticateWebhook?(input: WebhookAuthenticateInput): Promise<WorkSourceResult<WebhookAuthOutcome>>;
   resolveWebhookScope?(event: AuthenticatedWebhookEvent): Promise<WorkSourceResult<WebhookScopeOutcome>>;

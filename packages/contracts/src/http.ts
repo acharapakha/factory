@@ -14,6 +14,8 @@ import {
   SUGGESTION_OWN_COMMITS_HEADER,
   TICKET_ENDED_TRIES_HEADER,
   TICKET_LABEL_REFUSALS_HEADER,
+  TRACKER_STATUS_HEADER,
+  type TrackerStatus,
   WORK_FOLDER_HEADER,
 } from "./words/index.ts";
 
@@ -47,7 +49,26 @@ function readReports(header: string | null): AgentReport[] {
   }
 }
 
+function readTrackerStatuses(header: string | null): readonly (TrackerStatus | undefined)[] {
+  if (!header || header.length > 4200) return [];
+  try {
+    const rows: unknown = JSON.parse(header);
+    if (!Array.isArray(rows) || rows.length > 100) return [];
+    return rows.map((row) => {
+      if (!Array.isArray(row) || row.length !== 2) return undefined;
+      const [state, readAt] = row;
+      if ((state === "open" || state === "done" || state === "cancelled") && validateInstant(readAt))
+        return { state, readAt };
+      return undefined;
+    });
+  } catch {
+    return [];
+  }
+}
+
 export interface CallOptions {
+  /** Tracker observations in response row order. A single work status has one row. Missing entries are unknown. */
+  readonly onTrackerStatuses?: (statuses: readonly (TrackerStatus | undefined)[]) => void;
   readonly onKeptFolder?: (path: string, until: string) => void;
   /** Live activity and estimates for this list or status only. Empty also on an older server. */
   readonly onAgentReports?: (reports: readonly AgentReport[]) => void;
@@ -270,8 +291,10 @@ export function transport({
       schemaId === "urn:factory:work:WorkList:1" ||
       schemaId === "urn:factory:work:WorkListWithTicketUrls:1" ||
       schemaId === "urn:factory:work:WorkStatus:1"
-    )
+    ) {
       call.onAgentReports?.(readReports(response.headers.get(AGENT_REPORTS_HEADER)));
+      call.onTrackerStatuses?.(readTrackerStatuses(response.headers.get(TRACKER_STATUS_HEADER)));
+    }
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketLabelRefusals) {
       const codes = response.headers.get(TICKET_LABEL_REFUSALS_HEADER);
       if (codes && /^[-cd]{1,500}$/.test(codes)) call.onTicketLabelRefusals(codes);

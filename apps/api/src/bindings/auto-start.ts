@@ -39,7 +39,9 @@ const KIND_SPECIFIC = new Set([
   "unsatisfiable_diversity",
 ]);
 
-type Source = (context: ProjectContext) => Promise<(IntakeSource & { reader: TicketReader }) | undefined>;
+type Source = (
+  context: ProjectContext,
+) => Promise<(IntakeSource & { reader: TicketReader; queueReader?: Pick<TicketReader, "listQueue"> }) | undefined>;
 
 const queueStorage = {
   places: (context: ProjectContext) => readTogether(context, (read) => read.automaticPlaces()),
@@ -136,7 +138,9 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
     for (const id of takenOver.keys()) local.set(id, "completed");
     for (const id of working.keys()) local.set(id, "working");
     known.asked = { wall: Date.now(), steady: performance.now() };
-    const queue = await reader.listQueue();
+    const queue = setup.queueReader
+      ? await setup.queueReader.listQueue([...takenOver.keys()])
+      : await reader.listQueue();
     known.asked = { wall: Date.now(), steady: performance.now() };
     const kept = { instanceId, getIssueFacts, listQueue: async () => queue };
 

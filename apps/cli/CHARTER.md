@@ -88,7 +88,7 @@ The separate read-only viewer draws activity and the latest command on the termi
   The CLI sends the client binding and whether the project offers `GetRunCommand` over private IPC.
   The viewer draws the activity and command, and the registry prints the outcome.
 - `factory take-over <item>` records that the owner took over a cancelled or failed item.
-  Status and list show when the owner took over.
+  Status and list show when the owner took over and the reported tracker state with its read time, or that it is unknown.
   The queue marks a taken-over last try as “Taken over”.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.
 - The queue gives one reason beside each ticket whose labels prevent an automatic start.

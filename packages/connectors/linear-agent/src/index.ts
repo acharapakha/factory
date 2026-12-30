@@ -27,7 +27,7 @@ import { attempt, Fault, invalid, malformed, notFound } from "./fault.ts";
 import { pollChanges, skipOf } from "./poll.ts";
 import { probe } from "./probe.ts";
 import { type AgentProcess, runAgentProcess } from "./process.ts";
-import { listQueue } from "./queue.ts";
+import { queueReader } from "./queue.ts";
 import { approved, render } from "./render.ts";
 import { id, type Scope, ticketReader } from "./tickets.ts";
 import { ticketWriter } from "./write.ts";
@@ -231,6 +231,7 @@ export function linearAgentWorkSource(
   }
   const agent = linearAgent(options.agent, options.timeoutMs ?? 60_000, now, run, calls);
   const reader = ticketReader(agent, options);
+  const readQueue = queueReader(agent, reader, allowedTeamIds);
   const writer = ticketWriter(agent, reader);
 
   /** A fact that could not be read is unknown, never empty. */
@@ -349,7 +350,7 @@ export function linearAgentWorkSource(
         return { issues, endCursor: page.next, hasNextPage: page.next !== null };
       }),
 
-    listQueue: () => attempt(() => listQueue(agent, reader, allowedTeamIds)),
+    listQueue: (observeIds) => attempt(() => readQueue(observeIds)),
 
     listWorkflowStates: (teamId) =>
       attempt(async () => {

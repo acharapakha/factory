@@ -258,6 +258,8 @@ export const decodeFacts = entities("Issue", {
   updatedAt: time,
   relations: ISSUE.relations,
 });
+export const QUEUE_OBSERVATION_FIELDS = { ...SCOPE_FIELDS, statusType: true };
+export const decodeQueueObservations = entities("Issue", { ...SCOPE, statusType: text });
 export const decodeIssues = entities("Issue", ISSUE);
 export const STATUS_FIELDS = { ...SCOPE_FIELDS, archivedAt: true, stateHistory: true };
 export const decodeStatus = entities("Issue", {
