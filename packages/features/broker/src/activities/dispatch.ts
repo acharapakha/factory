@@ -376,7 +376,7 @@ async function reserve(
   if (planned.action === "merge" && !merged && !stops && (await tx.otherWrite())) return wait(attempt, CI_PENDING);
   // What rules the change out counts also while its approver is missing. Otherwise it could be undone unseen.
   const red = current && !awaitedChecks(op, current) && failedChecks(current);
-  const { repo, baseRevision, repairsTarget } = op.source;
+  const { repo, branch, baseRevision, repairsTarget } = op.source;
   const overtaken = op.viaQueue && current?.live && baseMoved(current.live, baseRevision);
   const target =
     red && (!repairsTarget || overtaken) ? awaitedTarget(current, await deps.host.getChecks(repo, baseRevision)) : null;
@@ -406,10 +406,10 @@ async function reserve(
     if (op.rerun.state === "due") {
       op.rerun = { state: "sending", reason: rerun.reason };
       attempt.reason = "rerun_sending";
-      return { rerun: () => rerun.run(repo, rerun.checks, false) };
+      return { rerun: () => rerun.run(repo, rerun.checks, false, branch) };
     }
     const observeOnly = op.rerun.state === "sent" ? true : "reconcile";
-    if ((await rerun.run(repo, rerun.checks, observeOnly).catch(() => "not")) === "running") {
+    if ((await rerun.run(repo, rerun.checks, observeOnly, branch).catch(() => "not")) === "running") {
       op.rerun.state = "sent";
       return wait(attempt, rerun.reason);
     }

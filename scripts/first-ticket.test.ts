@@ -192,6 +192,7 @@ describe(title, () => {
         url: `${root}/actions/runs/22`,
         repository: { url: root },
         head_sha: head,
+        head_branch: f.store.source.branch,
         workflow_id: 1,
         event: "pull_request",
         check_suite_id: 8,

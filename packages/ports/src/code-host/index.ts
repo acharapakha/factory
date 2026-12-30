@@ -676,7 +676,8 @@ export interface CodeHost {
   rerunFailed?(
     repo: CodeHostRepo,
     checks: ChecksSummary,
-    observeOnly?: boolean | "reconcile",
+    observeOnly: boolean | "reconcile",
+    branch: string,
   ): Promise<"running" | "not">;
 }
 

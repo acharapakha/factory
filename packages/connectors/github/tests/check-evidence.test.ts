@@ -277,7 +277,7 @@ describe("rerunning failed jobs", () => {
     const ask = async () => {
       const host = f.open();
       try {
-        return await host.rerunFailed(repo, f.input([entry, aggregate]).checks);
+        return await host.rerunFailed(repo, f.input([entry, aggregate]).checks, false, "topic");
       } finally {
         await host.dispose();
       }
@@ -296,14 +296,16 @@ describe("rerunning failed jobs", () => {
     expect(f.calls.filter((r) => r.method === "POST").map((r) => r.url)).toStrictEqual([url]);
   });
 
-  it("never reruns other events on the approved commit", async () => {
+  it("never reruns other events or branches on the approved commit", async () => {
     const f = fixture();
     f.head.run.run_attempt = 1;
     const host = f.open();
     for (const event of ["workflow_dispatch", "deployment", "push", "pull_request_target", undefined]) {
       Object.assign(f.head.run, { event });
-      expect(await host.rerunFailed(repo, f.input().checks)).toBe("not");
+      expect(await host.rerunFailed(repo, f.input().checks, false, "topic")).toBe("not");
     }
+    Object.assign(f.head.run, { event: "pull_request", head_branch: "other" });
+    expect(await host.rerunFailed(repo, f.input().checks, false, "topic")).toBe("not");
     expect(f.calls.filter((r) => r.method === "POST")).toHaveLength(0);
     await host.dispose();
   });
@@ -318,7 +320,7 @@ describe("rerunning failed jobs", () => {
         throw new DOMException("lost", "TimeoutError");
       });
       const host = f.open();
-      expect(await host.rerunFailed(repo, f.input().checks)).toBe(queued ? "running" : "not");
+      expect(await host.rerunFailed(repo, f.input().checks, false, "topic")).toBe(queued ? "running" : "not");
       expect(f.calls.filter((r) => r.url.includes("/actions/")).map((r) => r.method)).toStrictEqual([
         "GET",
         "POST",
@@ -336,9 +338,9 @@ describe("rerunning failed jobs", () => {
       { ...entry, suiteId: 99 },
       { ...entry, kind: "commit_status" as const },
     ])
-      expect(await host.rerunFailed(repo, f.input([entry, extra]).checks)).toBe("not");
+      expect(await host.rerunFailed(repo, f.input([entry, extra]).checks, false, "topic")).toBe("not");
     f.head.run.head_sha = baseSha;
-    expect(await host.rerunFailed(repo, f.input().checks)).toBe("not");
+    expect(await host.rerunFailed(repo, f.input().checks, false, "topic")).toBe("not");
     expect(f.calls.filter((r) => r.method === "POST")).toHaveLength(0);
     await host.dispose();
   });

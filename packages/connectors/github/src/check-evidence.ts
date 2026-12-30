@@ -86,6 +86,7 @@ export async function rerunJobs(
   session: ReadSession,
   { headSha, overall, entries, failedSuites = [] }: ChecksSummary,
   observeOnly: boolean | "reconcile",
+  branch: string,
   send: (id: number) => ReturnType<Writer>,
 ): Promise<"running" | "not"> {
   if (overall !== "failed" || !GIT_OBJECT_ID.test(headSha)) return "not";
@@ -100,7 +101,7 @@ export async function rerunJobs(
   const start: number[] = [];
   for (const suite of suites) {
     const run = unique(head.filter((r) => r.check_suite_id === suite));
-    if (run?.event !== "pull_request") return "not";
+    if (run?.event !== "pull_request" || run.head_branch !== branch) return "not";
     if (waitingForChecks(run)) continue;
     if (
       observeOnly === "reconcile" ||
