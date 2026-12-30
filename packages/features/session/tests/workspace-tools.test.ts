@@ -303,6 +303,21 @@ describe("workspace tools", () => {
     ]);
   });
 
+  it("a rewrite can be read from the pinned original base as well as the previous head", async () => {
+    const baseRevision = "a".repeat(40);
+    const headRevision = "b".repeat(40);
+    const fullBaseRevision = "c".repeat(40);
+    const { call, log } = await serve(cleanups, {
+      review: { baseRevision, headRevision, fullBaseRevision },
+      output: () => "+added",
+    });
+    for (const base of [baseRevision, fullBaseRevision]) {
+      expect(await call("run", { command: `git diff ${base} ${headRevision}` })).toMatch(/\+added/);
+      expect(log.at(-2)).toEndWith(`${base} ${headRevision} --`);
+    }
+    expect(await call("run", { command: `git diff ${fullBaseRevision} ${baseRevision}` })).toMatch(/^Error: /);
+  });
+
   // The checkout can't show removed lines, including those beyond both ends kept by the host.
   it("a reviewer can follow a cut file diff to the end without losing text or exposing a split value", async () => {
     const review = { baseRevision: "a".repeat(40), headRevision: "b".repeat(40) };

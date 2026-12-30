@@ -66,8 +66,10 @@ It asks the host to point out the ref when the carried summary has fewer files t
 When the diff cannot be carried, the writer starts from the refreshed base and its objective says that the earlier change and objection were left out.
 Shipping checks the pinned base of this round and retains the item's branch and pull request.
 A return or a second writer starts from the finished work of the current round.
-A later reviewer compares with the previous head only when a complete review on the same base approved that commit and its runtime still stands.
-Otherwise the reviewer sees the full change from the pinned base.
+A later reviewer gets the previous objections that pass the label and secret checks, quoted as untrusted data.
+It compares with the previous head only when the complete review still stands and every objection can be shown.
+On a different base it requires a proved join of that head onto the new base and compares with the joined commit.
+It keeps the pinned base for a rewrite and reviews the whole change if the comparison cannot be proved.
 The answer always covers the current head.
 The worker supplies the previous base for the head being compared and stores the Git host's proof when a clean join preserves the base-relative change.
 It includes protected paths recorded only in the joined history in the evidence supplied to the ship gate.
