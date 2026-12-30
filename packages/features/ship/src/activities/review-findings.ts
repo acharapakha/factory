@@ -8,6 +8,7 @@ const CORRECTABLE: ReadonlySet<ReviewAnswer["reasons"][number]["code"]> = new Se
   "outside_ticket",
   "risky_behaviour",
   "weaker_test",
+  "unsure",
 ]);
 
 /**
