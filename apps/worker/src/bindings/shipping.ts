@@ -335,7 +335,7 @@ export function shipping(
     review: NonNullable<Awaited<ReturnType<Reads["review"]>>>,
     summary: ChangeSummary,
   ) {
-    const objection = reviewFinding(review.answer, summary);
+    const objection = reviewFinding(review.answer, summary, Infinity);
     if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner))) return;
     const provenanceId = digest(["review", itemId, review.traversalId, review.runId]);
     let known: Labels = { untrusted: true, sensitive: false, uSources: [provenanceId], sSources: [] };
