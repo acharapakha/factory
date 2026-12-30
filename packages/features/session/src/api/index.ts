@@ -7,6 +7,7 @@ import {
   checkRunTokenBinding,
   hasOpenItems,
   type openRepositories,
+  type ProjectContext,
   readEndedRuns,
   readMailbox,
   readPresentation,
@@ -19,7 +20,7 @@ import {
   recordTurnUsage,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
-import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson } from "../questions.ts";
+import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson, SPLIT_ANSWER_MS } from "../questions.ts";
 import type { Execution } from "../samples.ts";
 import { type activityBuffer, isCurrent } from "./activity.ts";
 import type { outputBuffer } from "./output.ts";
@@ -52,6 +53,11 @@ export interface HostStoreOptions {
   readonly principal: ActorRef;
   /** The runner's project. A question about another one is refused. */
   readonly projectId: string;
+  readonly split?: (
+    context: ProjectContext,
+    itemId: string,
+    question: Parameters<NonNullable<HostQuestions["split"]>>[0],
+  ) => Promise<boolean[]>;
   readonly checked?: HostQuestions["checked"];
 }
 
@@ -64,6 +70,7 @@ export function hostStore({
   principal,
   projectId: served,
   checked,
+  split,
   activity,
   output,
   observations = db,
@@ -114,6 +121,17 @@ export function hostStore({
       async checked(question) {
         await scopeOf(question.projectId);
         return checked(question);
+      },
+    }),
+    ...(split && {
+      async split(question) {
+        const { logicalTurn, fence } = question.execution;
+        const context = await scopeOf(logicalTurn.projectId);
+        await readPresentation(context, { logicalTurn, fence });
+        const { itemId } = await readRunSettings(context, fence);
+        const labels = await readRunEvidence(context, fence, ({ labels }) => ({ value: labels, labels }));
+        if (labels.sensitive) return question.parts.map(() => false);
+        return split(context, itemId, question);
       },
     }),
     ended: async ({ projectId, runIds }) => {
@@ -238,7 +256,10 @@ export async function serveHostQuestions(
     const answer = ask(target.host, target.question, body, target.projectId);
     if (!answer) return reply(400);
     const late = Promise.withResolvers<never>();
-    const timer = setTimeout(() => late.reject(new Error("The store did not answer in time")), limits.answer);
+    const timer = setTimeout(
+      () => late.reject(new Error("The store did not answer in time")),
+      target.question === "split" && limits === LIMITS ? SPLIT_ANSWER_MS : limits.answer,
+    );
     try {
       // JSON has no `undefined`, so a turn without a batch is sent as `null`. A lost answer can't be mistaken for it.
       const value = await Promise.race([answer, late.promise]);

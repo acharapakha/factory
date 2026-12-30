@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { decideItemEnd } from "@acharapakha/factory-features/pipeline/activities";
 import type { Bus } from "@acharapakha/factory-platform/bus";
 import { outboxSink, type ProjectTemporalClient } from "@acharapakha/factory-platform/temporal";
 import {
@@ -27,7 +28,12 @@ export async function runRelay({ context, client, busFor, canAbandon, turnReport
   if (client.projectId !== context.projectId) throw new Error("Relay project mismatch");
   while (!signal.aborted) {
     try {
-      await pollRelay(context, { ...outboxSink(client), busFor, canAbandon, turnReports }, signal, report);
+      await pollRelay(
+        context,
+        { ...outboxSink(client), decideItemEnd, busFor, canAbandon, turnReports },
+        signal,
+        report,
+      );
     } catch (error) {
       if (!(error instanceof StorageError) || error.final) throw error;
       await delay(1000, undefined, { signal }).catch(() => {});

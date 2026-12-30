@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   type AssemblyRequest,
   type ItemId,
+  type RoundHistory,
   validateItemId,
   validateLaunchContent,
   validateSettingsSnapshot,
@@ -76,13 +77,14 @@ describe("an open ticket after a pack update", () => {
     };
     let saved = true;
     let routeStage = "implement";
+    let roundHistory: RoundHistory | undefined;
     let startWorkspace: { headRevision: string; journalId: string; adoptable?: true } | undefined;
     const twoWriter = twoWriterKind(workTypes, workType);
     let activeEntry = original;
     const reads: Partial<db.Reads> = {
       item: async () => ({
         workType,
-        route: [{ stageId: routeStage, traversalId: stage.traversalId }],
+        route: [{ stageId: routeStage, traversalId: stage.traversalId, ...(roundHistory && { roundHistory }) }],
         status: "running",
         manifestId: stage.itemManifestRef,
         depth: 0,
@@ -212,8 +214,21 @@ describe("an open ticket after a pack update", () => {
     expect(secondStage.rules).toContain("leave HEAD unchanged when no further edit is needed");
     expect(secondStage.rules).toContain("Commit any code changes with Git before you end your turn.");
 
+    roundHistory = { count: 3, ends: Array.from({ length: 3 }, () => ({ reason: "sent_back" })) };
+    startWorkspace = { headRevision: "b".repeat(40), journalId: `journal-${"2".repeat(64)}` };
+    const returned = await assembled(twoWriterPacks, "two-writer-return");
+    expect(returned.workspace?.start).toEqual(startWorkspace);
+    expect(returned.rules).toContain("Your stage is complete.");
+    expect(returned.rules).toContain("This ticket has gone round 3 times.");
+    expect(returned.roundHistory).toBeUndefined();
+    expect(returned.rules).not.toContain("separate design turn");
+
     routeStage = "implement";
     startWorkspace = undefined;
+    expect((await assembled(twoWriterPacks, "two-writer-restart")).roundHistory).toBeUndefined();
+    activeEntry = original;
+    expect((await assembled(twoWriterPacks, "single-writer-restart")).roundHistory).toEqual(roundHistory);
+    roundHistory = undefined;
     saved = false;
     expect((await assembled(updatedPacks, "legacy-session")).rules).toContain(installed.description);
   });

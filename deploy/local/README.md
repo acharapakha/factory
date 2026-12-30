@@ -434,7 +434,7 @@ Both commands name the kinds of work still open. These can be intakes, items, ru
 
 `idle` exits with 0 for idle, 2 for open work and 1 if it could not complete the check. **Neither command closes admission.** Close admission before checking for an update. A new ticket can otherwise start as soon as its project has been checked.
 
-An ended item with a retained stage turn still counts as work. If its workflow disappeared before recording the end, cancel the item first. The worker checks outstanding operations once a minute. After a verified push and pull request, it can give back the turn if no merge was sent or every attempt was refused. It checks that the branch still has the same commit and that the same pull request is open or closed without a merge. If GitHub is unavailable, the worker tries again on the next check. If GitHub rejects the login or access, the worker reports that the operation needs the owner.
+An ended item with a retained stage turn still counts as work. The worker checks outstanding operations once a minute. After a verified push and pull request, it can give back the turn if no merge was sent or every attempt was refused. It checks that the branch still has the same commit and that the same pull request is open or closed without a merge. If GitHub is unavailable, the worker tries again on the next check. If GitHub rejects the login or access, the worker reports that the operation needs the owner.
 
 If it reports that an operation needs the owner, check the change on the code host. To accept a matching result or abandon the remaining unsent steps after proof, use your owner login and the IDs from the recovery report.
 
@@ -457,6 +457,12 @@ node deploy/local/factory.ts project recheck PROJECT OPERATION by-hand COMMIT
 - `by-hand` records that you dealt with the push yourself. It also works once the branch is gone.
 
 GitHub is read again before the answer is stored. If the branch shows something else by then, nothing is stored. Either way the ticket keeps its status, the factory opens no pull request for it, and nothing changes on GitHub. The answer is stored with your name and the time, and it is final. The operation then no longer blocks an archive.
+
+### When a ticket is waiting
+
+A ticket stays received while the factory retries sending its start or saving its text. After a merge the factory gives the target checks two hours before warning that it has no result. It keeps checking automatically and accepts an explicit report of no checks after ten minutes.
+
+The worker checks workflow history every minute. Once it confirms that the workflow and its children have closed and cleanup is complete, it resumes the same ticket automatically. Missing history can also mean the server or namespace changed. The factory waits and checks again because work may still be running. If the stored start or position is missing, the worker logs which ticket it cannot recover and leaves it open.
 
 If Temporal history is missing, check the server and namespace and restore history if possible. If you accept that missing workflows could still run and publish, use the current item revision and the exact reason below. Replace both occurrences of ITEM. This also works after the item has ended. Known open workflows, a busy host and unsettled shipments still prevent release.
 

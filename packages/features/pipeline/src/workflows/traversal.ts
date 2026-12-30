@@ -37,7 +37,7 @@ import { startChild } from "./generated/calls.ts";
 import { failureOf, orNull, RUNTIME_REVOKED } from "./io.ts";
 import { ItemEnded, type ItemRun, newCommandId, RuntimeRevoked } from "./item-run.ts";
 import { reported } from "./reasons.ts";
-import { planReviewReturnsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
+import { itemEndEnabled, planReviewReturnsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import { type DeliveryPlace, finishPublication, recordedNo, ship } from "./ship-stage.ts";
 import type { Approval, StagePlan, TaskPlan } from "./types.ts";
 
@@ -255,9 +255,13 @@ async function routeStage(run: ItemRun, def: ValidWorkType, traversalId: Id, exi
       if (reason === "plan_review_unavailable")
         return { to: "stage", stageId: "review", returnReason: reason, counters: state.edgeCounters };
       if (reason === "plan_reviewer_missing" || reason === "report_withheld")
-        return { to: "stopped", terminal: true, reason, counters: state.edgeCounters };
+        return { to: "stopped", replayFailure: !itemEndEnabled(), reason, counters: state.edgeCounters };
     }
     next = nextFor(exit);
+  }
+  if (state.merge && next.to === "stage" && itemEndEnabled()) {
+    const reason = next.returnReason ?? "ship_unresolved";
+    return { to: "stopped", reason, counters: state.edgeCounters, afterMerge: true };
   }
   const plan = state.stagePlans[exited.traversal.stageId];
   if (
@@ -316,7 +320,7 @@ export async function resumePlanTickets(run: ItemRun, def: ValidWorkType, traver
         assessment.variant === "finding" && assessment.reasonRef
           ? reported(assessment.reasonRef)
           : "plan_publication_refused";
-      return { to: "stopped", terminal: true, reason, counters };
+      return { to: "stopped", replayFailure: !itemEndEnabled(), reason, counters };
     }
     if (assessment) state.awaitedEvidence = assessment.evidenceRef;
     // Keep at least one timer between polls even when the new run will also have a small history budget.

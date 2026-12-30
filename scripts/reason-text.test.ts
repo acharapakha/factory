@@ -82,7 +82,7 @@ describe("reason text", () => {
   // Why: these come from the relay when no workflow is left, so the list above does not hold them.
   it("the end of an item without a workflow has words, and names the operation that was sent", () => {
     expect(reasonText(WORKFLOW_GONE)).not.toBe(WORKFLOW_GONE);
-    expect(reasonText(WORKFLOW_MISSING)).toMatch(/server and namespace.*may still run/);
+    expect(reasonText(WORKFLOW_MISSING)).toMatch(/history.*may still be running.*automatically/);
     const expected = `node apps/cli/src/main.ts --project p cancel i "${acceptMissingReason("i")}" --revision 2`;
     expect(missingWorkflowCommand("p", "i", "2")).toBe(expected);
     expect(reasonText(`${WORKFLOW_END_UNPROVEN}:operation-1`)).toMatch(/may still.*repository.*operation-1/);

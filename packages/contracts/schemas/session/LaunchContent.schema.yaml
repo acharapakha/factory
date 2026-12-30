@@ -161,3 +161,5 @@ properties:
     properties:
       text: { type: string, minLength: 1 }
       labels: { $ref: "urn:factory:common:Labels:1" }
+  roundHistory: { $ref: "urn:factory:pipeline:RoundHistory:1" }
+  designStartDiff: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }

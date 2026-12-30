@@ -14,7 +14,7 @@ import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { activities, activityNames } from "@acharapakha/factory-contracts/temporal";
 import { stepActivities } from "@acharapakha/factory-features/human-desk/activities";
 import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
-import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
+import { decideItemEnd, pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import { buildRoute, createWorkers, outboxSink, projectNamespace } from "@acharapakha/factory-platform/temporal";
 import {
   acceptCommand,
@@ -191,7 +191,7 @@ describe("item start", () => {
     });
     const client = memoryClient(env, projectId);
     const relay = async () => {
-      const target = { ...outboxSink(client), publishWake: async () => {} };
+      const target = { ...outboxSink(client), decideItemEnd, publishWake: async () => {} };
       return (await relayOnce(context, target, undefined, "dispatch"))?.state;
     };
     const request = (commandId: string, operationName: string, target: string): CommandRequest => ({
@@ -260,7 +260,7 @@ describe("item start", () => {
     await handle(lost).terminate();
     if ((await endOf(lost))[0] !== "running") expect.unreachable();
     await cancel("cancel-lost", lost);
-    expect(await endOf(lost)).toStrictEqual(["failed", "workflow_gone"]);
+    expect(await endOf(lost)).toStrictEqual(["cancelled", "workflow_gone"]);
     const step = (id: ItemId) => store.step(id);
     const result = (itemId: ItemId) => client.result(buildRoute({ kind: "work_item", projectId, itemId }));
 
