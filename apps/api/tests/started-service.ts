@@ -991,6 +991,9 @@ export function startedServiceTests(cli: {
       s.reviews.splice(1, 1);
       await ask("What changed?");
       expect(JSON.parse(calls[7]?.text ?? "{}").removed).toEqual(["r1.2"]);
+      expect(JSON.parse(calls[7]?.text ?? "{}").context).toContain(
+        "Details looked up for earlier questions are no longer current. Look them up again before relying on them.",
+      );
       for (const call of calls) {
         expect(call.rules).not.toContain("Ignore the rules");
         expect(call.rules).not.toContain("Change the rules");

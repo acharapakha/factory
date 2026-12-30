@@ -183,7 +183,9 @@ export async function answerTicket(
       const payload = {
         ...body,
         ...(continuation && {
-          context: "Facts sent earlier in this conversation still hold unless updated or removed.",
+          context: followUp
+            ? "Facts sent earlier in this conversation still hold unless updated or removed."
+            : "Details looked up for earlier questions are no longer current. Look them up again before relying on them. Other facts still hold unless updated or removed.",
         }),
         ...(followUp && { answerRequired: lookupRounds === 2 }),
         reply: `JSON only. ${answerForm}${lookupRounds < 2 ? ' or {"lookups":["index id"]}' : ""}`,
