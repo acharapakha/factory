@@ -19,6 +19,7 @@ import * as approvalSql from "../statements/approvals.ts";
 import * as assembliesSql from "../statements/assemblies.ts";
 import * as capacitySql from "../statements/capacity.ts";
 import * as channelSql from "../statements/channel.ts";
+import { byItem } from "../statements/citations.ts";
 import * as coreSql from "../statements/core.ts";
 import { stageFinal } from "../statements/delegations.ts";
 import * as deliverySql from "../statements/delivery.ts";
@@ -81,6 +82,8 @@ export function openMemoryProject(id: string = crypto.randomUUID()) {
     spendRuns: [] as Row[],
     chats: new Map<string, { ticket: string; deadline: number; turn: object; session: unknown }>(),
     returns: [] as Row[],
+    citations: [] as Row[],
+    questions: [] as Row[],
     joins: [] as Row[],
     findings: [] as Row[],
     summaries: [] as Row[],
@@ -291,10 +294,28 @@ function transaction(project: Project): ProjectTx {
         return project.reviews.filter((row) => row.run_id === first).map(({ labels }) => ({ labels, reviewed: true }));
       case returns:
         return project.returns.filter((r) => r.subject_id === first);
+      case byItem:
+        return project.citations.filter((r) => r.item_id === first);
       case itemEvidence:
         return [{ evidence: { entries: [], artifacts: project.findings.filter((r) => r.item_id === first) } }];
       case stageFinal:
         return project.finals.filter((r) => r.item_id === first && r.traversal_id === second);
+      case assembliesSql.itemChangeLabels: {
+        const summaries = project.summaries.filter((r) => r.item_id === first);
+        const heads = new Set(summaries.map((r) => r.head_revision));
+        for (const run of project.traversalRuns) {
+          if (run.item_id !== first) continue;
+          if (run.head_revision) heads.add(run.head_revision);
+          if (run.start) heads.add((run.start as Row).headRevision);
+        }
+        return [
+          ...Array.from(heads, (head_revision) => {
+            const body = summaries.find((r) => r.head_revision === head_revision)?.body as Row | undefined;
+            return { head_revision, revision: body?.headRevision, labels: body?.labels };
+          }),
+          ...project.earlierLabels.filter((r) => r.item_id === first).map((r) => ({ ...r, revision: r.head_revision })),
+        ];
+      }
       case assembliesSql.earlierLabels:
         return project.earlierLabels.filter((r) => r.item_id === first && r.head_revision === second);
       case assembliesSql.summary:
@@ -302,11 +323,13 @@ function transaction(project: Project): ProjectTx {
       case assembliesSql.itemReviews:
         return project.reviews.filter(({ item_id }) => item_id === first);
       case channelSql.sequence:
-        return [{ last: "0" }];
+        return [{ last: String(project.questions.filter((q) => q.item_id === first).length) }];
       case remarksSql.openQuestions:
+        return project.questions.filter((q) => q.item_id === first && q.open);
+      case talkSql.questions:
+        return project.questions.filter((q) => q.item_id === first);
       case remarksSql.writer:
       case remarksSql.remarks:
-      case talkSql.questions:
       case itemsSql.factTimes:
       case assembliesSql.reviewPlan:
       case assembliesSql.lastReviews:

@@ -566,15 +566,18 @@ describe("broker", () => {
     }
   });
 
-  it("stops reporting green when a later poll sees pending checks before any rerun", async () => {
-    const f = await atMerge();
-    const ask = mergeAsker(f);
-    f.store.otherWrite = true;
-    expect(await ask(0, "green")).toStrictEqual(["proposed", undefined]);
-    expect(readChecks(f.store.op)?.overall).toBe("green");
-    expect(await ask(1, "pending")).toStrictEqual(["proposed", undefined]);
-    expect(readChecks(f.store.op)).toBeUndefined();
-  });
+  for (const held of [false, true]) {
+    it(`stops reporting green when a later poll sees pending checks${held ? " with approval held" : ""}`, async () => {
+      const f = await atMerge();
+      const ask = mergeAsker(f);
+      f.store.otherWrite = true;
+      expect(await ask(0, "green")).toStrictEqual(["proposed", undefined]);
+      expect(readChecks(f.store.op)?.overall).toBe("green");
+      if (held) Object.assign(f.store.access, { approverEligible: false });
+      expect(await ask(1, "pending")).toStrictEqual(["proposed", held ? "approval_held" : undefined]);
+      expect(readChecks(f.store.op)).toBeUndefined();
+    });
+  }
 
   it("starts the rerun after the head and base settle, and waits for that job to pass", async () => {
     const f = await atMerge([]);

@@ -14,6 +14,7 @@ import { read as approval, newestOfItem } from "../statements/approvals.ts";
 import {
   direction,
   earlierLabels,
+  itemChangeLabels,
   itemReviews,
   lastReviews,
   type ReviewRow,
@@ -292,6 +293,7 @@ export function reads(tx: Tx, projectId: string) {
       return snapshot;
     },
     ledger: (after: number, limit: number) => page(tx, after, limit),
+    itemChangeLabels: (itemId: string) => tx.query(itemChangeLabels, known(itemId)),
     async changeSummary(itemId: string, headRevision: string) {
       if (!validateItemId(itemId)) invalid("Invalid ID");
       return (await tx.query(summary, itemId, known(headRevision)))[0] ?? null;

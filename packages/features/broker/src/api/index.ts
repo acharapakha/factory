@@ -88,9 +88,9 @@ export function readChecks(body: unknown) {
   for (const attempt of body.attempts.toReversed()) {
     const live = (attempt.refusal ?? attempt).snapshot?.live;
     const fact = live?.checks_on_head;
-    // A rerun may still show the original failure, and a pending poll leaves no snapshot.
+    // A rerun may still show the original failure. A later merge poll can lose its snapshot even on an approval hold.
     if (body.rerun && (!attempt.answer || attempt.answer.receiptState === "proposed")) return;
-    if (!live && attempt.answer?.receiptState === "proposed" && attempt.reason?.startsWith("ci_")) return;
+    if (!live && attempt.answer?.receiptState === "proposed" && attempt.request.stepId === "merge") return;
     if (live && fact?.status === "known") {
       const { overall, headSha, entries, awaited } = fact.checks;
       return {

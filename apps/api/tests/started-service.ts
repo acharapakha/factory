@@ -14,6 +14,7 @@ import {
   validateLogicalTurn,
   validateRunId,
 } from "@acharapakha/factory-contracts";
+import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
 import { hostStore } from "@acharapakha/factory-features/session/api";
@@ -1317,7 +1318,112 @@ export function startedServiceTests(cli: {
       expect(calls[3]?.text).not.toMatch(/file 47.ts|Sandbox check|Diff of file|deadline exceeded/);
     });
 
-    it("withholds a joined change, its reviews and live output when the first writer was sensitive", async () => {
+    function capturePrompt(s: Awaited<ReturnType<typeof ticketFixture>>) {
+      let prompt = "";
+      s.choices.push({
+        provider: "local",
+        model: "fast",
+        program: "program",
+        binding: "one",
+        prices: [],
+        async chat(_, q) {
+          prompt = q.text;
+          return { text: JSON.stringify({ answer: "Unknown", sources: [] }), model: q.model, usage: {} };
+        },
+      });
+      return async (question: string) => {
+        prompt = "";
+        await s.factory("ask", "example", question);
+        expect(prompt).toContain("objection item 1");
+        return prompt;
+      };
+    }
+
+    it("withholds an awaiting_input writer's question quoting its sensitive start", async () => {
+      const { s, item_id, head_revision, summary } = await changeFixture();
+      s.finals.length = 0;
+      s.returns.length = 0;
+      s.phase("awaiting_input");
+      s.traversalRuns[0] = {
+        ...s.traversalRuns[0],
+        phase: "awaiting_input",
+        start: { headRevision: head_revision, journalId: "draft" },
+      };
+      const { projectId, runId, logicalTurn } = s;
+      const text = "Keep the private draft line?";
+      s.questions.push({
+        item_id,
+        project_id: projectId,
+        run_id: runId,
+        assignment_id: logicalTurn.assignmentId,
+        logical_turn_seq: "1",
+        publication_slot: "1",
+        ask_id: "ask",
+        posted: true,
+        open: true,
+        revision: "1",
+        respondent_id: "owner",
+        answer_id: null,
+        opened_at: new Date(),
+        wait_until: new Date(Date.now() + 60000),
+        body: {
+          projectId,
+          messageId: "ask",
+          pipelineId: item_id,
+          sequence: 1,
+          correlationId: "ask",
+          identity: { variant: "turn", requestIdentity: { logicalTurn, publicationSlot: 1 } },
+          from: { kind: "run", instanceId: "local", actorId: runId },
+          address: "human",
+          resolvedAssignmentIds: [],
+          kind: "question",
+          artifactRefs: [],
+          createdAt: new Date().toISOString(),
+          body: {
+            schemaId: "urn:factory:messaging:TypedMessageBody:1",
+            value: { variant: "inline", data: { variant: "question", text, options: ["Yes", "No"] } },
+            labels: clean,
+            provenanceRef: "ask",
+            disclosureScopeRef: "local",
+          },
+        },
+      });
+      const ask = capturePrompt(s);
+      expect(await ask("Any questions?")).toContain(text);
+      s.summaries[0] = {
+        ...summary,
+        body: { ...summary.body, labels: { ...clean, sensitive: true, sSources: ["draft"] } },
+      };
+      const prompt = await ask("What is it asking?");
+      expect(prompt).not.toContain(text);
+      expect(prompt).not.toContain("objection again");
+      const state = JSON.parse(prompt).facts.find((f: { id: string }) => f.id === "state");
+      expect(JSON.parse(state.text)).toMatchObject({
+        status: "running",
+        stage: { stageId: "implement" },
+        unansweredQuestions: 1,
+      });
+      s.summaries.length = 0;
+      expect(await ask("And without the summary?")).not.toContain(text);
+    });
+
+    it("withholds the current item when an earlier run off the route has an unresolved result", async () => {
+      const { s, item_id } = await changeFixture();
+      s.traversalRuns.push({
+        item_id,
+        traversal_id: "previous",
+        run_id: "previous-writer",
+        assignment_id: "writer",
+        provider: "codex",
+        phase: "completed",
+        head_revision: "d".repeat(40),
+      });
+      const prompt = await capturePrompt(s)("What changed?");
+      expect(prompt).toContain("[withheld]");
+      expect(prompt).not.toMatch(/objection again|Diff of file|Current agent|Inspecting timeouts|failed CI log/);
+    });
+
+    it("withholds a joined change, the owner's return note, reviews and live output when the first writer was sensitive", async () => {
       const { s, item_id, head_revision: headRevision, summary } = await changeFixture();
       const from = "c".repeat(40);
       s.items.set(item_id, {
@@ -1341,30 +1447,44 @@ export function startedServiceTests(cli: {
         head_revision: from,
         labels: { ...clean, sensitive: true, sSources: ["first"] },
       });
-      let prompt = "";
-      s.choices.push({
-        provider: "local",
-        model: "fast",
-        program: "program",
-        binding: "one",
-        prices: [],
-        async chat(_, q) {
-          prompt = q.text;
-          return { text: JSON.stringify({ answer: "Unknown", sources: [] }), model: q.model, usage: {} };
+      const text = "Remove the private joined line";
+      s.returns.push({
+        subject_id: item_id,
+        kind: "sent_back",
+        record_id: "gate",
+        body: { approvalId: "gate", number: 2, citationRef: "note" },
+      });
+      s.citations.push({
+        item_id,
+        body: {
+          citationId: "note",
+          projectId: s.projectId,
+          itemId: item_id,
+          kind: "owner_verbatim",
+          channel: "cli",
+          text,
+          textDigest: digestBytes(Buffer.from(text)),
+          actor: ownerPrincipal.actor,
+          receivedAt: new Date().toISOString(),
+          labels: clean,
+          provenanceRef: "original",
         },
       });
-      await s.factory("ask", "example", "What changed?");
-      expect(prompt).toContain("objection item 1");
+      const ask = capturePrompt(s);
+      let prompt = await ask("What changed?");
+      expect(prompt).not.toContain(text);
       expect(prompt).toContain("[withheld]");
       const hidden =
         /file 47.ts|Diff of file|Sandbox check|objection again|Inspecting timeouts|Current agent|failed CI log/;
       expect(prompt).not.toMatch(hidden);
       expect(JSON.parse(prompt).index).not.toContainEqual(expect.objectContaining({ label: "Try 2, review 1" }));
       s.earlierLabels.length = 0;
-      await s.factory("ask", "example", "And now?");
+      prompt = await ask("And now?");
+      expect(prompt).toContain(text);
       expect(prompt).toContain("Diff of file 1");
       body.joined.from = "";
-      await s.factory("ask", "example", "What about now?");
+      prompt = await ask("What about now?");
+      expect(prompt).not.toContain(text);
       expect(prompt).toContain("[withheld]");
       expect(prompt).not.toMatch(hidden);
     });
