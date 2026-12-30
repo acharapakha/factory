@@ -12,7 +12,7 @@ test("only the named local ports open, and shared folders and services are opt-i
     '(allow network-outbound (remote tcp "localhost:8000"))',
     '(allow network-outbound (remote tcp "localhost:9000"))',
   ]);
-  expect(profile).not.toMatch(/mach-lookup|Xcode|private\/shared/);
+  expect(profile).not.toMatch(/mach-lookup|private\/shared|subpath "\/Library\/Preferences"/);
   const apple = machineProfile({ ...spec, apple: true }, ["/private/shared", "/private/temp"]);
   expect(apple).toContain('(global-name-prefix "com.apple.cfprefsd")');
   expect(apple).toMatch(/file-write\*.*private\/shared/);
