@@ -318,7 +318,11 @@ describe("installed", () => {
       "packages/contracts/src",
       "packages/contracts/kernel",
       "packages/contracts/documents",
-      "packages/contracts/generated",
+      // The type files are erased at run time and are most of its files.
+      "packages/contracts/generated/index.ts",
+      "packages/contracts/generated/schemas",
+      "packages/contracts/generated/settings",
+      "packages/contracts/generated/validators",
       "node_modules/.pnpm/lock.yaml",
     ]) {
       copyFromWorkspace(path);
@@ -351,7 +355,7 @@ describe("installed", () => {
         const source = join(sourceRoot, path);
         const target = join(unpackedFolder, path);
         if (lstatSync(source).isDirectory()) mkdirSync(target, { recursive: true });
-        else cpSync(source, target, { verbatimSymlinks: true });
+        else renameSync(source, target);
       }
       writeFileSync(archive, "packed");
     });
