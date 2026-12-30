@@ -85,5 +85,13 @@ export interface InstanceProjects {
       missingHosts?: ProjectNetworkHosts;
       matches?: ProjectTeamMatch[];
     };
+    /**
+     * The owner's environment as JSON text, null when unset. Absent when unavailable.
+     */
+    environment?: string;
+    /**
+     * A file on the target branch that the owner can select explicitly.
+     */
+    proposedDevcontainer?: ".devcontainer/devcontainer.json" | ".devcontainer.json" | (string & {});
   }[];
 }

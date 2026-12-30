@@ -1523,7 +1523,7 @@
       "family": "projects",
       "name": "ChangeProjectCommand",
       "major": 1,
-      "digest": "sha256:6d881d4bf1d170d00943b41b066011b101a160b754dd9de2eefb7bcd75b72198"
+      "digest": "sha256:78dad54150416a896802d08a3c3104ed9f9096c0dc2b4b330fc16cb63f388597"
     },
     "urn:factory:projects:CreateProjectRequest:1": {
       "family": "projects",
@@ -1541,7 +1541,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:959e19ee5bba29b20118e41af7f7cedb83173d681ebccef51f5f284b947cf595"
+      "digest": "sha256:beddca8ed232c67a3695ce843cc38626dc15ac3da42deb8eaf245121d4c4592f"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -7033,7 +7033,7 @@
       "requiresRevision": true,
       "inputSchemaId": "urn:factory:projects:ChangeProjectCommand:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:6d881d4bf1d170d00943b41b066011b101a160b754dd9de2eefb7bcd75b72198",
+      "inputDigest": "sha256:78dad54150416a896802d08a3c3104ed9f9096c0dc2b4b330fc16cb63f388597",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
@@ -8422,7 +8422,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:959e19ee5bba29b20118e41af7f7cedb83173d681ebccef51f5f284b947cf595"
+      "outputDigest": "sha256:beddca8ed232c67a3695ce843cc38626dc15ac3da42deb8eaf245121d4c4592f"
     },
     {
       "operationId": "ListLeases",

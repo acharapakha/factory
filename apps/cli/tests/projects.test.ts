@@ -183,6 +183,26 @@ const add = ["project", "add", asked.repository, "--team", asked.linearTeam];
 describe("projects", () => {
   afterEach(closeCliFixtures);
 
+  // Why: The offer on addition must be repeatable from the list and require an explicit owner change.
+  it("offers a copyable devcontainer command and shows the chosen environment", async () => {
+    const path = ".devcontainer/devcontainer.json";
+    const ready = { projectId, state: "ready", revision: "4" } as const;
+    const offer = { ...ready, environment: "null", proposedDevcontainer: path };
+    const command = ["project", "change", "docs", "--devcontainer", path];
+    const added = await api([offer]);
+    expect((await added.run(...add)).stdout).toContain(command.join(" "));
+    expect(added.sent[0]).not.toHaveProperty("environment");
+    const environment = JSON.stringify({ devcontainer: path });
+    const owner = await api([ready], { listed: [offer] });
+    expect((await owner.run("project", "list")).stdout).toContain(command.join(" "));
+    expect((await owner.run(...command)).status).toBe(0);
+    expect(owner.sent).toMatchObject([{ payload: { environment } }]);
+    const configured = await api([ready], { listed: [{ ...ready, environment }] });
+    expect((await configured.run("project", "list")).stdout).toContain(environment);
+    expect((await configured.run("project", "change", "docs", "--remove-environment")).status).toBe(0);
+    expect(configured.sent).toMatchObject([{ payload: { environment: "null" } }]);
+  });
+
   // Why: A lifecycle command must act on the named project at the revision just read.
   it("stop and start use the named project's revision and the owner command", async () => {
     for (const [action, variant] of [
