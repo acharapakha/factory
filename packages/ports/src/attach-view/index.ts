@@ -1,4 +1,4 @@
-// The attach-view port: a read-only viewer of a run's metadata, opened only under a live grant.
+// The attach-view port: a read-only viewer of a run's activity and latest command, opened only under a live grant.
 // No imports: ports have no runtime dependencies. The only runtime values are the rendering limits
 // and the loading label.
 
@@ -67,6 +67,35 @@ export interface ViewRow {
   readonly nextRetryMs?: number;
 }
 
+/** The host supplies only checked text. The terminal must still treat it as untrusted. */
+export type ViewCommand =
+  | null
+  | "failed"
+  | "unsupported"
+  | {
+      readonly view:
+        | { readonly variant: "withheld" | "unavailable" }
+        | {
+            readonly variant: "visible";
+            readonly command: string;
+            readonly lines: readonly string[];
+            readonly cut: boolean;
+            readonly partial: boolean;
+          };
+      readonly end: {
+        readonly reason:
+          | "exited"
+          | "memory_limit"
+          | "time_limit"
+          | "output_limit"
+          | "cancelled"
+          | "container_lost"
+          | "unknown";
+        readonly exitCode: number | null;
+        readonly durationMs: number;
+      } | null;
+    };
+
 /** A started view. Opaque: only the object `start` returned is accepted. */
 export interface ViewHandle {
   /** A random identifier. It names no run. */
@@ -106,11 +135,11 @@ export interface AttachView<Target, Grant> {
   /** Starts the view's private renderer for `target`. Nothing can watch it until `open`. */
   start(target: Target): Promise<AttachViewResult<ViewHandle>>;
   /**
-   * Adds one row. Synchronous and never waits for a viewer or the renderer: when the renderer falls
+   * Adds an activity row or replaces the entire command display. Synchronous and never waits for a viewer or the renderer: when the renderer falls
    * behind, rows are dropped and a gap marker shows instead. Control characters never reach a terminal,
    * and a row is cut to {@link VIEW_ROW_WIDTH} characters.
    */
-  append(view: ViewHandle, row: ViewRow): AttachViewResult<void>;
+  append(view: ViewHandle, row: ViewRow | { readonly command: ViewCommand }): AttachViewResult<void>;
   /** Shows the view read-only on `terminal`, once the authority confirms `grant` for the view's target. */
   open(view: ViewHandle, grant: Grant, terminal: ViewerTerminal): Promise<AttachViewResult<Viewer>>;
   /** Ends one viewer. Idempotent, and a no-op for a viewer that already ended. */

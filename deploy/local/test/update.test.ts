@@ -111,7 +111,7 @@ function manage(at: ReturnType<typeof places>) {
 function installation() {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "update-test-")));
   folders.push(folder);
-  const env = { HOME: folder, FACTORY_HOME: join(folder, "home") };
+  const env: Record<string, string> = { HOME: folder, FACTORY_HOME: join(folder, "home") };
   const root = join(folder, "checkout");
   const at = places(undefined, env);
   mkdirSync(at.home, { mode: 0o700 });
@@ -164,6 +164,7 @@ function installation() {
     /** Each time the command waits. */
     onWait: () => {},
     onStart: async () => {},
+    startEnv: undefined as NodeJS.ProcessEnv | undefined,
   };
   const { now, sleep } = clock();
   const calls: string[] = [];
@@ -242,7 +243,7 @@ function installation() {
       }
       if (line.startsWith("docker compose config"))
         return JSON.stringify({ ...compose(), volumes: { "postgres-data": { name: "db" } } });
-      if (line === "docker compose down") {
+      if (line === "docker compose --project-name test down") {
         state.mountedBy = state.mountedBy.replace("db", "").trim();
         state.postgres = "";
         if (state.restarted) state.mountedBy = state.postgres = "db";
@@ -252,7 +253,8 @@ function installation() {
       if (line.startsWith("docker run")) expect(lock).toBe(undefined);
       return "";
     },
-    start: () => {
+    start: (_root, given) => {
+      state.startEnv = given;
       const isNew = state.version === NEW;
       calls.push(`start ${isNew ? "new" : "old"}`);
       lock = launcher();
@@ -283,6 +285,7 @@ function installation() {
   };
   return {
     at,
+    env,
     root,
     state,
     manage: () => {
@@ -443,7 +446,7 @@ describe("one command updates the factory", () => {
     expect(text).toMatch(/The new version runs.* in the Docker volume db-before-update-[\da-f-]{36}\./);
     const stop = calls.indexOf("stop");
     expect(calls.slice(stop + 1, stop + 4)).toStrictEqual([
-      "docker compose down",
+      "docker compose --project-name test down",
       "docker ps -q --no-trunc --filter volume=db",
       expect.stringMatching(/^docker run /),
     ]);
@@ -456,7 +459,7 @@ describe("one command updates the factory", () => {
     await expect(update()).rejects.toThrow(/^This command doesn't manage this installation, [^.]+\.$/);
     expect(state.version).toBe(OLD);
     expect(calls).not.toContain("stop");
-    expect(calls.join("\n")).not.toMatch(/docker (compose down|run)/);
+    expect(calls.join("\n")).not.toMatch(/docker (compose .*down|run)/);
   });
 
   // Why: a container outside the stack writes on after the stack is down, and the copy would be inconsistent.
@@ -483,6 +486,15 @@ describe("one command updates the factory", () => {
       expect(calls.join("\n")).not.toMatch(/docker run/);
       mock.restore();
     }
+  });
+
+  // Why: the factory runs on for days, and the login that reads the checks must not stay in its environment.
+  it("the factory is started without the update's own variables", async () => {
+    const { env, state, update } = installation();
+    const kept = { ...env, COMPOSE_PROJECT_NAME: "test", FACTORY_PORT: "18090" };
+    Object.assign(env, kept, { GH_TOKEN: "private" });
+    expect((await update()).status).toBe(0);
+    expect(state.startEnv).toStrictEqual(kept);
   });
 
   it("a project whose new tickets stay closed is named with the version that runs", async () => {

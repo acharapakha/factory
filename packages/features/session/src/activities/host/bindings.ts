@@ -47,6 +47,8 @@ export interface Values {
 export type HostRuntime = PortHostRuntime<Values>;
 export type ProgramPins = Pick<Pins, "cliVersion" | "cliDigest" | "adapterVersion" | "configDigest">;
 export interface LaunchBinding extends ProgramPins {
+  /** A host-private pin looked up with the item in the authenticated assembly. */
+  environment?: Pick<SessionHostOptions, "image" | "containers"> & { brief: string };
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
@@ -137,7 +139,7 @@ export interface SessionHostOptions {
   ): Promise<void>;
   reproduction?: {
     read(digest: Digest): Promise<Uint8Array | undefined>;
-    open(repository: string): Promise<TestRunner>;
+    open(repository: string, itemId: string): Promise<TestRunner>;
   };
   /** One short turn of a small model without tools. Nothing comes back if it failed. Without this no such look is taken. */
   ask?(

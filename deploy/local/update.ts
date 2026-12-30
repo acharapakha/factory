@@ -11,7 +11,16 @@ import type { WorkList } from "../../packages/contracts/src/index.ts";
 import { createClient } from "../../packages/contracts/src/sdk.ts";
 import { readRoundRetry, statusSentence } from "../../packages/contracts/src/words/index.ts";
 import { readBuild } from "./build.ts";
-import { databaseEnv, onlyStart, type Places, places, Refused, readStack, type StartStep } from "./factory.ts";
+import {
+  databaseEnv,
+  onlyStart,
+  type Places,
+  places,
+  Refused,
+  readStack,
+  restartEnvironment,
+  type StartStep,
+} from "./factory.ts";
 import {
   checkLauncher,
   type MaintenanceSystem,
@@ -286,7 +295,7 @@ async function backUp(...stack: Parameters<typeof localStack>) {
   };
   await usedOnlyBy(await docker("compose", "ps", "-q", "postgres"));
   return async () => {
-    await docker("compose", "down");
+    await docker("compose", "--project-name", JSON.parse(config).name, "down");
     // The stack can have been started again meanwhile, so its own container is refused too.
     await usedOnlyBy("");
     const mounts = ["-v", `${volume}:/from:ro`, "-v", `${saved}:/to`];
@@ -343,6 +352,10 @@ export async function updateCommand(
   say(`Preparing ${to.slice(0, 12)}. The factory still runs.`);
   const changesDatabase = await prepare(root, env, to, run);
   const backup = changesDatabase ? await backUp(home, root, env, run, system) : undefined;
+  // The factory outlives this update, so it gets only the variables that a start keeps.
+  const ask = (file: string, args: readonly string[], given: NodeJS.ProcessEnv) =>
+    run(file, args, join(root, "deploy/local"), given);
+  const startEnv = (await restartEnvironment("up", env, ask)) ?? env;
   // No project is added from here on.
   await waitForAdditions(home, now() + 5_000, system);
   noAddition();
@@ -373,7 +386,7 @@ export async function updateCommand(
   let interrupted = false;
   const bring = async () => {
     if (interrupted) throw new Refused("The update was interrupted.");
-    const started = start(root, env);
+    const started = start(root, startEnv);
     factory = started;
     const end = await Promise.race([started.ended, started.running]);
     if (end) throw new Refused(end.said || `It ended with exit code ${end.code} before everything ran.`);

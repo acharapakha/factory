@@ -1,0 +1,62 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RunCommand:1
+title: RunCommand
+$comment: "lifecycle: draft."
+description: >-
+  Latest observed workspace command of the live turn. Null snapshot means no command observed yet.
+  Null end means running at the last observation. Updates can be lost. There is no history.
+type: object
+additionalProperties: false
+required: [projectId, runId, turn, snapshot]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  turn: { type: [integer, "null"], minimum: 0, maximum: 9007199254740991 }
+  snapshot:
+    type: [object, "null"]
+    additionalProperties: false
+    required: [startedAt, view, end]
+    properties:
+      startedAt: { $ref: "urn:factory:common:Instant:1" }
+      view:
+        type: object
+        discriminator: { propertyName: variant }
+        oneOf:
+          - type: object
+            additionalProperties: false
+            required: [variant]
+            properties:
+              variant: { const: withheld, description: A scan found a possible protected value. }
+          - type: object
+            additionalProperties: false
+            required: [variant]
+            properties:
+              variant: { const: unavailable, description: The host could not check the text. }
+          - type: object
+            additionalProperties: false
+            required: [variant, command, lines, cut, partial]
+            properties:
+              variant: { const: visible }
+              command:
+                type: string
+                maxLength: 512
+                pattern: '^[^\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]*$'
+              lines:
+                description: Latest lines in print order. Empty without cut or partial means nothing printed yet.
+                type: array
+                maxItems: 20
+                items:
+                  type: string
+                  maxLength: 8192
+                  pattern: '^[^\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]*$'
+              cut: { type: boolean, description: Earlier output was omitted. }
+              partial: { type: boolean, description: Still waiting for the end of a line. }
+      end:
+        type: [object, "null"]
+        additionalProperties: false
+        required: [reason, exitCode, durationMs]
+        properties:
+          reason:
+            { type: string, enum: [exited, memory_limit, time_limit, output_limit, cancelled, container_lost, unknown] }
+          exitCode: { type: [integer, "null"], minimum: -9007199254740991, maximum: 9007199254740991 }
+          durationMs: { type: integer, minimum: 0, maximum: 9007199254740991 }

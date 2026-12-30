@@ -13,6 +13,7 @@ imports:
     connector-workspace-clone,
     contracts,
     feature-messaging,
+    feature-projects,
     feature-session,
     kernel,
     platform-otel,
@@ -41,6 +42,10 @@ Owns host-runner process startup, the check of its environment, and binding host
 - **Environment:** the runner starts only when every variable is on its allowlist: the settings above and what a plain login shell sets. Any other name is refused and named, never its value. Start it with a clean environment (`env -i`). A package-manager script adds variables of its own, so there is no `start` script.
 - **Activities:** each project has its own session host and registers its activities only in that project's namespace. A host that cannot recover is named and left out. The ready line lists only the projects being served. The runner refuses to start when an activity that the contracts place on a host has no answer.
 - **Project settings.** For separate hosts, `FACTORY_PROJECT_HOSTS` is a JSON object with exactly the UUIDs in `FACTORY_PROJECTS`. Each entry supplies `profiles` and `allowedHosts` in place of the shared profile and host variables. It refuses `FACTORY_HELPERS`, which counts for one project. With several projects, hosts in the shared `FACTORY_ALLOWED_HOSTS` are refused. If one project has no available profile, other projects can still register.
+- **Project environment.** The runner reads `FACTORY_ENVIRONMENT` for one project or `environment` in each project host.
+  It imports only the projects host parser.
+  Before admission it builds from the fetched target and keeps a private image pin by item for every session and reproduction.
+  See [the admission paths](../../packages/features/session/environment.md).
 - **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
   A new sandbox reads its `allowedHosts`, or uses the legacy environment fallback if the field is absent.
   An unreadable policy fails sandbox preparation with a fixed message.
@@ -70,6 +75,9 @@ Owns host-runner process startup, the check of its environment, and binding host
   The runner applies comparison orders only to that inventory's runner instance.
   A live turn enters ordinary loss recovery, and a closed workflow's host cleanup uses the same workspace preservation as teardown.
 - **Observation.** Each project has a separate worker that sends mapped activity to the API at most four times a second and a heartbeat every two seconds in silence. Only after the host checks the full text so far with both scanners does the worker receive a separate live message for the owner. It keeps up to 200 unsent rows and sends final timing separately. A slow or unreachable API loses observations after one second. The turn never waits for them.
+- The observer also receives the latest workspace command and output lines after both host scans.
+  It sends these replaceable snapshots on the private output channel.
+  The runner keeps no command history.
 - **Tracing.** Tracing is off by default. Set `FACTORY_TELEMETRY=true` at local launch to give the runner `FACTORY_WORKFLOW_BUILD` and `FACTORY_OTLP_TRACES_URL` (the loopback HTTP endpoint of the trace gate). A separate worker sends only turn identities, provider and known model aliases. It uses the pinned scanner and holds the protected values for exact matching. Invalid settings, a failed worker or a full queue disable tracing. Shutdown allows a short flush.
 - **Values no output may contain:** the run's token and its digest, the runner's key and every known provider account address. A sandbox gets no secret, so there is none to read or to look for. The general scanner looks for the rest.
 - When every worker is connected, the process prints `Runner ready for <project IDs> on host <host ID>`. Open work can proceed immediately. The runner reports confirmation separately for each project.

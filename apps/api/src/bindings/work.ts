@@ -103,7 +103,8 @@ function tasksOf({ runs }: Work): WorkStatus["tasks"] {
 export function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkStatus {
   const { item, movedAt, intake, traversal } = work;
   // Before its first transition the item is where its start put it, so the start's time counts.
-  const begins = !item && neverBegan(work) === undefined ? intake?.record.sourceEvent.observedAt : undefined;
+  const refused = neverBegan(work);
+  const begins = !item && refused === undefined ? intake?.record.sourceEvent.observedAt : undefined;
   const { lastRunChangeAt } = work;
   const latest = lastRunChangeAt && (!movedAt || lastRunChangeAt > movedAt) ? lastRunChangeAt : movedAt;
   const lastTransitionAt = item?.takenOverAt ?? latest?.toISOString() ?? begins;
@@ -114,7 +115,7 @@ export function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Wo
     revision: String(item?.revision ?? 0),
     status: item?.takenOverAt
       ? "taken_over"
-      : (item?.status ?? (neverBegan(work) === undefined ? "received" : "failed")),
+      : (item?.status ?? (refused === "environment_refused" ? "cancelled" : refused ? "failed" : "received")),
     ...(workTypeId !== undefined && { workTypeId }),
     ...(lastTransitionAt !== undefined && { lastTransitionAt }),
     ...(traversal?.traversalSeq !== undefined && {

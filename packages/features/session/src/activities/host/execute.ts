@@ -88,6 +88,7 @@ export async function execute(
     tools: [...factoryTools.map((name) => `mcp__factory__${name}`), ...tools.names.map(sandboxTool)],
     prompt: [
       content.rules,
+      ...(p.projectBrief && (content.writer || content.review) ? [p.projectBrief] : []),
       "About every 3 minutes and when you begin another part, write one line in a normal message before your next tool call, exactly like “Progress: writing tests | 60% | 15 min”. Use a short activity (up to 60 English letters, spaces or hyphens) and honest whole estimates of percent done (0-100) and minutes left (0-1440). Both may go up or down.",
       ...(factoryTools.includes("checkpoint")
         ? [
@@ -230,6 +231,7 @@ export async function execute(
       if (handle.processInfo) resources.program = () => handle.processInfo?.();
     }
   }
+  using _commands = observation && p.commands.listen(observation.output);
   if (observation) live.start(observation.output);
   let stalled: RuntimeLoss | undefined;
   const progress = watchProgress(host, request.fence, runtime.quietMs, (reason) => {

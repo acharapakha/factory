@@ -35,6 +35,7 @@ import { uuid } from "../../packages/contracts/src/formats.ts";
 import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { whyOwnWorkTypeCannotRun } from "../../packages/features/intake/src/api/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
+import { type ProjectEnvironment, projectEnvironment } from "../../packages/features/projects/src/environment.ts";
 import { namesNoModel, readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import {
@@ -62,7 +63,7 @@ import {
 } from "./board.ts";
 import { hasReleaseManifest, readBuild, sameBuild } from "./build.ts";
 import { writeClientFile } from "./client.ts";
-import { ask, type Env, PLAIN, pick } from "./command.ts";
+import { ask, type Env, forDocker, forProgram, forStack, PLAIN, pick } from "./command.ts";
 import { connectorCommand, machineConnectors } from "./connectors.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, inventory, launch } from "./launch.ts";
@@ -190,6 +191,7 @@ export interface Project {
   readonly reviewApproval: boolean;
   /** Whether the agent that writes a change may split it among helpers. */
   readonly helpers: boolean;
+  readonly environment?: ProjectEnvironment;
 }
 /** What a project needs on this machine. */
 export interface Machine {
@@ -204,10 +206,6 @@ export interface Machine {
   readonly image: string;
   readonly scanner: string;
 }
-const forDocker = (env: NodeJS.ProcessEnv): Env =>
-  pick(env, [...PLAIN, ...Object.keys(env).filter((name) => name.startsWith("DOCKER_"))]);
-/** The stack takes its settings from the caller's variables, as `pnpm stack:up` does. */
-const forStack = (env: NodeJS.ProcessEnv): Env => pick(env, Object.keys(env));
 
 export function databaseEnv({ secrets }: Places, stack: Stack) {
   return {
@@ -260,7 +258,7 @@ export function programs(
   // The host serializes proxy settings updates within one process. Give each additional runner its own file.
   const settings = (id: string) => (id === projects[0]?.projectId ? "settings.json" : `${id}.json`);
   const cwd = REPOSITORY;
-  const plain = pick(env, PLAIN);
+  const plain = forProgram(env);
   const node = process.execPath;
   const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
@@ -485,6 +483,7 @@ export function programs(
         ...same,
         ...mode(project),
         FACTORY_REVIEW_APPROVAL: project.reviewApproval ? project.projectId : "false",
+        ...(project.environment && { FACTORY_ENVIRONMENT: "on" }),
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
         ...ownEnv(at),
         FACTORY_ACCOUNT_FILE: accountFile(at),
@@ -542,10 +541,11 @@ export function programs(
 
 export type Programs = ReturnType<typeof programs>;
 
-function runnerProfiles({ profiles, helpers }: Project, env: NodeJS.ProcessEnv, legacy: boolean): Env {
+function runnerProfiles({ profiles, helpers, environment }: Project, env: NodeJS.ProcessEnv, legacy: boolean): Env {
   const fallback = legacy ? env.FACTORY_ALLOWED_HOSTS?.split(",").flatMap((host) => host.trim() || []) : undefined;
   return {
     FACTORY_PROFILES: JSON.stringify(profiles),
+    ...(environment && { FACTORY_ENVIRONMENT: JSON.stringify(environment) }),
     ...(helpers && { FACTORY_HELPERS: "on" }),
     ...(fallback?.every(isAllowedHost) && { FACTORY_ALLOWED_HOSTS: fallback.join(",") }),
   };
@@ -642,6 +642,8 @@ export function readProject(at: Places): Project | string[] {
     (!namesNoModel(input) && (!input.profileId || !input.model || !input.effort))
   )
     return [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
+  const environment = projectEnvironment(input.environment);
+  if (typeof environment === "string") return [environment];
   const parsed = readProfiles(input);
   if (!parsed.ok)
     return [`${file} has invalid profile settings. Run: node apps/api/src/main.ts project check '${file}'`];
@@ -656,6 +658,7 @@ export function readProject(at: Places): Project | string[] {
     passthrough,
     reviewApproval,
     helpers,
+    ...(environment && { environment }),
   };
 }
 
@@ -824,8 +827,6 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
 function clearProxy(file: string) {
   writePrivate(file, JSON.stringify({ version: 1, runs: [] }), 0o644);
 }
-
-const compose = (env: NodeJS.ProcessEnv, ...args: string[]) => ask("docker", ["compose", ...args], forStack(env));
 
 /**
  * Whether every lasting service of the stack is healthy, or none runs. Anything else is neither the factory's to
@@ -1134,7 +1135,8 @@ export interface StartSystem {
 }
 
 function stackCommand(run: typeof ask, env: NodeJS.ProcessEnv, ...args: string[]) {
-  return run("docker", ["compose", ...args], forStack(env));
+  // Compose can use any exported variable to resolve the project name in .env.
+  return run("docker", ["compose", ...args], pick(env, Object.keys(env)));
 }
 
 async function lookAtMachine(
@@ -1211,10 +1213,11 @@ async function lookAtMachine(
 
 type StartMode = "start" | "resume" | "update";
 
+const TEST_VARIABLES = ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"];
 const testVariables = (env: NodeJS.ProcessEnv) =>
-  ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"]
-    .filter((name) => env[name] !== undefined)
-    .map((name) => `Unset ${name}. It is only for tests: the factory uses the installed program.`);
+  TEST_VARIABLES.filter((name) => env[name] !== undefined).map(
+    (name) => `Unset ${name}. It is only for tests: the factory uses the installed program.`,
+  );
 
 /** Everything that stands in the way of a start, whatever the project. */
 async function problems(
@@ -2006,11 +2009,7 @@ export async function runProject(
   }
   const choice = selected(at, stackEnv, undefined, system.docker);
   at = choice.at;
-  const config =
-    choice.config ??
-    (await (system.run
-      ? stackCommand(system.run, choice.env, "config", "--format", "json")
-      : compose(choice.env, "config", "--format", "json")));
+  const config = choice.config ?? (await stackCommand(system.run ?? ask, choice.env, "config", "--format", "json"));
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
   // An unreadable project file must not hide a setting, but nothing is allowed without it.
@@ -2155,9 +2154,61 @@ export async function factoryCommand(
   return 0;
 }
 
-// Only an update starts the factory with a channel. If it has ended, this factory goes on without it.
+// Replace the process before taking locks. Deleting variables in place can leave the original environment visible.
+export async function restartEnvironment(command: string | undefined, env: NodeJS.ProcessEnv, run = ask) {
+  if (command !== "up" && command !== "resume") return;
+  const stack = forStack(env);
+  const clean: Record<string, string> = {
+    ...stack,
+    ...pick(env, [
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy",
+      "NODE_USE_ENV_PROXY",
+      "NODE_EXTRA_CA_CERTS",
+      "NODE_USE_SYSTEM_CA",
+      "GH_CONFIG_DIR",
+      "XDG_CONFIG_HOME",
+      "SSH_AUTH_SOCK",
+      "FACTORY_PORT",
+      "FACTORY_ALLOWED_HOSTS",
+      "FACTORY_BOARD_APP",
+      "FACTORY_CODEX_PROGRAM",
+      "FACTORY_AGY_PROGRAM",
+      "FACTORY_LINEAR_PLUGIN",
+      "FACTORY_SANDBOX_IMAGE",
+      "FACTORY_TELEMETRY",
+    ]),
+  };
+  // Keep the startup refusal for test switches without carrying their values.
+  for (const name of TEST_VARIABLES) if (env[name] !== undefined) clean[name] = "";
+  if (env.COMPOSE_PROJECT_NAME === undefined && Object.keys(env).some((name) => env[name] !== stack[name])) {
+    const config = await stackCommand(run, env, "config", "--format", "json");
+    const name = config && JSON.parse(config).name;
+    if (typeof name !== "string" || !name) throw new Error("Cannot determine the local Compose project.");
+    clean.COMPOSE_PROJECT_NAME = name;
+    return clean;
+  }
+  if (Object.keys(env).some((name) => env[name] !== clean[name])) return clean;
+}
+
 if (import.meta.main) {
+  // Only an update starts the factory with a channel. It gives a clean environment itself, because the channel doesn't
+  // outlive a replaced process. If the update has ended, this factory goes on without it.
   const send = process.send?.bind(process);
+  const clean = send
+    ? undefined
+    : await restartEnvironment(process.argv[2], process.env).catch(() => {
+        console.error("Cannot determine the local Compose project. Check Docker Compose and the stack settings.");
+        process.exit(1);
+      });
+  if (clean) {
+    if (!process.execve) throw new Error("Starting the factory needs Node.js with process.execve support.");
+    process.execve(process.execPath, process.argv, clean);
+  }
   process.exitCode = await factoryCommand(
     process.argv.slice(2),
     process.env,
