@@ -3411,7 +3411,7 @@ if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo
     expect(existsSync(blocked.draft)).toBe(false);
 
     const approved = await find(file, "Docs", { packageHosts }, packageHosts);
-    expect(approved.found).toMatchObject({ ok: true, packageHosts });
+    expect(approved.found).toMatchObject({ ok: true, packageHosts, approvedHosts: packageHosts });
     expect((await readDraft(approved.draft)).launch.allowedHosts).toStrictEqual(packageHosts);
   });
 
@@ -3450,6 +3450,7 @@ helpers: true
       effort: "high",
       workType: "ticket_with_review",
       allowedHosts: [],
+      approvedHosts: [],
       skippedPaths: ["tools/release/**", "local/**"],
     });
     const { project: next, launch } = await readDraft(draft);

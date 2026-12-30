@@ -2468,6 +2468,7 @@
                     "effort": { "$ref": "#/components/schemas/Id_v1" },
                     "workType": { "$ref": "#/components/schemas/Id_v1" },
                     "allowedHosts": { "type": "array", "maxItems": 0, "items": { "type": "string" } },
+                    "approvedHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" },
                     "packageHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" },
                     "questionNotice": {
                       "type": "string",

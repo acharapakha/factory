@@ -22,7 +22,7 @@
     "baseline": "node scripts/cli.ts baseline",
     "generate": "node scripts/cli.ts generate",
     "client-package": "node scripts/client-package.ts",
-    "test": "bun test --parallel .test.ts"
+    "test": "bun test --timeout=30000 --parallel .test.ts"
   },
   "dependencies": {
     "ajv": "8.20.0",

@@ -1293,6 +1293,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "approvals.approver",
   "approvals.structured_facts_model",
   "approve",
+  "approvedHosts",
   "approver",
   "approverEligibilityRef",
   "args",

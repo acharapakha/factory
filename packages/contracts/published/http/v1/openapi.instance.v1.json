@@ -1564,7 +1564,8 @@
                       "type": "string",
                       "description": "Why a draft left out the source project's denial of agent questions."
                     },
-                    "packageHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" }
+                    "packageHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" },
+                    "approvedHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" }
                   }
                 },
                 "problem": {

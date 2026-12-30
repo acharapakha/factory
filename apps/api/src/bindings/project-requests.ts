@@ -63,6 +63,7 @@ export type ProjectRequestFound = {
   effort: string;
   workType: string;
   allowedHosts: readonly [];
+  approvedHosts?: readonly string[];
   packageHosts?: readonly string[];
   skippedPaths: readonly string[];
   questionNotice?: string;
@@ -225,7 +226,8 @@ const isTeam = (value: unknown) => fields(value, ["key", "name"]);
 function isClosedFound(value: unknown): boolean {
   const own = ["repository", "account", "baseBranch", "team", "profile", "model", "effort", "workType"];
   return (
-    fields(value, [...own, "allowedHosts", "skippedPaths"], ["questionNotice", "packageHosts"]) && isTeam(value.team)
+    fields(value, [...own, "allowedHosts", "skippedPaths"], ["questionNotice", "packageHosts", "approvedHosts"]) &&
+    isTeam(value.team)
   );
 }
 function isClosedProblem(value: unknown): value is Record<string, unknown> {

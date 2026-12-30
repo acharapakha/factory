@@ -32,6 +32,7 @@ const found = {
   effort: "high",
   workType: "ticket_with_review",
   allowedHosts: [],
+  approvedHosts: ["registry.npmjs.org"],
   skippedPaths: ["tools/release/**"],
 };
 

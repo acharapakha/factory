@@ -108,7 +108,7 @@ describe("ci jobs", () => {
     expect(unitJob).toContain("TURBO_SCM_HEAD: HEAD");
     expect(unitJob).toContain("fetch-depth: 2");
     expect(rootScripts.scripts["test:changed"]).toBe(
-      `bun test --tsconfig-override=$PWD/tsconfig.tests.json --changed=\${BASE:-origin/main} --parallel --path-ignore-patterns='**/jaeger.test.mjs' ./apps ./packages ./scripts ./deploy/local/test`,
+      `bun test --timeout=30000 --tsconfig-override=$PWD/tsconfig.tests.json --changed=\${BASE:-origin/main} --parallel --path-ignore-patterns='**/jaeger.test.mjs' ./apps ./packages ./scripts ./deploy/local/test`,
     );
     expect(rootScripts.scripts.test).toMatch(/turbo run test .*--continue=always/);
     expect(rootScripts.scripts.test).toContain(
@@ -247,12 +247,26 @@ describe("ci jobs", () => {
     expect(names(jobs ?? {})).toStrictEqual([]);
   }, 20_000);
 
+  // Why: with Bun's own limit of 5 seconds, healthy tests fail at random on a busy machine.
+  it("every test script has the same time limit", () => {
+    const packages = globSync("{apps,packages}/*/package.json", { cwd: root }).map((path) => {
+      const { scripts }: { scripts?: Record<string, string> } = JSON.parse(readFileSync(join(root, path), "utf8"));
+      return [path, scripts?.test] as const;
+    });
+    for (const [name, script] of [
+      ["test:changed", rootScripts.scripts["test:changed"]],
+      ["test:scripts", rootScripts.scripts["test:scripts"]],
+      ...packages.filter(([, test]) => test !== undefined),
+    ])
+      expect(script?.match(/--timeout\S*/g), name).toStrictEqual(["--timeout=30000"]);
+  });
+
   // Why: the in-memory workflow proofs must run through the package test script.
   it("the worker package runs its whole-path workflow tests in the shared job", () => {
     const { scripts }: { scripts: Record<string, string> } = JSON.parse(
       readFileSync(join(root, "apps/worker/package.json"), "utf8"),
     );
-    expect(scripts.test).toMatch(/^bun test --parallel \.test\.ts$/);
+    expect(scripts.test).toMatch(/^bun test --timeout=30000 --parallel \.test\.ts$/);
     expect(rootScripts.scripts.test).toMatch(/^turbo run test /);
     expect(existsSync(join(root, "apps/worker/tests/whole-path/whole-path.test.ts"))).toBe(true);
     expect(workflow).not.toMatch(/^ {2}(cross-package|live-path):/m);

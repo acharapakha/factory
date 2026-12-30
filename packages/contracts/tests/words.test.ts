@@ -173,6 +173,27 @@ describe("words", () => {
     expect(new Set([...states["x-extensible-enum"], "added"].map(projectLook)).size).toBe(9);
   });
 
+  // Why: a project that was not finished, or whose file could not be written, has no allowed address.
+  it("a project with a problem names no network address as allowed", () => {
+    const found = {
+      repository: "acme/docs",
+      account: "acme",
+      baseBranch: "main",
+      team: { key: "DOC", name: "Docs" },
+      profile: "main",
+      model: "model-1",
+      effort: "high",
+      workType: "ticket",
+      allowedHosts: [],
+      approvedHosts: ["docs.example.org"],
+      skippedPaths: [],
+    };
+    const problem = { step: "checking", code: "name_in_use" };
+    for (const state of ["down", "refused"])
+      expect(projectText({ name: "docs", state, found, problem })).not.toContain("docs.example.org");
+    expect(projectText({ name: "docs", state: "down", found })).toContain("docs.example.org");
+  });
+
   // No eligible change yet is different from knowing that nothing is ready.
   it("delivery words distinguish an undecided order from one with nothing ready", () => {
     const holder = { variant: "none" } as const;
