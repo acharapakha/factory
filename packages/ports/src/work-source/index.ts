@@ -41,17 +41,46 @@ export const WORK_SOURCE_EFFECT_CLASSES = [
 /** Effect class identifier for a work-source mutation. */
 export type WorkSourceEffectClass = (typeof WORK_SOURCE_EFFECT_CLASSES)[number];
 
+export interface TrackerTeam {
+  readonly key: string;
+  readonly name: string;
+}
+
+/** Result of looking for a team before a project has an allowlist. */
+export type TrackerFindResult =
+  | {
+      readonly ok: true;
+      readonly team: TrackerTeam & { readonly id: string };
+      readonly settings: {
+        readonly connector: string;
+        readonly connectorInstanceId: string;
+        readonly allowedTeamIds: readonly string[];
+      };
+    }
+  | { readonly ok: false; readonly code: "linear_login" }
+  | {
+      readonly ok: false;
+      readonly code: "team_not_found" | "team_ambiguous";
+      readonly matches: readonly TrackerTeam[];
+    };
+
+type TrackerLogin = {
+  /** Read a login stored by the user for this connector. */
+  readonly secret: (name: string) => Promise<string>;
+};
+
 /** The plain `connector` object exported by an own tracker's index.ts. */
 export interface WorkSourceConnector {
   /** The folder name and the connector name in the project's configuration. */
   readonly id: string;
   readonly title: string;
-  open(input: {
-    readonly connectorInstanceId: string;
-    readonly allowedTeamIds: readonly string[];
-    /** Read a login stored by the user for this connector. */
-    readonly secret: (name: string) => Promise<string>;
-  }): WorkSource;
+  find?(query: string, login: TrackerLogin): Promise<TrackerFindResult | undefined>;
+  open(
+    input: {
+      readonly connectorInstanceId: string;
+      readonly allowedTeamIds: readonly string[];
+    } & TrackerLogin,
+  ): WorkSource;
 }
 
 /** What a work-source connector declares about its supported features. */

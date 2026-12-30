@@ -57,7 +57,7 @@ export async function checkConnector(
       }
     };
     const { connector } = await loadModule(join(folder, "index.ts"));
-    checkExport(folder, connector);
+    checkExport(folder, connector, kind);
     if (kind === "worker-runtime" && !isProviderConnector(connector))
       return fail(`${join(folder, "index.ts")} must export a ProviderConnector as \`connector\`.`);
     const file = join(folder, "conformance.ts");

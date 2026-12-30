@@ -531,8 +531,11 @@ export function createCommands(
             project,
             message: `The factory has the request. ${now} ${NO_HOSTS_YET}`,
           };
-        const data = { project, settled: true, note: NO_HOSTS_YET };
-        return { status: "ok", data, text: `${project.name}: ${now}\n${NO_HOSTS_YET}` };
+        const { found } = project;
+        const team = found && "team" in found ? found.team : undefined;
+        const summary = team ? `${now} Its tickets come from ${team.name}.` : now;
+        const data = { project: { ...project, now: summary }, settled: true, note: NO_HOSTS_YET };
+        return { status: "ok", data, text: `${project.name}: ${summary}\n${NO_HOSTS_YET}` };
       } catch (error) {
         // The client checks the form of a request before it sends it.
         if (checked && !sent && error instanceof TypeError)

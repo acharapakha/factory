@@ -107,7 +107,11 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - Engine-specific name truncation or case-folding collisions outside the checked joined-name scope collisions.
   - Cross-instance or multi-host isolation (every case runs against a single connector instance).
 - `./work-source`: the `WorkSource` effect port for issue trackers.
-  - `WorkSourceConnector` describes the plain `connector` export from an own tracker's `index.ts`. Its `id` matches the folder name and the project's `connector` setting. Its `title` names the tracker and `open({ connectorInstanceId, allowedTeamIds, secret })` returns the work source. The async `secret(name)` reads a login stored for that connector.
+  - `WorkSourceConnector` describes the plain `connector` export from an own tracker's `index.ts`.
+    Its `id` matches the folder name and the project's `connector` setting.
+    Its `title` names the tracker and `open({ connectorInstanceId, allowedTeamIds, secret })` returns the work source.
+    The optional `find(query, { secret })` returns the team and its settings, suggested matches or a lookup refusal before a project has an allowlist.
+    The async `secret(name)` reads a login stored for that connector.
   - `capabilities()` declares webhook, polling, client-supplied ID, per-revision authorship, blocking-relation and milestone support; `effectDeclarations()` declares the five write effect classes (`work_source_create_issue`, `work_source_update_issue`, `work_source_update_status`, `work_source_comment`, `work_source_create_relation`); `health()` reports workspace readiness without secret values.
   - `render(destination, payload, labels)` deterministically renders and canonicalizes the complete dispatched fields (including `title`) under monotonic provenance labels, sanitizes or rejects unsafe constructs for untrusted-and-sensitive content, and embeds canonical markers; `liveFacts(target)` reads uncached `teamVisibility`, `audience` and `integrations`, failing closed to `"unknown"`.
   - Reads (`getIssue`, `listIssues`, `listWorkflowStates`) enforce allowed-team scope (`not_found` across teams), map the seven `WorkflowStateCategory` values (failing closed on unknown categories), and emit per-revision `ObjectAuthorshipEvidence`.
@@ -172,6 +176,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `node packages/ports/scripts/check-connector.ts <kind> <folder>` runs the `work-source` or `worker-runtime` suite against the connector in a folder, whose `conformance.ts` exports `open`.
   The suite runs in its own process with an empty environment and `--permission`: it may read only that folder and this package, and can't write, start a program or use the network.
   The locked process checks the shape of the named `connector` export and compares its ID to the folder name before running the suite.
+  It also checks that a tracker title has 1–34 characters with no surrounding whitespace, control characters, line breaks or `: `.
   For worker runtimes it also takes the provider stand-in from `provider()` in `conformance.ts` and runs the cases shared with `providerConformance`, reporting models, signed out and quota as unchecked.
   A folder that holds a symbolic link is refused, since the lock would follow it.
   Exit 0 means every checked case passed.

@@ -25,7 +25,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
-import { trackerNamed, trackers } from "../../apps/api/src/bindings/trackers.ts";
+import { trackers } from "../../apps/api/src/bindings/trackers.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
 import { uuid } from "../../packages/contracts/src/formats.ts";
@@ -1097,13 +1097,16 @@ export function providerRequirements(projects: readonly LocalProject[], env: Nod
   );
   const requirements = new Set<string>();
   const apiEnv: Record<string, string> = {};
-  for (const name of names) {
-    if (name === undefined) continue;
-    const result = trackerNamed(entries, name)?.requirements?.(env);
-    if (!result) continue;
-    if ("missing" in result) {
-      for (const sentence of result.missing) requirements.add(sentence);
-    } else Object.assign(apiEnv, result.env);
+  for (const entry of entries) {
+    try {
+      const result = entry.requirements?.(env);
+      if (!result) continue;
+      if ("missing" in result) {
+        if (names.has(entry.id)) for (const sentence of result.missing) requirements.add(sentence);
+      } else Object.assign(apiEnv, result.env);
+    } catch (error) {
+      if (names.has(entry.id)) throw error;
+    }
   }
   const needsClaude = projects.some((project) => needs(project, "claude"));
   // Setup may discover Claude on the first start or when it refreshes saved models.

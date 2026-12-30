@@ -287,10 +287,14 @@ Neither opens another tracker instead.
 Project setup and project check also recognize accepted worker-runtime connectors in `FACTORY_OWN_ROOT`.
 Setup uses the named connector to read the program pins of each own profile.
 
-The API, `project setup` and `project check` share a loader that appends the accepted `work-source` connectors in `FACTORY_OWN_ROOT` to the built-in entries.
+The API, `project setup`, `project check` and project team discovery share a loader that appends the accepted `work-source` connectors in `FACTORY_OWN_ROOT` to the built-in entries.
 The folder name, the exported ID and the project's `connector` are identical.
-The API reports a waiting or refused connector at startup, and a project that needs it gets the same reason.
+An own tracker must have a title usable in a team search, and the loader refuses a title already in use, ignoring case.
+The API reports a waiting or refused connector at startup, and setup gives the reason when a project needs it.
+For a ticket read that names a missing tracker, the API checks once more for accepted connectors, sharing a check among concurrent reads.
+Loaded connectors stay in use until the next start.
 An own connector opens with the project's `connectorInstanceId`, `allowedTeamIds` and a `secret(name)` callback that reads only from the connector's folder under `FACTORY_OWN_SECRETS_ROOT`.
+Its optional team search receives the same scoped callback.
 The launcher sets that root to `secrets/own`, and the callback reads the current value on each call.
 A failed read names the command to supply the login.
 Ticket text goes through the existing intake checks.
@@ -319,6 +323,14 @@ Removing the team or tracker drops unsent updates. If a write might have gone ou
 The launcher's `project find <request> <first file> <project ID>` runs only while checking a request. It needs the owner's own login, and the request must be of the same installation. Whoever may ask, such as a chat, can have made it. Only an active project can supply the settings. It looks up the repository and team, then writes `<key>.draft.yaml` and a JSON summary `<key>.found.json` with `ok: true` beside the request. A refusal writes `ok: false`, a code and possible team matches. Both exit successfully. The launcher checks the whole set of files before setup.
 
 `project edit <request> [profile...]` writes the next version of a project's file for a change request. It reads `<key>.earlier.yaml`, the launcher's exact copy of the file, looks up the teams that the request names, and writes `<key>.draft.yaml` and `<key>.found.json` as `project find` does. The other arguments are the profile names of all other projects. If the project has one of them too, a new model or effort usually gets profiles of its own. With an automatic Codex reviewer the command refuses a change that would need a separate primary profile. It opens no database and changes no project.
+
+Project addition asks the listed trackers that expose `find`, including Linear, unless a tracker title qualifies the search as `Tracker: Team`.
+An exact match can supply settings even when another tracker needs a login or gives no answer.
+An ambiguous search reports qualified choices only when matches come from multiple trackers.
+Each qualified choice uses a full name or key that resolves to its team on that tracker.
+An own tracker's team is displayed with its tracker title and its full name, or with its key when the full name is too long.
+A change reads the project's file first and asks only its existing tracker for each key or full name.
+A team must belong to the project's existing tracker instance.
 
 `project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude, Codex or Antigravity (`agy`) profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.
 

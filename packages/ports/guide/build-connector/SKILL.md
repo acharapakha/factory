@@ -23,13 +23,28 @@ A connector is the code between the factory and one tool. Its kind is `work-sour
      Set `distinguishesDenied: false` if the program reports only success or failure for tool calls. For `mixed_tools`, the stand-in then emits the same failure for both unsuccessful calls, and the runtime reports both as `error`.
      For `provider`, supply the connector and an explicit fixture environment where `find` finds the absolute program path. Supply `signOut` and, if you implement `ask`, `failQuestion`. The stand-in's short question answers `"answer"` before that failure.
 4. **Check it**: `connector check <id>`, in MCP `factory_connector_check`. The check verifies the named export and its ID before running the suite. For worker runtimes it reports models, signed out and quota as unchecked.
-5. **Correct it until it passes.** Fix the connector, or the stand-in where it differs from the description. Never make the stand-in answer what the tool can't, and give the connector no option that only its stand-in uses. If the suite asks for something that the tool can't say, tell the user instead.
+5. **Correct it until it passes.** A failed case is work still to do, so fix the connector without adding stand-in-only options or bring the stand-in into line with the tool, and check again until every case passes. Stop only if the tool itself makes a case impossible to pass, and tell the user which case and why.
 6. **Tell the user** that it passed, what the tool can't do, and that their yes is needed before the factory uses it.
    For a worker runtime, ask the user to install the program, sign in with it, say yes with `node deploy/local/factory.ts own accept <id>`, and start the factory again. The connector's eligible models join the pool automatically.
 
 ## Names
 
-Use the same name for the folder, the exported `connector.id` and the `id` in `connector.yaml`. For a tracker, use it for the project's tracker `connector` setting too. Use lowercase letters, digits and hyphens, beginning with a letter for worker runtimes.
+Use the same name for the folder, the exported `connector.id` and the `id` in `connector.yaml`. Use lowercase letters, digits and hyphens, beginning with a letter for worker runtimes.
+
+## Find a tracker team or project
+
+To support `project add` and `project change` with `--team`, implement the optional `async find(query, { secret })` on the exported connector. Give the tracker an ID starting with `connector-`. Discovery runs before there is a project or team allowlist. Use `await secret("token")` if the tool needs a login. The user supplies it with `node deploy/local/factory.ts own secret <connector> token`. Pick a distinct `title` of 1–34 characters with no surrounding whitespace, control characters, line breaks or `: `. The user names the team with `--team "Tracker title: Team key"` and nobody edits a project file. The factory removes the prefix before calling `find`.
+
+Search the teams or projects visible to that login. Compare the key and full name case-insensitively after Unicode NFC normalization. Read enough pages to establish whether exactly one matches. Collect partial matches as suggestions and keep the best matches first.
+
+- One exact match after a complete search returns `{ ok: true, team: { id, key, name }, settings: { connector: this.id, connectorInstanceId, allowedTeamIds: [id] } }`. Use the tool's stable team or project ID for `id`. Construct a stable `connectorInstanceId` for the workspace or server with a prefix unique to this connector. Use the same value that `open` expects.
+- A complete search with no exact match returns `{ ok: false, code: "team_not_found", matches }`. Use an empty array when there are no suggestions.
+- Several exact matches, or a search cut short before uniqueness can be determined, return `{ ok: false, code: "team_ambiguous", matches }`. Include the exact matches first, then any useful suggestions if the search was cut short.
+- A failed login may return `{ ok: false, code: "linear_login" }`. When the tool gives no usable answer, return `undefined`. Keep tracker errors and login values out of the result.
+
+Each suggestion has only `key` and `name`, and the keys within the list must be distinct. A key uses 1–64 ASCII letters, digits, underscores or hyphens. A name uses 1–100 Unicode characters, with no surrounding whitespace, control characters or line separators. IDs use 1–128 ASCII letters, digits, dots, underscores, colons, tildes or hyphens, and start with a letter or digit. The whole `--team` argument, including any title, must fit in 100 characters. Keep search calls bounded and read-only.
+
+After the user supplies any required login and accepts the connector, they can use `--team` while the factory runs. A new version of a loaded tracker takes effect at the next start.
 
 ## Code
 

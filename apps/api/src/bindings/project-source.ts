@@ -7,7 +7,7 @@ import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
 import type { IntakeSource } from "./intake.ts";
 import { trackerQuota } from "./tracker-quota.ts";
-import { type OpenTracker, type TicketReader, type TrackerEntry, trackerNamed } from "./trackers.ts";
+import { loadTrackers, type OpenTracker, type TicketReader, type TrackerEntry, trackerNamed } from "./trackers.ts";
 
 type PlanCapable = TicketReader &
   Pick<
@@ -148,7 +148,12 @@ function allReaders(current: ActiveReaders | undefined): TicketReader[] {
 }
 
 /** Finds what a start needs to know of its project in what the setup stored. */
-export async function projectSource(trackers: readonly TrackerEntry[], db: Repositories, env: NodeJS.ProcessEnv) {
+export async function projectSource(
+  trackers: readonly TrackerEntry[],
+  db: Repositories,
+  env: NodeJS.ProcessEnv,
+  reload: typeof loadTrackers = loadTrackers,
+) {
   const principal = gateway(env);
   const packs = await loadPacks();
   const { entries, refused: refusedWorkTypes } = await loadOwnWorkTypes(
@@ -161,9 +166,21 @@ export async function projectSource(trackers: readonly TrackerEntry[], db: Repos
   const ownWorkTypes = new Set(entries.map(({ definition }) => definition.typeId));
   const readers = new Map<string, { entry: TrackerEntry; open: OpenTracker; current?: ActiveReaders }>();
   let stopping = false;
+  let loading: Promise<readonly TrackerEntry[]> | undefined;
   const source = async (context: ProjectContext): Promise<ProjectSourceItem | undefined> => {
     const stored = await readProjectSetup(context);
     if (stopping) return;
+    const connector = stored?.setup.configuration.connectors.find(({ port }) => port === "work-source");
+    let entry = connector && trackerNamed(trackers, connector.connector);
+    if (stored?.snapshot && connector && !entry && env.FACTORY_OWN_ROOT !== undefined) {
+      loading ??= reload(env, trackers)
+        .then((list) => (trackers = list))
+        .finally(() => {
+          loading = undefined;
+        });
+      entry = trackerNamed(await loading, connector.connector);
+      if (stopping) return;
+    }
     const { projectId } = context;
     const known = readers.get(projectId);
     // A changed file may remove the tracker or allow other teams. Keep the queue across replacements.
@@ -174,13 +191,10 @@ export async function projectSource(trackers: readonly TrackerEntry[], db: Repos
     if (!stored?.snapshot) return undefined;
     const { values } = stored.snapshot;
     const bindings = values["project.bindings.{role}"];
-    const { provider, profileId, workType: typeId, allowedTeamIds, configuration } = stored.setup;
-    const connector = configuration.connectors.find(({ port }) => port === "work-source");
-    if (!connector) return undefined;
+    const { provider, profileId, workType: typeId, allowedTeamIds } = stored.setup;
+    if (!connector || !entry) return undefined;
     const { connectorInstanceId } = connector;
     const { digest } = stored;
-    const entry = trackerNamed(trackers, connector.connector);
-    if (!entry) return undefined;
     // What the tracker shares between its readers stays when the file changes, but not when it names another tracker.
     const same = known?.entry === entry ? known : undefined;
     const open =

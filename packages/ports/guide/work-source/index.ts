@@ -99,24 +99,60 @@ export interface TrackerApi {
 
 const TRACKER_URL = "https://tracker.example";
 
+function requests(secret: (name: string) => Promise<string>) {
+  return async function request<T>(path: string, method = "GET", body?: object): Promise<T> {
+    const response = await fetch(`${TRACKER_URL}${path}`, {
+      method,
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+      headers: {
+        Authorization: `Bearer ${await secret("token")}`,
+        "Content-Type": "application/json",
+      },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    });
+    if (!response.ok) throw Object.assign(new Error("The tracker refused the request."), { status: response.status });
+    return (await response.json()) as T;
+  };
+}
+
 export const connector: WorkSourceConnector = {
   id: "connector-example",
   title: "Example tracker",
-  open({ connectorInstanceId, allowedTeamIds, secret }) {
-    async function request<T>(path: string, method = "GET", body?: object): Promise<T> {
-      const response = await fetch(`${TRACKER_URL}${path}`, {
-        method,
-        redirect: "error",
-        headers: {
-          Authorization: `Bearer ${await secret("token")}`,
-          "Content-Type": "application/json",
-        },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-      });
-      if (!response.ok) throw Object.assign(new Error("The tracker refused the request."), { status: response.status });
-      return (await response.json()) as T;
+  async find(query, { secret }) {
+    try {
+      // This example endpoint returns the whole list visible to the login.
+      const { workspaceId, teams } = await requests(secret)<{
+        workspaceId: string;
+        teams: Array<{ id: string; key: string; name: string }>;
+      }>("/teams");
+      const normalized = (text: string) => text.normalize("NFC").toLowerCase();
+      const wanted = normalized(query);
+      const exact = teams.filter(({ key, name }) => [key, name].some((text) => normalized(text) === wanted));
+      const [team] = exact;
+      if (team && exact.length === 1) {
+        return {
+          ok: true,
+          team,
+          settings: {
+            connector: this.id,
+            connectorInstanceId: `example:${workspaceId}`,
+            allowedTeamIds: [team.id],
+          },
+        };
+      }
+      const similar = teams.filter(({ key, name }) => [key, name].some((text) => normalized(text).includes(wanted)));
+      return {
+        ok: false,
+        code: exact.length ? "team_ambiguous" : "team_not_found",
+        matches: (exact.length ? exact : similar).map(({ key, name }) => ({ key, name })),
+      };
+    } catch {
+      return { ok: false, code: "linear_login" };
     }
-
+  },
+  open({ connectorInstanceId, allowedTeamIds, secret }) {
+    const request = requests(secret);
     const api: TrackerApi = {
       me: () => request("/me"),
       team: (id) => request(`/team?id=${encodeURIComponent(id)}`),

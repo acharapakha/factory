@@ -130,6 +130,9 @@ async function acceptConnector(
       ...files.map((file) => `  ${visible(file.trim() === file ? file : JSON.stringify(file))}`),
       ...(why ? [`Last change: ${plain(why)}`] : []),
       "It passed its check. Once accepted, it runs with your logins.",
+      kind === "work-source"
+        ? "A new tracker is available while the factory runs. A new version of a loaded tracker takes effect at the next start."
+        : "This connector takes effect at the next start.",
     ];
     output.write(`${about.join("\n")}\n`);
     const answer = await askLine("Type yes to accept it: ", input, output, true);
