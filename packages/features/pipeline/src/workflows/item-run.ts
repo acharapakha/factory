@@ -369,6 +369,7 @@ export class ItemRun {
       enteredStage: thinking ? { ...enteredStage, roundHistory: history } : enteredStage,
       ...(state.enteringRound && state.round && { reasonRef: state.round.reason }),
     });
+    state.roundStartedAt ??= Date.now();
     delete state.enteringRound;
   }
 

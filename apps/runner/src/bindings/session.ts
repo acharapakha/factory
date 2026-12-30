@@ -345,6 +345,7 @@ export async function openSessionHost(
     ...observe({ url: live.url, key, projectId }, opening, dependencies.observer ?? startObserver),
     ...tracing?.(key, accountEmails),
     used: answers.used,
+    split: answers.split,
     async facts(execution) {
       const staged = await answers.staged(execution);
       const waiting = !Array.isArray(staged);

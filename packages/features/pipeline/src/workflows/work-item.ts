@@ -397,7 +397,7 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   if (state.item.tag === "parked_runtime") await run.item({ type: "runtime_available" });
   const history =
     state.stage && state.stage.tag !== "pending" && roundThinkingEnabled()
-      ? endedRound(state.roundHistory, reason, stored.headRevision)
+      ? endedRound(state, reason, stored.headRevision, stored.finishedRevision)
       : undefined;
   const progressBackoff = progressBackoffEnabled();
   const count = !progressBackoff && history ? pausingCount(state, history) : 0;
@@ -456,10 +456,25 @@ async function legacyWaitForRound(run: ItemRun, reason: EndReason, headRevision?
   await legacyPauseBeforeRound(run, state.round.delayMs, count);
 }
 
-function endedRound(history: RoundHistory | undefined, reason: EndReason, headRevision?: string): RoundHistory {
+function endedRound(
+  state: WorkItemState,
+  reason: EndReason,
+  headRevision?: string,
+  writerRevision?: string,
+): RoundHistory {
+  const { roundHistory: history, roundStartedAt } = state;
+  delete state.roundStartedAt;
   return {
     count: (history?.count ?? 0) + 1,
-    ends: [...(history?.ends ?? []).slice(-9), { reason, ...(headRevision && { headRevision }) }],
+    ends: [
+      ...(history?.ends ?? []),
+      {
+        reason,
+        ...(headRevision && { headRevision }),
+        ...(writerRevision && writerRevision !== headRevision && { writerRevision }),
+        ...(roundStartedAt !== undefined && { durationMs: Date.now() - roundStartedAt }),
+      },
+    ],
   };
 }
 
@@ -540,11 +555,11 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
     if (next.returnReason && roundThinkingEnabled()) {
       if (progressBackoffEnabled()) {
         const { projectId, itemId } = state;
-        const { finishedRevision: headRevision } = await run.outlast(run.call.readRound({ projectId, itemId }));
-        state.roundHistory = endedRound(state.roundHistory, next.returnReason, headRevision);
-        await waitForRound(run, next.returnReason, headRevision);
+        const { headRevision, finishedRevision } = await run.outlast(run.call.readRound({ projectId, itemId }));
+        state.roundHistory = endedRound(state, next.returnReason, headRevision ?? finishedRevision, finishedRevision);
+        await waitForRound(run, next.returnReason, finishedRevision);
       } else {
-        const history = endedRound(state.roundHistory, next.returnReason);
+        const history = endedRound(state, next.returnReason);
         const count =
           next.returnReason === "sent_back" && unlimitedReturnsEnabled() ? history.count : pausingCount(state, history);
         if (count >= 3) await legacyPauseBeforeRound(run, 0, count);

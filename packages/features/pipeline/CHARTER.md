@@ -375,7 +375,7 @@ with fixed kinds and carry no turn content or decision evidence.
   The workflow records the reason and next try time, and the transition activity closes open approvals before the timer starts.
   The retry appears in status once the item has entered its first stage.
   The owner can resume or cancel during the wait.
-  A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total and latest ten ends into its next run.
+  A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total, retained ends and recorded durations into its next run.
   Every third return supplies the history to the incoming writer.
   Routed returns to a writer use the same comparison.
   The `round-progress-backoff` patch preserves the timers already scheduled under the earlier backoff rules.
