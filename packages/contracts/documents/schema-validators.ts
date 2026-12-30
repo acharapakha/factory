@@ -2517,7 +2517,6 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "ticket",
   "ticketIdentifier",
   "ticketRef",
-  "ticketUsd",
   "tickets",
   "tier",
   "tierOverrides",

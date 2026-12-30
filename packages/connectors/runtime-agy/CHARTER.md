@@ -29,8 +29,6 @@ Runs the Antigravity program (`agy`) that is installed and logged in on this mac
   It starts in the new turn's private folder with that turn's tools and token.
   A different conversation reported by the program fails the turn with `session_changed`.
 - `agyProvider.prices` supplies the published prices for its models.
-- `agyProvider.chat` keeps the closed settings of a question and retains the native conversation for later turns.
-  A changed program or configuration invalidates the saved continuation.
 - `agyProvider.ask` checks the user's hooks, plugins and servers before selecting the fast model from the program's list.
   The model turn uses a closed agent with private rules, no servers or run token, and the question on standard input.
   It uses the user's home to find the installed Keychain login and passes a private Gemini directory for conversation files.

@@ -11,10 +11,6 @@ export interface TicketChat {
   itemId: ItemId;
   state: "idle" | "answering" | "failed";
   pricedUsd: number | null;
-  /**
-   * Work and chat together before rounding, when both are known.
-   */
-  ticketUsd: number | null;
   turns: {
     id: Id;
     at: Instant;

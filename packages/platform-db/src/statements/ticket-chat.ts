@@ -21,7 +21,6 @@ export const history = declare<[string], { turn: ChatTurn; session: ChatSession 
       state: "idle",
       turns: [turn],
       pricedUsd: null,
-      ticketUsd: null,
     };
     if (!validateTicketChat(row) || !row.turns[0]) throw new Error("Invalid stored question");
     const entry: ChatTurn = row.turns[0];

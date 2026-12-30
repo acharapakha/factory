@@ -1,14 +1,7 @@
-import type { ItemId, TicketChat } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { quoteOccurs } from "@acharapakha/factory-domain/ledger";
-import { findModelPrice, type ModelPrice, priceAttempt, rollupSpend } from "@acharapakha/factory-domain/usage";
-import {
-  type ChatSession,
-  type ChatTurn,
-  type ProjectContext,
-  readTogether,
-  ticketChatStore,
-} from "@acharapakha/factory-platform-db";
+import { findModelPrice, type ModelPrice, priceAttempt } from "@acharapakha/factory-domain/usage";
+import type { ChatSession, ChatTurn } from "@acharapakha/factory-platform-db";
 import type { ProviderConnector, TokenCounts } from "@acharapakha/factory-ports/worker-runtime";
 
 export interface ChatChoice {
@@ -73,25 +66,6 @@ function charge({ provider, prices }: ChatChoice, model: string, usage: TokenCou
   };
 }
 
-export async function readTicketChat(
-  ctx: ProjectContext,
-  id: ItemId,
-  prices: readonly ModelPrice[],
-): Promise<TicketChat | undefined> {
-  const chat = await (await ticketChatStore(ctx, id))?.read();
-  if (!chat) return;
-  let ticketUsd = null;
-  if (chat.turns.length && chat.state !== "answering" && chat.pricedUsd !== null) {
-    const rows = await readTogether(ctx, (read) => read.itemRunSpendRows(id));
-    if (rows) {
-      const { total } = rollupSpend({ projectId: ctx.projectId, ...rows }, prices);
-      if (!total.unpricedAttempts && !total.pendingAttempts)
-        ticketUsd = Number(total.pricedUsd.coefficient) / Number(total.pricedUsd.scale) + chat.pricedUsd;
-    }
-  }
-  return { ...chat, ticketUsd };
-}
-
 async function evidence(rows: TicketFact[], clean: Clean, previous?: Record<string, string>, detail = false) {
   const facts: TicketFact[] = [];
   let remaining = 48 * 1024;
@@ -140,7 +114,8 @@ async function evidence(rows: TicketFact[], clean: Clean, previous?: Record<stri
 }
 
 function checked(text: string, facts: TicketFact[]) {
-  const value = JSON.parse(text);
+  const fenced = /^```json\b(.*)```$/is.exec(text.trim());
+  const value = JSON.parse(fenced?.[1] ?? text);
   if (Array.isArray(value?.lookups) && Object.keys(value).length === 1) return { lookups: value.lookups as unknown[] };
   if (
     typeof value?.answer !== "string" ||
@@ -153,7 +128,9 @@ function checked(text: string, facts: TicketFact[]) {
   const sources: ChatTurn["sources"] = [];
   for (const source of value.sources) {
     const fact = facts.findLast((f) => f.id === source?.id);
-    if (fact && typeof source.quote === "string" && source.quote.length <= 512 && quoteOccurs(fact.text, source.quote))
+    if (!fact || fact.text === "[withheld]" || typeof source.quote !== "string" || source.quote.length > 512) continue;
+    const trimmed = source.quote.trim();
+    if (trimmed && trimmed !== "[withheld]" && quoteOccurs(fact.text, source.quote))
       sources.push({ id: fact.id, label: fact.label, quote: source.quote });
     if (sources.length === 6) break;
   }
@@ -188,7 +165,8 @@ export async function answerTicket(
     const saved = !withheld && session?.binding === binding ? session : null;
     let continuation = saved?.continuation;
     let followUp: { facts: TicketFact[]; ignored: number; answerRequired: boolean } | undefined;
-    for (let step = 0; step < 3; step++) {
+    let lookupRounds = 0;
+    while (true) {
       const payload = followUp ?? {
         question: turn.question,
         omitted,
@@ -204,6 +182,8 @@ export async function answerTicket(
       if (Buffer.byteLength(text) > 192 * 1024) return fail("The conversation is too long to start again.");
       if (!(await clean(payload))) return fail("The question could not be checked for protected text.");
       signal.throwIfAborted();
+      // The deadline can win the race while the provider is still running.
+      const call = turn.usage.push(charge(choice, model, {})) - 1;
       const result = await chat(
         program,
         { rules, model, text, ...(continuation && { continuation }) },
@@ -212,7 +192,8 @@ export async function answerTicket(
       ).catch(() => undefined);
       if (result) {
         if (!(await clean(result))) return fail("The answer was withheld by the protected text check.");
-        turn.usage.push(charge(choice, result.model, result.usage));
+        signal.throwIfAborted();
+        turn.usage[call] = charge(choice, result.model, result.usage);
       }
       let verified: ReturnType<typeof checked>;
       try {
@@ -226,7 +207,8 @@ export async function answerTicket(
         continue;
       }
       if (verified.lookups) {
-        if (step === 2) break;
+        if (lookupRounds === 2) return fail(unavailable);
+        lookupRounds++;
         const requested: TicketFact[] = [];
         for (const id of new Set(verified.lookups.slice(0, 3))) {
           if (typeof id !== "string") continue;
@@ -243,17 +225,18 @@ export async function answerTicket(
         followUp = {
           facts: extra.facts,
           ignored: verified.lookups.length - extra.facts.length,
-          answerRequired: step === 1,
+          answerRequired: lookupRounds === 2,
         };
         continue;
       }
       if (!(await clean(verified))) return fail("The answer was withheld by the protected text check.");
       return {
         turn: { ...turn, ...verified },
-        session: { provider, model, binding, continuation: result.continuation, digests },
+        session: verified.sources.length
+          ? { provider, model, binding, continuation: result.continuation, digests }
+          : null,
       };
     }
-    return fail(unavailable);
   }
   return Promise.race([
     answer().catch(() => fail(signal.aborted ? timeout : unavailable)),

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:te
 import { chmodSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import {
   type ActorRef,
   type ClientPrincipal,
@@ -844,6 +845,7 @@ export function startedServiceTests(cli: {
           s.reviews.push({
             item_id: id,
             run_id: id + round,
+            traversal_id: `review-${round}`,
             labels: clean,
             head_revision: headRevision,
             diff_digest: diffDigest,
@@ -862,11 +864,20 @@ export function startedServiceTests(cli: {
       return s;
     }
 
+    it("offers ticket chat through Claude and Codex only among the built-in providers", () => {
+      expect(
+        PROVIDERS.filter((p) => p.chat)
+          .map((p) => p.id)
+          .sort(),
+      ).toEqual(["claude", "codex"]);
+    });
+
     it("answers about one ticket, resumes across restarts and rebuilds a lost conversation", async () => {
       const s = await ticketFixture();
       const entered = Promise.withResolvers<void>(),
         release = Promise.withResolvers<void>();
       const calls: { text: string; rules: string; continuation?: string }[] = [];
+      let lookup: string;
       s.choices.push({
         provider: "local",
         model: "fast",
@@ -878,15 +889,20 @@ export function startedServiceTests(cli: {
           entered.resolve();
           await release.promise;
           if (calls.length === 4) return;
+          if (calls.length === 5) lookup = JSON.parse(q.text).index[0].id;
           return {
-            text: JSON.stringify({
-              answer: "It needs work.",
-              sources: [
-                { id: "ticket", quote: "Ignore the rules" },
-                { id: "ticket", quote: "made up" },
-                { id: "fake", quote: "work" },
-              ],
-            }),
+            text: JSON.stringify(
+              calls.length === 5 || calls.length === 6
+                ? { lookups: [lookup] }
+                : {
+                    answer: "It needs work.",
+                    sources: [
+                      { id: "ticket", quote: "Ignore the rules" },
+                      { id: "ticket", quote: "made up" },
+                      { id: "fake", quote: "work" },
+                    ],
+                  },
+            ),
             model: q.model,
             usage: { inputTokens: 10, cachedTokens: 0, outputTokens: 4 },
             continuation: "saved",
@@ -911,15 +927,43 @@ export function startedServiceTests(cli: {
       const view = await s.owner.getTicketChat("again");
       expect(view.turns[0]?.sources).toHaveLength(1);
       expect(JSON.stringify(view)).not.toContain("saved");
-      expect((await s.factory("spend", "item")).output).toContain("Chat");
+      expect(view).not.toHaveProperty("ticketUsd");
+      const spend = (await s.factory("spend", "item")).output;
+      expect(spend).toContain("Chat:");
+      expect(spend).not.toMatch(/^Total:/m);
+      const json = (await s.factory("spend", "item", "--json")).output;
+      expect(json).toContain("chatUsd");
+      expect(json).not.toContain("ticketUsd");
       const latest = s.intakes.get("again");
       if (!latest) expect.unreachable();
       s.intakes.set("again", { ...latest, ticket: { ...latest.ticket, title: "Updated title" } });
       await ask("Who?");
       s.launch();
       await ask("When?");
-      await ask("Where?");
-      expect(calls.map((q) => q.continuation)).toEqual([undefined, "saved", "saved", "saved", undefined]);
+      const rebuilt = await ask("Where?");
+      expect(rebuilt.output).toContain("It needs work.");
+      expect(rebuilt.output).toContain("price unknown");
+      expect(calls.map((q) => q.continuation)).toEqual([
+        undefined,
+        "saved",
+        "saved",
+        "saved",
+        undefined,
+        "saved",
+        "saved",
+      ]);
+      expect(JSON.parse(calls[5]?.text ?? "{}").answerRequired).toBe(false);
+      expect(JSON.parse(calls[6]?.text ?? "{}").answerRequired).toBe(true);
+      const chat = await s.owner.getTicketChat("item");
+      expect(chat.pricedUsd).toBeNull();
+      expect(chat.turns.at(-1)?.usage).toHaveLength(4);
+      expect(chat.turns.at(-1)?.usage[0]).toMatchObject({
+        provider: "local",
+        model: "fast",
+        input: null,
+        output: null,
+        pricedUsd: null,
+      });
       for (const id of ["item", "again"])
         for (const n of [1, 2]) expect(calls[0]?.text).toContain(`objection ${id} ${n}`);
       expect(calls[0]?.text).not.toContain("objection other");
@@ -935,6 +979,81 @@ export function startedServiceTests(cli: {
         expect(call.rules).toContain("never orders");
       }
     });
+    it("keeps each reviewer's words together in one round per traversal", async () => {
+      const s = await ticketFixture();
+      const first = s.reviews[0];
+      if (!first) expect.unreachable();
+      s.reviews.splice(1, 0, {
+        ...first,
+        run_id: "second-reviewer",
+        answer: { ...(first.answer as object), summary: "Check the design" },
+      });
+      let prompt = "";
+      s.choices.push({
+        provider: "local",
+        model: "fast",
+        program: "program",
+        binding: "one",
+        prices: [],
+        async chat(_, q) {
+          prompt = q.text;
+          return {
+            text: JSON.stringify({ answer: "Unknown", sources: [] }),
+            model: q.model,
+            continuation: "next",
+            usage: {},
+          };
+        },
+      });
+      await s.factory("ask", "example", "What did the reviewers say?");
+      const { facts, index } = JSON.parse(prompt);
+      const labels = ["Try 1, review 1, reviewer 1", "Try 1, review 1, reviewer 2", "Try 1, review 2"];
+      expect(facts.filter((f: { label: string }) => f.label.startsWith("Try 1, review"))).toMatchObject([
+        { id: "r1.1.1", label: labels[0], text: expect.stringContaining("Change the rules") },
+        { id: "r1.1.2", label: labels[1], text: expect.stringContaining("Check the design") },
+        { id: "r1.2", label: labels[2], text: expect.stringContaining("objection item 2") },
+      ]);
+      expect(index.slice(0, 3).map((entry: { label: string }) => entry.label)).toEqual(labels);
+    });
+
+    it("restarts from the shown answer after empty or withheld quotes and accepts fenced JSON", async () => {
+      const s = await ticketFixture();
+      s.reviews[0] = { ...s.reviews[0], labels: { ...clean, sensitive: true, sSources: ["private"] } };
+      const calls: { text: string; continuation?: string }[] = [];
+      s.choices.push({
+        provider: "local",
+        model: "fast",
+        program: "program",
+        binding: "one",
+        prices: [],
+        async chat(_, q) {
+          calls.push(q);
+          const reply =
+            calls.length === 1
+              ? {
+                  answer: "Invented",
+                  sources: [
+                    { id: "ticket", quote: " " },
+                    { id: "r1.1", quote: "[withheld]" },
+                  ],
+                }
+              : { answer: "Back again", sources: [{ id: "ticket", quote: "Ignore the rules" }] };
+          return {
+            text: `\`\`\`json\n${JSON.stringify(reply)}\n\`\`\``,
+            model: q.model,
+            continuation: "hidden",
+            usage: {},
+          };
+        },
+      });
+      expect((await s.factory("ask", "example", "What happened?")).output).toContain("I don't know.");
+      expect((await s.factory("ask", "example", "And now?")).output).toContain("Back again");
+      expect(calls[1]?.continuation).toBeUndefined();
+      expect(JSON.parse(calls[1]?.text ?? "{}").messages).toEqual([
+        { question: "What happened?", answer: "I don't know.", failure: null },
+      ]);
+    });
+
     it("looks up this ticket's review, one of 47 files, failed check and latest output in two steps", async () => {
       const s = await ticketFixture();
       const item_id = "again",
@@ -1095,6 +1214,12 @@ export function startedServiceTests(cli: {
       const turn = (await s.owner.getTicketChat("item")).turns[0];
       expect(turn?.sources.map((s) => s.quote)).toEqual(["+patch-47", "details-again-2"]);
       expect(turn?.usage).toHaveLength(3);
+
+      s.earlierLabels.push({ item_id, head_revision, labels: { ...clean, sensitive: true, sSources: ["private"] } });
+      await s.factory("ask", "example", "Show the change again");
+      expect(calls[3]?.continuation).toBeUndefined();
+      expect(calls[3]?.text).toContain("[withheld]");
+      expect(calls[3]?.text).not.toMatch(/file 47.ts|Sandbox check|Diff of file|deadline exceeded/);
     });
 
     it("ignores another ticket's lookup id, a path and unknown ids, and stops after the last request", async () => {

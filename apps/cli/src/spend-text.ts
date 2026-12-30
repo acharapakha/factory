@@ -88,11 +88,6 @@ export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Clien
     ),
     `${chat ? "Work" : "Total"}: ${subtotal(report.total)}`,
     ...(chat ? [chatCost(chat.turns)] : []),
-    ...(chat && chat.ticketUsd !== null
-      ? [
-          `Total: ${report.total.atMost || chat.turns.some((t) => t.usage.some((u) => u.atMost)) ? "at most " : ""}$${chat.ticketUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        ]
-      : []),
   ].join("\n");
 }
 

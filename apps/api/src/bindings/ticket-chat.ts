@@ -5,12 +5,12 @@ import {
   answerTicket,
   approvalCard,
   type ChatChoice,
-  readTicketChat,
   type TicketFact,
   writerConversation,
 } from "@acharapakha/factory-features/human-desk/api";
 import { usedProviders } from "@acharapakha/factory-features/projects/api";
 import { allowance } from "@acharapakha/factory-features/scheduling/activities";
+import { sensitiveChange } from "@acharapakha/factory-features/session/activities";
 import {
   itemRunSpend,
   readRunActivity,
@@ -107,7 +107,7 @@ async function ticketFacts(
     facts.push({ id, label, at, text, ...(scan && { scan }) });
   }
   const spend = await itemRunSpend(ctx, id, runPrices);
-  const { starts, latest, change, runs, ci } = await readTogether(ctx, async (read) => {
+  const { starts, latest, change, withheld, runs, ci } = await readTogether(ctx, async (read) => {
     const starts = await read.ticketStarts(id);
     const latest = starts?.at(-1)?.itemId;
     const work = latest && (await read.work(latest));
@@ -141,30 +141,33 @@ async function ticketFacts(
       add("approval", "Awaiting approval", { actions: approval.state.scope.steps.map((s) => s.action), why });
     }
     for (const { ticket, itemId } of starts) {
-      for (const [i, { runId, answer }] of (await read.reviews(itemId)).entries()) {
-        const label = `Try ${ticket?.tryNumber}, review ${i + 1}`;
-        const key = `r${ticket?.tryNumber}.${i + 1}`;
-        const labels = await read.reviewLabels(runId);
-        if (!labels || labels.sensitive) {
-          add(key, label, "[withheld]");
-          continue;
+      const rounds = Map.groupBy(await read.reviews(itemId), (review) => review.traversalId);
+      for (const [i, reviewers] of [...rounds.values()].entries()) {
+        for (const [j, { runId, answer }] of reviewers.entries()) {
+          const label = `Try ${ticket?.tryNumber}, review ${i + 1}${reviewers.length > 1 ? `, reviewer ${j + 1}` : ""}`;
+          const key = `r${ticket?.tryNumber}.${i + 1}${reviewers.length > 1 ? `.${j + 1}` : ""}`;
+          const labels = await read.reviewLabels(runId);
+          if (!labels || labels.sensitive) {
+            add(key, label, "[withheld]");
+            continue;
+          }
+          const run = spend?.runs.find((r) => r.runId === runId);
+          const snapshot = await read.changeSummary(itemId, answer.headRevision);
+          const size =
+            snapshot && !snapshot.labels.sensitive && !snapshot.truncated
+              ? {
+                  files: snapshot.files.length,
+                  added: snapshot.files.reduce((n, f) => n + f.additions, 0),
+                  deleted: snapshot.files.reduce((n, f) => n + f.deletions, 0),
+                }
+              : null;
+          const { headRevision, summary, reasons, answer: verdict } = answer;
+          const asked = reasons.map((r) => r.text).join("\n");
+          const review = { verdict, size, reviewer: run?.program, focus: run?.purpose, headRevision };
+          const brief = { ...review, summary: short(summary), asked: short(asked) };
+          add(key, label, brief, run?.endedAt ?? now, [summary, asked]);
+          lookups.push({ label, read: async () => JSON.stringify(answer) });
         }
-        const run = spend?.runs.find((r) => r.runId === runId);
-        const snapshot = await read.changeSummary(itemId, answer.headRevision);
-        const size =
-          snapshot && !snapshot.labels.sensitive && !snapshot.truncated
-            ? {
-                files: snapshot.files.length,
-                added: snapshot.files.reduce((n, f) => n + f.additions, 0),
-                deleted: snapshot.files.reduce((n, f) => n + f.deletions, 0),
-              }
-            : null;
-        const { headRevision, summary, reasons, answer: verdict } = answer;
-        const asked = reasons.map((r) => r.text).join("\n");
-        const review = { verdict, size, reviewer: run?.program, focus: run?.purpose, headRevision };
-        const brief = { ...review, summary: short(summary), asked: short(asked) };
-        add(key, label, brief, run?.endedAt ?? now, [summary, asked]);
-        lookups.push({ label, read: async () => JSON.stringify(answer) });
       }
     }
     const joins = (await read.shipRecords("joined", latest)) as Parameters<typeof shippedSummary>[3];
@@ -176,8 +179,9 @@ async function ticketFacts(
         work.item.route,
         joins.filter((j) => j.result?.variant === "joined"),
       ));
+    const withheld = change && (await sensitiveChange(read, latest, change.headRevision, change.labels));
     const ci = readChecks((await read.itemEffects([latest])).get(latest));
-    return { starts, latest, change, ci, runs: work.runs };
+    return { starts, latest, change, withheld, ci, runs: work.runs };
   });
   const step = (await ownerStep(ctx, { itemId: latest }))?.view;
   if (step?.instructions) {
@@ -204,7 +208,7 @@ async function ticketFacts(
     spend?.runs ?? []
   ).entries())
     add(`p${i}`, `Try ${tryNumber}, ${purpose} cost`, { program, result, pricedUsd, atMost, unpriced }, endedAt ?? now);
-  if (change?.labels.sensitive) add("files", "Sealed change", "[withheld]");
+  if (withheld) add("files", "Sealed change", "[withheld]");
   else if (change) {
     const { headRevision, files: stats, truncated, diffDigest, checks } = change;
     for (const [i, { output, ...check }] of (checks ?? []).entries()) {
@@ -274,7 +278,7 @@ export function ticketChatBindings(
       async (caller, _, { projectId, id }) => {
         const ctx = await openForOwner(db, caller, projectId);
         if (!ctx || !validateItemId(id)) return;
-        return readTicketChat(ctx, id, runPrices.models);
+        return (await ticketChatStore(ctx, id))?.read();
       },
     ],
     [

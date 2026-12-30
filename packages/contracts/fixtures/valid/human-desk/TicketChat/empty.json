@@ -4,7 +4,6 @@
     "itemId": "item-1",
     "state": "idle",
     "turns": [],
-    "pricedUsd": 0,
-    "ticketUsd": null
+    "pricedUsd": 0
   }
 }

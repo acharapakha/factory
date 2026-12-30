@@ -500,10 +500,10 @@ export const saveDirection = declare<[string, string, string, string, string, st
 );
 
 /** Every completed review of the item with a valid answer for its commit and diff, the oldest first. */
-export const itemReviews = declare<[string], { readonly runId: C.RunId; readonly answer: C.ReviewAnswer | null }>(
+export const itemReviews = declare<[string], Pick<StoredReview, "runId" | "traversalId" | "answer">>(
   "callback",
   `select * from (select distinct on (r.run_id) public.run_began_at(r.run_id) as began,
- r.run_id,v.launch_content->'workspace'->>'baseRevision' as head_revision,
+ r.run_id,r.traversal_id,v.launch_content->'workspace'->>'baseRevision' as head_revision,
  v.launch_content->'review'->>'diffDigest' as diff_digest,
  (select t.checkpoint->'review' from public.turns t where t.project_id=r.project_id and t.run_id=r.run_id and t.checkpoint->'review' is not null
   order by t.logical_turn_seq desc limit 1) as answer
@@ -513,14 +513,19 @@ export const itemReviews = declare<[string], { readonly runId: C.RunId; readonly
  where r.item_id=$1 and f.run_state->>'tag'='completed' and v.launch_content->'review' is not null
  order by r.run_id,a.generation desc
  ) reviews order by began nulls last,run_id`,
-  ({ run_id: runId, head_revision: headRevision, diff_digest: diffDigest, answer }) => {
-    if (!C.validateRunId(runId) || !C.validateId(headRevision) || !C.validateDigest(diffDigest))
+  ({ run_id: runId, traversal_id: traversalId, head_revision: headRevision, diff_digest: diffDigest, answer }) => {
+    if (
+      !C.validateRunId(runId) ||
+      !C.validateId(traversalId) ||
+      !C.validateId(headRevision) ||
+      !C.validateDigest(diffDigest)
+    )
       throw new Error("Invalid stored review");
     const valid =
       C.validateReviewAnswer(answer) &&
       answer.headRevision === headRevision &&
       answer.diffDigest === diffDigest &&
       (answer.answer === "approve") === (answer.reasons.length === 0);
-    return valid ? { runId, answer } : { runId, answer: null };
+    return valid ? { runId, traversalId, answer } : { runId, traversalId, answer: null };
   },
 );

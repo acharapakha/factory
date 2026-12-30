@@ -281,7 +281,9 @@ export function reads(tx: Tx, projectId: string) {
     },
     /** Every completed review of the item with a valid answer, the oldest first. */
     reviews: async (itemId: string) =>
-      (await tx.query(itemReviews, known(itemId))).flatMap(({ runId, answer }) => (answer ? [{ runId, answer }] : [])),
+      (await tx.query(itemReviews, known(itemId))).flatMap(({ runId, traversalId, answer }) =>
+        answer ? [{ runId, traversalId, answer }] : [],
+      ),
     /** The effective labels of the review run's committed turns, or null if none can be verified. */
     async reviewLabels(runId: string): Promise<Labels | null> {
       const rows = await tx.query(reviewLabels, known(runId));

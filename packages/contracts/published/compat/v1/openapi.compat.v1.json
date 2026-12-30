@@ -8076,17 +8076,12 @@
         "description": "Ordered questions and untrusted answers shared by every start of a ticket. Prices are estimated at list rates.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["projectId", "itemId", "state", "turns", "pricedUsd", "ticketUsd"],
+        "required": ["projectId", "itemId", "state", "turns", "pricedUsd"],
         "properties": {
           "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
           "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
           "state": { "enum": ["idle", "answering", "failed"] },
           "pricedUsd": { "type": ["number", "null"], "minimum": 0 },
-          "ticketUsd": {
-            "description": "Work and chat together before rounding, when both are known.",
-            "type": ["number", "null"],
-            "minimum": 0
-          },
           "turns": {
             "type": "array",
             "items": {

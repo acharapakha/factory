@@ -953,7 +953,7 @@
       "family": "human-desk",
       "name": "TicketChat",
       "major": 1,
-      "digest": "sha256:6bb0404e8c96254a780a5a05bb2513a28d896f2a740f43f1d6758448e4d49355"
+      "digest": "sha256:1fce0a671010493f0e0dea0c21c72bb4290b3412f9c9005e0d79e09bf102f720"
     },
     "urn:factory:human-desk:VerifiedHumanOutcome:1": {
       "family": "human-desk",
@@ -7862,7 +7862,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:TicketChat:1",
-      "outputDigest": "sha256:6bb0404e8c96254a780a5a05bb2513a28d896f2a740f43f1d6758448e4d49355"
+      "outputDigest": "sha256:1fce0a671010493f0e0dea0c21c72bb4290b3412f9c9005e0d79e09bf102f720"
     },
     {
       "operationId": "GetTicketQueue",

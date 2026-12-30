@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:a3cb814cea3bd85fdb31e7c275277bd77457e466acd49b474e882d0aa066c9c0",
+    "http/v1/openapi.public.v1.json": "sha256:5036f67d242de9e389b76ade0d2598f82f8a1e084c18c31fc3504fa8700e9739",
     "http/v1/openapi.instance.v1.json": "sha256:f81772fd0693db6eaa3586b4a14cfa7e64c5ec38e37c51cd18009e35f752bf50",
-    "compat/v1/openapi.compat.v1.json": "sha256:4086ed31c9a08d75519d454a746a004fd5614a3358b5c7ddd23d66e7f028394b"
+    "compat/v1/openapi.compat.v1.json": "sha256:e1182e32195d3363f91cca256f786842c5e2aa8765917ba3c16f55dd40d5f149"
   },
   "families": {
     "attach/v1": {
@@ -5923,7 +5923,7 @@
         },
         "urn:factory:human-desk:TicketChat:1": {
           "name": "TicketChat",
-          "digest": "sha256:87f9e4b9268473dce16817784212ba770be4c8a03f96084e32d75e414bc4d271",
+          "digest": "sha256:536511ec4fba6370738e5db51c2a40188894173c1aad5a8899c6e80b03e640a5",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:human-desk:TicketChat:1",
@@ -5931,17 +5931,12 @@
             "description": "Ordered questions and untrusted answers shared by every start of a ticket. Prices are estimated at list rates.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["projectId", "itemId", "state", "turns", "pricedUsd", "ticketUsd"],
+            "required": ["projectId", "itemId", "state", "turns", "pricedUsd"],
             "properties": {
               "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
               "itemId": { "$ref": "urn:factory:common:ItemId:1" },
               "state": { "enum": ["idle", "answering", "failed"] },
               "pricedUsd": { "type": ["number", "null"], "minimum": 0 },
-              "ticketUsd": {
-                "description": "Work and chat together before rounding, when both are known.",
-                "type": ["number", "null"],
-                "minimum": 0
-              },
               "turns": {
                 "type": "array",
                 "items": {
@@ -6411,14 +6406,7 @@
         "urn:factory:human-desk:TicketChat:1": [
           {
             "name": "empty",
-            "value": {
-              "projectId": "proj-1",
-              "itemId": "item-1",
-              "state": "idle",
-              "turns": [],
-              "pricedUsd": 0,
-              "ticketUsd": null
-            }
+            "value": { "projectId": "proj-1", "itemId": "item-1", "state": "idle", "turns": [], "pricedUsd": 0 }
           }
         ]
       }

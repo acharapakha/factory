@@ -42,30 +42,6 @@ describe("models", () => {
   afterEach(() => fixture.dispose());
 
   providerConformance("agy", () => installed(fixture));
-  it("resumes a closed question and reports only this turn's usage", async () => {
-    const { connector, env, fake } = installed(fixture);
-    fake.set({
-      lines: [
-        JSON.stringify({ event: "init", conversation_id: "00000000-0000-4000-8000-000000000001" }),
-        JSON.stringify({
-          event: "result",
-          result: { status: "SUCCESS", response: "answer", usage: { output_tokens: 3 } },
-        }),
-      ],
-    });
-    const signal = new AbortController().signal;
-    const path = connector.find(env) ?? "";
-    const model = (await connector.models(path, signal)).find((m) => m.tier === "fast");
-    if (!model || !connector.chat) expect.unreachable();
-    const question = { rules: "Private rules", text: "A question", model: model.model };
-    const first = await connector.chat(path, question, 10000, signal);
-    if (!first?.continuation) expect.unreachable();
-    const next = await connector.chat(path, { ...question, continuation: first.continuation }, 10000, signal);
-    expect(next?.text).toBe("answer");
-    expect(next?.usage.outputTokens).toBe(3);
-    expect(fake.launches().at(-1)?.args).toContain("--conversation");
-    expect(fake.question().servers).toEqual({});
-  });
 
   // Why: the same maker's model could otherwise review its own work under another provider's name.
   it("only the program's Gemini models are named, each at the effort in its name", async () => {

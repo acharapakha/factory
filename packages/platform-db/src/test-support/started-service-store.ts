@@ -83,6 +83,7 @@ export function openMemoryProject(id: string = crypto.randomUUID()) {
     returns: [] as Row[],
     findings: [] as Row[],
     summaries: [] as Row[],
+    earlierLabels: [] as Row[],
     finals: [] as Row[],
     reviews: [] as Row[],
     spendAttempts: [] as Row[],
@@ -268,6 +269,8 @@ function transaction(project: Project): ProjectTx {
         return [{ evidence: { entries: [], artifacts: project.findings.filter((r) => r.item_id === first) } }];
       case stageFinal:
         return project.finals.filter((r) => r.item_id === first && r.traversal_id === second);
+      case assembliesSql.earlierLabels:
+        return project.earlierLabels.filter((r) => r.item_id === first && r.head_revision === second);
       case assembliesSql.summary:
         return project.summaries.filter((r) => r.item_id === first && r.head_revision === second);
       case assembliesSql.itemReviews:

@@ -22,7 +22,7 @@ export async function ticketChatStore(ctx: ProjectContext, itemId: ItemId) {
   const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
   const ticket = digest([projectId, connectorInstanceId, sourceObjectId]);
   return {
-    async read(): Promise<Omit<TicketChat, "ticketUsd">> {
+    async read(): Promise<TicketChat> {
       const turns = await run(async (tx) => (await tx.query(history, ticket)).map((r) => r.turn));
       const last = turns.at(-1);
       const usage = turns.flatMap((t) => t.usage);

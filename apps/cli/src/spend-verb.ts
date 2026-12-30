@@ -61,7 +61,7 @@ export function spendVerb(commands: ReturnType<typeof createCommands>): Verb {
             if (chat?.turns.length)
               return {
                 status: "ok",
-                data: { ...data, chatUsd: chat.pricedUsd, ticketUsd: chat.ticketUsd },
+                data: { ...data, chatUsd: chat.pricedUsd },
                 text: itemSpendText(data, chat),
               };
           }
