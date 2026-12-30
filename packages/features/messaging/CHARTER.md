@@ -58,7 +58,19 @@ The closing writer reads each helper report as quoted, untrusted text. The objec
 - `messaging.scanMailbox.v1` returns interrupted deliveries to pending with `possibly_seen` and lists pending IDs for this run. Only a checkpoint acknowledges the deliveries it consumed.
 - `messaging.resolveWait.v1` reads or ends the wait of an owner question. An open question comes back with its end time. An observation can name an earlier end, which the owner then sees, never a later one. Once that has passed, the call records the timeout with the option the writer recommended. Repeats return the recorded end. `messaging.redirect.v1` and `messaging.publishOwner.v1` refuse with `invalid_request`.
 
-A direct owner remark is quoted in the next objective of the addressed writer. An answer pairs the posted question with the label of the selected option. After a timeout the next objective quotes the question and the writer's own recommendation as untrusted data, never as the owner's words, until a turn commits. Conversation citations, facts citing them and turn content stay out of general evidence reads. Registering the objective binds the remark to that turn. A checkpoint makes it received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery. After a provider switch, the replacement writer on the same assignment and traversal receives pending remarks. The conversation keeps the original addressee.
+A direct owner remark is quoted in the next objective of the item's writer.
+An answer pairs the posted question with the label of the selected option.
+After a timeout the next objective quotes the question and the writer's own recommendation as untrusted data, never as the owner's words, until a turn commits.
+Conversation citations, facts citing them and turn content stay out of general evidence reads.
+Registering the objective binds the remark to that turn.
+A checkpoint makes it received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery.
+A pending direct remark belongs to the item, not to the run it was given to.
+However that run ended, the item's next writer receives the remark, also on another assignment or traversal.
+A turn that quotes the remark keeps it until that turn is abandoned, because it could still commit.
+Reviewers, research runs and delegated helpers never do.
+An answer goes only to the writer that asked or, after a provider switch, to its replacement on the same assignment and traversal.
+Its row keeps the run that asked.
+The conversation names the run whose turn received a direct remark.
 
 A final refusal is not retried. A database or file store outage is.
 

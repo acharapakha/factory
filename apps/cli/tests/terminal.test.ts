@@ -528,6 +528,14 @@ describe("terminal", () => {
     ]);
   });
 
+  // Why: the owner has to see whether a remark still waits, and which run built on it.
+  it("talk names the run that received a remark and says which one waits", async () => {
+    const { run } = await setup("asks");
+    const { stdout } = await run("talk", "item-2");
+    expect(stdout).toContain('You  "Keep it"  Received by run-0\n');
+    expect(stdout).toContain('You  "Keep it"  Waiting for the next writer turn\n');
+  });
+
   // A numbered answer is meaningful only beside the quoted labels and the exact question revision.
   it("answer previews the choices and submits the selected option against the question", async () => {
     const { run, observed } = await setup("asks");
