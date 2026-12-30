@@ -76,12 +76,11 @@ During an open turn, reasoning items yield `working` without their content. With
 
 ## Tokens
 
-The tokens of a turn come from its last line.
-They are the sum of all calls of the model in that turn, the ones that shorten a long conversation included.
+The JSON stream gives counts with its terminal line only.
+After an interruption the host can read the last reported counts from the program's native rollout.
+For a resumed thread the connector takes the native file position and cumulative counts before the invocation so later counts belong to this turn.
+The terminal measurement supersedes the running counts.
 Cached input is part of the input.
-On a resumed thread the program counts all its turns together, so the connector takes off what it last read for the thread.
-A turn that ends without reporting usage is counted when the program next reports usage for the thread.
-This was seen with Codex 0.179.0 against a local stand-in for the model.
 
 ## Limits of time
 

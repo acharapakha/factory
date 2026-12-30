@@ -1,5 +1,6 @@
 // The program's output: one JSON object per line. What a line means is the connector's to say.
 
+import { createReadStream } from "node:fs";
 import { OutputProblem } from "./problem.ts";
 
 const FRAME_BYTES = 16 * 1024 * 1024;
@@ -95,4 +96,19 @@ export async function* readLines(output: AsyncIterable<Uint8Array>): AsyncGenera
     if (held > FRAME_BYTES) throw new OutputProblem("fatal", "frame_too_large");
   }
   if (held > 0) throw new OutputProblem("transient", "output_cut_off");
+}
+
+/** Reads a native JSONL record without depending on the program's lifetime or the spelling of its rows. */
+export async function* readRecord(path: string, offset = 0): AsyncGenerator<Fields> {
+  try {
+    for await (const line of readLines(createReadStream(path, { start: offset }))) {
+      try {
+        yield parseLine(line);
+      } catch {
+        // An interrupted row can precede a later complete measurement.
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof OutputProblem && error.reason === "output_cut_off")) throw error;
+  }
 }

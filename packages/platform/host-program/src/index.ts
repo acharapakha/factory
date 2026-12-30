@@ -8,6 +8,7 @@ export {
   parseLine,
   readLines,
   readNamed,
+  readRecord,
   text,
   type Usage,
   unknown,

@@ -161,6 +161,7 @@ export async function execute(
     end?: Extract<Event, { type: "turn.completed" | "turn.limit" | "error" }>;
     quota?: QuotaObservation;
   } = {};
+  const meter = usage.invocation(p.check.profileId);
   async function* events() {
     if (handle.processInfo) resources.program = () => handle.processInfo?.();
     try {
@@ -187,7 +188,9 @@ export async function execute(
             said = [];
             break;
           case "usage":
-            await usage.observe(event);
+            if (event.quality !== "exact") break;
+            if (handle.measureUsage) await meter.final(event);
+            else await usage.observe(event);
             break;
           case "rate_limit_observed":
             requireHost(
@@ -210,6 +213,7 @@ export async function execute(
     }
   }
   try {
+    if (handle.measureUsage) await meter.start(handle);
     interrupted(signal);
     const gate = await handleOutput(output, { kind: "transcript", events: events() });
     const { end, quota } = observed;
@@ -235,6 +239,7 @@ export async function execute(
     if (!stalled && handle.unsent?.()) unsent();
     resources.local.closeProgram = () => handle.close();
     await resources.closeProgram();
+    await meter.finish(runtime);
     await resources.step("run_folder_failed", () => rm(runDir, { force: true, recursive: true }));
   }
 }

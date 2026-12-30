@@ -25,6 +25,7 @@ import type {
   RuntimeValues,
   SessionHandle,
   SessionProfile,
+  UsageReport,
 } from "@acharapakha/factory-ports/worker-runtime";
 import { INERT_TOOLS } from "./check-script.ts";
 import { type Cause, type Frame, type Reason, readComplaint, readFrames } from "./frames.ts";
@@ -37,6 +38,7 @@ import {
   programName,
   programSwitches,
 } from "./settings.ts";
+import { agyCheckpoint } from "./usage.ts";
 
 /** One question to the program before a start. */
 const ASK_MS = 20_000;
@@ -124,39 +126,62 @@ async function checkServers(urls: ServerUrls, token: string, signal: AbortSignal
 
 /**
  * The tokens of one turn. The program tells them after each answer of the model and again as a sum at the end. After a
- * stop the sum can know more than the answers did. Without it nobody knows what the last answer used, so there is no
- * total: a spending limit would take a part for the whole. After a failure a sum of zero counts only if the provider
- * refused before the model took any step.
+ * stop the sum can know more than the answers did. A running reading counts just the answers that reported.
+ * After a failure a sum of zero counts only if the provider refused before the model took any step.
  */
-function meter() {
-  const NAMES = ["inputTokens", "outputTokens", "cachedTokens"] as const;
+function meter(report?: UsageReport) {
   /** By answer: a report that comes again replaces the one before. */
-  const answers = new Map<string, Usage>();
+  const answers = new Map<string, Required<Omit<Usage, "cacheWriteTokens">>>();
   let begun = false;
   let retries = 0;
   let result: Result | undefined;
   return {
-    read(frame: Frame): void {
+    async read(frame: Frame, opened: boolean) {
       if (["text", "broken_answer", "tool", "unnamed", "shortened"].includes(frame.kind)) begun = true;
       // One such line comes with a refusal. With more of them nobody knows how the earlier tries ended.
       if (frame.kind === "retry" && ++retries > 1) begun = true;
-      if (frame.kind === "text" || frame.kind === "broken_answer")
-        answers.set(frame.id, { ...answers.get(frame.id), ...frame.usage });
-      else if (frame.kind === "completed" || frame.kind === "failed") result = frame;
+      if (frame.kind === "text" || frame.kind === "broken_answer") {
+        const { inputTokens, cachedTokens, outputTokens } = frame.usage;
+        if (
+          inputTokens !== undefined &&
+          cachedTokens !== undefined &&
+          outputTokens !== undefined &&
+          (inputTokens || outputTokens)
+        ) {
+          answers.set(frame.id, { inputTokens, cachedTokens, outputTokens });
+          if (report && opened) {
+            const running = this.running();
+            if (running) await report(running);
+          }
+        }
+      } else if (frame.kind === "completed" || frame.kind === "failed") {
+        result = frame;
+        // The process may still be draining when its host goes away.
+        if (opened && Object.values(frame.usage).some(Boolean)) await report?.(frame.usage);
+      }
+    },
+    running() {
+      if (!answers.size) return;
+      let inputTokens = 0,
+        cachedTokens = 0,
+        outputTokens = 0;
+      for (const usage of answers.values()) {
+        inputTokens += usage.inputTokens;
+        cachedTokens += usage.cachedTokens;
+        outputTokens += usage.outputTokens;
+      }
+      return { inputTokens, cachedTokens, outputTokens };
     },
     /** `readable`: every line was understood. Another one could stand for work. */
     total(readable: boolean): Usage | undefined {
       if (result === undefined) return undefined;
       const { usage: sum } = result;
-      const known = NAMES.flatMap((name) => {
-        const count = sum[name];
-        if (count === undefined) return [];
-        const told = [...answers.values()].reduce((all, usage) => all + (usage[name] ?? 0), 0);
-        return [[name, Math.max(told, count)] as const];
-      });
+      if (Object.values(sum).some(Boolean)) return sum;
+      const running = this.running();
+      // With a snapshot listener the host already has the steps. Leave it free to read later native counts.
+      if (running) return report ? undefined : running;
       const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);
-      const proven = result.kind === "completed" || (refused && readable && !begun);
-      return proven || known.some(([, count]) => count > 0) ? Object.fromEntries(known) : undefined;
+      if (result.kind === "completed" || (refused && readable && !begun)) return sum;
     },
   };
 }
@@ -343,9 +368,14 @@ class Output {
 }
 
 /** The turn's events. Returns how the turn ended by its output alone. */
-async function* readTurn(plan: SessionPlan, reading: Reading, program: Program): AsyncGenerator<Event, Ended> {
+async function* readTurn(
+  plan: SessionPlan,
+  reading: Reading,
+  program: Program,
+  report?: UsageReport,
+): AsyncGenerator<Event, Ended> {
   const output = new Output(plan, reading, program.version);
-  const tokens = meter();
+  const tokens = meter(report);
   const host = watchHost(plan.tools);
   let problem: unknown;
   const stop = () => void reading.running.stop().catch(() => {});
@@ -357,12 +387,12 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
     // The program still tells what the turn has used. The turn's own end reports a stop that fails.
     stop();
   };
-  const take = (line: string): readonly Event[] => {
+  const take = async (line: string): Promise<readonly Event[]> => {
     const events: Event[] = [];
     plan.heard?.("line", line);
     try {
       for (const frame of readFrames(line)) {
-        tokens.read(frame);
+        await tokens.read(frame, output.opened);
         if (frame.kind === "text" || frame.kind === "broken_answer") plan.heard?.("model", frame.text);
         if (host.ran(frame)) throw hostTool();
         if (problem !== undefined || reading.state === "stopping") continue;
@@ -386,7 +416,7 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
     return undefined;
   };
   try {
-    for (let line = await next(); line !== undefined; line = await next()) yield* take(line);
+    for (let line = await next(); line !== undefined; line = await next()) yield* await take(line);
   } finally {
     // Whoever reads the turn has left.
     if (more) stop();
@@ -409,6 +439,7 @@ async function* readTurn(plan: SessionPlan, reading: Reading, program: Program):
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
 export function openSession<V extends RuntimeValues>(plan: SessionPlan, host?: AgyHost): SessionHandle<V> {
   const { profile, tools, urls, rules, runDir, conversation } = plan;
+  let report: UsageReport | undefined;
   const handle = openTurn<Program, Event>({
     ...(host && { launch: host.launch }),
     format: (parts) => programInput(parts.join("\n\n")),
@@ -436,8 +467,15 @@ export function openSession<V extends RuntimeValues>(plan: SessionPlan, host?: A
         },
       };
     },
-    read: (reading, program) => readTurn(plan, reading, program),
+    read: (reading, program) => readTurn(plan, reading, program, report),
   });
   // Only `rate_limit_observed` carries a value of V, and this connector never yields it.
-  return { ...handle, turn: (input) => handle.turn(input) as AsyncGenerator<RuntimeEvent<V>> };
+  return {
+    ...handle,
+    async measureUsage(observe) {
+      report = observe;
+      return agyCheckpoint(host?.home ?? userHome(), runDir, conversation);
+    },
+    turn: (input) => handle.turn(input) as AsyncGenerator<RuntimeEvent<V>>,
+  };
 }
