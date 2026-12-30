@@ -1,0 +1,28 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:OpenRunFolderResult:1
+title: OpenRunFolderResult
+$comment: "lifecycle: draft."
+description: Show the editor and warning on success or the reason on refusal.
+type: object
+additionalProperties: false
+required: [requestId, answer]
+properties:
+  requestId: { type: string, format: uuid }
+  answer:
+    type: object
+    discriminator: { propertyName: variant }
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [variant, runId, editor, warning]
+        properties:
+          variant: { const: opened }
+          runId: { $ref: "urn:factory:common:RunId:1" }
+          editor: { type: string }
+          warning: { type: string }
+      - type: object
+        additionalProperties: false
+        required: [variant, reason]
+        properties:
+          variant: { const: refused }
+          reason: { type: string }

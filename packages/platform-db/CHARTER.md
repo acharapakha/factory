@@ -126,6 +126,7 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `readTogether` exposes the stage runtime pin and the release named by a manifest reference in the same transaction as the approval evidence.
 - `readTogether` offers `itemAttemptUsage(itemId)` for the reservations that could execute, including replaced attempts and excluding completed journal adoptions. Each row gives the attempt's traversal, its stage if still on the route, its own session's provider and model, and either the recorded counts or null. A report without a known split omits `counts.cacheWriteTokens`. A null `receivedAt` with counts means the report predates receipt times.
 - `readTogether` offers `projectSpendRows()` for the owner report. It returns ticket identifiers for numbered starts, unlinked items, spend settings at the last decision (or the latest resolved settings before a decision), and usage by attempt with UTC decision and receipt times. A live reservation without counts is pending. A refusal or a proven non-launch leaves no gap. No ticket or launch text is returned.
+- `readTogether` offers `itemRuns(itemId)` for that item alone, with the same run details in start order across its traversals.
 - `readTogether` offers `itemRunSpendRows(itemId)` with starts, spend attempts and run metadata across all tries of the same connector and source object.
   An unlinked item stands alone.
   Assembly or runtime resolution links a run to the item.

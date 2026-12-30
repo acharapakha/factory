@@ -390,12 +390,15 @@ export type { JournalRef } from "./types/session/JournalRef.ts";
 export type { JournalRequest } from "./types/session/JournalRequest.ts";
 export type { LaunchContent } from "./types/session/LaunchContent.ts";
 export type { MailboxWakeup } from "./types/session/MailboxWakeup.ts";
+export type { OpenRunFolderInput } from "./types/session/OpenRunFolderInput.ts";
+export type { OpenRunFolderResult } from "./types/session/OpenRunFolderResult.ts";
 export type { PrepareCommitRequest } from "./types/session/PrepareCommitRequest.ts";
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
 export type { ReproductionRequest } from "./types/session/ReproductionRequest.ts";
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
+export type { RunActions } from "./types/session/RunActions.ts";
 export type { RunActivity } from "./types/session/RunActivity.ts";
 export type { RunCommandSignal } from "./types/session/RunCommandSignal.ts";
 export type { RunFence } from "./types/session/RunFence.ts";
@@ -1024,12 +1027,15 @@ export {
   validateJournalRequest,
   validateLaunchContent,
   validateMailboxWakeup,
+  validateOpenRunFolderInput,
+  validateOpenRunFolderResult,
   validatePrepareCommitRequest,
   validateProvisionDisposition,
   validateQuotaPollRequest,
   validateReadTurnRequest,
   validateReproductionRequest,
   validateReviewAnswer,
+  validateRunActions,
   validateRunActivity,
   validateRunCommandSignal,
   validateRunFence,

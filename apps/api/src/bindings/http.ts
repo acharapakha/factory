@@ -296,6 +296,10 @@ export function httpHandler(
     if (!segments) return problem(request, response, "invalid_request");
     const route = match(request.method ?? "", segments);
     if (!route || !mayCall(principal, route.operationId)) return problem(request, response, "access_denied");
+    if (route.operationId === "GetRunActions" || route.operationId === "OpenRunFolder") {
+      const peer = request.socket.remoteAddress?.replace(/^::ffff:/, "");
+      if (peer !== "127.0.0.1" && peer !== "::1") return problem(request, response, "access_denied");
+    }
     if ("noStore" in route && route.noStore) response.setHeader("Cache-Control", "no-store");
     const params = Object.fromEntries(route.parameters.map(({ name, index }) => [name, segments[index] ?? ""]));
     if (!Object.values(params).every(validateId)) return problem(request, response, "invalid_request");

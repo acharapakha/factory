@@ -150,6 +150,7 @@ export function reads(tx: Tx, projectId: string) {
     },
     /** What `readWork` gives. */
     work: async (itemId: string) => (await workOf(tx, known(itemId))) ?? null,
+    itemRuns: (itemId: string) => tx.query(spendRuns, [known(itemId)]),
     workRuns: (itemId: string) => tx.query(workRuns, known(itemId)),
     /** The items that tickets started, each with its work, the newest start first, from the one that follows `after`. */
     async startedWork(after: string | null, limit: number) {

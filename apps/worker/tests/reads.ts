@@ -21,6 +21,7 @@ export function database(rows: Partial<Reads>): Reads {
     }),
     work: unexpected,
     workRuns: unexpected,
+    itemRuns: unexpected,
     startedWork: unexpected,
     delegation: unexpected,
     helperReports: unexpected,

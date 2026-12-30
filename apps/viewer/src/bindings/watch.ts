@@ -68,7 +68,7 @@ export async function watch(binding: ClientOptions, runId: string, root: string,
       return finish("attempt_superseded");
     }
     if (["completed", "failed", "cancelled", "superseded"].includes(phase)) {
-      return finish("closed");
+      return finish(attempt ? "closed" : "run_ended");
     }
     if (attemptId !== null) attempt ??= { attemptId, generation };
     return !signal.aborted;

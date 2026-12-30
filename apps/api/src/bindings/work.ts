@@ -55,12 +55,15 @@ function neverBegan({ item, intake }: Work): string | undefined {
   return intake.undelivered ? START_NOT_DELIVERED : undefined;
 }
 
+export const isWorking = (phase: string) =>
+  ["provisioning", "admitting", "in_turn", "idle", "recovering"].includes(phase);
+
 function taskRow(assignmentId: Task["assignmentId"], runs: Work["runs"]): Task {
   // Runs of one assignment follow each other: the open one is the present one. The last one began last.
   const run = runs.find(({ phase }) => !ENDED.includes(phase)) ?? runs.at(-1);
   if (!run) return { assignmentId, state: "unknown" };
   const { runId, phase } = run;
-  const working = ["provisioning", "admitting", "in_turn", "idle", "recovering"].includes(phase);
+  const working = isWorking(phase);
   return {
     assignmentId,
     state: phase === "completed" ? "done" : working ? "running" : "unknown",
