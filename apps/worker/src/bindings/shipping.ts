@@ -1034,11 +1034,12 @@ export function shipping(
       if (!writers) return undefined;
       const second = traversalId.startsWith(SECOND_LOOK);
       const { quoted, comparison, planOfReview, pair } = await previousReview(change, traversalId, read);
+      const correction = quoted && planOfReview?.kind === "item";
       return {
         writers,
         ...(quoted && { objections: quoted }),
         ...(planOfReview && { planOfReview }),
-        ...((pair || (isBigChange(summary.files) && !second)) &&
+        ...((pair || (isBigChange(summary.files) && !second && !correction)) &&
           planOfReview?.kind !== "mechanical" &&
           !planOfReview?.only && { big: true }),
         workspace: { repository: repoId, baseRevision: headRevision },

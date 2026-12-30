@@ -257,16 +257,23 @@ describe("earlier try", () => {
       },
     } satisfies Row;
     const file = { path: "a.ts", status: "added" as const, additions: 800, deletions: 0, binary: false };
+    let beforeFix = { ...file, additions: 600 };
     const fixes: Reads = {
       ...db,
       reviewLabels: async () => reviewerLabels,
       changeSummary: async (id, revision) => {
         const saved = await db.changeSummary(id, revision);
-        return saved && { ...saved, files: [file] };
+        return saved && { ...saved, files: [revision === joined ? beforeFix : file] };
       },
     };
-    let delta = [{ ...file, path: "elsewhere.ts", additions: 1 }];
+    let delta = [{ ...file, additions: 200 }];
     const judge = shipping(options, undefined, async () => ({ files: delta }));
+    previous = [objection];
+    const larger = await judge.reviewed(first, "review", fixes);
+    expect(larger?.planOfReview?.kind).toBe("item");
+    expect(larger?.big).toBeUndefined();
+    beforeFix = file;
+    delta = [{ ...file, path: "elsewhere.ts", additions: 1 }];
     for (const focus of ["design", "correctness"]) {
       previous = [
         { ...objection, focus },

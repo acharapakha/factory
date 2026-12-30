@@ -128,16 +128,19 @@ export function reads(tx: Tx, projectId: string) {
         reviewDigest(earlier) !== plan.priorDigest
       )
         return [];
+      // A silent correction settles nothing. Keep its own outcome for the gate.
+      const silent = previous && (!first.answer || first.phase !== "completed" || first.refusal);
       if (plan.only) {
         const objector = earlier.find((row) => row.focus === plan.only && row.answer?.answer === "ask_owner");
         const other =
           earlier.find((row) => row.focus !== plan.only && row.answer?.answer === "approve") ?? objector?.other;
         if (!objector || other?.answer?.answer !== "approve" || rows.length !== 1 || first.focus !== plan.only)
           return [];
-        // A silent correction settles nothing. Keep its own outcome for the gate.
-        if (previous && (!first.answer || first.phase !== "completed" || first.refusal)) return earlier;
+        if (silent) return earlier;
         return [{ ...first, judgement: plan.kind, other: { runId: other.runId, answer: other.answer } }];
       }
+      const sole = earlier.length === 1 && earlier[0]?.focus === null && earlier[0].answer?.answer === "ask_owner";
+      if (silent && plan.kind === "item" && sole && rows.length === 1 && first.focus === null) return earlier;
     }
     return rows.map((row) => ({ ...row, judgement: plan.kind }));
   }

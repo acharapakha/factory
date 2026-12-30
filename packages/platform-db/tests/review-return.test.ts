@@ -217,8 +217,8 @@ describe("review return", () => {
     mock.restore();
   });
 
-  it("a lone correction retains the other approval only while the exact earlier pair still stands", async () => {
-    const row = (id: string, focus: string, traversal: string, head: string, objection = false) => ({
+  it.each([null, "design"])("a silent correction keeps the objection (focus %s)", async (focus) => {
+    const row = (id: string, focus: string | null, traversal: string, head: string, objection = false) => ({
       run_id: id,
       traversal_id: traversal,
       focus,
@@ -239,17 +239,15 @@ describe("review return", () => {
       },
     });
     const head = "b".repeat(40);
-    const prior = [
-      row("one", "correctness", "before", change.headRevision),
-      row("two", "design", "before", change.headRevision, true),
-    ];
-    const current = row("again", "design", "after", head);
+    const objection = row("two", focus, "before", change.headRevision, true);
+    const prior = focus ? [row("one", "correctness", "before", change.headRevision), objection] : [objection];
+    const current = row("again", focus, "after", head);
     const planOfReview = {
       kind: "item",
       headRevision: head,
       diffDigest: digest(head),
       previous: "before",
-      only: "design",
+      ...(focus && { only: focus }),
       priorDigest: digest("missing"),
     };
     let answered = false;
@@ -283,10 +281,11 @@ describe("review return", () => {
     expect(await read()).toMatchObject({ runId: "again", answer: null });
     const previous = () => readTogether(ctx, (db) => db.reviewRuns(itemId, "next", true));
     expect(await previous()).toContainEqual(
-      expect.objectContaining({ runId: "two", headRevision: change.headRevision, answer: prior[1]?.answer }),
+      expect.objectContaining({ runId: "two", headRevision: change.headRevision, answer: objection.answer }),
     );
     answered = true;
     expect(await previous()).toMatchObject([{ runId: "again", answer: current.answer }]);
+    if (!focus) return;
     expect(await read()).toMatchObject({
       runId: "again",
       answer: current.answer,
