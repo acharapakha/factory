@@ -677,6 +677,20 @@ describe("items", () => {
         return operations;
       };
       expect(await sweep()).toEqual(["publish"]);
+      if (end === "cancelled") {
+        // The tracker confirmed both the original start and the ordinary cancellation.
+        await asOwner(
+          `insert into public.tracker_updates
+            select project_id,item_id,intake_id,'started','ready','working','confirmed',null,1,1
+            from public.intakes where item_id=$1`,
+          [id],
+        );
+        await asOwner(
+          `update public.tracker_updates set state='confirmed',target_state_id='ready',confirmation=2
+          where item_id=$1 and desired='unstarted'`,
+          [id],
+        );
+      }
       const receipt = await take(owner, "take");
       expect(receipt.disposition).toBe("applied");
       const status = await member.getWorkStatus(id);
@@ -691,7 +705,23 @@ describe("items", () => {
       const page = await member.listWork({});
       expect(page.items[0]?.status).toEqual(status);
       expect(page.items[0]?.reason).toEqual({ projectId, itemId: id });
-      expect(await trackerUpdates(context)).toEqual([]);
+      const [restart] = await trackerUpdates(context);
+      if (restart?.desired !== "started") expect.unreachable();
+      expect(restart.expectedStateId).toBe(end === "cancelled" ? "ready" : "working");
+      const observed = {
+        ...restart,
+        stateId: restart.expectedStateId,
+        authorized: true,
+        states: [{ teamId: "team", id: "working", category: "started" as const, name: "In Progress" }],
+      };
+      const move = await observeTrackerUpdate(context, restart, observed);
+      if (end === "cancelled") expect(move).toEqual({ issueId: restart.issueId, stateId: "working" });
+      else expect(move).toBeUndefined();
+      expect((await start("again")).decline?.recovery).toEqual({ variant: "ref", recoveryRef: "ticket_taken_over" });
+      const working = await readTogether(context, (read) => read.ticketsAtWork(restart.connectorInstanceId));
+      expect(working.has(restart.issueId)).toBe(true);
+      // The fixture still lists this ticket as Todo.
+      expect((await member.getTicketQueue()).answer?.list.tickets[0]?.state).toBe("started");
       expect(
         await observeTrackerUpdate(context, pending, {
           ...pending,

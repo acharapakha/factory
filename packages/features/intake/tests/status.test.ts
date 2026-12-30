@@ -19,6 +19,11 @@ const states = {
   cancelled: ["unstarted", null],
 } as const satisfies Record<ItemState, readonly [ReturnType<typeof desired>, ReturnType<typeof desired>]>;
 
+it("keeps the owner's ticket in progress even after ordinary cancellation", () => {
+  for (const status of ["stopping", "cancelled", "failed"] as const)
+    expect(desired({ status, takenOver: true, accepted: false, unsettledMerge: false })).toBe("started");
+});
+
 describe("status", () => {
   for (const status of [null, ...(Object.keys(states) as ItemState[])]) {
     it(`tracker status for ${status ?? "an admission"} with and without a merge`, () => {

@@ -149,8 +149,8 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `takeOverWork` records a verified owner's first takeover of a failed or cancelled item with the command key and time.
   It refuses takeover while a shipment is unsettled.
   It leaves the item state and transition time intact.
-  It supersedes pending tracker moves under the start lock and prevents new ones.
-  A write already sent can still be checked.
+  A takeover prevents both manual and automatic starts of the ticket.
+  Tracker reconciliation replaces a pending return to Todo and checks a write already sent.
 
 - The same sweep passes verified opening operations of failed or cancelled items to the probe callback after their shipments settle.
   It excludes items with a merge that may have applied or a recorded takeover.

@@ -176,6 +176,7 @@
     "runtime_revoked:rejected": "You rejected the change, and the version of the factory that this ticket began with was withdrawn. Nothing was merged.",
     "workflow_failed": "The factory failed while it worked on this item.",
     "takeover_requires_end": "Only a cancelled or failed item can be taken over. A start that never became an item cannot be taken over.",
+    "ticket_taken_over": "The owner took over this ticket and the factory cannot start it again.",
     "takeover_pending_shipment": "This item has an unsettled shipment. Retry take-over after it settles.",
     "owner_cancelled": "You cancelled it.",
     "cancelled_with_ship_operation_in_progress": "You cancelled it while it was shipping. Check the repository.",

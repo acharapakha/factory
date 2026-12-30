@@ -104,7 +104,7 @@ export function takeOverWork(ctx: ProjectContext, request: CommandRequest) {
         decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_pending_shipment" } },
       };
     await tx.query(sql.takeOver, ctx.projectId, target, key);
-    await tx.query(sql.supersedeTrackerUpdates, target, "pending");
+    await tx.query(sql.supersedeTrackerUpdates, target, "pending", "unstarted");
     return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
   });
 }
@@ -261,7 +261,12 @@ export async function ticketsAtWork(tx: Tx, connectorInstanceId: string): Promis
   const working = (await activeTries(tx.query)).filter(
     (found) => found.status !== "delivered" && found.record.sourceObject.connectorInstanceId === connectorInstanceId,
   );
-  return new Map(working.map(({ record, ticket }) => [record.sourceObject.sourceObjectId, ticket.identifier]));
+  return new Map(
+    [...working, ...(await tx.query(sql.heldTickets, connectorInstanceId))].map(({ record, ticket }) => [
+      record.sourceObject.sourceObjectId,
+      ticket.identifier,
+    ]),
+  );
 }
 
 type OwnerStart = [
@@ -370,6 +375,7 @@ function startIntake(
       }
     }
     const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
+    if (last?.takenOver && !auto) return refused("ticket_taken_over");
     const active = await activeTries(tx.query);
     const running = last !== undefined && active.some(({ itemId }) => itemId === last.itemId);
     if (

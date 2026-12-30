@@ -169,9 +169,15 @@ function decodeTry(row: Readonly<Record<string, unknown>>): LatestTry {
     throw new Error("Invalid stored intake");
   return { ...decode(row), status, endReason, undelivered };
 }
+const owned = "i.item_id in (select item_id from public.item_takeovers)";
+export const heldTickets = declare<[string], Intake>(
+  "callback",
+  `select ${columns} from public.intakes i where connector_id=$1 and ${owned}`,
+  decode,
+);
 export const latestTry = declare<[string, string], LatestTry & { takenOver: boolean }>(
   "callback",
-  `${latest.replace("select ", "select exists(select from public.item_takeovers where item_id=i.item_id) taken_over,")} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
+  `${latest.replace("select ", `select exists(select from public.intakes i where i.connector_id=$1 and i.source_object_id=$2 and ${owned}) taken_over,`)} i.connector_id=$1 and i.source_object_id=$2 order by i.try_number desc limit 1`,
   (row) => ({ ...decodeTry(row), takenOver: row.taken_over === true }),
 );
 /** How many tries a suggestion has had. A cancelled one says nothing about the suggestion, so it doesn't count. */
@@ -400,7 +406,7 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
   )
   select i.intake_id,i.item_id,i.connector_id,i.source_object_id,i.ticket#>>'{tracker,teamId}' team_id,
     coalesce(c.target_state_id,i.ticket#>>'{tracker,stateId}') expected,c.desired previous,p.status,
-    exists(select from public.item_takeovers where item_id=i.item_id) taken_over,
+    (${owned}) taken_over,
     u.desired,u.expected_state_id,u.target_state_id,u.state,u.reason,u.claims,
     proof.revision,proof.assessment,
     exists(select from public.operations o
@@ -425,7 +431,7 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
         and newer.source_object_id=i.source_object_id and newer.try_number>i.try_number
         and newer.record->>'disposition'<>'dismissed' and not ${undelivered("newer")})
     and c.desired is distinct from 'completed'
-    and (c.desired is distinct from 'unstarted' or proof.revision is not null)
+    and (c.desired is distinct from 'unstarted' or proof.revision is not null or ${owned})
   order by i.received_at,i.intake_id`,
   (row) => {
     const {
@@ -509,7 +515,8 @@ export const queueTrackerUpdate = declare<[string, string, string, TrackerStatus
      values ($1,$2,$3,$4,$5,'pending',0)
      on conflict (project_id,item_id,desired) do update set expected_state_id=excluded.expected_state_id,
        target_state_id=null,state='pending',reason=null,claims=0,confirmation=null
-     where tracker_updates.state='superseded' and ${switchedOff} is not true
+     where (tracker_updates.state='superseded' and ${switchedOff} is not true)
+        or (tracker_updates.state='confirmed' and excluded.desired='started')
      returning true as queued
    )
    select * from queued
@@ -564,9 +571,9 @@ export const supersedeEarlierTries = declare<[string, string, number], void>(
      and u.state in ('pending','needs_owner')`,
   () => {},
 );
-export const supersedeTrackerUpdates = declare<[string, TrackerUpdate["state"]], void>(
+export const supersedeTrackerUpdates = declare<[string, TrackerUpdate["state"], TrackerStatus], void>(
   "callback",
-  "update public.tracker_updates set state='superseded' where item_id=$1 and state=$2",
+  "update public.tracker_updates set state='superseded' where item_id=$1 and state=$2 and desired=$3",
   () => {},
 );
 

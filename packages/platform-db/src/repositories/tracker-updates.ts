@@ -9,7 +9,9 @@ import { invalid } from "./refusal.ts";
 export type { TrackerStatus, TrackerUpdate } from "../statements/intakes.ts";
 
 type Facts = ReturnType<typeof sql.trackerFacts.decode>;
-type Desired = (facts: Pick<Facts, "status" | "accepted" | "unsettledMerge">) => sql.TrackerStatus | "pause" | null;
+type Desired = (
+  facts: Pick<Facts, "status" | "accepted" | "unsettledMerge" | "takenOver">,
+) => sql.TrackerStatus | "pause" | null;
 
 async function reconcile(
   tx: Tx,
@@ -20,13 +22,13 @@ async function reconcile(
 ): Promise<sql.TrackerUpdate | undefined> {
   const { update, source, intakeId, previous, expectedStateId } = facts;
   // A possibly sent start has to be read back first. Its result determines the expected state of the end.
-  const desired = facts.takenOver ? null : decide(facts);
+  const desired = decide(facts);
   if (!missing && (update?.state === "sending" || update?.state === "verifying"))
     return update.desired === desired ? update : { ...update, verifyOnly: true };
   if (missing && (!desired || desired === "pause")) return update;
   if (desired === "pause" || (!desired && update?.state === "needs_owner")) return;
   if (update?.desired === desired) return update;
-  if (update) await tx.query(sql.supersedeTrackerUpdates, source.itemId, update.state);
+  if (update) await tx.query(sql.supersedeTrackerUpdates, source.itemId, update.state, update.desired);
   if (!desired || previous === desired) return;
   const queued = await tx.query(sql.queueTrackerUpdate, project, source.itemId, intakeId, desired, expectedStateId);
   if (queued.length !== 1) invalid("Tracker update was not queued");

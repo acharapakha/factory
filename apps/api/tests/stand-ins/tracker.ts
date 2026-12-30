@@ -142,6 +142,7 @@ export async function trackerScenario(
           const desired = args[1]({
             status: pass <= 2 ? null : "delivered",
             accepted: pass > 2,
+            takenOver: false,
             unsettledMerge: false,
           });
           return pass < 4 && desired !== resting && (desired === "started" || desired === "completed")

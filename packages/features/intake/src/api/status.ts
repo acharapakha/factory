@@ -10,14 +10,17 @@ import {
 import type { WorkflowStateInfo } from "@acharapakha/factory-ports/work-source";
 
 export function desired({
+  takenOver,
   status,
   accepted,
   unsettledMerge,
 }: {
+  takenOver?: boolean;
   status: ItemState | null;
   accepted: boolean;
   unsettledMerge: boolean;
 }): TrackerStatus | "pause" | null {
+  if (takenOver) return "started";
   if (status === "stopping") return "pause";
   if (status === "delivered" || status === "closed") return accepted ? "completed" : null;
   if (status === "cancelled" || status === "failed") return accepted || unsettledMerge ? null : "unstarted";
