@@ -467,7 +467,7 @@ describe("assembly", () => {
     });
     expect(content.rules).not.toMatch(/Commit the finished change|get_work_context/);
     expect(content.rules).toContain(
-      "For a runtime leak (risky_behaviour), show how a real secret reaches someone who should not see it.",
+      "For a runtime leak (risky_behaviour), show how private or secret information reaches someone who should not see it.",
     );
     const pins = `${review.baseRevision} ${head}`;
     for (const command of [`git diff ${pins}`, `git diff --stat ${pins}`, `git diff ${pins} -- PATH`])

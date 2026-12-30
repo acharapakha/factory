@@ -29,7 +29,7 @@ Input from users, the network, files or other services is always real and expose
 
 ## When you review a change
 
-Object only when the change breaks the ticket's main flow, loses work, leaks information, or approves or merges wrongly.
+Object only when the change breaks the ticket's main flow, loses data, work or money, leaks information, or approves or merges wrongly.
 Unneeded code is a reason only when it causes such a fault. Otherwise name the smaller or clearer way in your summary.
 Accept a clear error for a rare case. If a fix would expand the ticket, suggest a separate ticket and let this one pass.
 
