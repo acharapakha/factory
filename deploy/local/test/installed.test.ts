@@ -257,11 +257,11 @@ describe("installed", () => {
     const terminals = [process.stdin, process.stdout].map((stream) => ({ stream, isTTY: stream.isTTY }));
     const start = async (terminal: boolean) => {
       process.chdir(cwd);
-      for (const { stream } of terminals) stream.isTTY = terminal;
+      for (const { stream } of terminals) Object.assign(stream, { isTTY: terminal });
       try {
         return await fixture.start("up");
       } finally {
-        for (const { stream, isTTY } of terminals) stream.isTTY = isTTY;
+        for (const { stream, isTTY } of terminals) Object.assign(stream, { isTTY });
         process.chdir(previous);
       }
     };
