@@ -44,6 +44,8 @@ export {
 export { itemRunSpend, projectSpend } from "./spend.ts";
 export { divideTiming, type TimedItem, workTiming } from "./timing.ts";
 
+export const CANCELLED_WORK_MS = 7 * 86_400_000;
+
 export interface HostStoreOptions {
   readonly db: Pick<ReturnType<typeof openRepositories>, "resolveScope">;
   readonly output?: ReturnType<typeof outputBuffer>;
@@ -134,8 +136,9 @@ export function hostStore({
         return split(context, itemId, question);
       },
     }),
-    ended: async ({ projectId, runIds }) => {
-      const ended = await readEndedRuns(await scopeOf(projectId), runIds);
+    ended: async ({ projectId, runIds, kept }) => {
+      const cutoff = kept ? new Date(Date.now() - CANCELLED_WORK_MS) : undefined;
+      const ended = await readEndedRuns(await scopeOf(projectId), runIds, cutoff);
       for (const runId of ended) output?.keep(projectId, runId, null);
       return ended;
     },

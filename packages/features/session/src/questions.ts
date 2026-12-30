@@ -53,6 +53,8 @@ export interface StoredPolicy {
 export type TurnOrigin = Pick<TurnExecution, "batchId" | "turnContentDigest">;
 /** At most `MAX_RUNS` runs of one project. */
 export interface RunsQuestion {
+  /** For parked work, exclude cancellations still within the owner’s retention period. */
+  readonly kept?: true;
   readonly projectId: ProjectId;
   readonly runIds: readonly RunId[];
 }
@@ -167,7 +169,7 @@ const areRuns = (value: unknown): value is RunId[] =>
   isList(value) && value.length <= MAX_RUNS && value.every(validateRunId);
 const asksForRuns = (value: unknown): value is RunsQuestion =>
   isObject(value) &&
-  Object.keys(value).length === 2 &&
+  ("kept" in value ? value.kept === true && Object.keys(value).length === 3 : Object.keys(value).length === 2) &&
   "projectId" in value &&
   validateProjectId(value.projectId) &&
   "runIds" in value &&

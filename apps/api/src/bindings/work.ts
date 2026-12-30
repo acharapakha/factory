@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
   type ClientPrincipal,
   type OwnerCommand,
@@ -20,9 +21,11 @@ import {
   type AgentReport,
   notMoving,
   roundRetryReason,
+  WORK_FOLDER_HEADER,
 } from "@acharapakha/factory-contracts/words";
 import { readChange, type StoredWait } from "@acharapakha/factory-features/broker/api";
-import { readAgentStatus } from "@acharapakha/factory-features/session/api";
+import { parkedFolders } from "@acharapakha/factory-features/session/activities/host";
+import { CANCELLED_WORK_MS, readAgentStatus } from "@acharapakha/factory-features/session/api";
 import {
   acceptCommand,
   isOwner,
@@ -319,6 +322,7 @@ export function workBindings(
   db: Repositories,
   servingBuild: string,
   live?: Parameters<typeof readAgentStatus>[2],
+  host?: { data: string; ownsInstance: (caller: ClientPrincipal) => Promise<boolean> },
 ): readonly Binding[] {
   async function withReports(
     caller: ClientPrincipal,
@@ -499,14 +503,31 @@ export function workBindings(
     ["CancelWork", control("CancelWork", "cancel")],
     [
       "TakeOverWork",
-      async (caller, input, { projectId, id }, _stepUp, check) => {
+      async (caller, input, { projectId, id }, _stepUp, check, clean) => {
         const context = await openForOwner(db, caller, projectId);
         if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
         const command = readCommand(input);
         if (command.expectedRevision !== undefined || !validateTakeOverWork(command.payload))
           throw new OperationProblem("invalid_request");
         await check?.();
-        return storeCommand(takeOverWork(context, commandRequest("TakeOverWork", id, command, {}, servingBuild)));
+        const receipt = await storeCommand(
+          takeOverWork(context, commandRequest("TakeOverWork", id, command, {}, servingBuild)),
+        );
+        if (!host || receipt.disposition !== "applied" || !(await host.ownsInstance(caller))) return receipt;
+        const [item, runs] = await readTogether(context, (read) => Promise.all([read.item(id), read.workRuns(id)]));
+        if (item?.status !== "cancelled" || !item.takenOverAt) return receipt;
+        const until = Date.parse(item.takenOverAt) + CANCELLED_WORK_MS;
+        if (until <= Date.now()) return receipt;
+        const kept = await parkedFolders(join(host.data, "projects", context.projectId, "runs"));
+        const paths = runs.flatMap(({ runId }) => kept.get(runId) ?? []);
+        if (!paths.length) return receipt;
+        const header = [new Date(until).toISOString(), ...paths.map(encodeURIComponent)].join(",");
+        if (header.length > MAX_REPORTS_BYTES || !(await clean?.(paths)))
+          throw new OperationProblem(
+            "POLICY_STORE_UNAVAILABLE",
+            "Taken over, but the kept folder paths could not be returned.",
+          );
+        return new JsonWithHeaders(receipt, { [WORK_FOLDER_HEADER]: header, "cache-control": "no-store" });
       },
     ],
   ];

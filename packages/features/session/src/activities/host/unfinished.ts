@@ -165,11 +165,7 @@ export async function parkWork(workspace: string, slot: string, name: string) {
 
 export const workMember = async (slot: string) => (await entries(slot)).find((name) => member.test(name));
 
-export async function removeEndedWork(
-  runs: string,
-  ended: (runIds: readonly RunId[]) => Promise<readonly RunId[]>,
-  report: (line: string) => void,
-) {
+export async function parkedFolders(runs: string) {
   const kept = join(runs, "kept");
   const folders = new Map<RunId, string[]>();
   for (const key of await entries(kept)) {
@@ -179,6 +175,15 @@ export async function removeEndedWork(
     const owner = name && member.exec(name)?.[1];
     if (name && validateRunId(owner)) folders.set(owner, [...(folders.get(owner) ?? []), join(slot, name)]);
   }
+  return folders;
+}
+
+export async function removeEndedWork(
+  runs: string,
+  ended: (runIds: readonly RunId[]) => Promise<readonly RunId[]>,
+  report: (line: string) => void,
+) {
+  const folders = await parkedFolders(runs);
   const owners = [...folders.keys()];
   for (let from = 0; from < owners.length; from += MAX_RUNS)
     for (const owner of await ended(owners.slice(from, from + MAX_RUNS)))

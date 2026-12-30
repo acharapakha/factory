@@ -46,3 +46,5 @@ export const TICKET_LABEL_REFUSALS_HEADER = "Factory-Ticket-Label-Refusals";
 
 /** Comma-separated own-layer commit IDs for the suggestions in `ListSuggestionWork`, in list order. */
 export const SUGGESTION_OWN_COMMITS_HEADER = "Factory-Suggestion-Own-Commits";
+
+export const WORK_FOLDER_HEADER = "Factory-Work-Folder";
