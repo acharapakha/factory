@@ -42,6 +42,22 @@ export function projectImages(
     async serve(host: SessionHostOptions, scanner: Scanner, key: string, opening: AsyncDisposableStack) {
       if (!settings.environment) return;
       const { commands, run: _, ...choice } = settings.environment;
+      async function clean(text: string, ...tokens: string[]) {
+        const bytes = Buffer.from(text);
+        const exact = scanExact(bytes, [
+          key,
+          ...tokens,
+          ...host.accountEmails.map((asciiCaseInsensitive) => ({ asciiCaseInsensitive })),
+        ]);
+        const scanned = await scanner.scan(bytes);
+        return exact.ok && !exact.value.length && scanned.ok && !scanned.value.length;
+      }
+      const text = [choice.instructions, ...Object.values(commands ?? {})].filter(Boolean).join("\n");
+      if (text && !(await clean(text).catch(() => false))) {
+        report("Take the secret out of the environment block of the project file and restart the runner.");
+        opening.use(await serveEnvironments(host, false));
+        return;
+      }
       const lines = Object.entries(commands ?? {}).map(([name, value]) => `${name}: ${value}`);
       const brief = lines.length ? ["The project file gives these commands.", ...lines].join("\n") : "";
       if (!Object.keys(choice).length) {
@@ -65,15 +81,8 @@ export function projectImages(
           async function log(messages: string[]) {
             if (!messages.length) return;
             const output = messages.map((line) => line.slice(-2048)).join("\n");
-            const bytes = Buffer.from(output);
-            const exact = scanExact(bytes, [
-              key,
-              new URL(input.network.env.HTTPS_PROXY).username,
-              ...host.accountEmails.map((asciiCaseInsensitive) => ({ asciiCaseInsensitive })),
-            ]);
-            const scanned = await scanner.scan(bytes);
             host.progress(
-              exact.ok && !exact.value.length && scanned.ok && !scanned.value.length
+              (await clean(output, new URL(input.network.env.HTTPS_PROXY).username))
                 ? `Project build output ${JSON.stringify(output).replace(/[\p{Bidi_Control}\u2028\u2029]/gu, "")}`
                 : "Project build output withheld by the secret check.",
             );

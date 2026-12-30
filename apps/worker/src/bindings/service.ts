@@ -150,15 +150,16 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
         if (copied.ok) {
           const target = { repository: repoId, baseRevision: copied.value.revision };
           // Only intake supplies an item. A later round or join may fetch a different target.
-          if (
-            itemId &&
-            config.environment &&
-            !(await requestEnvironment(join(dataRoot, projectId, "host"), { itemId, ...target }).catch(() => false))
-          ) {
-            report(`Item ${itemId} could not start. Check the runner log for the project environment and start again.`);
-            return err("environment_refused");
-          }
-          return ok(target);
+          if (!itemId || !config.environment) return ok(target);
+          const root = join(dataRoot, projectId, "host");
+          const ready = await requestEnvironment(root, { itemId, ...target }).catch(() => undefined);
+          if (ready) return ok(target);
+          report(
+            ready === false
+              ? `Item ${itemId} could not start. Check the runner log for the project environment and start again.`
+              : `Item ${itemId} could not start. The runner couldn't be asked for the project environment.`,
+          );
+          return err("environment_refused");
         }
         const { kind } = copied.error;
         // GitHub may answer again. Everything else needs a person.

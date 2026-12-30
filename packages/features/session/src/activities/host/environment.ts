@@ -110,21 +110,23 @@ async function line(socket: Socket) {
   throw new Error("Missing environment reply");
 }
 
+/** Only an explicit refusal returns false. A missing or broken connection gives no answer. */
 export async function requestEnvironment(root: string, request: Target) {
   const socketPath = await read(address(root));
-  if (!socketPath) return false;
+  if (!socketPath) return;
   const socket = connect(socketPath);
   socket.setTimeout(26 * 60_000, () => socket.destroy());
   try {
     socket.write(`${JSON.stringify(request)}\n`);
-    return (await line(socket)) === "ready";
+    const reply = await line(socket);
+    if (reply === "ready" || reply === "refused") return reply === "ready";
   } finally {
     socket.destroy();
   }
 }
 
 /** Only the local control worker can ask for a build. It never supplies a path, proxy grant or image. */
-export async function serveEnvironments(host: SessionHostOptions, brief: string, build?: Build) {
+export async function serveEnvironments(host: SessionHostOptions, brief: string | false, build?: Build) {
   const { root } = host;
   await privateParent(root);
   // A full project path can exceed the platform's Unix socket path limit.
@@ -143,6 +145,10 @@ export async function serveEnvironments(host: SessionHostOptions, brief: string,
     const signal = AbortSignal.any([cancelled.signal, stop.signal]);
     const input: unknown = JSON.parse(await line(socket));
     requireHost(target(input), "invalid_environment_request");
+    if (brief === false) {
+      socket.end("refused\n");
+      return;
+    }
     const { itemId, repository, baseRevision } = input;
     requireHost(!busy.has(itemId), "environment_busy");
     busy.add(itemId);
