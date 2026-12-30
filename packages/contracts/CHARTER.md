@@ -76,6 +76,7 @@ The draft round read carries the stored position, decision and latest finished h
 A draft stage entry can carry the recent round ends and their total.
 A transition can name a verified refusal as the cause of cancellation or a completed merge as proof of delivery with a note.
 The draft launch can name a previous mirror for comparison without changing the review answer.
+It can also name the sealed local copy of the last push for a continuing writer.
 
 - `.` exports `buildAttachCommand`, which builds read-only attach arguments from a grant and structured target.
 - `.` exports `foldPath`, `foldPlainPath`, `foldLiteralRoot` and `unsupportedGlobSyntax` so policy and delegation compare repository paths with the same Unicode and syntax rules. These functions inspect spellings only.

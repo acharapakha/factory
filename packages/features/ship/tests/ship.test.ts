@@ -505,6 +505,20 @@ describe("ship", () => {
     expect(findings?.find((f) => f.code === "protected_path")?.subjects).toStrictEqual(["private/original"]);
   });
 
+  // Why: the owner must see a protected file that the join names for previously pushed history.
+  it("names a restored protected path on the approval", async () => {
+    const { snapshot, assess, store } = await fixture();
+    if (!(snapshot.summary && snapshot.policy && snapshot.critical)) expect.unreachable();
+    const path = "src/CHARTER.md";
+    snapshot.policy.protectedPaths = ["**/CHARTER.md"];
+    snapshot.summary.files.push({ path, status: "modified", additions: 0, deletions: 0, binary: false });
+    snapshot.critical.files = [...snapshot.critical.files, { path, change: "changed" }];
+    const result = await assess();
+    expect(result.variant).toBe("owner_required");
+    const findings = store.records.get(result.assessmentRef)?.assessment.findings;
+    expect(findings?.find((f) => f.code === "protected_path")?.subjects).toStrictEqual([path]);
+  });
+
   // Why: an already pushed branch after denial needs a CI finding and must never receive new authority.
   it("a denied merge can report red CI on the pushed head only", async () => {
     const { store, snapshot, assess } = await fixture({ requiredChecks: ["ci-ok"] });

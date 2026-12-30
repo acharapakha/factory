@@ -81,7 +81,7 @@ export interface ShipSnapshot {
   amendments: GateFacts["amendments"];
   justifications: GateFacts["justifications"];
   actor: ActorRef;
-  /** What the rules for critical changes look at. The files are those between the base and the head of the source. */
+  /** Files between the base and head, including protected paths the joined summary names from earlier commits. */
   critical: {
     files: readonly ChangedFile[];
     /** All paths that differ from the first head sent back after a failed check. */

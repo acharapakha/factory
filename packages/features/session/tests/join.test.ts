@@ -406,6 +406,30 @@ describe("join", () => {
     });
   });
 
+  // Why: taking back a protected edit must still name the path for approval of the previously pushed history.
+  it("joins a correction that restores a protected file to the target version", async () => {
+    const last = fixture({ "CHARTER.md": "policy\n" }, { "CHARTER.md": "wrong\n" }, { other: "target\n" });
+    const correction = fixture({ "CHARTER.md": "policy\n" }, { work: "fixed\n" }, { other: "target\n" });
+    const result = await correction.joined({
+      protectedPaths: ["**/CHARTER.md"],
+      onto: {
+        path: last.change,
+        baseRevision: last.baseRevision,
+        headRevision: last.headRevision,
+        from: last.headRevision,
+      },
+    });
+    expect(result.files).toContainEqual({
+      path: "CHARTER.md",
+      status: "modified",
+      additions: 0,
+      deletions: 0,
+      binary: false,
+    });
+    expect(result.diff).not.toContain("CHARTER.md");
+    expect(git(result.mirrorPath, "show", `${result.headRevision}:CHARTER.md`)).toBe("policy");
+  });
+
   it("a join after a push keeps that commit first and checks the change against main", async () => {
     const f = fixture({}, { ours: "work\n" }, { ".github/main": "main only\n" });
     const { made, request, seen } = await f.run({ pushed: true }, ["main only"]);

@@ -44,6 +44,7 @@ For a route with review, the gate requires a completed answer for the current re
 The answer binds the full diff and head even when the reviewer compared against a previous round.
 A review follows a join only through stored proof from the reviewed head to the current head.
 The gate checks the original diff digest and records the review and the proof with the new diff.
+The approval names protected paths in a joined summary even when a path has no net diff and was touched only in the history that goes out with the push.
 
 `./activities` exports `shipActivities(store, host, ci?, reviews?, main?)` and the storage types.
 `shipStore(context, { source, join, closeForJoin, closeConflictedMerge, facts, privateText, shipment })` is the store on the project's database.
