@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Server } from "node:http";
 import { dirname, join } from "node:path";
@@ -39,7 +39,7 @@ function writer(root?: string, target = execution) {
   };
   const { createSandbox, exec } = f.options.containers;
   const mounted = new Map<string, string>();
-  const engine = { unreadable: false, captures: 0 };
+  const engine = { unreadable: false, captures: 0, ignoredBytes: 0 };
   function kept() {
     const folder = join(runs, "kept");
     if (!existsSync(folder)) return [];
@@ -69,6 +69,8 @@ function writer(root?: string, target = execution) {
       expect(argv[4]).toContain("GIT_DIR=/workspace/.git GIT_WORK_TREE=/kept");
       expect(readFileSync(join(workspace, ".git", "config"), "utf8")).toBe("fresh");
       if (engine.unreadable) exitCode = 1;
+      else if (engine.ignoredBytes && /^\s*workspace_git add (?:.* )?(?:-f|--force)(?: |$)/m.test(argv[4] ?? ""))
+        output = Buffer.alloc(engine.ignoredBytes);
       else {
         const tracked = readFileSync(join(path, "tracked"), "utf8");
         const added = readFileSync(join(path, "new"), "utf8");
@@ -117,6 +119,7 @@ describe("unfinished writer work", () => {
       await closeHostFixtures();
     } finally {
       mock.restore();
+      jest.useRealTimers();
     }
   });
 
@@ -257,5 +260,109 @@ describe("unfinished writer work", () => {
     expect(next.kept()).toEqual([]);
     expect(readFileSync(next.file, "utf8")).toBe("base");
     expect(existsSync(next.extra)).toBe(false);
+  });
+
+  it("recovers edits alongside a 9 MiB ignored artifact", async () => {
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    f.edit();
+    await host.end();
+
+    const next = writer(f.root, retry);
+    next.engine.ignoredBytes = 9 * 1024 * 1024;
+    await (await next.open()).ready();
+    next.restored();
+  });
+
+  it("keeps each run's edits when the task and starting revision match", async () => {
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    f.edit("first run");
+    await host.end();
+
+    const fence = { ...execution.fence, runId: "another-run" };
+    if (!validateFence(fence)) expect.unreachable();
+    const other = writer(f.root, { ...execution, fence });
+    const otherHost = await other.open();
+    await otherHost.ready();
+    const startingWork = readFileSync(other.file, "utf8");
+    other.edit("other run");
+    await otherHost.end();
+    expect(startingWork).toBe("base");
+    expect(other.kept()).toHaveLength(2);
+  });
+
+  it("removes the preparation sandbox before tearing down the run after a read timeout", async () => {
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    f.edit();
+    await host.end();
+
+    const next = writer(f.root, retry);
+    const nextHost = await next.open();
+    const deadline = new AbortController();
+    const { timeout } = AbortSignal;
+    spyOn(AbortSignal, "timeout").mockImplementation((ms) => (ms === 30_000 ? deadline.signal : timeout(ms)));
+    const reading = Promise.withResolvers<void>();
+    const { exec, remove } = next.options.containers;
+    next.options.containers.exec = (id, scope, command) => {
+      if (!id.endsWith("-kept")) return exec(id, scope, command);
+      reading.resolve();
+      return new Promise<never>(() => {});
+    };
+    next.options.containers.remove = async (id, scope, options) => {
+      if (!id.endsWith("-kept")) return remove(id, scope, options);
+      await Promise.resolve();
+      next.steps.push("remove-preparation");
+      throw new Error("preparation sandbox removal failed");
+    };
+    const ready = nextHost.ready();
+    await reading.promise;
+    deadline.abort();
+    const ending = nextHost.end();
+    await ready;
+    expect(await ending).toMatchObject({ disposition: "removed" });
+    expect(next.steps.filter((step) => step.startsWith("remove-") || step === "network")).toEqual([
+      "remove-preparation",
+      `remove-${next.sandboxes[0]?.operationId}`,
+      "remove-empty-folders",
+      "network",
+    ]);
+  });
+
+  it("sets aside a silent writer's edits when its container cannot capture them", async () => {
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    const { exec } = f.options.containers;
+    f.options.containers.exec = (id, scope, command) =>
+      command.argv[0] === "bash" && command.workdir === "/workspace"
+        ? Promise.resolve(err({ kind: "not_found", resource: "container", id }))
+        : exec(id, scope, command);
+    jest.useFakeTimers();
+    let now = 0;
+    spyOn(performance, "now").mockImplementation(() => now);
+    const interrupted = Promise.withResolvers<void>();
+    f.state.interrupted = interrupted.resolve;
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      f.edit();
+      for (const ms of [600_000, 120_000]) {
+        now += ms;
+        jest.advanceTimersByTime(ms);
+      }
+      await interrupted.promise;
+    };
+    await expect(host.run(execution)).rejects.toMatchObject({
+      type: "turn_lost",
+      details: [expect.objectContaining({ reason: "progress_silent" }), []],
+    });
+    expect(f.errors).toContain("progress_capture_failed");
+    const next = writer(f.root, retry);
+    await (await next.open()).ready();
+    next.restored();
   });
 });

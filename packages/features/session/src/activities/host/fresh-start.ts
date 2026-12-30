@@ -56,11 +56,10 @@ if [ "${"$"}{2:-}" = kept ]; then
   export GIT_DIR=/workspace/.git GIT_WORK_TREE=/kept GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
   export GIT_OBJECT_DIRECTORY="$dir/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES=/workspace/.git/objects
   workspace_git read-tree "$1"
-  workspace_git add -f -A
 else
   workspace_git read-tree HEAD
-  workspace_git add -A
 fi
+workspace_git add -A
 # Even a text diff can contain NULs when a path has the diff attribute. Send its size first.
 workspace_git diff --cached --binary --no-color --no-ext-diff --no-textconv --no-renames "$1" -- |
   head -c ${maxBytes + 1} > "$dir/patch"
@@ -234,38 +233,51 @@ export function freshStarts(host: SessionHostOptions) {
     const { containers } = host;
     const network = resources.network;
     if (!network) return;
-    const { scope } = resources.workBox;
+    const { operationId, scope } = resources.workBox;
     const signal = AbortSignal.timeout(limitMs);
     const timedOut = Promise.withResolvers<undefined>();
     using _timeout = addAbortListener(signal, () => timedOut.resolve(undefined));
     const readPatch = async () => {
-      const made = await containers.createSandbox({
-        ...resources.base,
-        ...resources.workBox,
-        networkId: network.id,
-        workspace: "read_only_clone",
-        temporaryHome: true,
-        keptWork: `${basename(slot)}/${name}`,
-        env: {},
-      });
-      if (!made.ok) return;
-      const id = made.value.id;
-      try {
-        if (signal.aborted || !(await containers.start(id, scope)).ok) return;
+      const made = await containers
+        .createSandbox({
+          ...resources.base,
+          operationId,
+          scope,
+          networkId: network.id,
+          workspace: "read_only_clone",
+          temporaryHome: true,
+          keptWork: `${basename(slot)}/${name}`,
+          env: {},
+        })
+        .catch(() => undefined);
+      if (!made?.ok) {
+        const found = await containers.listManaged({ projectId: scope.projectId });
+        const reader = found.ok && found.value.containers.find((item) => item.operationId === operationId);
+        if (reader) await containers.remove(reader.id, scope, { force: true });
+        return;
+      }
+      const { id } = made.value;
+      const read = async () => {
+        if (!(await containers.start(id, scope)).ok || signal.aborted) return;
         const output = { ...p.output, quarantine: async () => {} };
-        return await collect(
+        return collect(
           { box: { runtime: containers, containerId: id, scope }, output },
           revision,
           signal,
           (ends) => void ends.catch(() => {}),
           true,
         );
+      };
+      try {
+        if (signal.aborted) return;
+        const patch = await Promise.race([read(), timedOut.promise]);
+        if (!signal.aborted) return patch;
       } finally {
-        void containers.remove(id, scope, { force: true }).catch(() => {});
+        await containers.remove(id, scope, { force: true }).catch(() => {});
       }
     };
-    const patch = await Promise.race([readPatch(), timedOut.promise]).catch(() => undefined);
-    if (!patch || signal.aborted) note("The kept workspace could not be read or its changes failed the checks");
+    const patch = await readPatch().catch(() => undefined);
+    if (!patch) note("The kept workspace could not be read or its changes failed the checks");
     else if (patch.length) {
       const reason = await apply(p.box, revision, patch).catch(async () => {
         await retireWork(path, note);
@@ -309,10 +321,13 @@ export function freshStarts(host: SessionHostOptions) {
     let note = `The earlier attempt was stopped because it ${why}.`;
     if (writer && revision) {
       if (!earlier.patch || (earlier.patch.length && (await apply(writer, revision, earlier.patch))))
-        return `${note} The earlier changes could not be kept. Start from the clean workspace and take a different step.`;
+        return {
+          note: `${note} The earlier changes could not be kept. Start from the clean workspace and take a different step.`,
+          captureFailed: !earlier.patch,
+        };
       if (earlier.patch.length) note += ` ${restored}`;
     }
-    return `${note} ${goAhead}`;
+    return { note: `${note} ${goAhead}` };
   }
   const restored = "Its work is in /workspace as uncommitted changes.";
   const goAhead = "Check the work, go on from there and take a different step.";

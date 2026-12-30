@@ -257,7 +257,7 @@ export class Resources {
         );
         if (found) this.containerId = found.id;
         const reader = items.containers.find((i) => i.operationId === this.workBox.operationId);
-        if (reader) void containers.remove(reader.id, this.workBox.scope, { force: true }).catch(() => {});
+        if (reader) await containers.remove(reader.id, this.workBox.scope, { force: true }).catch(() => {});
         const net = items.networks.find((i) => i.kind === "sandbox-network" && i.operationId === this.operationId);
         if (net)
           this.network = {
@@ -393,22 +393,22 @@ export function retryCleanup(pending: Resources) {
 }
 
 export async function recover(host: SessionHostOptions) {
-  // Only startup can remove orphaned program folders. No session has been accepted yet.
   const names = await readdir(host.root);
   let failed = false;
-  for (const name of names) {
-    if (name !== "turns" && !/^turns-[a-f0-9]{64}$/.test(name)) continue;
-    try {
-      await rm(join(host.root, name), { force: true, recursive: true });
-    } catch {
-      failed = true;
-    }
-  }
   for (const name of names.filter(marker)) {
     try {
       await recoverOne(host, name);
     } catch {
       // One broken record must not prevent the cleanup of another run.
+      failed = true;
+    }
+  }
+  // Only startup can remove orphaned program folders. No session has been accepted yet.
+  for (const name of names) {
+    if (name !== "turns" && !/^turns-[a-f0-9]{64}$/.test(name)) continue;
+    try {
+      await rm(join(host.root, name), { force: true, recursive: true });
+    } catch {
       failed = true;
     }
   }

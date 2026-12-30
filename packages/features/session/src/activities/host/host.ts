@@ -318,9 +318,9 @@ export async function createSessionHost(options: SessionHostOptions) {
           recorded = true;
         });
       end.resolve();
-      if (recorded && earlier && loss.reason === earlier.reason && !stop.aborted)
-        fresh.keep(request.fence.runId, earlier);
-      if (owned && p && (p.exposed.aborted || (stall && !stop.aborted))) await p.resources.saveWork(undefined);
+      const carried = recorded && earlier && loss.reason === earlier.reason && !stop.aborted ? earlier : undefined;
+      if (carried) fresh.keep(request.fence.runId, carried);
+      if (owned && p && (p.exposed.aborted || carried?.patch)) await p.resources.saveWork(undefined);
       // Cleanup already in progress leaves its pending resources for teardown.
       const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
       if (stopped) {

@@ -10,7 +10,7 @@ export function workLocation(receipt: AssemblyReceipt, workspace: string, revisi
   const { projectId, assignmentId, runId } = receipt;
   const run = dirname(workspace);
   if (!isAbsolute(workspace) || basename(workspace) !== "workspace" || basename(run) !== runId) return;
-  const key = hash(JSON.stringify([projectId, assignmentId, revision])).slice(7);
+  const key = hash(JSON.stringify([projectId, runId, assignmentId, revision])).slice(7);
   return join(dirname(run), "kept", key);
 }
 

@@ -197,15 +197,15 @@ async function prepareOnce(
       projectId,
       activeValues: () => values(true),
     };
-    const oldNote = await fresh.take(receipt, revision, writer ? box : undefined);
+    const carried = await fresh.take(receipt, revision, writer ? box : undefined);
     const slot = writer && revision && folders.workspace && workLocation(receipt, folders.workspace, revision);
     const kept =
-      !oldNote && recoverWork && slot && revision
+      (!carried || carried.captureFailed) && recoverWork && slot && revision
         ? await fresh.recoverWork(resources, revision, slot, { box, output })
         : undefined;
     if (slot && revision && folders.workspace) await resources.saveWork({ workspace: folders.workspace, revision });
     if (kept) await retireWork(kept.path, (line) => reportWork(host, "unfinished_work_remove_failed", line));
-    const recoveryNote = oldNote ?? kept?.note;
+    const recoveryNote = kept?.note ?? carried?.note;
     const continued =
       !recoveryNote && earlier ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection) : undefined;
     const carriedPaths =
