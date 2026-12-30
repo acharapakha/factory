@@ -260,6 +260,7 @@ The session host can check both without a token.
 A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal.
 A stage of the validator reviews the finished change that `reviewed(itemId, traversalId)` names, and fails when there is none.
 For a `big` one each of the two reviewers gets a `focus` and its own task.
+A reviewer returning alone to an objection keeps that assignment and checks both concerns on the entire correction.
 Its launch content has `review`, its workspace is the commit under review, its rules ask for one JSON object as the last message, and it gets no tool of the factory.
 Through one it could read what the writer said about its own work.
 With `ownText`, the user's text for the role and stage stands at the end of all these rules, under a sentence that says it can't lift any rule.
@@ -336,6 +337,9 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 
 ### Host activities
 
+`reviewChanges` compares sealed Git objects in a temporary bare repository and returns changed files and line counts, a conflicted tree ID or proof that the new target preserved the change.
+It grants no approval.
+
 `turnObservation(tools, startedAtMs, now)` maps one execution's runtime events to activity rows. Give it the full tool names enabled for that launch, the UTC start in milliseconds and a monotonic reading. Pass each event and a new reading to `observe`, and call `interrupt(now)` if the stream stops early. Activity rows carry no conversation text, commands, arguments, file contents or tool results. Only known, enabled tools get a name. Calls are numbered within the turn. The final update measures the interval from session start, counting overlapping tools once. Missing starts, unmatched calls and interruptions leave the measurement incomplete.
 
 The read-only researcher can also return a triage finding or a single test for the unreleased bug route. `session.reproduce.v1` runs the sealed test on the original revision. The result is a report from untrusted code and cannot authorize shipping. **Before the bug route is released,** the host must ask control after writing the reproduction's marker whether the item still holds its turn, as it does for a session. Until then an item can give up its slot just before the reproduction starts, if its workflow is terminated from outside or the call times out on a slow host.
@@ -360,6 +364,7 @@ The read-only researcher can also return a triage finding or a single test for t
   The host uses only the named profile and requires its current pins to match the release.
   With `review` in it, the host clones its own sealed copy of the change, or the checked copy of its join that `joinedMirror` names, read-only, without a network, and starts the session with the workspace tools alone.
   A review can import the previous reviewed commit from a sealed mirror before the read-only mount.
+  With `mergeHead` it reproduces the conflicted tree and verifies its ID before offering the resolution diff.
   The checkout and answer stay on the new head.
   The content pins the optional local repository identity and base commit, model, effort, sandbox image digest, skill IDs and digests, and rules.
   A writer's prompt asks for a commit body of one short paragraph, or `## ` sections when the user's instructions name pull request sections, omitting any section that does not apply.

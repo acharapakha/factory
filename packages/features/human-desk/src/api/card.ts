@@ -462,7 +462,8 @@ export async function card(
   const own = history.findIndex(({ kind, approvalId }) => kind !== "review_return" && approvalId === scope.approvalId);
   const returns = own < 0 ? history : history.slice(0, own);
   // An older mark doesn't say what the reviewer objected to. The verified answer does.
-  const objections = answer === "ask_owner" ? ((await read.review(waiter.itemId))?.answer?.reasons ?? []) : [];
+  const result = answer === "approve" || answer === "ask_owner" ? await read.review(waiter.itemId) : null;
+  const objections = answer === "ask_owner" ? (result?.answer?.reasons ?? []) : [];
   const asking = (await read.openQuestions(waiter.itemId)).length > 0;
   // Older cards and returns that arrived after assessment can still show the owner's actual choice. A question is asked
   // only while it is open.
@@ -485,7 +486,20 @@ export async function card(
           published: operation.kind === "merge",
         })
       : null;
-  const reviewText = REVIEW[review];
+  const judgement = bundle.items.some(({ ref }) => ref.kind === "review_after_clean_join")
+    ? "Mechanical. Git proved the target join preserved the reviewed change."
+    : result?.judgement &&
+      {
+        mechanical: "Mechanical. The complete patch matches the approved version on a verified base.",
+        item:
+          result.other && result.other.answer?.headRevision !== result.headRevision
+            ? "Review item. Only the objector checked the correction in the disputed files."
+            : "Review item. The reviewers checked the changes since the previous review and any open objections.",
+        join: "Review item. The new target may affect the reviewed change.",
+        resolution: "Review item. The reviewers checked the conflict resolution against Git’s merge.",
+        rewrite: "Rewrite. More than half the source lines across the two changes differ. Full review.",
+      }[result.judgement];
+  const reviewText = [REVIEW[review], judgement].filter(Boolean).join(" ");
   const checks = effect.steps.find((step) => step.action === "merge")?.checks;
   const subject = operation.kind === "merge" ? `Merge pull request #${operation.openPr}` : operation.text?.title;
   if (!subject) return unshown("the pull request title cannot be read.");

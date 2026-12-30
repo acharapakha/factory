@@ -1,3 +1,4 @@
+import type { Digest } from "../common/Digest.ts";
 import type { Id } from "../common/Id.ts";
 
 /**
@@ -14,6 +15,22 @@ export type RuntimeResolution =
        * The writer of this project may ask for helpers. Absent means no.
        */
       helpers?: true;
+      /**
+       * The decision for a return, with the exact earlier answers it depends on.
+       */
+      planOfReview?: {
+        kind: "mechanical" | "item" | "join" | "resolution" | "rewrite";
+        headRevision: string;
+        diffDigest: Digest;
+        previous: Id;
+        priorDigest: Digest;
+        only?: "correctness" | "design";
+        /**
+         * Target where Git reproduced the entire earlier patch without a conflict or a changed entry.
+         */
+        joinedBase?: string;
+        conflictTree?: string;
+      };
       /**
        * The change that this review stage looks at is big, so two reviewers look at it at once. Absent means one.
        */

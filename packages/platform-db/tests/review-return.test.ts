@@ -3,7 +3,7 @@ import { validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { aFence, aLogicalTurn, approvalPolicy, testRunRules } from "@acharapakha/factory-testkit";
 import { Pool } from "pg";
-import { openRepositories, readTogether, recordApproval } from "../src/index.ts";
+import { openRepositories, readTogether, recordApproval, reviewDigest } from "../src/index.ts";
 
 const testCleanups: (() => unknown)[] = [];
 function registerTestCleanup(cleanup: () => unknown): void {
@@ -90,7 +90,10 @@ const check = {
   inputs: [],
 };
 
-async function session(history: string[]) {
+async function session(
+  history: string[],
+  reviews?: (sql: string, params: readonly unknown[]) => unknown[] | undefined,
+) {
   const writes: unknown[] = [];
   const locks: string[] = [];
   let turns: unknown[] = [];
@@ -112,7 +115,10 @@ async function session(history: string[]) {
   };
   function respond(sql: string, params: readonly unknown[]) {
     if (sql.includes("public.principals")) return [{ grant_kind: 1, lifecycle: 2, revision: 1 }];
+    const reviewed = reviews?.(sql, params);
+    if (reviewed) return reviewed;
     if (sql.includes("from public.activity_results")) return [];
+    if (sql.includes("planOfReview")) return [];
     if (sql.includes("public.activity_results")) return [{}];
     if (sql.includes("public.lock_labels")) {
       locks.push("labels");
@@ -209,6 +215,156 @@ async function session(history: string[]) {
 describe("review return", () => {
   afterEach(() => {
     mock.restore();
+  });
+
+  it("a lone correction retains the other approval only while the exact earlier pair still stands", async () => {
+    const row = (id: string, focus: string, traversal: string, head: string, objection = false) => ({
+      run_id: id,
+      traversal_id: traversal,
+      focus,
+      launched: true,
+      revoked: false,
+      phase: "completed",
+      head_revision: head,
+      diff_digest: digest(head),
+      decision: null,
+      answer: {
+        schemaVersion: 1,
+        headRevision: head,
+        diffDigest: digest(head),
+        answer: objection ? "ask_owner" : "approve",
+        summary: "Checked",
+        lookedAt: [],
+        reasons: objection ? [{ code: "unsure", text: "Check this.", paths: ["f"] }] : [],
+      },
+    });
+    const head = "b".repeat(40);
+    const prior = [
+      row("one", "correctness", "before", change.headRevision),
+      row("two", "design", "before", change.headRevision, true),
+    ];
+    const current = row("again", "design", "after", head);
+    const planOfReview = {
+      kind: "item",
+      headRevision: head,
+      diffDigest: digest(head),
+      previous: "before",
+      only: "design",
+      priorDigest: digest("missing"),
+    };
+    const { ctx } = await session([], (sql, params) => {
+      if (sql.includes("planOfReview"))
+        return params[1] === "before"
+          ? []
+          : [
+              {
+                traversal_id: "after",
+                result: {
+                  variant: "resolved",
+                  stageRuntimeRef: "runtime",
+                  runtimeManifestRef: "manifest",
+                  compatibilityEvidenceRef: "evidence",
+                  selectionRevision: 1,
+                  planOfReview,
+                },
+              },
+            ];
+      if (sql.includes("visible_launch_content")) return params[1] === "before" ? prior : [current];
+      if (sql.includes("candidates")) return [{ run_id: params[1] === "before" ? "two" : "again" }];
+    });
+    const read = () => readTogether(ctx, (db) => db.review(itemId));
+    expect(await read()).toBeNull();
+    planOfReview.priorDigest = await readTogether(ctx, async (db) =>
+      reviewDigest(await db.reviewRuns(itemId, "before")),
+    );
+    expect(await read()).toMatchObject({
+      runId: "again",
+      answer: current.answer,
+      other: { runId: "one", answer: prior[0]?.answer },
+    });
+    const approval = prior[0] ?? expect.unreachable();
+    approval.revoked = true;
+    expect(await read()).toBeNull();
+    approval.revoked = false;
+    approval.answer.summary = "Different";
+    expect(await read()).toBeNull();
+  });
+
+  it("an identical return keeps the original answer and covers only the proved head", async () => {
+    const headRevision = "b".repeat(40);
+    const planOfReview = {
+      kind: "mechanical",
+      headRevision,
+      diffDigest: change.diffDigest,
+      previous: "before",
+      priorDigest: digest("missing"),
+    };
+    const answer = { schemaVersion: 1, ...change, answer: "approve", summary: "Checked", lookedAt: [], reasons: [] };
+    const row = {
+      run_id: runId,
+      traversal_id: "before",
+      focus: null,
+      launched: true,
+      revoked: false,
+      phase: "completed",
+      head_revision: change.headRevision,
+      diff_digest: change.diffDigest,
+      decision: null,
+      answer,
+    };
+    let base = "c".repeat(40);
+    let selected = false;
+    const { ctx } = await session([], (sql, params) => {
+      if (sql.includes("planOfReview"))
+        return params[1] === null
+          ? [
+              {
+                traversal_id: "after",
+                result: {
+                  variant: "resolved",
+                  stageRuntimeRef: "runtime",
+                  runtimeManifestRef: "manifest",
+                  compatibilityEvidenceRef: "evidence",
+                  selectionRevision: 1,
+                  planOfReview,
+                },
+              },
+            ]
+          : [];
+      if (sql.includes("visible_launch_content")) return [row];
+      if (sql.includes("candidates")) return params[1] === "before" || selected ? [{ run_id: runId }] : [];
+      if (sql.includes("visible_change_summaries"))
+        return [
+          {
+            body: {
+              ...change,
+              repository: "repo",
+              headRevision: params[1],
+              baseRevision: params[1] === headRevision ? base : "c".repeat(40),
+              labels,
+              files: [],
+              truncated: false,
+              diffRef: "diff",
+              commitCount: 1,
+            },
+          },
+        ];
+    });
+    const read = () => readTogether(ctx, (db) => db.review(itemId));
+    planOfReview.priorDigest = await readTogether(ctx, async (db) =>
+      reviewDigest(await db.reviewRuns(itemId, "before")),
+    );
+    expect(await read()).toMatchObject({
+      answer,
+      coveredHead: headRevision,
+      judgement: "mechanical",
+      traversalId: "after",
+    });
+    selected = true;
+    expect(await read()).toBeNull();
+    selected = false;
+    base = "d".repeat(40);
+    expect(await read()).toBeNull();
   });
 
   it("history includes review returns in ordinal order without a program citation", async () => {

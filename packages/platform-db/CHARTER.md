@@ -27,6 +27,11 @@ A traversal can also carry recent round ends and their total for the writer's as
 The route and the lookup of a completed writer's journal are internal reads.
 A round's reason does not become an item outcome.
 
+`reviewDigest` binds the individual answers and assignments used by a return.
+The review read checks the recorded stage decision against those answers and the selected runs.
+It keeps the other approval with a sole returning reviewer and verifies both summaries before reporting an identical patch as covered.
+The answer keeps the commit its reviewer saw.
+
 - `readiness(role)` at `.` starts closed. `selfCheck(login)` closes the old connection before verifying the new one. Check `open` before admission and call `close()` on shutdown. Losing the connection closes admission.
 - `run` applies compatible schema expansions while tickets are open.
 - `keepReady(ready, login, lost)` checks a closed gate again every five seconds. It calls `lost` once when the database stayed away for a minute, so a service can end with that reason. It returns what ends the watch.

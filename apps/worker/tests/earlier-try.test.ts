@@ -256,6 +256,54 @@ describe("earlier try", () => {
         reasons: [{ code: "not_the_ticket", text: "Missing a case", paths: ["a.ts"] }],
       },
     } satisfies Row;
+    const file = { path: "a.ts", status: "added" as const, additions: 800, deletions: 0, binary: false };
+    const fixes: Reads = {
+      ...db,
+      reviewLabels: async () => reviewerLabels,
+      changeSummary: async (id, revision) => {
+        const saved = await db.changeSummary(id, revision);
+        return saved && { ...saved, files: [file] };
+      },
+    };
+    let delta = [{ ...file, additions: 1 }];
+    const judge = shipping(options, undefined, async () => ({ files: delta }));
+    for (const focus of ["design", "correctness"]) {
+      previous = [
+        { ...objection, focus },
+        { ...approved, runId: other, focus: focus === "design" ? "correctness" : "design" },
+      ];
+      const next = await judge.reviewed(first, "review", fixes);
+      expect(next?.planOfReview).toMatchObject({ kind: "item", only: focus });
+      expect(next?.big).toBeUndefined();
+      expect(next?.review.baseRevision).toBe(joined);
+      delta = [{ ...file, path: "elsewhere.ts", additions: 1 }];
+      expect((await judge.reviewed(first, "review", fixes))?.big).toBeTrue();
+      delta = [file];
+      expect((await judge.reviewed(first, "review", fixes))?.planOfReview?.kind).toBe("item");
+      delta = [{ ...file, additions: 801 }];
+      const rewrite = await judge.reviewed(first, "review", fixes);
+      expect(rewrite?.planOfReview?.kind).toBe("rewrite");
+      expect(rewrite?.big).toBeTrue();
+      expect(rewrite?.review.baseRevision).toBe(moved);
+      delta = [{ ...file, additions: 1 }];
+    }
+    previous = [approved];
+    // Neither a generated name nor Git's whitespace heuristic proves an unchanged tree.
+    for (const whitespaceOnly of [true, false]) {
+      const files = [{ ...file, path: whitespaceOnly ? "a.ts" : "generated/a.ts", additions: 2000 }];
+      const uncertain = shipping(options, undefined, async () => ({ files, whitespaceOnly }));
+      expect((await uncertain.reviewed(first, "review", fixes))?.planOfReview?.kind).toBe("item");
+    }
+    const identical = await judge.reviewed(first, "review", {
+      ...db,
+      changeSummary: async (_, revision) => ({
+        ...change,
+        headRevision: revision,
+        baseRevision: moved,
+        diffDigest: joinedDiff,
+      }),
+    });
+    expect(identical?.planOfReview?.kind).toBe("mechanical");
     for (const prior of [
       [],
       [{ ...approved, answer: null }],
@@ -286,6 +334,26 @@ describe("earlier try", () => {
     expect(withheld?.review.baseRevision).toBe(moved);
     expect(withheld?.objections).toBeUndefined();
 
+    // A clean merge can touch the same file and lack an exact proof. A conflict has its own comparison tree.
+    const tree = "f".repeat(40);
+    for (const conflictTree of [undefined, tree]) {
+      previous = [{ ...approved, headRevision, answer: { ...approved.answer, headRevision, diffDigest: diff } }];
+      const movedReview = await shipping(options, undefined, async () =>
+        conflictTree ? { conflictTree } : {},
+      ).reviewed(first, "review", {
+        ...reads({}, { joins: [join] }),
+        reviewRuns: async () => previous,
+        selectedRun: async () => reviewer,
+        changeJournal: async () => "previous",
+      });
+      expect(movedReview?.planOfReview?.kind).toBe(conflictTree ? "resolution" : "join");
+      expect(movedReview?.review).toMatchObject({
+        baseRevision: conflictTree ?? headRevision,
+        fullBaseRevision: moved,
+        diffDigest: joinedDiff,
+      });
+      expect(movedReview?.review.mergeHead).toBe(conflictTree ? headRevision : undefined);
+    }
     // A restart may pick up the target of an earlier join. Only its proof can exclude the target's edits.
     const corrected = "e".repeat(40);
     previous = [{ ...objection, headRevision, answer: { ...objection.answer, headRevision, diffDigest: diff } }];

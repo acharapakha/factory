@@ -84,6 +84,10 @@ properties:
         description: Original base for a full review if the changes since baseRevision are a rewrite.
         type: string
         pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
+      mergeHead:
+        description: Recreate the conflicted tree at baseRevision from this reviewed head and fullBaseRevision.
+        type: string
+        pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
       previousMirror:
         description: Sealed journal or checked join holding the last reviewed commit for the comparison only.
         type: string

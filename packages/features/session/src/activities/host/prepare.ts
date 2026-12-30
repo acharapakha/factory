@@ -139,11 +139,13 @@ async function prepareOnce(
       const path = /^journal-[0-9a-f]{64}$/.test(name)
         ? mirrorPath(host.root, name)
         : join(dirname(host.root), "joined", name);
-      await mirror(join(folders.workspace, ".git"), review.baseRevision.length, sink.runGit).take(
-        path,
-        review.baseRevision,
-        4 * 1024 ** 3,
-      );
+      const git = mirror(join(folders.workspace, ".git"), review.baseRevision.length, sink.runGit);
+      await git.take(path, review.mergeHead ?? review.baseRevision, 4 * 1024 ** 3);
+      if (review.mergeHead) {
+        requireHost(review.fullBaseRevision, "launch_content_mismatch");
+        const merged = await git.merge(review.fullBaseRevision, review.mergeHead);
+        requireHost("clashes" in merged && merged.tree === review.baseRevision, "launch_content_mismatch");
+      }
     }
     await stageSkills(host, folders.skills, skills);
     const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
