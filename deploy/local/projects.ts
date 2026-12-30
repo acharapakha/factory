@@ -1,6 +1,12 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { chooseCodeHost, codeHostNamed, codeHosts, noCodeHost } from "../../apps/api/src/bindings/code-hosts.ts";
+import {
+  type CodeHostList,
+  chooseCodeHost,
+  codeHostNamed,
+  codeHosts,
+  noCodeHost,
+} from "../../apps/api/src/bindings/code-hosts.ts";
 import { validateProjectName } from "../../packages/contracts/src/index.ts";
 import { claimsOf, parseProjectFileWithLaunch } from "../../packages/features/projects/src/api/index.ts";
 import { isAllowedHost } from "../../packages/features/projects/src/switches.ts";
@@ -93,6 +99,7 @@ export function readProjects(
   home: string,
   defaults: Parameters<typeof parseProjectFileWithLaunch>[1] & {
     readonly refusedWorkTypes?: ReadonlyMap<string, string>;
+    readonly codeHosts?: CodeHostList;
   },
   legacyAllowedHosts = "",
   draft?: Draft,
@@ -140,12 +147,13 @@ export function readProjects(
     const previous = ids.get(project.projectId);
     if (previous) throw new ProjectConflict("projectId", file, previous);
     ids.set(project.projectId, file);
+    const hosts = defaults.codeHosts ?? codeHosts;
     for (const { port, connector } of project.configuration.connectors)
-      if (port === "code-host" && !codeHostNamed(codeHosts, connector))
-        throw new Error(`${file}: ${noCodeHost(connector)}`);
+      if (port === "code-host" && !codeHostNamed(hosts, connector))
+        throw new Error(`${file}: ${noCodeHost(connector, hosts)}`);
     const { repositories = [], teams } = claimsOf(project, (configuration, repository) => {
       try {
-        return chooseCodeHost(configuration, repository).repositoryName;
+        return chooseCodeHost(configuration, repository, hosts).repositoryName;
       } catch (error) {
         throw new Error(`${file}: ${error instanceof Error ? error.message : String(error)}`);
       }

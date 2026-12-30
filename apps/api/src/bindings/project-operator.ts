@@ -16,7 +16,7 @@ import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { ProvisionError, readiness } from "@acharapakha/factory-platform-db";
 import { openDirectory } from "@acharapakha/factory-platform-db/provision";
-import { repositoryName } from "./code-hosts.ts";
+import { loadCodeHosts, repositoryName } from "./code-hosts.ts";
 import { databaseLogin, openDatabase } from "./database.ts";
 import { loadStepUpCredentials, StepUpSetupError } from "./step-up.ts";
 
@@ -86,9 +86,10 @@ export async function projectOperator(verb: "inventory" | "idle", env: Env, tick
     throw new SetupProblem("Could not check every project. Check the database and try again.");
   });
   if (verb === "inventory") {
+    const hosts = await loadCodeHosts(env);
     const projects = result.projects.map(({ setup, ...project }) => ({
       ...project,
-      ...(setup && { claims: claimsOf(setup, repositoryName) }),
+      ...(setup && { claims: claimsOf(setup, (configuration, entry) => repositoryName(configuration, entry, hosts)) }),
     }));
     return JSON.stringify({ ...result, projects });
   }

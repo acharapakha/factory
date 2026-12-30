@@ -1526,6 +1526,58 @@ describe("factory", () => {
     ).toStrictEqual(["postgres", "postgres/factory_app", "runner", "runner/key"]);
   });
 
+  it("the launcher checks projects with own code hosts, gives the worker own logins and keeps them out of the runner", async () => {
+    const user = home();
+    makeSecrets(places(undefined, { HOME: user }));
+    const at = places(join(user, ".factory"));
+    const root = join(at.home, "own");
+    const name = "connector-gitea";
+    await addOwn(
+      root,
+      {
+        kind: "connector",
+        name,
+        why: "Install code host",
+        files: [
+          { path: "connector.yaml", bytes: `id: ${name}\nkind: code-host\n` },
+          { path: "index.ts", bytes: `export const connector = { id: "${name}", title: "Gitea", open() {} };` },
+        ],
+      },
+      ownGit,
+    );
+    const file = join(at.home, "project.yaml");
+    const example = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+      .replace("<uuid>", PROJECT)
+      .replaceAll("github:gh:github.com:<account that gh is logged in with>", "gitea:octo")
+      .replace("<owner>:<repository>", "octo:widget")
+      .replaceAll(/<[^>]+>/g, "value")
+      .replace("connector-github", name);
+    writeFileSync(file, example, { mode: 0o600 });
+    const up = async () => (await factory("up", user, "/nonexistent", { FACTORY_OWN_ROOT: "/unrelated" })).stderr;
+    expect(await up()).toMatch(/factory\.ts own accept connector-gitea/);
+
+    const found = await findOwnConnector(root, name, undefined, ownGit);
+    if (!found) expect.unreachable();
+    if (!(await acceptOwn(root, name, found.digest, "connector", ownGit))) expect.unreachable();
+    const stderr = await up();
+    expect(stderr, stderr).not.toMatch(/project\.yaml can't be used|has no code host|GitHub's program gh/);
+
+    writeFileSync(
+      join(root, "connectors", name, "index.ts"),
+      `export const connector = { id: "${name}", title: "Gitea v2", open() {} };`,
+    );
+    expect(await up()).toMatch(/factory\.ts own accept connector-gitea/);
+
+    const stack = readStack(config);
+    prepare(at, stack);
+    const programs = plan(at, stack, machine, {}, { stackRuns: true, token: "", boardToken: "board-login" });
+    const worker = programs.find((program) => program.name === "worker")?.env;
+    const runner = programs.find((program) => program.name === "runner")?.env;
+    expect(worker?.FACTORY_OWN_ROOT).toBe(root);
+    expect(worker?.FACTORY_OWN_SECRETS_ROOT).toBe(join(at.secrets, "own"));
+    expect(runner?.FACTORY_OWN_SECRETS_ROOT).toBeUndefined();
+  });
+
   // Why: the first upgrade creates an open policy. Even a brief API start before closing it would admit work.
   it("an update closes the project before the API listens and reopens only after the runner", async () => {
     const programs = plan(

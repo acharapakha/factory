@@ -145,8 +145,11 @@ describe("own", () => {
   it("a connector or tool is on only while its files are the ones that the owner accepted", async () => {
     const { root, as, add, git } = await service();
     const files = [{ path: "connector.yaml", content: "kind: work-source\n" }];
+    const hostFiles = [{ path: "connector.yaml", content: "kind: code-host\n" }];
     const connector = { kind: "connector", name: "tracker", files };
+    const codeHost = { kind: "connector", name: "host", files: hostFiles };
     await add("owner", "", connector);
+    await add("owner", "", codeHost);
     await add("owner", "", { kind: "tool", name: "lookup" });
     const states = async () => {
       const { answer } = await as("owner").listOwn();
@@ -155,6 +158,7 @@ describe("own", () => {
     };
     const waiting = [
       ["lookup", "waiting"],
+      ["host", "waiting"],
       ["tracker", "waiting"],
     ];
     expect(await states()).toStrictEqual(waiting);
@@ -164,18 +168,23 @@ describe("own", () => {
       expect(await acceptOwn(root, name, digest, kind, git)).toBe(true);
     };
     await accept("connector", "tracker");
+    await accept("connector", "host");
     expect(await states()).toStrictEqual([
       ["lookup", "waiting"],
+      ["host", "on"],
       ["tracker", "on"],
     ]);
     await accept("tool", "lookup");
     expect(await states()).toStrictEqual([
       ["lookup", "on"],
+      ["host", "on"],
       ["tracker", "on"],
     ]);
     await add("owner", "", { ...connector, files: [...files, { path: "index.ts", content: "export {};\n" }] });
+    await add("owner", "", { ...codeHost, files: [...hostFiles, { path: "index.ts", content: "export {};\n" }] });
     expect(await states()).toStrictEqual([
       ["lookup", "on"],
+      ["host", "waiting"],
       ["tracker", "waiting"],
     ]);
   });

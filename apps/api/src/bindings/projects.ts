@@ -38,10 +38,11 @@ import { openSetupRepositories } from "@acharapakha/factory-platform-db/provisio
 import { Connection } from "@temporalio/client";
 import {
   type CodeHostEntry,
+  type CodeHostList,
   CodeHostProblem,
   chooseCodeHost,
   codeHostNamed,
-  codeHosts,
+  loadCodeHosts,
   noCodeHost,
 } from "./code-hosts.ts";
 import { StartError } from "./database.ts";
@@ -101,6 +102,7 @@ async function copyFromCodeHost({ repo, open }: ChosenCodeHost, branch: string, 
 async function mergeRuleOnCodeHost({ repo, open }: ChosenCodeHost, branch: string): Promise<string | undefined> {
   const host = open();
   try {
+    if (!host.mergeRule) return mergeRules.own;
     const read = await host.mergeRule(repo, branch);
     if (!read.ok) return mergeRules.unreadable;
     const rule = read.value;
@@ -144,6 +146,7 @@ const mergeRules = {
   unreadable:
     "It couldn't be read whether GitHub requires checks, an up-to-date branch or a merge queue before the factory " +
     "merges an approved change directly into the target branch. Look at the rules of that branch on GitHub.",
+  own: "This code host doesn't report branch merge rules. Check the rules of the target branch there.",
 };
 
 /** Each program that can run an agent: how its owner knows it, who starts it and where its path is set. */
@@ -220,7 +223,7 @@ function readProject(
   text: string,
   defaults: Defaults,
   { roles, workTypes }: Packs,
-  hosts: readonly CodeHostEntry[],
+  hosts: CodeHostList,
   trackers: readonly TrackerEntry[],
   own: Awaited<ReturnType<typeof loadOwnProviders<OpenProvider>>>,
   env?: Env,
@@ -261,7 +264,7 @@ function readProject(
   const { repos, connectors } = project.configuration;
   // All of them, also one that nothing uses yet: after the first ticket the setup can't be changed any more.
   for (const { port, connector } of connectors) {
-    if (port === "code-host" && !codeHostNamed(hosts, connector)) throw new SetupProblem(noCodeHost(connector));
+    if (port === "code-host" && !codeHostNamed(hosts, connector)) throw new SetupProblem(noCodeHost(connector, hosts));
     if (port === "work-source" && !trackerNamed(trackers, connector))
       throw new SetupProblem(noTracker(connector, trackers));
   }
@@ -607,6 +610,7 @@ export async function projectCommand(
     throw new SetupProblem(
       `Use: project setup <file>, project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
     );
+  const hosts = outside.codeHosts ?? (await loadCodeHosts(env));
   const list = outside.trackers ?? (await loadTrackers(env));
   if (verb === "check") {
     const shipped = await loadPacks();
@@ -619,7 +623,7 @@ export async function projectCommand(
       await readProjectFile(file),
       defaults,
       { common, roles, workTypes },
-      outside?.codeHosts ?? codeHosts,
+      hosts,
       list,
       await loadOwnProviders<OpenProvider>(env.FACTORY_OWN_ROOT, console.error),
       undefined,
@@ -632,7 +636,7 @@ export async function projectCommand(
     namespace: ensureNamespace,
     copy: copyFromCodeHost,
     mergeRule: mergeRuleOnCodeHost,
-    codeHosts,
+    codeHosts: hosts,
     trackers: list,
     skills: listSkills,
     ...outside,

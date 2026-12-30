@@ -1,13 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import * as projects from "@acharapakha/factory-features/projects/api";
+import { acceptOwn, addOwn, findOwnConnector, type listOwn } from "@acharapakha/factory-platform/own";
 import * as db from "@acharapakha/factory-platform-db";
 import * as provision from "@acharapakha/factory-platform-db/provision";
-import { chooseCodeHost, codeHosts, pullRequestUrl, repositoryName } from "../src/bindings/code-hosts.ts";
+import {
+  chooseCodeHost,
+  codeHosts,
+  loadCodeHosts,
+  pullRequestUrl,
+  repositoryName,
+} from "../src/bindings/code-hosts.ts";
 import { calls, quiet, second } from "./fixtures/code-hosts.ts";
 
 const example = () =>
@@ -212,6 +228,150 @@ describe("code hosts", () => {
           ["dispose", "octo"],
         ],
       });
+    });
+
+    it("setup and check load the guide's accepted code host with its own login and refuse unaccepted or changed ones", async () => {
+      const ownRoot = join(root, "own");
+      const ownSecrets = join(root, "own-secrets");
+      mkdirSync(ownSecrets, { mode: 0o700 });
+      mkdirSync(join(root, "postgres"), { mode: 0o700 });
+      for (const role of ["factory_app", "factory_migrator"])
+        writeFileSync(join(root, "postgres", role), "synthetic-password", { mode: 0o600 });
+
+      let head = "";
+      let staged = "";
+      let committed = "";
+      let commits = 0;
+      const git: NonNullable<Parameters<typeof listOwn>[1]> = async (dir, args) => {
+        const [command] = args;
+        const files = readdirSync(dir, { recursive: true, withFileTypes: true })
+          .filter((file) => file.isFile() && !file.parentPath.startsWith(join(dir, ".git")))
+          .map((file) => join(file.parentPath, file.name).slice(dir.length + 1));
+        if (command === "init") writeFileSync(join(dir, ".git/HEAD"), "ref: refs/heads/main");
+        else if (command === "add")
+          staged = JSON.stringify(files.map((file) => [file, readFileSync(join(dir, file), "utf8")]));
+        else if (command === "ls-files") {
+          const stdout = files.map((file) => `${args.includes("--stage") ? "100644 " : ""}${file}\0`).join("");
+          return { code: 0, stdout, bytes: Buffer.from(stdout) };
+        } else if (command === "rev-parse") return { code: head ? 0 : 1, stdout: head, bytes: Buffer.from(head) };
+        else if (command === "diff") return { code: staged === committed ? 0 : 1, stdout: "", bytes: Buffer.alloc(0) };
+        else if (command === "commit") {
+          head = (++commits).toString(16).padStart(40, "0");
+          committed = staged;
+        } else if (command === "log") {
+          const stdout = `${head}\0${"1767323045"}\0Install guide code host\n`;
+          return { code: 0, stdout, bytes: Buffer.from(stdout) };
+        }
+        return { code: 0, stdout: "", bytes: Buffer.alloc(0) };
+      };
+
+      const name = "connector-code-host";
+      const guide = new URL("../../../packages/ports/guide/code-host/", import.meta.url);
+      await addOwn(
+        ownRoot,
+        {
+          kind: "connector",
+          name,
+          why: "Install guide code host",
+          files: ["connector.yaml", "index.ts", "conformance.ts"].map((path) => {
+            const source = readFileSync(new URL(path, guide), "utf8");
+            return {
+              path,
+              bytes:
+                path === "connector.yaml"
+                  ? `id: ${name}\nkind: code-host\n`
+                  : source.replace('id: "code-host"', `id: "${name}"`),
+            };
+          }),
+        },
+        git,
+      );
+
+      const file = join(root, "own-host.yaml");
+      writeFileSync(
+        file,
+        example()
+          .replace("connector: connector-github", `connector: ${name}`)
+          .replaceAll("github:gh:github.com:octo", "example:host")
+          .replace("octo:widget", "example:project"),
+      );
+
+      const closed = { close: async () => {} };
+      mock.module("@acharapakha/factory-features/projects/api", () => ({
+        ...projects,
+        setUpProject: async (
+          input: Parameters<typeof projects.setUpProject>[0],
+          host: Parameters<typeof projects.setUpProject>[1],
+        ) => {
+          for (const repo of input.project.configuration.repos)
+            await host.copyRepository(input.project.projectId, repo, false);
+          return undefined;
+        },
+      }));
+      mock.module("@acharapakha/factory-platform-db", () => ({
+        ...db,
+        readiness: () => ({ ...closed, selfCheck: async () => true }),
+      }));
+      mock.module("@acharapakha/factory-platform-db/provision", () => ({
+        ...provision,
+        openDirectory: () => closed,
+        openSetupRepositories: () => closed,
+      }));
+      const { projectCommand, setupMessage } = await import("../src/bindings/projects.ts");
+      const token = (await deviceLogins(root, fileSecretStore).create("laptop"))();
+      const env = {
+        FACTORY_LOGIN_ROOT: root,
+        FACTORY_TOKEN: token,
+        FACTORY_SECRETS_ROOT: root,
+        FACTORY_OWN_ROOT: ownRoot,
+        FACTORY_OWN_SECRETS_ROOT: ownSecrets,
+        FACTORY_DATA_ROOT: root,
+        FACTORY_ACCOUNT_FILE: `${root}/missing`,
+        FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"b".repeat(64)}`,
+        FACTORY_CLAUDE_PROGRAM: `${root}/missing`,
+        FACTORY_MODELS: JSON.stringify({
+          main: { provider: "claude", model: "claude-test", effort: "high", modelClass: "coding" },
+        }),
+        FACTORY_HOST_ID: "mac",
+        FACTORY_INSTANCE_ID: "local",
+        FACTORY_WORKFLOW_BUILD: "build-1",
+        PGHOST: "127.0.0.1",
+        PGDATABASE: "factory",
+      };
+
+      const waiting = `Own connector ${name} is waiting for acceptance until you run factory.ts own accept ${name}.`;
+      expect(await projectCommand(["check", file], env).catch(setupMessage)).toBe(waiting);
+
+      const found = await findOwnConnector(ownRoot, name, undefined, git);
+      if (!found) expect.unreachable();
+      expect(await acceptOwn(ownRoot, name, found.digest, "connector", git)).toBe(true);
+      expect(await projectCommand(["check", file], env)).toBe("The project file is well formed.");
+
+      // Without the stored login, mirrorRepository refuses with auth_failed.
+      await expect(
+        projectCommand(["setup", file], env, { namespace: async () => {}, skills: async () => [] }),
+      ).rejects.toThrow("auth_failed");
+
+      const store = fileSecretStore({ root: ownSecrets });
+      expect((await store.put("connector-other/token", "wrong-connector-login")).ok).toBe(true);
+      await expect(
+        projectCommand(["setup", file], env, { namespace: async () => {}, skills: async () => [] }),
+      ).rejects.toThrow("auth_failed");
+
+      expect((await store.put(`${name}/token`, "own-host-login")).ok).toBe(true);
+      const active = await projectCommand(["setup", file], env, {
+        namespace: async () => {},
+        skills: async () => [],
+      });
+      expect(active.split("\n")[1]).toBe(
+        "This code host doesn't report branch merge rules. Check the rules of the target branch there.",
+      );
+      const loaded = await loadCodeHosts(env);
+      expect(pullRequestUrl("example:host", { owner: "example", name: "project" }, 1, loaded)).toBeUndefined();
+
+      // Any edit after acceptance requires a new yes.
+      appendFileSync(join(ownRoot, "connectors", name, "index.ts"), "// edited\n");
+      expect(await projectCommand(["check", file], env).catch(setupMessage)).toBe(waiting);
     });
   });
 });

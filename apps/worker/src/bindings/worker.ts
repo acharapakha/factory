@@ -47,6 +47,8 @@ export interface WorkerConfig {
   readonly helpers: boolean;
   /** The user's own folder, whose instructions are added to the rules of a run. */
   readonly ownRoot?: string;
+  /** The folder with logins stored for the user's own connectors. */
+  readonly ownSecretsRoot?: string;
   readonly database: DatabasePlace;
 }
 
@@ -94,6 +96,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     reviewApproval: reviewMayApprove(env, projectId),
     helpers: env.FACTORY_HELPERS === "on",
     ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: folder("FACTORY_OWN_ROOT") }),
+    ...(env.FACTORY_OWN_SECRETS_ROOT?.trim() && { ownSecretsRoot: folder("FACTORY_OWN_SECRETS_ROOT") }),
     database: {
       host: setting("PGHOST"),
       port,

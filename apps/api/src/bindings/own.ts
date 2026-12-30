@@ -16,7 +16,7 @@ async function entriesWithState(root: string, git: Git) {
   const entries = await listOwn(root, git);
   const accepted = new Set<string>();
   if (entries.some(({ kind }) => kind === "connector" || kind === "tool"))
-    for (const group of ["work-source", "worker-runtime", "tool"] as const)
+    for (const group of ["work-source", "worker-runtime", "code-host", "tool"] as const)
       for (const { name, digest } of (
         await (group === "tool" ? acceptedOwn(root, group, git) : acceptedOwn(root, group))
       ).accepted)

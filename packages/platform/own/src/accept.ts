@@ -14,7 +14,7 @@ import {
 } from "./store.ts";
 
 type Git = Parameters<typeof withOwnListing>[3];
-const CONNECTOR_KINDS = ["work-source", "worker-runtime"] as const;
+const CONNECTOR_KINDS = ["work-source", "worker-runtime", "code-host"] as const;
 export type ConnectorKind = (typeof CONNECTOR_KINDS)[number];
 
 async function readText(file: string): Promise<string> {

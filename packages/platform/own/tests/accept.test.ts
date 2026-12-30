@@ -43,7 +43,7 @@ async function accept(root: string, name: string) {
   return found.digest;
 }
 
-const seen = async (root: string, kind: "work-source" | "worker-runtime") => {
+const seen = async (root: string, kind: "work-source" | "worker-runtime" | "code-host") => {
   const { accepted, waiting } = await acceptedOwn(root, kind);
   return { accepted: accepted.map(({ name }) => name), waiting };
 };
@@ -60,14 +60,20 @@ describe("accept", () => {
     await add(root, "notes", "work-source");
     await add(root, "tracker", "work-source");
     await add(root, "agent", "worker-runtime");
-    await add(root, "other", "code-host");
+    await add(root, "host", "code-host");
+    await add(root, "other", "calendar");
     expect(await seen(root, "work-source")).toStrictEqual({ accepted: [], waiting: ["notes", "tracker"] });
+    expect(await seen(root, "code-host")).toStrictEqual({ accepted: [], waiting: ["host"] });
 
     const tracker = await accept(root, "tracker");
     const agent = await accept(root, "agent");
-    expect(readFileSync(join(root, "accepted.yaml"), "utf8")).toBe(`tracker: ${tracker}\nagent: ${agent}\n`);
+    const host = await accept(root, "host");
+    expect(readFileSync(join(root, "accepted.yaml"), "utf8")).toBe(
+      `tracker: ${tracker}\nagent: ${agent}\nhost: ${host}\n`,
+    );
     expect(await seen(root, "work-source")).toStrictEqual({ accepted: ["tracker"], waiting: ["notes"] });
     expect(await seen(root, "worker-runtime")).toStrictEqual({ accepted: ["agent"], waiting: [] });
+    expect(await seen(root, "code-host")).toStrictEqual({ accepted: ["host"], waiting: [] });
   });
 
   // Why: a yes is for the files that the user saw, not for what an agent makes of them later.

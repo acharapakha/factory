@@ -10,7 +10,7 @@ export const open: OpenCodeHost = async (token) => {
         return token;
       },
     }),
-    gaps: { mergeQueue: true, hostChecks: true, branchProtection: true, repoVisibility: true },
+    gaps: { mergeQueue: true, branchProtection: true, repoVisibility: true },
     repo,
     mirrorPath: "/memory/mirror.git",
     baseSha,
@@ -23,8 +23,8 @@ export const open: OpenCodeHost = async (token) => {
       if (!pr) throw new Error("Missing example pull request");
       return { state: pr.state, merged: pr.merged, comments: [...pr.comments] };
     },
-    async setChecksOnSha() {
-      // This example host has no native checks.
+    async setChecksOnSha(revision, checks) {
+      remote.setChecks(revision, checks);
     },
     async mutateRemotePr(prNumber, patch) {
       const pr = remote.pulls.get(prNumber);
