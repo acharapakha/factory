@@ -24,7 +24,7 @@ function display(command: string, bytes: Buffer, end: CommandSnapshot["end"]) {
   // Prefer whole lines. A single oversized final line can still show its tail after exit.
   if (cut && bytes.at(-limit - 1) !== 10 && (!complete || lines.length > 1)) lines.shift();
   // A long token may wrap onto the next line, even after a newline has arrived.
-  while (!complete && /^\S{16,}$/u.test(lines.at(-1)?.trim() ?? "")) {
+  while (!complete && /\S{16}$/u.test(lines.at(-1)?.trimEnd() ?? "")) {
     lines.pop();
     partial = true;
   }

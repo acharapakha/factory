@@ -38,14 +38,13 @@ function commandRead() {
   } as const;
   const run = spyOn(db, "readRunState").mockResolvedValue(state);
   const output = outputBuffer();
-  const startedAt = new Date().toISOString();
-  const publish = (lines: string[] | "withheld") =>
+  const publish = (lines: string[] | "withheld", startedAt = 1) =>
     output.publish({
       logicalTurn,
       fence,
       state: "command",
       snapshot: {
-        startedAt,
+        startedAt: new Date(startedAt).toISOString(),
         end: null,
         view:
           lines === "withheld"
@@ -84,6 +83,18 @@ describe("activity", () => {
       return true;
     });
     expect(answer).toMatchObject({ turn: null, snapshot: null });
+  });
+
+  // Why: A newer command replaces the buffer's only record of withholding.
+  it("returns no snapshot when the command is withheld and replaced during the scan", async () => {
+    const { publish, read } = commandRead();
+    publish(["first"]);
+    const answer = await read(async (value) => {
+      if (typeof value === "string") publish(["next"], 2);
+      else if (value.snapshot) publish("withheld");
+      return true;
+    });
+    expect(answer?.snapshot).toBeNull();
   });
 
   // Why: A later refusal must win over a pending read, while ordinary progress must still allow a checked answer.

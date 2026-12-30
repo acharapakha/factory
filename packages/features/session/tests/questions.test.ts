@@ -266,7 +266,8 @@ describe("questions", () => {
     async () => {
       const f = await runningCommand("print");
       await f.next();
-      const lines = ["123456789012345", "1234567890123456", "another-long-token"];
+      const encoded = Buffer.from("synthetic-protected-1").toString("base64");
+      const lines = ["123456789012345", "1234567890123456", "another-long-token", `payload: ${encoded.slice(0, 24)}`];
       f.stdout.write(`${lines.join("\n")}\n`);
       expect((await f.next()).view).toMatchObject({ lines: ["123456789012345"], partial: true, cut: false });
       f.stdout.write("done now\n");

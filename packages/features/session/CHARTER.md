@@ -560,6 +560,7 @@ The output scan includes up to 64 KiB before the last 8 KiB, and only deeply ind
 The host checks the displayed text again after replacing controls and shortening it to one command line and up to 20 output lines.
 Only complete lines appear while running.
 A normal exit completes the last line too, showing its tail if the line alone exceeds 8 KiB.
+As with any streamed text, a fragment shorter than 16 characters can appear while a value is still being written.
 A match withholds both texts for that command, and a failed or missing scan makes them unavailable after at most five seconds.
 Neither affects the independent tool answer or starts containment.
 A lost update, a newer command or the end of the turn can leave a command or its exit unseen.

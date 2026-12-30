@@ -182,11 +182,11 @@ export async function readRunCommand(
     const live = await liveTurn(context, runId);
     if (live === undefined) return undefined;
     const current = output.command(turn);
-    if (!live || key(live) !== key(turn) || !current) {
+    if (!live || key(live) !== key(turn) || current?.startedAt !== snapshot.startedAt) {
       const empty = { ...answer, turn: live?.logicalTurn.logicalTurnSeq ?? null, snapshot: null };
       return (await clean(empty)) ? empty : undefined;
     }
-    if (current.startedAt === snapshot.startedAt && current.view.variant === "withheld") snapshot.view = current.view;
+    if (current.view.variant === "withheld") snapshot.view = current.view;
     if (snapshot.view.variant === view.variant) return answer;
   }
 }
