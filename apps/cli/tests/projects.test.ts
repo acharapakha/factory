@@ -183,6 +183,27 @@ const add = ["project", "add", asked.repository, "--team", asked.linearTeam];
 describe("projects", () => {
   afterEach(closeCliFixtures);
 
+  // Why: approval must send only the proposal the owner can see, and never guess one.
+  it("requests tools and approves a listed setup", async () => {
+    const ready = { projectId, state: "ready", revision: "4" } as const;
+    const change = ["project", "change", "docs"];
+    const tools = "Java 25, Maven";
+    const first = await api([ready], { listed: [ready] });
+    expect((await first.run(...change, "--tools", tools)).status).toBe(0);
+    expect((await first.run(...change, "--approve-setup")).status).toBe(1);
+    expect(first.sent).toMatchObject([{ payload: { environment: JSON.stringify({ tools }) } }]);
+    const proposedInstructions = "RUN mvn -v";
+    const environment = JSON.stringify({ tools, proposedInstructions });
+    const owner = await api([ready], { listed: [{ ...ready, environment }] });
+    const listed = (await owner.run("project", "list")).stdout;
+    expect(listed).toContain(proposedInstructions);
+    expect(listed).toContain("project change docs --approve-setup");
+    expect((await owner.run(...change, "--approve-setup")).status).toBe(0);
+    expect(owner.sent).toMatchObject([
+      { payload: { environment: JSON.stringify({ approveSetup: proposedInstructions }) } },
+    ]);
+  });
+
   // Why: The offer on addition must be repeatable from the list and require an explicit owner change.
   it("offers a copyable devcontainer command and shows the chosen environment", async () => {
     const path = ".devcontainer/devcontainer.json";

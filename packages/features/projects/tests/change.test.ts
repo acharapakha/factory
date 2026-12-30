@@ -17,6 +17,7 @@ import {
   type ProjectFileChange,
   parseProjectFileWithLaunch,
   type SetupInput,
+  setupHeader,
 } from "../src/api/index.ts";
 
 const packs = new URL("../../../packs/", import.meta.url);
@@ -290,4 +291,19 @@ it("changes only the environment and preserves the owner's comments", () => {
     ok: false,
     error: { message: "Choose at most one image, dockerfile or devcontainer." },
   });
+});
+
+// Why: approval may arrive after an owner edit and must never install yesterday's proposal.
+it("keeps the image and commands when asking for tools and binds approval to the current file", () => {
+  const before = `${file}environment:\n  image: debian\n  commands: { test: make }\n`;
+  const ask = (tools: string) => changed(before, { environment: { run: "container", tools } }).text;
+  const pending = ask("Maven");
+  const environment = read(pending).launch.environment;
+  if (!environment) expect.unreachable();
+  expect(environment).toEqual({ run: "container", image: "debian", commands: { test: "make" }, tools: "Maven" });
+  const approveSetup = `${setupHeader(environment)}RUN mvn -v\nRUN command -v make`;
+  const approved = changed(pending, { approveSetup }).text;
+  expect(read(approved).launch.environment).toEqual({ ...environment, instructions: approveSetup });
+  expect(changeProjectFile(ask("Rust"), { approveSetup }, [], defaults).ok).toBe(false);
+  expect(changeProjectFile(approved, { approveSetup }, [], defaults).ok).toBe(false);
 });

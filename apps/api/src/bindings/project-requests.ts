@@ -45,6 +45,7 @@ export type ProjectSettingsChange = {
   expectedRevision?: string;
   linearTeams?: readonly string[];
   environment?: ProjectEnvironment | null;
+  approveSetup?: string;
   model?: string;
   effort?: string;
   workType?: string;
@@ -194,18 +195,27 @@ function teamName(value: unknown): value is string {
 
 function isSettingsChange(value: unknown): value is ProjectSettingsChange {
   if (
-    !fields(value, ["projectId"], ["environment", "linearTeams", "model", "effort", "workType", "expectedRevision"]) ||
+    !fields(
+      value,
+      ["projectId"],
+      ["approveSetup", "environment", "linearTeams", "model", "effort", "workType", "expectedRevision"],
+    ) ||
     !uuid(value.projectId)
   )
     return false;
-  const { linearTeams: teams, projectId: _, expectedRevision, environment, ...ids } = value;
+  const { linearTeams: teams, projectId: _, expectedRevision, environment, approveSetup, ...ids } = value;
+  if (
+    approveSetup !== undefined &&
+    (environment !== undefined || typeof approveSetup !== "string" || !approveSetup.trim())
+  )
+    return false;
   if (environment !== undefined && environment !== null) {
     const checked = projectEnvironment(environment);
     if (typeof checked === "string" || !isDeepStrictEqual(checked, environment)) return false;
   }
   return (
     (expectedRevision === undefined || validateId(expectedRevision)) &&
-    (teams !== undefined || environment !== undefined || Object.keys(ids).length > 0) &&
+    (teams !== undefined || approveSetup !== undefined || environment !== undefined || Object.keys(ids).length > 0) &&
     Object.values(ids).every((id) => validateId(id)) &&
     (!("linearTeams" in value) ||
       (Array.isArray(teams) && teams.length > 0 && teams.every(teamName) && new Set(teams).size === teams.length))

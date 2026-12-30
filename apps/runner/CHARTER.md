@@ -43,9 +43,13 @@ Owns host-runner process startup, the check of its environment, and binding host
 - **Activities:** each project has its own session host and registers its activities only in that project's namespace. A host that cannot recover is named and left out. The ready line lists only the projects being served. The runner refuses to start when an activity that the contracts place on a host has no answer.
 - **Project settings.** For separate hosts, `FACTORY_PROJECT_HOSTS` is a JSON object with exactly the UUIDs in `FACTORY_PROJECTS`. Each entry supplies `profiles` and `allowedHosts` in place of the shared profile and host variables. It refuses `FACTORY_HELPERS`, which counts for one project. With several projects, hosts in the shared `FACTORY_ALLOWED_HOSTS` are refused. If one project has no available profile, other projects can still register.
 - **Project environment.** The runner reads `FACTORY_ENVIRONMENT` for one project or `environment` in each project host.
-  It imports only the projects host parser.
+  It uses the projects host entry for validation and proposals.
   Before admission it builds from the fetched target and keeps a private image pin by item for every session and reproduction.
   For a failed build it checks the step, last lines and any advice about unlisted hosts before logging or keeping them for the ticket.
+  With `environment.tools` and no matching approval, the first start asks a host model without tools, builds the proposed instructions and checks, and refuses admission.
+  Each of up to three attempts uses the same isolated build network and scans model inputs and outputs.
+  The private project file `host/setup.dockerfile` holds the successful proposal until approval, replacement or removal.
+  See [setup from a description](../../packages/features/projects/setup.md).
   See [the admission paths](../../packages/features/session/environment.md).
 - **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
   A new sandbox reads its `allowedHosts`, or uses the legacy environment fallback if the field is absent.

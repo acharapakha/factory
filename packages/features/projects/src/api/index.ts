@@ -28,7 +28,13 @@ import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf, reviewApprova
 import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
-export { type ProjectEnvironment, projectEnvironment } from "../environment.ts";
+export {
+  currentProposal,
+  type ProjectEnvironment,
+  projectEnvironment,
+  setupApproved,
+  setupHeader,
+} from "../environment.ts";
 
 /** Read only the owner's switch and the branch where a proposal could come from. */
 export function environmentOfFile(text: string, projectId: string) {

@@ -10,11 +10,8 @@ export const isHostName = (name: string): boolean =>
 
 const MAX_FILE = 64 * 1024;
 
-/** Read the owner's file before each new sandbox. A read or parse failure cannot restore an older grant. */
-export async function sandboxHosts(proxy: HostSettings["proxy"], projectId: ProjectId): Promise<readonly string[]> {
-  const path = proxy?.projectFile;
-  if (!proxy || !path) return proxy?.hosts ?? [];
-  const invalid = new Error("Cannot read the project's allowedHosts. Check the owner file and its permissions.");
+const invalid = new Error("Cannot read the project's allowedHosts. Check the owner file and its permissions.");
+async function ownerFile(path: string, projectId: string) {
   try {
     await using file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const info = await file.stat();
@@ -33,15 +30,28 @@ export async function sandboxHosts(proxy: HostSettings["proxy"], projectId: Proj
     const doc = parseDocument(text, { prettyErrors: false, stringKeys: true });
     if (doc.errors.length || doc.warnings.length || !isMap(doc.contents) || doc.get("projectId") !== projectId)
       throw invalid;
-    if (!doc.has("allowedHosts")) return proxy.hosts;
-    const list = doc.get("allowedHosts", true);
-    if (!isSeq(list) || list.tag || list.anchor) throw invalid;
-    return list.items.map((item) => {
-      if (!isScalar(item) || item.tag || item.anchor || typeof item.value !== "string" || !isHostName(item.value))
-        throw invalid;
-      return item.value;
-    });
+    return doc;
   } catch {
     throw invalid;
   }
+}
+
+export async function currentTools(path: string, projectId: string, tools: string | undefined) {
+  const doc = await ownerFile(path, projectId);
+  return doc.getIn(["environment", "tools"]) === tools;
+}
+
+/** Read the owner's file before each new sandbox. A read or parse failure cannot restore an older grant. */
+export async function sandboxHosts(proxy: HostSettings["proxy"], projectId: ProjectId): Promise<readonly string[]> {
+  const path = proxy?.projectFile;
+  if (!proxy || !path) return proxy?.hosts ?? [];
+  const doc = await ownerFile(path, projectId);
+  if (!doc.has("allowedHosts")) return proxy.hosts;
+  const list = doc.get("allowedHosts", true);
+  if (!isSeq(list) || list.tag || list.anchor) throw invalid;
+  return list.items.map((item) => {
+    if (!isScalar(item) || item.tag || item.anchor || typeof item.value !== "string" || !isHostName(item.value))
+      throw invalid;
+    return item.value;
+  });
 }

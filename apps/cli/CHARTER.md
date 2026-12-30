@@ -67,6 +67,10 @@ On a refused environment build, status quotes the untrusted build output and inc
   For a project added on request, `project add` and `project list` name the hosts allowed when it was added, or say that there were none.
   While setup is under way they name the hosts that will be allowed after it, and with a problem they name none.
   The owner edits the project's file to change its hosts for future sandboxes or its passthrough setting for the next factory start.
+- `factory project change <name> --tools "Java 25, Maven, gh, Postgres client"` requests setup on the first ticket after restart.
+  The ticket waits for a successful build and then refuses to start until the owner approves.
+  Read the proposed instructions there or in `factory project list`, then run `factory project change <name> --approve-setup`.
+  Edit the lines below the setup comment in `environment.instructions` if needed, or repeat `--tools` after approval to request a fresh setup.
 - In `project add`, `--team` accepts a key or full name, or `"Tracker: Team"` to search within one tracker.
   Use `"The folder of tickets: Notes"` for a folder named `Notes` in the factory’s tickets directory.
   Repeat `--provider` to restrict the new project to the named installed providers.

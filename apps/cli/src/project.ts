@@ -9,16 +9,16 @@ const isId = (given: unknown): given is string | undefined =>
 const text = (given: unknown) => (typeof given === "string" ? given : undefined);
 const string = { type: "string" } as const;
 const ADD = " <owner>/<repository> --team <team> [--provider <id>]... [--name <name>] [--allowed-host <host>]...";
-const fields = ["image", "dockerfile", "devcontainer", "instructions"];
+const fields = ["image", "dockerfile", "devcontainer", "instructions", "tools"];
 const steps = ["install", "build", "test"];
 const CHANGE =
-  "[--team <team>]... [--model <model>] [--effort <effort>] [--work-type <type>] [--image <image> | --dockerfile <path> | --devcontainer <path>] [--instructions <text>] [--install <command>] [--build <command>] [--test <command>] [--environment <JSON> | --remove-environment]";
+  "[--team <team>]... [--model <model>] [--effort <effort>] [--work-type <type>] [--image <image> | --dockerfile <path> | --devcontainer <path>] [--tools <description> | --approve-setup] [--instructions <text>] [--install <command>] [--build <command>] [--test <command>] [--environment <JSON> | --remove-environment]";
 
 /** What is done with whole projects. Each further action is a case here, once the server offers it. */
 export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "project",
-    summary: `List or control projects with project list, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add${ADD}. Environment options replace the whole environment after the project restarts. Use "Tracker: Team" to search one tracker, or "The folder of tickets: Notes" to use the Notes folder. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
+    summary: `List or control projects with project list, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add${ADD}. Environment changes apply after restart. --tools alone keeps the base and commands and requests setup on the next ticket. Review it in project list before --approve-setup. Other environment options replace the whole environment. Use "Tracker: Team" to search one tracker, or "The folder of tickets: Notes" to use the Notes folder. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
     options: {
       team: { type: "string", multiple: true },
       provider: { type: "string", multiple: true },
@@ -28,6 +28,7 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
       effort: string,
       "work-type": string,
       ...Object.fromEntries([...fields, ...steps, "environment"].map((key) => [key, string])),
+      "approve-setup": { type: "boolean" },
       "remove-environment": { type: "boolean" },
       "allowed-host": { type: "string", multiple: true },
       passthrough: { type: "boolean" },
@@ -53,7 +54,17 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
         action === "change" &&
         target &&
         given.length &&
-        only("team", "model", "effort", "work-type", ...fields, ...steps, "environment", "remove-environment")
+        only(
+          "team",
+          "model",
+          "effort",
+          "work-type",
+          ...fields,
+          ...steps,
+          "environment",
+          "remove-environment",
+          "approve-setup",
+        )
       ) {
         const supplied = (names: string[]) =>
           Object.fromEntries(names.filter((key) => given.includes(key)).map((key) => [key, options[key]]));
@@ -64,20 +75,25 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
           ...(options.environment !== undefined ? [String(options.environment)] : []),
           ...(options["remove-environment"] ? ["null"] : []),
         ];
-        if (replacements.length > 1)
+        if (replacements.length + Number(!!options["approve-setup"]) > 1)
           return {
             status: "usage",
-            message: "Use environment options, --environment or --remove-environment separately.",
+            message: "Use environment options, --environment, --approve-setup or --remove-environment separately.",
           };
         const [environment] = replacements;
         const [model, effort, workType] = [text(options.model), text(options.effort), text(options["work-type"])];
-        return commands.changeProject(target, project, {
-          ...(environment !== undefined && { environment }),
-          ...(teams.length && { linearTeams: teams }),
-          ...(model !== undefined && { model }),
-          ...(effort !== undefined && { effort }),
-          ...(workType !== undefined && { workType }),
-        });
+        return commands.changeProject(
+          target,
+          project,
+          {
+            ...(environment !== undefined && { environment }),
+            ...(teams.length && { linearTeams: teams }),
+            ...(model !== undefined && { model }),
+            ...(effort !== undefined && { effort }),
+            ...(workType !== undefined && { workType }),
+          },
+          !!options["approve-setup"],
+        );
       }
       const [linearTeam] = teams;
       if (

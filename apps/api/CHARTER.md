@@ -250,6 +250,10 @@ Accepting a `factory` retro suggestion that carries `own` requires installation 
 
 `ChangeProject` asks for other settings of a project that is served, for its owner in person only. It takes the command's ID, stores the request for the launcher, and only then does the receipt count. So a refused command leaves no request, and a repeat after a crash finds the request and gets the one receipt. `accepted` says only that the request was taken in. An old revision, or an earlier change that isn't over, is declined as `stale_revision`. What came of the change is in the list, where `requestId` is the command's ID. While its setup closes the project, the one who asked still sees the row. A refused change is a row of its own, and names the open ticket only to a login that can open the project. `changeOf` marks every row whose state comes from a change. A chat that can open the project sees that one is under way, but not who asked, what for, or a refusal.
 
+For the owner in person, the JSON in `ListInstanceProjects`'s `environment` can include `proposedInstructions` from the runner after a scan and a match against the project file.
+The owner can send `{"tools":"Java 25, Maven"}` in the `ChangeProject` environment string or send `{"approveSetup":"…"}` with the exact proposal.
+The API checks that text against the private proposal and the queued edit checks the current project file.
+
 The API creates no project. It checks the request, scans it for secrets and stores it in the private folder `FACTORY_PROJECT_REQUESTS`, an absolute path. The launcher carries it out. The answer comes after the request is on disk.
 
 - A repeat with the same `requestId` and content gives the current state, also while requests are closed, but not to a login withdrawn meanwhile. Other content gives `IDEMPOTENCY_CONFLICT`. Two callers never share a `requestId`.

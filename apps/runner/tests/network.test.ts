@@ -3,7 +3,7 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateProjectId } from "@acharapakha/factory-contracts";
-import { sandboxHosts } from "../src/bindings/network.ts";
+import { currentTools, sandboxHosts } from "../src/bindings/network.ts";
 
 it("new sandboxes get the latest owner hosts and previous snapshots keep their grants", async () => {
   const root = await mkdtemp(join(tmpdir(), "project-network-"));
@@ -30,6 +30,19 @@ it("new sandboxes get the latest owner hosts and previous snapshots keep their g
     const link = join(root, "link.yaml");
     await symlink(projectFile, link);
     await expect(sandboxHosts({ ...proxy, projectFile: link }, projectId)).rejects.toThrow("allowedHosts");
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+// Why: a file edit must block the previous setup even before the project restarts.
+it("compares the runner description with the current owner file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "project-tools-"));
+  const file = join(root, "project.yaml");
+  try {
+    await writeFile(file, "projectId: docs\nenvironment: { tools: Maven }\n", { mode: 0o600 });
+    expect(await currentTools(file, "docs", "Maven")).toBe(true);
+    expect(await currentTools(file, "docs", "Rust")).toBe(false);
   } finally {
     await rm(root, { force: true, recursive: true });
   }

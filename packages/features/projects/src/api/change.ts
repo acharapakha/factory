@@ -2,12 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
-import type { ProjectEnvironment } from "../environment.ts";
+import { currentProposal, type ProjectEnvironment } from "../environment.ts";
 import { readProjectYaml } from "../project-yaml.ts";
 import type { parseProjectFileWithLaunch } from "./index.ts";
 
 /** Everything that may change in a file without its owner's hand. What isn't named stays. */
 export interface ProjectFileChange {
+  readonly approveSetup?: string;
   readonly environment?: ProjectEnvironment | null;
   readonly teamIds?: readonly string[];
   readonly model?: string;
@@ -85,7 +86,7 @@ function workingProfile({ project: { provider, bindings, profiles, explicit } }:
 export function changeFile(
   parse: Parse,
   text: string,
-  { teamIds, model, effort, workType, environment }: ProjectFileChange,
+  { teamIds, model, effort, workType, environment, approveSetup }: ProjectFileChange,
   taken: readonly string[],
   defaults: ResolutionInputs,
 ) {
@@ -98,11 +99,26 @@ export function changeFile(
   const shared = Object.keys(project.profiles).some((id) => taken.includes(id));
   const own = ownProfile(project.projectId, taken);
 
+  const previous = launch.environment;
+  if (approveSetup !== undefined) {
+    if (environment !== undefined || !previous || !currentProposal(previous, approveSetup))
+      return err({ code: "stale_setup" });
+    environment = { ...previous, instructions: approveSetup };
+  } else if (environment?.tools && Object.keys(environment).length === 2 && previous) {
+    // A description alone keeps the owner's base and commands, even on a fresh request.
+    const { instructions, ...rest } = previous;
+    environment = {
+      ...rest,
+      ...environment,
+      ...(instructions && !instructions.startsWith("# factory setup ") && { instructions }),
+    };
+  }
+
   if (environment === null) doc.delete("environment");
   else if (environment) {
     // Update retained scalars in place so their comments survive replacement.
     const { commands, ...choice } = environment;
-    for (const key of ["run", "image", "devcontainer", "dockerfile", "instructions"] as const) {
+    for (const key of ["run", "image", "devcontainer", "dockerfile", "tools", "instructions"] as const) {
       if (choice[key] === undefined) doc.deleteIn(["environment", key]);
       else doc.setIn(["environment", key], choice[key]);
     }

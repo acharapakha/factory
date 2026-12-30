@@ -8,7 +8,7 @@ import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-c
 import { type AgentReport, commandLine, PROGRAM, projectClosed } from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
-import { shownProject } from "./project-text.ts";
+import { setupProposal, shownProject } from "./project-text.ts";
 import {
   digest,
   ID,
@@ -419,7 +419,14 @@ export function createCommands(
       code: "projects_closed",
       sentence: projectClosed(closedBecause),
     };
-    return { client: client(), project: projectId, name: row.name, revision, closed };
+    return {
+      client: client(),
+      project: projectId,
+      name: row.name,
+      revision,
+      closed,
+      proposal: setupProposal(row.environment),
+    };
   }
 
   return {
@@ -435,10 +442,25 @@ export function createCommands(
       }
     },
     /** Asks for other settings, and looks for a while what comes of it. Its receipt says only that it was taken in. */
-    async changeProject(name: string, selected: string | undefined, payload: ProjectChange): Promise<Outcome> {
+    async changeProject(
+      name: string,
+      selected: string | undefined,
+      payload: ProjectChange,
+      approveSetup = false,
+    ): Promise<Outcome> {
       try {
-        const { client, project, revision, closed, ...named } = await ownProject(name, selected);
+        const { client, project, revision, closed, proposal, ...named } = await ownProject(name, selected);
         if (closed) return closed;
+        if (approveSetup) {
+          if (!proposal)
+            return {
+              status: "refused",
+              code: "no_setup",
+              sentence:
+                "No current setup proposal. Start a ticket with --tools configured, then run factory project list.",
+            };
+          payload = { ...payload, environment: JSON.stringify({ approveSetup: proposal.proposedInstructions }) };
+        }
         const requestId = randomUUID();
         const result = await this.submit({
           project,
