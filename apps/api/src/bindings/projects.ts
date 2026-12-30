@@ -322,6 +322,7 @@ async function setUp(
   file: string,
   env: Env,
   { namespace, copy, mergeRule, codeHosts: hosts, trackers, skills }: Outside,
+  automatic: boolean,
 ) {
   const places = env.FACTORY_AGENT_PLACES;
   if (places !== undefined && (!/^[1-9]\d*$/.test(places) || Number(places) > 2_147_483_647))
@@ -421,6 +422,7 @@ async function setUp(
       packs,
       catalogue,
       skills: await skills(),
+      automatic,
       ...(places && { places: Number(places) }),
     };
     const kept = await setUpProject(input, host);
@@ -438,6 +440,7 @@ async function setUp(
 
 const fileProblems: Record<string, string> = {
   invalid_helpers: "Write helpers: true or helpers: false.",
+  invalid_providers: "List distinct provider IDs with automatic models.",
   expected_positive_usd: "Set the spending limit to an amount in USD greater than zero.",
   expected_positive_fraction: "Set each spending warning to a number greater than zero.",
   project_secrets:
@@ -594,7 +597,7 @@ export async function projectCommand(
   env: Env = process.env,
   outside: Partial<Outside & Discovery> = {},
 ): Promise<string> {
-  const [verb, file] = args;
+  const [verb, file, option] = args;
   if (verb === "control" && file && args.length === 2) return controlProject(file, env);
   if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
   if (verb === "edit") return editProject(args.slice(1), env, readProjectFile, outside);
@@ -606,9 +609,10 @@ export async function projectCommand(
   if (verb === "archive")
     throw new SetupProblem("Use node deploy/local/factory.ts project archive <project UUID> with the factory stopped.");
   if (verb === "delete") throw new SetupProblem("Deleting a project isn't supported.");
-  if ((verb !== "setup" && verb !== "check") || !file || args.length !== 2)
+  const automatic = verb === "setup" && args.length === 3 && option === "--automatic";
+  if ((verb !== "setup" && verb !== "check") || !file || (args.length !== 2 && !automatic))
     throw new SetupProblem(
-      `Use: project setup <file>, project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
+      `Use: project setup <file> [--automatic], project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
     );
   const hosts = outside.codeHosts ?? (await loadCodeHosts(env));
   const list = outside.trackers ?? (await loadTrackers(env));
@@ -632,15 +636,20 @@ export async function projectCommand(
     checkWorkType(project.workType, workTypes);
     return "The project file is well formed.";
   }
-  const { projectId, kept, image, notes } = await setUp(file, env, {
-    namespace: ensureNamespace,
-    copy: copyFromCodeHost,
-    mergeRule: mergeRuleOnCodeHost,
-    codeHosts: hosts,
-    trackers: list,
-    skills: listSkills,
-    ...outside,
-  });
+  const { projectId, kept, image, notes } = await setUp(
+    file,
+    env,
+    {
+      namespace: ensureNamespace,
+      copy: copyFromCodeHost,
+      mergeRule: mergeRuleOnCodeHost,
+      codeHosts: hosts,
+      trackers: list,
+      skills: listSkills,
+      ...outside,
+    },
+    automatic,
+  );
   const state = kept?.length
     ? keptMessage(kept, image)
     : "A worker and a runner that already run must be started again: they read it only at their start.";

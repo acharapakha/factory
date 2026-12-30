@@ -2,7 +2,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { findModels, loadOwnProviders, PROVIDERS } from "../../packages/connectors/providers/src/index.ts";
-import { choosesModels, modelProfiles, parseWorkerProfiles } from "../../packages/features/projects/src/api/index.ts";
+import {
+  choosesModels,
+  modelProfiles,
+  parseWorkerProfiles,
+  profilesForProviders,
+} from "../../packages/features/projects/src/api/index.ts";
 import type { WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { fileProblem, type LocalProject, writePrivate } from "./factory.ts";
 
@@ -14,7 +19,7 @@ export interface Models {
 
 const place = (home: string) => join(home, "models.json");
 
-function readModels(home: string): Models {
+export function readModels(home: string): Models {
   const path = place(home);
   if (!existsSync(path)) return { kept: {} };
   const invalid = new Error(`${path} can't be read. Remove it and run pnpm factory:up.`);
@@ -54,8 +59,13 @@ export function withMachineModels(
   models = readModels(home),
 ): LocalProject[] {
   return projects.map((project) => {
-    const profiles = choosesModels(project.project) ? undefined : modelsOf(models, project.projectId);
-    return { ...project, profiles: profiles ?? project.project.profiles, fromModels: profiles !== undefined };
+    const available = choosesModels(project.project) ? undefined : modelsOf(models, project.projectId);
+    const profiles = available && profilesForProviders(available, project.project.providers);
+    return {
+      ...project,
+      profiles: profiles ?? project.project.profiles,
+      fromModels: profiles !== undefined && Object.keys(profiles).length > 0,
+    };
   });
 }
 

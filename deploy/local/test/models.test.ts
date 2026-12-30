@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { findModels, PROVIDERS } from "../../../packages/connectors/providers/src/index.ts";
-import { parseWorkerProfiles } from "../../../packages/features/projects/src/api/index.ts";
+import { parseWorkerProfiles, withModels } from "../../../packages/features/projects/src/api/index.ts";
 import { filesDigest } from "../../../packages/platform/own/src/store.ts";
 import { readLocal } from "../factory.ts";
-import { refreshModels } from "../models.ts";
+import { refreshModels, withMachineModels } from "../models.ts";
 import { cleanHomes, PROJECT, recoveryHome } from "./home.ts";
 import { runLaunch } from "./launch-machine.ts";
 
@@ -92,6 +92,31 @@ describe("models", () => {
       ]),
     );
     expect(lines.join("\n")).not.toContain("private diagnostic");
+  });
+
+  it("gives a restricted project writing and review profiles from its chosen provider", async () => {
+    const { at, env } = recoveryHome();
+    const [original] = (await readLocal(at, env)).projects;
+    if (!original) expect.unreachable();
+    const source = readFileSync(original.file, "utf8").replace(/^(provider|profileId|model|effort): .*\n/gm, "");
+    writeFileSync(original.file, `${source}\nproviders: [codex]\n`);
+    const [restricted] = (await readLocal(at, env)).projects;
+    if (!restricted) expect.unreachable();
+    const profiles = parseWorkerProfiles(
+      JSON.stringify({
+        writer: { provider: "codex", model: "gpt-test", effort: "medium", modelClass: "coding" },
+        reviewer: { provider: "codex", model: "gpt-test", effort: "medium", modelClass: "review" },
+        other: { provider: "claude", model: "claude-test", effort: "medium", modelClass: "coding" },
+      }),
+    );
+    if (!profiles) expect.unreachable();
+    const [chosen, all] = withMachineModels(at.home, [restricted, original], { latest: profiles, kept: {} });
+    expect(Object.keys(chosen?.profiles ?? {})).toEqual(["writer", "reviewer"]);
+    expect(all?.profiles).toEqual(profiles);
+    expect(withModels(restricted.project, profiles).bindings).toMatchObject({
+      lead: { chain: ["writer"] },
+      validator: { chain: ["reviewer"] },
+    });
   });
 
   // The models of this machine must reach setup and the runner alike, or a ticket would name a profile that nobody serves.

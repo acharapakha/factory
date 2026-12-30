@@ -372,7 +372,11 @@ The launcher's `project find <request> <first file> <project ID>` runs only whil
 `project edit <request> [profile...]` writes the next version of a project's file for a change request. It reads `<key>.earlier.yaml`, the launcher's exact copy of the file, looks up the teams that the request names, and writes `<key>.draft.yaml` and `<key>.found.json` as `project find` does. The other arguments are the profile names of all other projects. If the project has one of them too, a new model or effort usually gets profiles of its own. With an automatic Codex reviewer the command refuses a change that would need a separate primary profile. It opens no database and changes no project.
 
 Project addition asks the listed trackers that expose `find`, including Linear, unless a tracker title qualifies the search as `Tracker: Team`.
+A tracker can require an explicit qualifier, as the folder of tickets does, and report an unreadable source before a draft is written.
 An exact match can supply settings even when another tracker needs a login or gives no answer.
+A request can name installed providers for the draft's automatic models.
+The launcher checks those IDs against the installed model catalogue before discovery.
+For a live addition it asks project setup to initialize automatic admission at first activation.
 An ambiguous search reports qualified choices only when matches come from multiple trackers.
 Each qualified choice uses a full name or key that resolves to its team on that tracker.
 An own tracker's team is displayed with its tracker title and its full name, or with its key when the full name is too long.
