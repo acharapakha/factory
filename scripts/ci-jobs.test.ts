@@ -249,14 +249,16 @@ describe("ci jobs", () => {
 
   // Why: with Bun's own limit of 5 seconds, healthy tests fail at random on a busy machine.
   it("every test script has the same time limit", () => {
-    const scripts = globSync(["package.json", "{apps,packages}/*/package.json"], { cwd: root }).flatMap((path) => {
-      const manifest: { scripts?: Record<string, string> } = JSON.parse(readFileSync(join(root, path), "utf8"));
-      return Object.entries(manifest.scripts ?? {})
-        .filter(([name, script]) => /^test(:|$)/.test(name) && script.startsWith("bun test"))
-        .map(([name, script]) => ({ path, name, limit: /--timeout=(\d+)/.exec(script)?.[1] }));
+    const packages = globSync("{apps,packages}/*/package.json", { cwd: root }).map((path) => {
+      const { scripts }: { scripts?: Record<string, string> } = JSON.parse(readFileSync(join(root, path), "utf8"));
+      return [path, scripts?.test] as const;
     });
-    expect(scripts.length).toBeGreaterThan(2);
-    expect(scripts.filter(({ limit }) => limit !== "30000")).toStrictEqual([]);
+    for (const [name, script] of [
+      ["test:changed", rootScripts.scripts["test:changed"]],
+      ["test:scripts", rootScripts.scripts["test:scripts"]],
+      ...packages.filter(([, test]) => test !== undefined),
+    ])
+      expect(script?.match(/--timeout\S*/g), name).toStrictEqual(["--timeout=30000"]);
   });
 
   // Why: the in-memory workflow proofs must run through the package test script.
