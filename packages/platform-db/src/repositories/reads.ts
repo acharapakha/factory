@@ -47,6 +47,7 @@ import { delegation } from "./delegations.ts";
 import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, suggestionTry, ticketsAtWork } from "./intakes.ts";
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
+import { runtimeReleaseOf, stageRuntimeOf } from "./releases.ts";
 import { latest, type Source, snapshotId } from "./settings.ts";
 
 /**
@@ -198,6 +199,8 @@ export function reads(tx: Tx, projectId: string) {
       const [snapshot] = await tx.query(lastSnapshot, known(machineId));
       return snapshot ? { snapshotId: snapshotId(snapshot), snapshot } : null;
     },
+    stageRuntime: (itemId: string, traversalId: string) => stageRuntimeOf(tx, known(itemId), known(traversalId)),
+    runtimeRelease: (ref: string) => runtimeReleaseOf(tx, known(ref)),
     /** The settings pinned by the stored stage runtime, even after later resolutions on the same machine. */
     async settingsSnapshotByRef(ref: string) {
       const [snapshot] = await tx.query(snapshotByRef, known(ref));

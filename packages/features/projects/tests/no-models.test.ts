@@ -92,6 +92,18 @@ describe("no models", () => {
     expect<unknown>(used.bindings).toStrictEqual(chosen);
   });
 
+  it("machine models preserve the provider requirement on a legacy empty chain", () => {
+    const { project } = read(
+      `${lines.join("\n")}\n${file}  project.bindings.{role}: { validator: { chain: [], distinct_provider_from: lead } }\n`,
+    );
+    expect(choosesModels(project)).toBe(false);
+    const review = { provider: "claude", model: "one", effort: "high", modelClass: "review" } as const;
+    const used = withModels(project, { review });
+    const validator = { chain: ["review"], distinct_provider_from: "lead" };
+    expect(used.bindings.validator).toStrictEqual(validator);
+    expect(used.settings["project.bindings.{role}"]?.validator).toStrictEqual(validator);
+  });
+
   // Why: half a choice would be ignored without a word.
   it("a file with only a part of a model choice is refused", () => {
     for (const left of lines.keys())

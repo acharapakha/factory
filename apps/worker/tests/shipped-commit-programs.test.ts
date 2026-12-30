@@ -557,6 +557,17 @@ async function runWriter(
       read.ownerInput = async () => [{ kind: "remark" }];
       assert.equal(await counts("service", true, true), false);
       read.ownerInput = async () => [];
+      let providers = ["first"];
+      read.stageRuntime = async () => ({ runtimeManifestRef: "runtime", settingsSnapshotRef: "settings" });
+      read.runtimeRelease = async () => ({ manifest: { profiles: providers.map((provider) => ({ provider })) } });
+      read.settingsSnapshotByRef = async () => ({ values: { "project.bindings.{role}": {} } });
+      read.itemAttemptUsage = async () => [
+        { runId: ref.id, review: true, provider: "first" },
+        { runId: "writer", review: false, provider: "first" },
+      ];
+      assert.equal(await counts("service", true, false), true);
+      providers = ["first", "second"];
+      assert.equal(await counts("service", true, false), false);
       read.itemAttemptUsage = async () => [];
       assert.equal(await counts("service", true, true), false);
       assert.equal(await counts("client", false, true), true);

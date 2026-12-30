@@ -24,6 +24,9 @@ interface Facts {
   among?: string[];
   /** The provider that is switched off. */
   off?: string;
+  reviewAmong?: string[];
+  distinct?: boolean;
+  delegated?: boolean;
 }
 
 const ids = ["claude", "codex", "agy", "newcomer"].flatMap((id) => [id, `${id}-review`]);
@@ -78,6 +81,9 @@ async function choose(...cases: Facts[]) {
         role = "lead",
         among = ["claude", "codex", "agy"],
         off,
+        reviewAmong = among,
+        distinct = false,
+        delegated = false,
       }) => {
         const definition = roles[role];
         if (!definition || !validateItemId(itemId)) throw new Error(itemId);
@@ -94,13 +100,16 @@ async function choose(...cases: Facts[]) {
             workerStatus,
           },
           {
-            manifest,
+            manifest: { profiles: manifest.profiles.filter(({ provider }) => among.includes(provider)) },
             role: definition,
             values: {
               "user.model_profiles.{id}": profiles,
               "project.bindings.{role}": {
                 lead: { chain: among },
-                validator: { chain: among.map((id) => `${id}-review`), distinct_provider_from: "lead" },
+                validator: {
+                  chain: reviewAmong.map((id) => `${id}-review`),
+                  ...(distinct && { distinct_provider_from: "lead" }),
+                },
               },
               ...Object.fromEntries(
                 ["claude", "codex", "agy"].map((id) => [
@@ -110,7 +119,7 @@ async function choose(...cases: Facts[]) {
               ),
             },
             earlier: async () => wrote,
-            writers: async () => ({ delegated: false, providers: wrote ? [wrote] : [] }),
+            writers: async () => ({ delegated, providers: wrote ? [wrote] : [] }),
             pools: async (id) => [{ provider: providerOf(id), providerAccountRef: "login", totalSlots: 2 }],
             quota: async (query) => {
               const provider = query.provider;
@@ -286,6 +295,27 @@ describe("choose profile", () => {
       await choose(...ITEMS.map((itemId, n) => ({ itemId, role: "validator" as const, wrote: writers[n] ?? "" })));
     expect(await reviewers(first)).toStrictEqual(second.map((id) => `${id}-review`));
     expect(await reviewers(second)).toStrictEqual(first.map((id) => `${id}-review`));
+  });
+
+  it("review waits for another provider with a quota reset and falls back when none is eligible", async () => {
+    const review = { role: "validator", wrote: "claude" } as const;
+    expect(
+      await choose(
+        { ...review, among: ["claude"], delegated: true },
+        { ...review, among: ["claude"], distinct: true },
+        { ...review, among: ["claude", "codex"], empty: ["codex"] },
+        { ...review, among: ["claude", "codex"], off: "codex" },
+        { ...review, among: ["claude", "codex"], reviewAmong: ["claude"] },
+        { ...review, among: ["claude", "codex"], reviewAmong: ["claude"], distinct: true },
+      ),
+    ).toStrictEqual([
+      "claude-review",
+      "no_eligible_profile",
+      "binding_exhausted 60",
+      "claude-review",
+      "claude-review",
+      "no_eligible_profile",
+    ]);
   });
 
   // Why: once both have written a change, nobody is left who may review it.

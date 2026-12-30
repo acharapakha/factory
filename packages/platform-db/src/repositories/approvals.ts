@@ -29,7 +29,7 @@ interface Subject {
   expectedDigest: C.Digest;
 }
 type Review = { rules: readonly string[]; checked: readonly string[] };
-type AgentReview = { reviewRunId: string; rules: readonly string[] };
+type AgentReview = { reviewRunId: string; rules: readonly string[]; sameProvider?: boolean };
 type Event =
   | { type: "approve"; expectedDigest: C.Digest; approver: { eligible: boolean; stepUpVerified: boolean } }
   | { type: "approve_without_owner"; expectedDigest: C.Digest; nothingCritical: boolean; review?: Review }

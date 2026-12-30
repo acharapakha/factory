@@ -1,7 +1,30 @@
 // Pure ordered binding walk and quota backoff calculation.
-import type { Id, QuotaState } from "@acharapakha/factory-contracts";
+import type { Id, QuotaState, RuntimeManifest, SettingsValues } from "@acharapakha/factory-contracts";
 import { type Clock, err, type Instant, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProviderHealthTag } from "./machines/provider_health.generated.ts";
+
+/** A review can share its writers' provider only when it is the project's sole enabled provider. */
+export function soleProviderForReview(
+  { profiles }: Pick<RuntimeManifest, "profiles">,
+  values: Partial<SettingsValues>,
+  writers: readonly string[],
+) {
+  if (!writers.length || values["project.bindings.{role}"]?.validator?.distinct_provider_from) return undefined;
+  // A provider remains enabled through quota waits and other transient scheduling failures.
+  const switches: Readonly<Record<string, unknown>> = values;
+  const providers = new Set(
+    profiles
+      .map(({ provider }) => provider)
+      .filter(
+        (provider) =>
+          (switches[`machine.providers.${provider}`] as { adapter?: string } | undefined)?.adapter !== "disabled",
+      ),
+  );
+  const provider = writers[0];
+  return providers.size === 1 && provider && providers.has(provider) && writers.every((writer) => writer === provider)
+    ? provider
+    : undefined;
+}
 
 export interface ModelProfile {
   readonly provider: string;

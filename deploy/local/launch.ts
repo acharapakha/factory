@@ -279,7 +279,7 @@ export function launch(
   function reviewNotice(p: LocalProject) {
     if (p.reviewApproval)
       say(
-        `Project ${p.projectId}: A passed review by another provider approves changes without you unless only you can decide. To turn this off, set reviewApproval: false.`,
+        `Project ${p.projectId}: A passed review can approve changes without you unless only you can decide. The reviewer uses a different provider from every writer, or a separate read-only session on the sole enabled provider if the project allows it. To turn this off, set reviewApproval: false.`,
       );
   }
   const start =

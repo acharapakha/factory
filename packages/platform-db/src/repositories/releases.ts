@@ -275,7 +275,11 @@ export async function readStageRuntime(
   traversalId: string,
 ): Promise<StageRuntime | undefined> {
   if (!validateItemId(itemId) || !validateId(traversalId)) invalid("Invalid stage runtime key");
-  return repository(ctx).run(async (tx) => (await tx.query(sql.pin, itemId, traversalId))[0]?.runtime);
+  return repository(ctx).run((tx) => stageRuntimeOf(tx, itemId, traversalId));
+}
+
+export async function stageRuntimeOf(tx: Tx, itemId: string, traversalId: string) {
+  return (await tx.query(sql.pin, itemId, traversalId))[0]?.runtime;
 }
 
 export async function readRuntimeProfile(

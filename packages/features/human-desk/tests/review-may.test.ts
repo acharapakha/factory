@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import type { ApprovalAnswerRequest } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import type { Instant } from "@acharapakha/factory-contracts/kernel";
 import type { Reads } from "@acharapakha/factory-platform-db";
+import { approvalActivities } from "../src/activities/index.ts";
 import { programApprovalHolds, reviewApprovalHolds, reviewMay } from "../src/api/index.ts";
 
 const writer = { runId: "writer", review: false, provider: "first" };
@@ -29,6 +32,8 @@ function given({
   projectPaths = [],
   paths = [],
   action = "merge",
+  available = ["first", "second"],
+  distinct = false,
 }: {
   answer?: string | null;
   phase?: string;
@@ -45,6 +50,8 @@ function given({
   projectPaths?: string[];
   paths?: string[];
   action?: string;
+  available?: string[];
+  distinct?: boolean;
   attempts?: { runId: string; review: boolean; provider: string }[];
   ownerInput?: object[];
   returns?: object[];
@@ -61,6 +68,14 @@ function given({
       revoked && !evenRevoked ? null : { runId: reviewer.runId, phase, traversalId, answer: review, other },
     changeSummary: async () => ({ files: files.map((path) => ({ path })), truncated: false }),
     itemAttemptUsage: async () => attempts,
+    stageRuntime: async (_: string, traversal: string) =>
+      traversal === "visit" ? { runtimeManifestRef: "runtime", settingsSnapshotRef: "settings" } : null,
+    runtimeRelease: async () => ({ manifest: { profiles: available.map((provider) => ({ provider })) } }),
+    settingsSnapshotByRef: async () => ({
+      values: {
+        "project.bindings.{role}": { validator: { ...(distinct && { distinct_provider_from: "lead" }) } },
+      },
+    }),
     shipRecords: async () => (marked ? [{ mark, facts: { ownerInput: [], projectPaths } }] : []),
     ownerInput: async () => ownerInput,
     openQuestions: async () => questions,
@@ -123,6 +138,58 @@ describe("review may", () => {
       [writer, { ...reviewer, review: false }],
     ])
       expect(await judge({ attempts }), JSON.stringify(attempts)).toBe(null);
+  });
+
+  it("a fresh review by the sole provider can approve and still counts at dispatch", async () => {
+    const attempts = [writer, { ...writer, runId: "helper" }, { ...reviewer, provider: writer.provider }];
+    const available = [writer.provider, writer.provider];
+    expect(await judge({ attempts, available })).toStrictEqual({
+      reviewRunId: reviewer.runId,
+      rules: [],
+      sameProvider: true,
+    });
+    expect(await judge({ attempts, available, holds: true })).toBe(true);
+    expect(await judge({ attempts, available, distinct: true })).toBe(null);
+    expect(await judge({ attempts, available: [] })).toBe(null);
+    expect(await judge({ attempts, available, answer: "ask_owner" })).toBe(null);
+    expect(await judge({ attempts: [...attempts, { ...writer, runId: reviewer.runId }], available })).toBe(null);
+  });
+
+  it("polling a pending approval records the sole provider's review", async () => {
+    const attempts = [writer, { ...reviewer, provider: writer.provider }];
+    const [read, stored] = given({ attempts, available: [writer.provider] });
+    const input = { projectId: "project", itemId: "item", approvalId: "gate" } as ApprovalAnswerRequest;
+    const scopeDigest = digest("scope");
+    const scope = { ...stored.state.scope, scopeDigest };
+    let current = { ...stored, state: { ...stored.state, tag: "pending", scope } } as typeof stored;
+    const actor = { kind: "service", instanceId: "local", actorId: "worker" } as const;
+    const [, activity] = approvalActivities({
+      context: async () => ({ projectId: input.projectId }),
+      actor,
+      servingBuild: "test",
+      clock: { now: () => 1 as Instant },
+      reviewApproval: { criticalPaths: [] },
+      store: {
+        readTogether: async (_, use) => use({ ...read, approval: async () => current, sentBack: async () => [] }),
+        recordApproval: async (_, request, __, write) => {
+          expect(request.operation).toBe("approval.review");
+          const result = await write({
+            area: {
+              approveByReview: async (_: unknown, mayApprove: ReturnType<typeof reviewMay>) => {
+                const answer = await mayApprove(read, current);
+                expect(answer?.sameProvider).toBe(true);
+                return { answer, approver: { ...actor, via: "agent-review" }, stored: current };
+              },
+            },
+            labelCursor: async () => 0,
+          } as unknown as Parameters<typeof write>[0]);
+          expect(JSON.stringify(result.entries)).toContain("The writer and reviewer used the same provider");
+          current = { ...current, state: { ...current.state, tag: "approved" } } as typeof stored;
+          return result.result;
+        },
+      },
+    });
+    expect(await activity.run(input)).toMatchObject({ variant: "resolved", resolved: { state: "approved" } });
   });
 
   // Two reviewers of a big change may come from the same provider, but neither from a writer's.

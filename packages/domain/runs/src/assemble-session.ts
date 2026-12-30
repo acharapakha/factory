@@ -22,8 +22,9 @@ import {
   validateToolCatalogueEntry,
 } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
+import { soleProviderForReview } from "./next-profile.ts";
 
-/** Delegated work needs an independent review even if every part used the same provider. */
+/** Providers that contributed to the change, including delegated parts. */
 export interface ReviewWriters {
   readonly providers: readonly string[];
   readonly delegated: boolean;
@@ -222,7 +223,10 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
     if (
       !isList(providers, validateId) ||
       !providers.length ||
-      ((delegated || requireIndependent || distinct.has("lead")) && providers.includes(profile.provider))
+      ((requireIndependent ||
+        distinct.has("lead") ||
+        (delegated && !soleProviderForReview(manifest, settings, providers))) &&
+        providers.includes(profile.provider))
     )
       return err([{ rejected: "provider_independence_unproven", role: "lead" }]);
     distinct.delete("lead");

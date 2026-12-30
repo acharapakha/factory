@@ -39,6 +39,8 @@ export function database(rows: Partial<Reads>): Reads {
     settingsSnapshotId: unexpected,
     settingsSnapshot: unexpected,
     settingsSnapshotByRef: unexpected,
+    stageRuntime: unexpected,
+    runtimeRelease: unexpected,
     ledger: unexpected,
     changeSummary: unexpected,
     changeJournal: unexpected,
