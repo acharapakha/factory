@@ -43,7 +43,7 @@ import {
 import { readModels } from "./models.ts";
 import { claudePriceList } from "./prices.ts";
 import { type Program, programReader } from "./program.ts";
-import { askClaude } from "./question.ts";
+import { askClaude, chatClaude } from "./question.ts";
 import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, fixSettings, isSessionId, type NativeSession } from "./settings.ts";
@@ -230,6 +230,7 @@ export function createClaudeProvider(
     signIn: "Run claude and enter /login.",
     find: (env) => findProgram("claude", env),
     models: (path, signal) => readModels(path, signal, host),
+    chat: chatClaude(host),
     ask: (path, question, timeout, signal) => askClaude(path, question, timeout, signal, host?.runBounded),
     quota: (path, signal) =>
       faults.outward(() => readQuota(path, "claude", QUOTA_TIMEOUT_MS, signal, host?.runBriefly)),

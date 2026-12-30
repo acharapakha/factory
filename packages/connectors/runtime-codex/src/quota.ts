@@ -79,34 +79,28 @@ export async function ask(
     signal.throwIfAborted();
     const clientInfo = { name: "factory", version: "1" };
     running.send(line({ id: 1, method: "initialize", params: { clientInfo } }));
-    const requests = [
-      ...(readAccount ? [{ method: "account/read", params: { refreshToken: false } }] : []),
-      { method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } },
-    ];
+    const request = readAccount
+      ? { method: "account/read", params: { refreshToken: false } }
+      : { method: "account/rateLimits/read", params: { excludeResetCreditDetails: true } };
     let expected = 1;
-    let account: unknown;
     let answer: Fields | undefined;
     for await (const text of readLines(running.output)) {
       const message = parseLine(text);
       if (message.id === undefined && typeof message.method === "string") continue;
       if (message.id !== expected || "method" in message || answer) return;
-      const next = requests.shift();
-      if (!next) {
-        // A refused limits read tells us nothing about the windows. The account answer still stands.
-        if ("error" in message || (readAccount && message.result === null)) answer = {};
-        else if (isFields(message.result)) answer = message.result;
-        else return;
-        running.send(null);
-        continue;
-      }
-      if ("error" in message || !isFields(message.result)) return;
       if (expected === 1) {
+        if ("error" in message || !isFields(message.result)) return;
         if (message.result.codexHome !== home || typeof message.result.userAgent !== "string") return;
         running.send(line({ method: "initialized" }));
-      } else account = message.result.account;
-      running.send(line({ id: ++expected, ...next }));
+        running.send(line({ id: ++expected, ...request }));
+      } else {
+        running.send(null);
+        if ("error" in message) answer = {};
+        else if (isFields(message.result)) answer = message.result;
+        else return;
+      }
     }
-    if ((await exitCode(running, signal)) === 0 && answer) return { account, limits: answer };
+    if ((await exitCode(running, signal)) === 0) return answer;
   } finally {
     signal.removeEventListener("abort", abort);
     await running.stop();
@@ -129,7 +123,7 @@ export async function readQuota(
     const { path, home } = await checked(signal);
     const answer = await ask(path, cwd, home, signal, false, start);
     const now = Date.now();
-    const windows = answer && windowsOf(answer.limits, now);
+    const windows = answer && windowsOf(answer, now);
     if (windows && !signal.aborted)
       return {
         ...about,

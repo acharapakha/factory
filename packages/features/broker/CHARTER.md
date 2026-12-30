@@ -56,6 +56,7 @@ A failed queue group keeps its own tested commit and checks beside the approved 
 A merge that runs out of attempts ends with `ci_dispatch_exhausted` and gives no such proof.
 `readChange(body)` from `./api` gives a reader the operation's pull request, its merge commit and what its last answer waits for, after a failed check also until when.
 It reads the broker's own calls and probes, never the title or text of the change.
+`readChecks` gives the last known check results without operation bodies.
 
 - `effect.propose.v1` records a plan and refreshes facts while planned. Only gate assessment may follow.
 - `effect.dispatch.v1` sends heartbeats while it checks one approved step, commits its reservation and calls the host.

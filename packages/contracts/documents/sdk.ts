@@ -4,6 +4,7 @@ import type {
   AnswerAsk,
   AnswerSuggestion,
   AskDesk,
+  AskTicket,
   AttachClosePayload,
   AttachInstructionPayload,
   AttachInteractivePayload,
@@ -80,6 +81,7 @@ import {
   validateApprovalReturns,
   validateApprovalView,
   validateAskDesk,
+  validateAskTicket,
   validateConversationInput,
   validateConversationPage,
   validateDeskEntry,
@@ -95,6 +97,7 @@ import {
   validateIssueApprovalChallenge,
   validateSendBackApproval,
   validateStepReportPageInput,
+  validateTicketChat,
   validateWithdrawApproval,
   validateWriterConversation,
   validateWriterTalk,
@@ -661,6 +664,47 @@ export function createClient(options: ClientOptions) {
         (result) => result.entryId === entryId && result.memberId === id,
         undefined,
         { schemaId: "urn:factory:human-desk:DeskEvidence:1", attachment: true },
+      );
+    },
+    async askTicket(id: string, body: Command<AskTicket, "urn:factory:human-desk:AskTicket:1">, call?: CallOptions) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:human-desk:AskTicket:1" ||
+        !validateAskTicket(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/chat`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "AskTicket",
+        body,
+        { schemaId: "urn:factory:commands:CommandReceipt:1", noStore: true },
+      );
+    },
+    async getTicketChat(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/chat`,
+        "GET",
+        200,
+        validateTicketChat,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { schemaId: "urn:factory:human-desk:TicketChat:1", noStore: true },
       );
     },
     async getWriterTalk(id: string, call?: CallOptions) {

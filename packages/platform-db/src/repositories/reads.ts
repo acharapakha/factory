@@ -85,6 +85,18 @@ export function reads(tx: Tx, projectId: string) {
     if (!validateId(id)) invalid("Invalid ID");
     return id;
   };
+  const ticketStarts = async (itemId: string) => {
+    const all = await tx.query(spendStarts);
+    const target = all.find((start) => start.itemId === itemId);
+    if (!target) return null;
+    const { ticket } = target;
+    return ticket
+      ? all.filter(
+          (start) =>
+            start.ticket?.connectorId === ticket.connectorId && start.ticket.sourceObjectId === ticket.sourceObjectId,
+        )
+      : [target];
+  };
   const stageResult = async (itemId: string) => (await tx.query(researchResult, known(itemId), null))[0] ?? null;
   return Object.freeze({
     item: async (itemId: string) => (await tx.query(items.item, known(itemId)))[0] ?? null,
@@ -319,17 +331,10 @@ export function reads(tx: Tx, projectId: string) {
     async projectSpendRows() {
       return { projectId, starts: await tx.query(spendStarts), attempts: await tx.query(spendAttempts) };
     },
+    ticketStarts,
     async itemRunSpendRows(itemId: string) {
-      const all = await tx.query(spendStarts);
-      const target = all.find((start) => start.itemId === itemId);
-      if (!target) return null;
-      const { ticket } = target;
-      const starts = ticket
-        ? all.filter(
-            (start) =>
-              start.ticket?.connectorId === ticket.connectorId && start.ticket.sourceObjectId === ticket.sourceObjectId,
-          )
-        : [target];
+      const starts = await ticketStarts(itemId);
+      if (!starts) return null;
       const ids = starts.map((start) => start.itemId);
       return { starts, runs: await tx.query(spendRuns, ids), attempts: await tx.query(runSpendAttempts, ids) };
     },

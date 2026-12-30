@@ -45,7 +45,7 @@ async function files(path: string): Promise<readonly string[]> {
   return [path, real];
 }
 
-async function filesDigest(path: string, signal?: AbortSignal): Promise<Digest> {
+export async function filesDigest(path: string, signal?: AbortSignal): Promise<Digest> {
   const whole = createHash("sha256");
   for (const file of await files(path)) whole.update(`${await fileDigest(file, signal)}\n`);
   return `sha256:${whole.digest("hex")}`;

@@ -30,6 +30,8 @@ Runs the Codex program that is installed and logged in on this machine, one proc
   After a thread mismatch, `conversation_too_long`, or when the program can't open the thread, the next resume is refused with `session_unknown`, so that the host starts a new one.
 - `pollQuota(account)` asks the installed program's local server once for the plan's primary and secondary windows. The host supplies the account reference. Only the remaining percentages, limits and UTC resets go into the observation. A missing answer or a timeout gives `unavailable`. A known stop can block the plan even with a balance. An unknown permission cannot show recovery.
 - `codexProvider.prices` supplies the published prices for its models.
+- `codexProvider.chat` keeps the closed settings of a question and retains the native conversation for later turns.
+  A changed program or configuration invalidates the saved continuation.
 - `codexProvider.ask` picks the fast model from the installed program's bundled list and runs one ephemeral turn with its closed catalogue, script runner disabled and no tool servers or run token.
   The rules go in a private file and the question goes on standard input.
   A failed or timed-out turn gives nothing.

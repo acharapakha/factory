@@ -101,3 +101,21 @@ export function programReader<P extends Program>(
     }
   };
 }
+
+/** A private continuation from storage, valid only for this program and closed question configuration. */
+export function chatSession(settings: unknown, saved?: string) {
+  const pin = createHash("sha256").update(JSON.stringify(settings)).digest("hex");
+  const previous = saved ? JSON.parse(saved) : undefined;
+  if (saved !== undefined && previous?.pin !== pin) throw new HostProblem("fatal", "session_changed");
+  const id: string | undefined = previous?.id;
+  const valid = (value: string) => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+  if (previous && (!id || !valid(id))) throw new HostProblem("fatal", "session_id_invalid");
+  return {
+    id,
+    used: previous?.used ?? {},
+    save(next: string, used?: unknown) {
+      if (!valid(next) || (id && id !== next)) throw new HostProblem("fatal", "session_changed");
+      return JSON.stringify({ pin, id: next, used });
+    },
+  };
+}

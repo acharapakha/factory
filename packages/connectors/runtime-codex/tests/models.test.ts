@@ -52,6 +52,21 @@ function installed() {
 
 describe("models", () => {
   providerConformance("codex", installed);
+  it("resumes a closed question and reports only this turn's usage", async () => {
+    const { connector, env, fake } = installed();
+    const signal = new AbortController().signal;
+    const path = connector.find(env) ?? "";
+    const model = (await connector.models(path, signal)).find((m) => m.tier === "fast");
+    if (!model || !connector.chat) expect.unreachable();
+    const question = { rules: "Private rules", text: "A question", model: model.model };
+    const first = await connector.chat(path, question, 10000, signal);
+    if (!first?.continuation) expect.unreachable();
+    const next = await connector.chat(path, { ...question, continuation: first.continuation }, 10000, signal);
+    expect(next?.text).toBe("answer");
+    expect(next?.usage.outputTokens).toBe(3);
+    expect(fake.launches().at(-1)?.args).toContain("resume");
+    expect(fake.launches().at(-1)?.args).toContain("code_mode_host");
+  });
 
   it("each family gives its first model that the program shows", async () => {
     const { connector, env } = installed();

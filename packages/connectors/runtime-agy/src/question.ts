@@ -1,19 +1,24 @@
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isLeftBehind, removeFolder, runBounded } from "@acharapakha/factory-platform/host-program";
+import { chatSession, isLeftBehind, removeFolder, runBounded } from "@acharapakha/factory-platform/host-program";
 import type { ProviderConnector } from "@acharapakha/factory-ports/worker-runtime";
 import { readFrames } from "./frames.ts";
 import type { AgyHost } from "./host.ts";
 import { checkedModels } from "./models.ts";
-import { checkAbove, userHome } from "./program.ts";
-import { programInput, programSwitches, questionArguments, writeQuestionAgent } from "./settings.ts";
+import { checkAbove, filesDigest, userHome } from "./program.ts";
+import { ADAPTER_VERSION, programInput, programSwitches, questionArguments, writeQuestionAgent } from "./settings.ts";
 
 const OUTPUT_BYTES = 64 * 1024;
 
 export const askAgy =
-  (host?: AgyHost): NonNullable<ProviderConnector["ask"]> =>
-  async (path, { rules, text }, timeoutMs, stop) => {
+  (host?: AgyHost) =>
+  async (
+    path: string,
+    { rules, text, model, continuation }: { rules: string; text: string; model?: string; continuation?: string },
+    timeoutMs: number,
+    stop: AbortSignal,
+  ): ReturnType<NonNullable<ProviderConnector["chat"]>> => {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(timeoutMs)]);
     try {
       const profile = (await checkedModels(path, timeoutMs, signal, host)).find(({ tier }) => tier === "fast");
@@ -25,7 +30,13 @@ export const askAgy =
         await mkdir(cwd, { mode: 0o700 });
         await writeQuestionAgent(cwd, rules);
         const env = programSwitches({ ...(host?.env ?? process.env), HOME: host?.home ?? userHome() }, root);
-        const args = questionArguments(profile, join(root, "gemini"));
+        if (model && model !== profile.model) return;
+        const chat = model
+          ? chatSession([await filesDigest(path, signal), ADAPTER_VERSION, profile.model, rules], continuation)
+          : undefined;
+        const data = chat ? join(host?.home ?? userHome(), ".gemini", "factory-chat") : join(root, "gemini");
+        if (chat) await mkdir(data, { recursive: true, mode: 0o700 });
+        const args = questionArguments(profile, data, chat?.id);
         const input = programInput(text);
         const end = await (host?.runBounded ?? runBounded)(
           { path, args, env, cwd, input },
@@ -33,10 +44,20 @@ export const askAgy =
           OUTPUT_BYTES,
           signal,
         );
-        if (end.code !== 0) return undefined;
         const frames = end.stdout.trimEnd().split("\n").flatMap(readFrames);
         const final = frames.at(-1);
-        return final?.kind === "completed" ? final.response : undefined;
+        if (final?.kind !== "completed" && final?.kind !== "failed") return;
+        const meter = { model: profile.model, usage: final.usage };
+        if (
+          end.code !== 0 ||
+          final.kind === "failed" ||
+          (chat && frames.some(({ kind }) => kind === "tool" || kind === "shortened"))
+        )
+          return meter;
+        const id = frames.find((f) => f.kind === "session")?.id;
+        const answer = final.response;
+        if (!answer || (chat && !id)) return meter;
+        return { ...meter, text: answer, ...(chat && id && { continuation: chat.save(id) }) };
       } finally {
         await removeFolder({ root });
       }

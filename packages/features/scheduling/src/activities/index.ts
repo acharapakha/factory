@@ -269,3 +269,4 @@ export function schedulingActivities(host: SchedulingHost) {
     implementActivity("scheduling.chooseProfile.v1", (request) => chooseProfile(host, request)),
   ]);
 }
+export { allowance };

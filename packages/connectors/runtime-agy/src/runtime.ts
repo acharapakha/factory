@@ -214,7 +214,8 @@ export const createAgyProvider = (host?: AgyHost): ProviderConnector<typeof agyR
   signIn: "Run agy and sign in.",
   find: (env) => findProgram("agy", env),
   models: readModels(host),
-  ask: askAgy(host),
+  ask: async (path, q, ms, signal) => (await askAgy(host)(path, q, ms, signal))?.text,
+  chat: askAgy(host),
   quota: (path, signal) =>
     faults.outward(async () => {
       // Before it may touch the user's login. An old one could delete that.

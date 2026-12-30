@@ -197,6 +197,7 @@ export {
 export { keepShipRecord } from "./repositories/ship.ts";
 export { stepUpStore } from "./repositories/step-up.ts";
 export { readConversation, resolveOwnerWait } from "./repositories/talk.ts";
+export { type ChatSession, type ChatTurn, readTicketReturns, ticketChatStore } from "./repositories/ticket-chat.ts";
 export {
   advanceTrackerUpdate,
   readTrackerVersion,

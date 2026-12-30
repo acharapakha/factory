@@ -95,8 +95,8 @@ export const programArguments = (
 ];
 
 /** Redirect the conversation files while HOME still points at the user's Keychain. */
-export const questionArguments = (profile: Profile, data: string): readonly string[] => [
-  ...programArguments(profile, []),
+export const questionArguments = (profile: Profile, data: string, id?: string): readonly string[] => [
+  ...programArguments(profile, [], {}, id),
   "--gemini-dir",
   data,
 ];

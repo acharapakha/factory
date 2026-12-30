@@ -114,6 +114,7 @@ describe("entries", () => {
       "readSetupDenials",
       "readStageOutputs",
       "readStageRuntime",
+      "readTicketReturns",
       "readTogether",
       "readTrackerVersion",
       "readTurn",
@@ -175,6 +176,7 @@ describe("entries", () => {
       "submitIntake",
       "submitRepair",
       "takeStageTurn",
+      "ticketChatStore",
       "withheld",
       "writerTalk",
     ]);

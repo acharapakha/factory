@@ -477,6 +477,50 @@ operations:
     status: 200
     outputSchemaId: urn:factory:human-desk:DeskEvidence:1
 
+  - operationId: AskTicket
+    method: POST
+    path: /v1/projects/{projectId}/work/{id}/chat
+    noStore: true
+    actors: [owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        IDEMPOTENCY_CONFLICT,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        quarantined,
+        scan_timeout,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:human-desk:AskTicket:1
+    outputSchemaId: urn:factory:commands:CommandReceipt:1
+
+  - operationId: GetTicketChat
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/chat
+    noStore: true
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+      ]
+    status: 200
+    outputSchemaId: urn:factory:human-desk:TicketChat:1
+
   - operationId: GetWriterTalk
     method: GET
     path: /v1/projects/{projectId}/work/{id}/talk

@@ -91,3 +91,21 @@ export function readChange(body: unknown): { readonly pullRequest: StoredPullReq
   const wait = waitOf(body);
   return { pullRequest: pullRequestOf(body), ...(wait && { wait }) };
 }
+
+export function readChecks(body: unknown) {
+  if (!isOperation(body)) return;
+  for (const attempt of body.attempts.toReversed()) {
+    const live = attempt.waiting ?? (attempt.refusal ?? attempt).snapshot?.live;
+    const fact = live?.checks_on_head;
+    if (live && fact?.status === "known") {
+      const { overall, headSha, entries, awaited } = fact.checks;
+      return {
+        at: new Date(live.checkedAtMs).toISOString(),
+        overall,
+        headSha,
+        awaited,
+        entries: entries.map(({ name, status, conclusion }) => ({ name, status, conclusion })),
+      };
+    }
+  }
+}
