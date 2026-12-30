@@ -212,9 +212,10 @@ function isSettingsChange(value: unknown): value is ProjectSettingsChange {
   );
 }
 
-function isRequest(value: unknown): value is ProjectRequest {
+function isRequest(value: unknown, text: string): value is ProjectRequest {
   const identity = ["instanceId", "principalScopeId", "requestId", "name", "since"];
   if (!fields(value, identity, ["repository", "linearTeam", "providers", "allowedHosts", "change"])) return false;
+  if (Buffer.byteLength(text) > ("change" in value ? changeLimit : requestLimit)) return false;
   const { instanceId, principalScopeId, since, ...input } = value;
   return (
     ("change" in value
@@ -360,7 +361,17 @@ function finishPublication(file: string, fd: number): void {
   syncFolder(folder);
 }
 
-export function readPrivateText(file: string, limit: number) {
+export const isNamedProjectFile = (name: string) => !name.startsWith(".") && name.endsWith(".yaml");
+export const legacyProjectMode = (mode: number) => (mode & ~0o044) === 0o600;
+
+function loneLegacyProject(home: string) {
+  const folder = join(home, "projects");
+  if (!lstatSync(folder, { throwIfNoEntry: false })) return true;
+  privateFolder(folder);
+  return !readdirSync(folder).some(isNamedProjectFile);
+}
+
+export function readPrivateText(file: string, limit: number, kind: "record" | "named" | "legacy" = "record") {
   if (file !== join(dirname(file), basename(file))) throw new Error("Invalid project request file name.");
   let fd: number;
   try {
@@ -372,10 +383,17 @@ export function readPrivateText(file: string, limit: number) {
   }
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o600 || stat.size > limit)
+    const mode = stat.mode & 0o7777;
+    if (
+      !stat.isFile() ||
+      stat.uid !== process.getuid?.() ||
+      stat.size > limit ||
+      (mode !== 0o600 && !(kind === "legacy" && legacyProjectMode(mode) && loneLegacyProject(dirname(file))))
+    )
       throw new Error("Unsafe project request record.");
+    // The launcher installs a named project by linking its draft and keeps both names.
     // Without a name left, it was replaced after it was opened. It is still whole, and as it was a moment ago.
-    if (stat.nlink > 1) {
+    if (kind !== "named" && stat.nlink > 1) {
       if (file.endsWith(".request.json") || file.endsWith(".control.json")) finishPublication(file, fd);
       if (fstatSync(fd).nlink > 1) throw new Error("Linked project request record.");
     }
@@ -394,7 +412,11 @@ export function readPrivateText(file: string, limit: number) {
   }
 }
 
-function readRecord<T>(file: string, valid: (value: unknown) => value is T, limit = requestLimit): T | undefined {
+function readRecord<T>(
+  file: string,
+  valid: (value: unknown, text: string) => value is T,
+  limit = requestLimit,
+): T | undefined {
   const text = readPrivateText(file, limit);
   if (text === undefined) return;
   let value: unknown;
@@ -403,7 +425,7 @@ function readRecord<T>(file: string, valid: (value: unknown) => value is T, limi
   } catch {
     throw new Error("Project request record is not valid UTF-8 JSON.");
   }
-  if (!valid(value)) throw new Error("Invalid project request record.");
+  if (!valid(value, text)) throw new Error("Invalid project request record.");
   return value;
 }
 
@@ -435,8 +457,7 @@ export async function store(folder: string, request: ProjectRequest) {
   privateFolder(folder);
   const text = JSON.stringify(request);
   const candidate: unknown = JSON.parse(text);
-  if (!isRequest(candidate) || Buffer.byteLength(text) > (isChange(candidate) ? changeLimit : requestLimit))
-    throw new Error("Invalid project request record.");
+  if (!isRequest(candidate, text)) throw new Error("Invalid project request record.");
   const key = requestKey(candidate);
   const { request: file } = requestPaths(folder, key);
   const stored = await publish(file, text, key);

@@ -125,6 +125,17 @@ describe("installed", () => {
     expect(checkoutVersion.stderr).toMatch(/not an unpacked release/);
   });
 
+  it("routes project list and change to the terminal and keeps inventory local", async () => {
+    const { run } = installation();
+    for (const args of [
+      ["project", "list", "--json"],
+      ["project", "change", "docs", "--devcontainer", ".devcontainer.json"],
+    ]) {
+      expect((await run(...args)).response).toMatchObject({ program: "terminal", args });
+    }
+    expect((await run("project", "inventory")).response?.program).toBe("launcher");
+  });
+
   it("bare invocation and help list launcher and ticket commands without checkout or developer tool references", async () => {
     const { run } = installation();
     for (const args of [[], ["help"], ["--help"], ["-h"]]) {

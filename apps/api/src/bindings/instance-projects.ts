@@ -546,14 +546,16 @@ export function instanceProjects({
       // The launcher keeps the legacy file alongside projects/ and project-requests/.
       const home = dirname(folder);
       try {
-        const legacy = project.name === "factory" ? readPrivateText(join(home, "project.yaml"), 65536) : undefined;
-        const text = legacy ?? readPrivateText(join(home, "projects", `${project.name}.yaml`), 65536);
+        const legacy =
+          project.name === "factory" ? readPrivateText(join(home, "project.yaml"), 65536, "legacy") : undefined;
+        const text = legacy ?? readPrivateText(join(home, "projects", `${project.name}.yaml`), 65536, "named");
         if (!text) continue;
         const file = environmentOfFile(text, projectId);
         if (!file) continue;
         const { environment, repository } = file;
         if (environment) {
           if (await clean?.(environment)) project.environment = JSON.stringify(environment);
+          else console.error(`Withheld the environment of project ${projectId} because it did not pass the scan.`);
           continue;
         }
         project.environment = "null";
