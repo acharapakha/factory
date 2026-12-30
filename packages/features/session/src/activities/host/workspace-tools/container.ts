@@ -11,8 +11,8 @@ export interface Command {
   readonly stdin?: Uint8Array;
   readonly workdir: string;
   readonly limitMs: number;
-  /** Skip a prefix, then keep the first and last bytes. All bytes count toward the output limit. */
-  readonly keep: { readonly skip?: number; readonly head: number; readonly tail: number };
+  /** Bytes kept from the start and from the end of the output. What is between them is counted and dropped. */
+  readonly keep: { readonly head: number; readonly tail: number };
   /**
    * Only for the factory's own program, which leaves no process behind: whether this output is its complete answer.
    * Without a complete answer, the program is treated as an agent's command is.
@@ -21,7 +21,7 @@ export interface Command {
 }
 
 export interface Output {
-  readonly head: Uint8Array;
+  readonly head: Buffer;
   /** Follows the head directly when nothing was dropped. */
   readonly tail: Uint8Array;
   readonly dropped: number;
@@ -35,6 +35,7 @@ export type CommandEnd =
 
 /** More than this ends the command. Nobody reads it, and passing it on would keep the host busy. */
 const maxOutputBytes = 64 * 1024 * 1024;
+export const keepAll = { head: maxOutputBytes, tail: 0 };
 const sweepLimitMs = 10_000;
 /** How long the output of an ended command may take to end, before each next sweep and at last the container's stop. */
 const outputEndLimitsMs = [1000, 2000, 4000];
@@ -67,7 +68,7 @@ for _ in {1..20}; do
 done
 exit 1`;
 
-function collector({ skip = 0, head, tail }: Command["keep"]) {
+function collector({ head, tail }: Command["keep"]) {
   const first: Uint8Array[] = [];
   let firstBytes = 0;
   let last = Buffer.alloc(0);
@@ -76,11 +77,6 @@ function collector({ skip = 0, head, tail }: Command["keep"]) {
     /** True while the output may go on. */
     add(chunk: Uint8Array): boolean {
       total += chunk.length;
-      if (skip > 0) {
-        const skipped = Math.min(skip, chunk.length);
-        skip -= skipped;
-        chunk = chunk.subarray(skipped);
-      }
       const taken = chunk.subarray(0, head - firstBytes);
       if (taken.length > 0) first.push(taken);
       firstBytes += taken.length;

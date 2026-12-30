@@ -127,7 +127,7 @@ async function serve(
     const { result, error } = JSON.parse(await reply.text());
     return error ? `${error.code} ${error.message}` : result.content[0].text;
   }
-  return { url, log, post, call, close, endCalls: server.value.endCalls };
+  return { ...server.value, log, post, call, close };
 }
 
 describe("workspace tools", () => {
@@ -333,6 +333,16 @@ describe("workspace tools", () => {
     );
     for (const start_byte of [360_000, 400_000])
       expect(await checked("run", { command, start_byte })).toMatch(/^Error: .*protected value/);
+
+    // Indentation between the two halves can be longer than the scan margin.
+    const encoded = Buffer.from(secret).toString("base64");
+    const wrapped = `- ${encoded.slice(0, 10)}\n${" ".repeat(320 * 1024)}${encoded.slice(10)}\n`;
+    const { call: scanned } = await serve(cleanups, { review, output: () => wrapped }, async (bytes) => {
+      const found = scanExact(bytes, [secret]);
+      return found.ok && found.value.length === 0 ? undefined : "exact_match";
+    });
+    for (const start_byte of [0, 320_000])
+      expect(await scanned("run", { command, start_byte })).toMatch(/^Error: .*protected value/);
   });
 
   it("review diffs use the base commit to identify generated files", async () => {
@@ -343,7 +353,7 @@ describe("workspace tools", () => {
       generatedRevision = "2".repeat(40),
       headRevision = "3".repeat(40);
     async function review(head: string, scan?: WorkspaceToolsOptions["scan"], unreadableAttributes = false) {
-      const { call } = await serve(
+      const { call, reviewIncomplete } = await serve(
         cleanups,
         {
           review: { baseRevision, headRevision: head },
@@ -376,6 +386,7 @@ describe("workspace tools", () => {
       );
       const pins = `${baseRevision} ${head}`;
       return {
+        reviewIncomplete,
         full: () => call("run", { command: `git diff ${pins}` }),
         stat: () => call("run", { command: `git diff --stat ${pins}` }),
         file: (path: string) => call("run", { command: `git diff ${pins} -- ${path}` }),
@@ -396,11 +407,14 @@ describe("workspace tools", () => {
     const generatedPatch = await diff.file(generated);
     expect(generatedPatch).toMatch(/CUT:.*\n.*\+generated change/s);
     expect(generatedPatch).toMatch(/CUT:.*generated and CI checks it/);
+    expect(diff.reviewIncomplete()).toBe(false);
     expect(await diff.file(ordinary)).toMatch(/CUT:.*start_byte/);
+    expect(diff.reviewIncomplete()).toBe(true);
 
     const fallback = await review(generatedRevision, undefined, true);
     expect(await fallback.full()).toMatch(/\+generated change/);
     expect(await fallback.file(generated)).toMatch(/CUT:.*start_byte/);
+    expect(fallback.reviewIncomplete()).toBe(true);
 
     const scanned = await review(generatedRevision, async (bytes) =>
       Buffer.from(bytes).includes(generated) ? "exact_match" : undefined,

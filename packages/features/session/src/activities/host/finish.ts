@@ -167,10 +167,10 @@ async function scanHelperReport({ output }: Prepared, lastMessage: string, requi
   return report;
 }
 
-async function keepAnswer(host: SessionHostOptions, { content, output }: Prepared, lastMessage: string) {
+async function keepAnswer(host: SessionHostOptions, { content, output, tools }: Prepared, lastMessage: string) {
   const value = lastObject(lastMessage);
   const answer = verifyReviewAnswer(content, value);
-  if (!answer) {
+  if (!answer || tools.reviewIncomplete()) {
     host.report("review_unanswered");
     return undefined;
   }
@@ -313,8 +313,8 @@ export async function finish(
   const notes = [
     now.final &&
       content.review &&
-      lastMessage.trim() === "review_unanswered" &&
-      "Try once more to finish the review of the same change. Follow each cut with start_byte. If a required change is still unreadable, end with only review_unanswered.",
+      p.tools.reviewIncomplete() &&
+      "Finish the review of the same change. Follow each remaining cut with start_byte before answering again.",
     left.length &&
       [
         "Part of the previous round's change is still uncommitted in these files:",
@@ -330,6 +330,8 @@ export async function finish(
   ];
   const note = notes.filter(Boolean).join("\n\n");
   if (note) {
+    // A failed retry cannot make the premature answer count, even if it read the last page.
+    if (content.review) lastMessage = "";
     const second = await again(note);
     quota = second?.quota ?? quota;
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.

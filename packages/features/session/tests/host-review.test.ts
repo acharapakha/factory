@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { callTool, closeHostFixtures, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
+import { askTools, callTool, closeHostFixtures, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 const head = "1".repeat(40);
 const review = {
@@ -86,6 +86,52 @@ describe("host review", () => {
     writeFileSync(file, journal.replace(answerDigest, hash("other")));
     await expect(a.read()).rejects.toMatchObject({ type: "journal_invalid" });
   });
+
+  for (const complete of [true, false])
+    it(`retries a premature approval once and ${complete ? "keeps the new answer" : "rejects a skipped page"}`, async () => {
+      const objection = { ...approve, answer: "ask_owner", reasons: [{ code: "unsure", text: "Why?", paths: [] }] };
+      const f = reviewing(JSON.stringify(approve));
+      const { exec } = f.options.containers;
+      f.options.containers.exec = async (id, scope, command) => {
+        const result = await exec(id, scope, command);
+        if (!result.ok || !command.argv.includes("diff")) return result;
+        const stdout = (async function* () {
+          yield Buffer.from(".".repeat(80_001));
+        })();
+        return { ok: true, value: { ...result.value, stdout } };
+      };
+      const pins = `${review.baseRevision} ${head}`;
+      const stat = `git diff --stat ${pins}`;
+      const file = `git diff ${pins} -- name.js`;
+      const page = (command: string, start_byte: number) =>
+        askTools(f, "tools/call", { name: "run", arguments: { command, start_byte } });
+      const turn = f.state.turn;
+      if (!turn) expect.unreachable();
+      f.state.turn = async function* (input) {
+        const retry = f.inputs.length === 2;
+        for await (const event of turn(input)) {
+          if (event.type === "tool.requested") {
+            if (retry) {
+              await page(stat, 40_000);
+              await page(stat, 80_000);
+              if (complete) await page(file, 40_000);
+              await page(file, 80_000);
+            } else {
+              await page(file, 0);
+              await page(stat, 0);
+            }
+          }
+          yield retry && event.type === "assistant.text" ? { ...event, text: JSON.stringify(objection) } : event;
+        }
+      };
+      const a = await f.open();
+      await a.ready();
+      expect((await a.run(execution)).variant).toBe("completed");
+      expect(f.inputs).toHaveLength(2);
+      expect(f.inputs[1]?.objective.text).toContain("start_byte");
+      expect(f.kept.map((text) => JSON.parse(text))).toStrictEqual(complete ? [objection] : []);
+      expect(f.errors.includes("review_unanswered")).toBe(!complete);
+    });
 
   it("reviews a plan at its original revision and seals an answer bound to the report", async () => {
     const diffDigest = hash("plan report");

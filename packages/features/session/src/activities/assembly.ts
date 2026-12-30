@@ -271,7 +271,7 @@ function reviewRules(role: RoleDefinition, { workspace, review, objections, plan
     "Judge by reading. Don't run tests: there are no packages and no network here. The owner is told so, so don't mention it, and it is no reason to ask the owner.",
     "Look for: work that is not what the ticket asks (not_the_ticket), changes the ticket doesn't need (outside_ticket), behaviour that can break or lose something (risky_behaviour), a test that checks less than before (weaker_test), something that is hard to undo (hard_to_undo), private text (private_text).",
     "Use risky_behaviour only for what breaks the main flow, loses work, leaks something, or approves or merges wrongly. With that code, say for a rare case what a plain failure would cost. If that is little, leave the reason out. This limits no other code. Name what can be left out with outside_ticket.",
-    "If you still cannot read a required change, end with only review_unanswered so the host can retry. Otherwise your last message must be exactly one JSON object, with no other text before or after it and no code fence:",
+    "Your last message is read by a program. It must be exactly one JSON object, with no other text before or after it and no code fence:",
     JSON.stringify({ ...form, ...rest }),
     `Use "approve" only if you found none of these, and then leave reasons empty. Otherwise use "ask_owner" and give at least one reason: ${JSON.stringify(reason)}. The codes are the seven above and unsure. No text may be longer than 2000 characters.`,
   ].join("\n");

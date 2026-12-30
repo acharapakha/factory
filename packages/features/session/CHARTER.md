@@ -480,7 +480,7 @@ A clash still returns the conflicting files.
 - For a `poc/*` destination, use the fork point as base and retain the returned commit and stable patch IDs, including the combined patch ID. A null ID means an empty diff. Ordinary pushes refuse PoC sources, ancestry and matching patches. Partial squashes and rewrites can have different patch IDs.
 - Only after all four checks pass does `stage` receive the validated `ChangeSummary` and corresponding diff bytes. The result binds the verdict digests to the checked head. Errors carry fixed codes.
 
-`serveWorkspaceTools({ runtime, containerId, scope, token, scan, review })` returns `{ url, names, identicalFailures, endCalls, close }`.
+`serveWorkspaceTools({ runtime, containerId, scope, token, scan, review })` returns `{ url, names, identicalFailures, reviewIncomplete, endCalls, close }`.
 By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`.
 The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network.
 With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
@@ -494,11 +494,12 @@ If the attributes cannot be read or the list would fill the answer, the full pat
 The stat includes all changed files, and a diff for a literal path can still show a generated file.
 If the diff is cut, the reviewer is told to ask file by file.
 When a file diff or `--stat` is cut, the reviewer repeats the command with the separate `start_byte` argument from the cut until the output ends.
-The host counts the whole output and keeps the requested part with the scan margin on both sides.
+The host scans the whole command output before showing each page.
 Reviewers may skip generated files named by the tool but still report any problems they see in them.
 A cut or unreadable diff is never an objection or a reason for `unsure`.
-If a required change remains unreadable, the reviewer ends with only `review_unanswered`.
-The host gives the reviewer one more try in the same turn, after which an unreadable change leaves the review unanswered.
+`reviewIncomplete()` reports whether a required file diff or stat still has a page to read.
+If so, the host discards the answer and gives the reviewer one more try in the same turn.
+If any required page is still outstanding, the review counts as unanswered.
 The agent's CLI on the host has no other way to act.
 
 - **Address and token.** MCP over HTTP at `http://127.0.0.1:<port>/mcp`. Every request needs `Authorization: Bearer <token>` with this run's token. A request with an origin or another host name is refused. The worker process that created the container must serve it.
