@@ -615,6 +615,10 @@ describe("auto intake", () => {
       "waiting",
     );
     expect(await takeStageTurn(context, { itemId: id, traversalId: "fix", claimId: "first" })).toBe("granted");
+    // Why: the repair's intake stays on file after cancellation.
+    expect((await readTogether(context, (read) => read.repairWaits([itemId]))).get(itemId)).toBe("main_repair:unit");
+    await asOwner("update public.items_projection set status='cancelled' where item_id=$1", [id]);
+    expect((await readTogether(context, (read) => read.repairWaits([itemId]))).has(itemId)).toBe(false);
     await asOwner("update public.items_projection set status='failed' where item_id=$1", [id]);
     await drain();
     expect(await repair()).toStrictEqual(first);
