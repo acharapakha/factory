@@ -773,6 +773,12 @@ describe("container runtime", () => {
       }
     });
 
+    it("accepts lowercase proxy variables for open sandboxes", () => {
+      const proxy = "http://proxy:8080";
+      const env = { http_proxy: proxy, https_proxy: proxy };
+      expect(createRunningSandbox({ ...baseSandboxSpec, env }).status).toBe("running");
+    });
+
     // Why: trust-boundary rules (closed specs, pinned images or explicit local_dev trust, mandatory OutputScanner, closed env allowlist on create and exec, no host network or socket mounts) must fail closed before any daemon call.
     it("enforces policy_violation and invalid_spec guards across create, image trust, env allowlist, exec and exit", () => {
       // No provider login gets into a sandbox: not by a variable at create or exec, a mode, or an image made for a CLI.

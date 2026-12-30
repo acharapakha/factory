@@ -41,6 +41,7 @@ import { mapping, readProjectYaml } from "../../packages/features/projects/src/p
 import {
   criticalPathsOf,
   helpersOf,
+  internetOf,
   isAllowedHost,
   passthroughOf,
   reviewApprovalOf,
@@ -642,6 +643,7 @@ export function readProject(at: Places): Project | string[] {
     (!namesNoModel(input) && (!input.profileId || !input.model || !input.effort))
   )
     return [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
+  if (!internetOf(input)) return [`${file}: internet must be open or listed.`];
   const environment = projectEnvironment(input.environment);
   if (typeof environment === "string") return [environment];
   const parsed = readProfiles(input);

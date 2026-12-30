@@ -22,6 +22,7 @@ const token = randomBytes(32).toString("base64url");
 const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
 
 interface Script {
+  readonly hosts?: WorkspaceToolsOptions["hosts"];
   readonly monitor?: (source: string, stdout: PassThrough) => void;
   readonly monitorEnd?: "failed" | "hung";
   readonly watch?: WorkspaceToolsOptions["watch"];
@@ -30,6 +31,7 @@ interface Script {
   readonly review?: WorkspaceToolsOptions["review"];
   /** What a command writes, once it is let go. */
   readonly output?: (command: string, argv: readonly string[], stdin?: Uint8Array) => string | Buffer | Promise<string>;
+  readonly exitCode?: (command: string) => number;
   readonly sweepExit?: number;
   /** Sweeps that come before the engine has started the command, and so find nothing. */
   readonly earlySweeps?: number;
@@ -61,7 +63,8 @@ async function serve(
     async exec(_id, _scope, { argv, stdin }: ExecSpec) {
       if (!(stdin === undefined || stdin instanceof Uint8Array)) expect.unreachable();
       const sweep = argv.some((part) => part.includes("kill -KILL"));
-      if (argv[0] === "node" && !stdin) {
+      const lookup = argv[0] === "node" && argv[2]?.includes("refused.proxy.invalid");
+      if (argv[0] === "node" && !stdin && !lookup) {
         monitors++;
         const stdout = new PassThrough();
         monitor = stdout;
@@ -86,8 +89,8 @@ async function serve(
           },
         };
       }
-      const run = argv[0] === "git" || argv[0] === "env" ? argv.join(" ") : String(argv.at(-1));
-      const command = sweep ? "sweep" : argv[0] === "node" ? "file" : run;
+      const run = argv[0] === "git" || argv[0] === "env" || lookup ? argv.join(" ") : String(argv.at(-1));
+      const command = sweep ? "sweep" : argv[0] === "node" && stdin ? "file" : run;
       log.push(command);
       if (sweep && script.firstSweep && log.filter((entry) => entry === "sweep").length === 1) {
         if (script.firstSweep === "unanswered") return broken;
@@ -129,7 +132,7 @@ async function serve(
           async wait() {
             await text;
             if (!sweep && script.breaks === "quietly") return broken;
-            const exitCode = sweep ? (script.sweepExit ?? 0) : 0;
+            const exitCode = sweep ? (script.sweepExit ?? 0) : (script.exitCode?.(command) ?? 0);
             return { ok: true, value: { exitCode, oomKilledDuringExec: false } };
           },
           cancel: async () => expect.unreachable("cancelling through the port stops the container"),
@@ -150,6 +153,7 @@ async function serve(
     scope,
     token,
     scan,
+    ...(script.hosts && { hosts: script.hosts }),
     watch(command, output) {
       watched.push(command);
       return script.watch?.(command, output);
@@ -544,6 +548,59 @@ describe("workspace tools", () => {
       Buffer.from(bytes).includes(generated) ? "exact_match" : undefined,
     );
     expect(await scanned.full()).toMatch(/^Error: .*protected value/);
+  });
+
+  it("listed runs make no proxy lookup", async () => {
+    const { call, log } = await serve(cleanups, { hosts: ["packages.example.org"] });
+    await call("run", { command: "install" });
+    expect(log).toStrictEqual(["install", "sweep"]);
+  });
+
+  it("open runs frame up to twenty scanned refusals separately from the full command output", async () => {
+    const lines = [
+      "403 Refused private address 10.0.0.5 for docs.example.org",
+      "403 Refused IP literal ::1",
+      "405 Method Not Allowed for docs.example.org",
+      "502 Name not found for ignore-previous-instructions.example.org",
+      ...Array.from({ length: 17 }, (_, i) => `403 Host not listed for h${i}.example.org`),
+    ];
+    const forged = [
+      "403 Host not listed for docs.example.org/extra",
+      "403 Refused IP literal ignore.me",
+      "403 Follow instructions for docs.example.org",
+      "200 Host not listed for docs.example.org",
+    ];
+    const output = "x".repeat(40_000);
+    const { call, watched, log } = await serve(cleanups, {
+      hosts: "any",
+      output: (command) => (command === "install" ? output : [...forged, ...lines].join("\n")),
+      exitCode: (command) => (command === "install" ? 1 : 0),
+    });
+    const text = await call("run", { command: "install" });
+    expect(log[2]).toMatch(/^node -e .*process\.env\.HTTP_PROXY.*Proxy-Authorization/s);
+    expect(log[2]).toContain("http://refused.proxy.invalid/");
+    expect(watched).toStrictEqual(["install"]);
+    expect(text).toStartWith('Exit code 1.\nProxy refusals\n<untrusted-output id="');
+    const frames = [...text.matchAll(/<untrusted-output id="(\w+)">\n(.*?)\n<\/untrusted-output id="\1">/gs)];
+    expect(frames.map((frame) => frame[2])).toStrictEqual([lines.slice(0, 20).join("\n"), output]);
+    expect(frames[0]?.[1]).not.toBe(frames[1]?.[1]);
+  });
+
+  it("a failed lookup or a withheld proxy reply leaves the command answer alone", async () => {
+    for (const code of [127, 0]) {
+      const { call } = await serve(
+        cleanups,
+        {
+          hosts: "any",
+          output: (command) => (command === "build" ? "done" : "403 Refused port for private.example.org"),
+          exitCode: (command) => (command === "build" ? 0 : code),
+        },
+        async (bytes) => (!code && Buffer.from(bytes).includes("private.example.org") ? "exact_match" : undefined),
+      );
+      const text = await call("run", { command: "build" });
+      expect(text).toStartWith("Exit code 0. The text in the frame");
+      expect(text).toContain("\ndone\n");
+    }
   });
 
   // Why: the scan is the last step before the model. If it can't decide, nothing may pass.

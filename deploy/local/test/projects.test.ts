@@ -442,6 +442,28 @@ describe("projects", () => {
     expect(result.notices).toStrictEqual([]);
   });
 
+  it("only open ignores the host list and the legacy fallback", () => {
+    const { home, write } = installation();
+    const settings = `${file(1)}\nallowedHosts: [docs.example.org]\n`;
+    write("project.yaml", settings);
+    const [listed] = readProjects(home, defaults).projects;
+    if (!listed) expect.unreachable();
+    expect(listed.allowedHosts).toStrictEqual(["docs.example.org"]);
+    write("project.yaml", `${settings}internet: open\n`);
+    listed.checkFile(true);
+    const opened = readProjects(home, defaults, "legacy.example.org");
+    expect(opened.projects[0]?.allowedHosts).toStrictEqual([]);
+    expect(opened.notices).toStrictEqual([expect.stringMatching(/allowedHosts.*internet: open/)]);
+    write("project.yaml", `${file(1)}\ninternet: open\n`);
+    expect(readProjects(home, defaults, "legacy.example.org").projects[0]?.allowedHosts).toStrictEqual([]);
+    write("project.yaml", `${settings}internet: listed\n`);
+    expect(readProjects(home, defaults).projects[0]?.allowedHosts).toStrictEqual(["docs.example.org"]);
+    write("project.yaml", `${settings}internet: all\n`);
+    expect(() => readProjects(home, defaults)).toThrow(/internet must be open or listed/);
+    expect(readProject(places(home))).toEqual([expect.stringMatching(/internet must be open or listed/)]);
+    expect(() => listed.checkFile(true)).toThrow();
+  });
+
   // A status grant must not expose unrelated projects.
   it("status permission names one project's tracker and only teams the project can read", () => {
     const { home, folder, write } = installation();
