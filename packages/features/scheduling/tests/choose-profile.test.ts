@@ -28,6 +28,7 @@ interface Facts {
   distinct?: boolean;
   delegated?: boolean;
   twoWriters?: string[];
+  attempts?: { provider: string; review: boolean }[];
 }
 
 const ids = ["claude", "codex", "agy", "newcomer"].flatMap((id) => [id, `${id}-review`]);
@@ -86,6 +87,7 @@ async function choose(...cases: Facts[]) {
         distinct = false,
         delegated = false,
         twoWriters,
+        attempts,
       }) => {
         const definition = roles[role];
         if (!definition || !validateItemId(itemId)) throw new Error(itemId);
@@ -104,6 +106,7 @@ async function choose(...cases: Facts[]) {
           {
             manifest: { profiles: manifest.profiles.filter(({ provider }) => among.includes(provider)) },
             role: definition,
+            attempts,
             values: {
               "user.model_profiles.{id}": profiles,
               "project.bindings.{role}": {
@@ -346,8 +349,13 @@ describe("choose profile", () => {
     );
   });
 
-  it("does not fall back to either writer when the review binding has no independent provider", async () => {
+  it("can reuse an interrupted writer and keeps review independent of both writers", async () => {
     const twoWriters = ["claude", "codex"];
+    const attempts = [
+      ...twoWriters.map((provider) => ({ provider, review: false })),
+      { provider: "agy", review: true },
+    ];
+    expect(await choose({ attempts, empty: ["claude"], left: { codex: 10, agy: 90 } })).toStrictEqual(["codex"]);
     expect(await choose({ role: "validator", twoWriters, reviewAmong: twoWriters })).toStrictEqual([
       "no_eligible_profile",
     ]);

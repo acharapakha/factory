@@ -72,19 +72,17 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   if (!release) refuse("Unknown runtime release");
   if (release.revoked) refuse("The runtime release is revoked", "runtime_revoked");
   const { manifest } = release;
-  const { item, snapshot, work, firstWriter } = await stored(
+  const { item, snapshot, work, attempts } = await stored(
     readTogether(context, async (read) => {
       const item = await read.item(itemId);
       const [first, second] = item?.route ?? [];
-      const firstWriter =
+      const attempts =
         request.role === "lead" && first?.stageId === "implement" && second?.traversalId === traversalId
-          ? (await read.traversalRuns(itemId, first.traversalId)).findLast(
-              (run) => run.phase === "completed" && run.headRevision,
-            )?.provider
+          ? await read.itemAttemptUsage(itemId)
           : undefined;
       return {
         item,
-        firstWriter,
+        attempts,
         work: item && (await read.itemWorkType(itemId, item.workType, packs.workTypes)).entry,
         snapshot: await read.settingsSnapshotByRef(selected.settingsSnapshotRef),
       };
@@ -104,7 +102,7 @@ async function readSelection(host: SchedulingHost, request: ProfileChoiceRequest
   const role = packs.roles.find((r) => r.roleId === binding?.primaryRole);
   if (!role || (request.role !== undefined && role.roleId !== request.role)) refuse("Wrong role for this stage");
 
-  return { values: snapshot.values, manifest, role, firstWriter };
+  return { values: snapshot.values, manifest, role, attempts };
 }
 
 function checked(status: WorkerStatus, pin: RuntimeProfile, account: string) {
@@ -141,7 +139,7 @@ type Pool = Pick<
   "provider" | "providerAccountRef" | "totalSlots"
 >;
 interface Selection {
-  firstWriter?: string | undefined;
+  attempts?: readonly { provider: string; review: boolean }[] | undefined;
   values: Pick<
     import("@acharapakha/factory-contracts").SettingsValues,
     "user.model_profiles.{id}" | "project.bindings.{role}"
@@ -154,7 +152,7 @@ interface Selection {
   quota(query: Parameters<typeof readQuotaAccount>[1]): ReturnType<typeof readQuotaAccount>;
 }
 export async function selectProfile(request: ProfileChoiceRequest, selection: Selection): Promise<ProfileChoice> {
-  const { values, manifest, role } = selection;
+  const { values, manifest, role, attempts } = selection;
   const { itemId, workerStatus } = request;
   const profiles = values["user.model_profiles.{id}"];
   const configured = values["project.bindings.{role}"][role.roleId];
@@ -163,14 +161,15 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
   const switches: Readonly<Record<string, unknown>> = values;
   const enabled = (provider: string) =>
     (switches[`machine.providers.${provider}`] as { adapter?: string } | undefined)?.adapter !== "disabled";
-  const reviewChain = selection.firstWriter && values["project.bindings.{role}"].validator?.chain;
+  const writingProviders = attempts && new Set(attempts.filter((a) => !a.review).map((a) => a.provider));
+  const reviewChain = writingProviders && values["project.bindings.{role}"].validator?.chain;
   const reviewers = new Set<string>();
   // Older callers without a selector require one unambiguous pool. Exact recovery never walks the chain.
   const pools = new Map<string, Pool>();
   for (const pin of manifest.profiles) {
     const { profileId, provider } = pin;
     if (exact && request.profileId && (request.profileId !== profileId || request.provider !== provider)) continue;
-    const reviewer = reviewChain?.includes(profileId) && provider !== selection.firstWriter;
+    const reviewer = reviewChain?.includes(profileId) && !writingProviders?.has(provider);
     if (!exact && !configured?.chain.includes(profileId) && !reviewer) continue;
     const matches = await stored(selection.pools(profileId));
     const [pool] = matches;
@@ -191,8 +190,10 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
   let chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
   if (role.roleId === "lead" && chain.length > 1) {
     // A correction waits for its writer. Keep the only other reviewer free on the second stage too.
-    const wrote = (await stored(selection.earlier())) ?? (reviewers.size < 2 ? selection.firstWriter : undefined);
+    const wrote = await stored(selection.earlier());
     if (wrote) chain = chain.filter((id) => profiles[id]?.provider === wrote);
+    else if (writingProviders && reviewers.size < 2)
+      chain = chain.filter((id) => writingProviders.has(profiles[id]?.provider ?? ""));
   }
   // The draw is the same at every step of an item. The order of one provider's own models stays in the draw.
   const drawn = (id: string) => digest([itemId, profiles[id]?.provider ?? ""]);

@@ -212,22 +212,7 @@ export function shipping(
       );
       if (!prior) return null;
       if (change) return prior.headRevision !== change.headRevision ? change : null;
-      const runs = await read.traversalRuns(itemId, last.traversalId);
-      const kept = await keptStageRun(read, itemId, last.traversalId, runs);
-      if (
-        !kept ||
-        kept.failed ||
-        kept.start.headRevision !== prior.headRevision ||
-        kept.start.journalId !== prior.journalId ||
-        kept.run.assignmentId === prior.assignmentId
-      )
-        return null;
-      return {
-        ...prior,
-        runId: kept.run.runId,
-        assignmentId: kept.run.assignmentId,
-        providers: [kept.run.provider],
-      };
+      return keptChange(prior, last.traversalId, read);
     }
     const before = item.route.slice(0, Math.max(at, 0)).reverse();
     const change = await changeIn(
@@ -242,6 +227,26 @@ export function shipping(
     if (review && item.route[at]?.stageId !== review && before[0]?.stageId !== review) return null;
     return change;
   }
+  async function keptChange(prior: Finished, traversalId: string, read: Reads) {
+    const { itemId } = prior;
+    const runs = await read.traversalRuns(itemId, traversalId);
+    const kept = await keptStageRun(read, itemId, traversalId, runs);
+    if (
+      !kept ||
+      kept.failed ||
+      kept.start.headRevision !== prior.headRevision ||
+      kept.start.journalId !== prior.journalId ||
+      kept.run.assignmentId === prior.assignmentId
+    )
+      return null;
+    return {
+      ...prior,
+      runId: kept.run.runId,
+      assignmentId: kept.run.assignmentId,
+      providers: [kept.run.provider],
+    };
+  }
+
   /** The change of the first of these passes that had a run. */
   async function changeIn(
     itemId: string,
@@ -310,7 +315,7 @@ export function shipping(
     }
     return null;
   }
-  type Finished = NonNullable<Awaited<ReturnType<typeof finishedChange>>>;
+  type Finished = NonNullable<Awaited<ReturnType<typeof changeIn>>>;
   type Change = Finished & { readonly joined?: Finished; readonly joinedMirror?: string };
 
   async function objections(change: Change, traversalId: string, read: Reads) {
@@ -631,6 +636,8 @@ export function shipping(
       if (!item) return;
       const round = itemRound(item);
       const { entry } = await read.itemWorkType(itemId, item.workType, workTypes);
+      const current = item.route.at(-1);
+      const returnedSecond = current && current.stageId === secondWriter(entry) && (await read.returns(itemId)).length;
       for (const step of item.route.toReversed()) {
         if (writes(item.workType, step.stageId, entry)) {
           const finished = await changeIn(itemId, item, [step.traversalId], read, entry);
@@ -642,11 +649,14 @@ export function shipping(
             };
           }
         }
-        if (step.round) break;
+        if (step.round || returnedSecond) break;
       }
       // A return trims the writer from the route before its replacement makes a commit.
-      const current = item.route.at(-1);
-      if (current && current.traversalId !== round?.traversalId && (await read.returns(itemId)).length) {
+      if (
+        current &&
+        current.traversalId !== round?.traversalId &&
+        (returnedSecond || (await read.returns(itemId)).length)
+      ) {
         const previous = await read.earlierPass(itemId, null, current.traversalId);
         const change = previous && (await changeIn(itemId, item, [previous], read, entry));
         if (change) {
@@ -655,6 +665,7 @@ export function shipping(
             .sort((a, b) => b.number - a.number)[0];
           return { headRevision: joined?.headRevision ?? change.headRevision, finishedRevision: change.headRevision };
         }
+        if (returnedSecond) throw new StorageRefusal("invalid_request", "the returned change can't be found");
       }
       if (round?.headRevision) return { headRevision: round.headRevision };
     },
@@ -717,22 +728,34 @@ export function shipping(
       // A new implementation supersedes the second writer's pass from the preceding round.
       const pass = await read.earlierPass(itemId, round && second ? null : assignmentId, traversalId);
       if (second && !stage) throw new StorageRefusal("invalid_request", "the writing stage is missing from the route");
+      let change: Finished | null | undefined;
       if (item && second && stage?.stageId === second && (round ? pass === round.traversalId : !pass && !pushed)) {
         const [first, next] = item.route;
-        if (first?.stageId !== "implement" || next !== stage || (!round && (await read.returns(itemId)).length))
+        if (first?.stageId !== "implement" || next !== stage)
           throw new StorageRefusal("invalid_request", "the second writer has no matching earlier pass");
-        if (first.traversalSeq !== undefined && stage.traversalSeq !== first.traversalSeq + 1)
-          throw new StorageRefusal("invalid_request", "the second writer has no commit to resume after a return");
         const prior = await changeIn(itemId, item, [first.traversalId], read, entry);
         if (!prior || prior.assignmentId === assignmentId)
           throw new StorageRefusal(
             "invalid_request",
             "implement must have one finished change with a journal on the original base",
           );
-        return { headRevision: prior.headRevision, journalId: prior.journalId, adoptable: true };
+        const returned =
+          (first.traversalSeq !== undefined && stage.traversalSeq !== first.traversalSeq + 1) ||
+          (!round && (await read.returns(itemId)).length > 0);
+        if (!returned) return { headRevision: prior.headRevision, journalId: prior.journalId, adoptable: true };
+
+        // Keeping the first commit leaves no head of the second writer's own for earlierPass to find.
+        const attempts = await read.itemAttemptUsage(itemId);
+        for (const id of new Set(attempts.filter((a) => !a.review && a.stageId === null).map((a) => a.traversalId))) {
+          change = await keptChange(prior, id, read);
+          if (change?.assignmentId === assignmentId) break;
+        }
+        if (!change)
+          throw new StorageRefusal("invalid_request", "the second writer has no commit to resume after a return");
+      } else {
+        if (!pass && !pushed) return undefined;
+        if (pass && item) change = await changeIn(itemId, item, [pass], read, entry);
       }
-      if (!pass && !pushed) return undefined;
-      const change = pass && item && (await changeIn(itemId, item, [pass], read, entry));
       // Begun anew it would lose the change that somebody wants corrected.
       const other = pushed && "assignmentId" in pushed && pushed.assignmentId !== assignmentId;
       if (!change || other || ((pushed || second) && change.assignmentId !== assignmentId))

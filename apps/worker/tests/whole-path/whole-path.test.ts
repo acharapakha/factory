@@ -480,11 +480,10 @@ describe("the whole path", () => {
           }
           const role = packs.roles.find((r) => r.roleId === (review ? "validator" : "lead"));
           if (!role) return world.refuse("missing role");
-          const firstWriter = review ? undefined : stageRuns.get(routeSteps[0]?.traversalId ?? "")?.provider;
           const choice = await selectProfile(input, {
             manifest,
             role,
-            firstWriter,
+            attempts: review ? undefined : await makeReads(input.itemId).itemAttemptUsage(input.itemId),
             values: {
               "user.model_profiles.{id}": profiles,
               "project.bindings.{role}": bindings,

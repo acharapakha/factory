@@ -650,7 +650,7 @@ describe("shipped commit", () => {
       "codex",
       "former",
     ]);
-    await expect(ship.earlier(request, store([second], history))).rejects.toThrow(/no matching earlier pass/);
+    await expect(ship.earlier(request, store([second], history))).rejects.toThrow(/no commit to resume/);
     const round = {
       traversalId: "implement",
       baseRevision,
@@ -673,8 +673,10 @@ describe("shipped commit", () => {
       journalId: journal(nextImplementation.runId),
       adoptable: true,
     });
+    const unchanged = { ...second, headRevision: null };
     const dbAfterReturn = store([second], {
       ...history,
+      traversalRuns: async (_, pass) => (pass === "implement" ? [prior] : pass === "again" ? [unchanged] : [second]),
       earlierPass: async () => "document",
       item: async () => ({
         ...item,
@@ -689,12 +691,21 @@ describe("shipped commit", () => {
       headRevision,
       journalId: journal(second.runId),
     });
-    const unchanged = { ...second, headRevision: null };
+    expect(await ship.lastChange(itemId, dbAfterReturn)).toEqual({ headRevision, finishedRevision: headRevision });
     const kept: Partial<Reads> = {
       runStart: async () => ({ headRevision: prior.headRevision, journalId: journal(prior.runId), adoptable: true }),
       committedTurn: secondWriterTurn(prior.headRevision),
     };
     expect(await ship.source(stage(), store([unchanged], kept))).toMatchObject({ headRevision: prior.headRevision });
+    const returnedUnchanged = store([unchanged], {
+      ...kept,
+      item: dbAfterReturn.item,
+      returns: async () => [{ kind: "review_return", approvalId: "yes", recordId: "back", number: 1 }],
+    });
+    expect(await ship.earlier({ ...request, traversalId: "again" }, returnedUnchanged)).toEqual({
+      headRevision: prior.headRevision,
+      journalId: journal(prior.runId),
+    });
     const red = store([unchanged], {
       ...kept,
       changeSummary: async (_, head) => ({
@@ -714,6 +725,7 @@ describe("shipped commit", () => {
     }
     const again = store([unchanged], {
       ...history,
+      runStart: async () => null,
       item: async () => ({
         ...item,
         workType,

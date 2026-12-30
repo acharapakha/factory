@@ -42,7 +42,7 @@ The database counts the held slots of a capacity pool under a lock and remembers
   Of the first two that can write, the one with more quota left does the writing.
   When comparing quota, an unknown remaining quota ranks last and equal quota keeps the drawn order.
   A correction goes to the provider that last wrote for that assignment so another provider can still review it.
-  When only one other provider can review, the second writer stays with the first provider.
+  When fewer than two independent providers can review, the second writer chooses among providers that have already written for the item, including interrupted attempts.
   The worker identifies the providers that wrote the change, including earlier passes of both writers when two stages write.
   A review role request prefers providers that did no writing and waits if they are eligible but out of quota.
   Each review role request ranks candidates within that preference by remaining quota.
