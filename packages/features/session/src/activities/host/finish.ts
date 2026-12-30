@@ -283,7 +283,7 @@ export async function finish(
   objective: string,
   /** Ends the checks and the second go early enough to seal the first commit. */
   extra: AbortSignal,
-  /** Gives the turn to the writer once more, with this added to its objective. Nothing comes back if that failed. */
+  /** Gives the turn to the agent once more, with this added to its objective. Nothing comes back if that failed. */
   again: (note: string) => Promise<Events | undefined>,
   /** Ends the turn. */
   signal: AbortSignal,
@@ -311,6 +311,10 @@ export async function finish(
   const looks = now.final && !now.isHelper && !now.delegating && !start;
   const paths = left.map((path) => JSON.stringify(path)).join("\n");
   const notes = [
+    now.final &&
+      content.review &&
+      lastMessage.trim() === "review_unanswered" &&
+      "Try once more to finish the review of the same change. Follow each cut with start_byte. If a required change is still unreadable, end with only review_unanswered.",
     left.length &&
       [
         "Part of the previous round's change is still uncommitted in these files:",
@@ -330,7 +334,7 @@ export async function finish(
     quota = second?.quota ?? quota;
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
     const next = second?.end.type === "turn.completed" ? await standing(host, p, request, second.end) : undefined;
-    if (second && next?.final && (next.wipCommit || next.delegating)) {
+    if (second && next?.final && (content.review || next.wipCommit || next.delegating)) {
       const remaining = await leftOver(next);
       if (!remaining.length && (left.length || next.wipCommit !== now.wipCommit || next.delegating))
         checks = (await check(next))?.checks;

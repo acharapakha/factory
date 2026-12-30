@@ -268,7 +268,7 @@ describe("workspace tools", () => {
     const reply = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const { tools } = JSON.parse(await reply.text()).result;
     expect(tools.map(({ name }: { name: string }) => name)).toStrictEqual(["read_file", "search", "run"]);
-    expect(tools[2].description).toMatch(/binary.*unreadable.*ask_owner.*unsure/);
+    expect(tools[2].description).toMatch(/binary.*start_byte/);
     expect(await call("write_file", { path: "a", content: "x" })).toMatch(/^-32602/);
     expect(await call("edit_file", { path: "a", old_text: "x", new_text: "y" })).toMatch(/^-32602/);
     for (const command of [
@@ -286,6 +286,9 @@ describe("workspace tools", () => {
     ])
       expect(await call("run", { command })).toMatch(/^Error: /);
     expect(await call("run", { command: diff, timeout_seconds: 1 })).toMatch(/^Error: /);
+    expect(await call("run", { command: diff, start_byte: 1 })).toMatch(/^Error: /);
+    for (const start_byte of [-1, 0.5, "1"])
+      expect(await call("run", { command: `${diff} -- a`, start_byte })).toMatch(/^Error: /);
     expect(log).toStrictEqual([]);
     expect(await call("read_file", { path: "a" })).toMatch(/found/);
     expect(await call("search", { pattern: "x" })).toMatch(/found/);
@@ -300,19 +303,36 @@ describe("workspace tools", () => {
     ]);
   });
 
-  // Only a new file can be reviewed in full from the checkout when the diff is cut.
-  it("a cut diff tells the reviewer when to read the file and when to report the gap", async () => {
+  // The checkout can't show removed lines, including those beyond both ends kept by the host.
+  it("a reviewer can follow a cut file diff to the end without losing text or exposing a split value", async () => {
     const review = { baseRevision: "a".repeat(40), headRevision: "b".repeat(40) };
-    const output = (command: string) =>
-      command.endsWith(" -- added")
-        ? `new file mode 100644\n${"+added\n".repeat(10_000)}`
-        : "-removed\n".repeat(100_000);
-    const { call } = await serve(cleanups, { review, output });
     const pins = `${review.baseRevision} ${review.headRevision}`;
-    const note = async (command: string) => (await call("run", { command })).split("\n")[0] ?? "";
-    expect(await note(`git diff ${pins} -- added`)).toMatch(/CUT:.*new file.*read_file.*whole.*ask_owner.*unsure/);
-    expect(await note(`git diff ${pins} -- large`)).toMatch(/CUT:.*ask_owner.*unsure/);
-    expect(await note(`git diff --stat ${pins}`)).toMatch(/CUT:.*file by file.*ask_owner.*unsure/);
+    const command = `git diff ${pins} -- a file`;
+    const patch = `-${"é".repeat(200_000)}\n-removed here\n${"+added\n".repeat(60_000)}`;
+    const { call } = await serve(cleanups, { review, output: () => patch });
+    let seen = "";
+    while (seen.length < patch.length) {
+      const start = Buffer.byteLength(seen);
+      const reply = await call("run", { command, ...(start && { start_byte: start }) });
+      const note = reply.split("\n", 1)[0] ?? "";
+      expect(note).not.toMatch(/ask_owner|unsure/);
+      const part = reply.match(/<untrusted-output [^>]+>\n([\s\S]*)\n<\/untrusted-output/)?.[1];
+      if (!part || Buffer.byteLength(part) > 40_000) expect.unreachable(note);
+      seen += part;
+      if (seen.length < patch.length) expect(note).toContain(`start_byte ${Buffer.byteLength(seen)}`);
+      else expect(note).not.toContain("CUT");
+    }
+    expect(seen).toBe(patch);
+    expect(await call("run", { command: `git diff --stat ${pins}` })).toMatch(/CUT:.*start_byte/);
+
+    const secret = "protected-value";
+    const { call: checked } = await serve(
+      cleanups,
+      { review, output: () => `${"x".repeat(399_995)}${secret}${"y".repeat(400_000)}` },
+      async (bytes) => (Buffer.from(bytes).includes(secret) ? "exact_match" : undefined),
+    );
+    for (const start_byte of [360_000, 400_000])
+      expect(await checked("run", { command, start_byte })).toMatch(/^Error: .*protected value/);
   });
 
   it("review diffs use the base commit to identify generated files", async () => {
@@ -375,12 +395,12 @@ describe("workspace tools", () => {
 
     const generatedPatch = await diff.file(generated);
     expect(generatedPatch).toMatch(/CUT:.*\n.*\+generated change/s);
-    expect(generatedPatch).not.toMatch(/unsure/);
-    expect(await diff.file(ordinary)).toMatch(/CUT:.*unsure/);
+    expect(generatedPatch).toMatch(/CUT:.*generated and CI checks it/);
+    expect(await diff.file(ordinary)).toMatch(/CUT:.*start_byte/);
 
     const fallback = await review(generatedRevision, undefined, true);
     expect(await fallback.full()).toMatch(/\+generated change/);
-    expect(await fallback.file(generated)).toMatch(/CUT:.*unsure/);
+    expect(await fallback.file(generated)).toMatch(/CUT:.*start_byte/);
 
     const scanned = await review(generatedRevision, async (bytes) =>
       Buffer.from(bytes).includes(generated) ? "exact_match" : undefined,
