@@ -616,8 +616,7 @@ async function checkpoint(
       launch?.writer &&
       !launch.review &&
       !launch.research &&
-      (bound.some((d) => !consumed.has(d.deliveryId)) ||
-        (await tx.query(waiting, fence.runId, t.logicalTurnSeq, t.assignmentId))[0]) &&
+      (bound.some((d) => !consumed.has(d.deliveryId)) || (await tx.query(waiting, fence.runId, t.assignmentId))[0]) &&
       (await currentWriter(tx, fence.runId, t.assignmentId))
     ) {
       const { resultRef: _, ...rest } = outcome;

@@ -3166,7 +3166,7 @@ describe("items", () => {
     state = join(root, "fresh");
     expect(steer()).toMatch(/Already recorded/);
     const shown = cli("talk", itemId);
-    expect(shown).toMatch(/Keep the old spelling.*Not yet received/);
+    expect(shown).toMatch(/Keep the old spelling.*Waiting for the next writer turn/);
     if (shown.includes("\x1b")) expect.unreachable();
     if ((await owner.getWriterTalk(itemId)).entries.length !== 1) expect.unreachable();
     await expect(send("different")).rejects.toMatchObject(problem("IDEMPOTENCY_CONFLICT"));

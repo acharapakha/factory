@@ -889,7 +889,12 @@ function replies(scenario: string) {
     const talk = { pipelineId: "pipe-1", runId: "run-1", revision: "3" };
     const at = { openedAt: "2026-01-02T03:04:05.000Z", waitUntil: "2099-01-02T03:04:05.000Z" };
     const question = { variant: "question", id: "ask-1", runId: "run-1", sequence: 1, revision: "1", ...at };
-    const entries = [{ ...question, text: "Which\u202e?", options: ["Old", "New"], state: "open" }];
+    const remark = { variant: "remark", id: "remark-1", text: "Keep it" };
+    const entries = [
+      { ...question, text: "Which\u202e?", options: ["Old", "New"], state: "open" },
+      { ...remark, runId: "run-0", sequence: 2, state: "received" },
+      { ...remark, id: "remark-2", runId: "run-1", sequence: 3, state: "pending" },
+    ];
     bindings.push(
       ["GetWriterTalk", (_input, { id }) => ({ itemId: id, runId: "run-1", revision: "3", entries: [] })],
       [
