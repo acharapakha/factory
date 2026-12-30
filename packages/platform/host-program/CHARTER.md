@@ -29,6 +29,7 @@ What every connector needs that starts an installed agent program on this machin
   The handle's `unsent()` is true only while no start of the program was tried.
   A plan can supply the function that launches the command, which defaults to `launch`.
 - `readLines`, `parseLine`, `readNamed`, `OutputProblem`: whole UTF-8 lines within fixed sizes. A reason is a fixed code or the names of a line's types, never output.
+- `readRecord(path, offset)` reads native JSONL records starting at a byte offset and passes over interrupted rows.
 - `programReader(launcher, kind)`, `confirmProgram`: the program's real file, version and digest. Unchanged files are read once.
 - `programEnvironment`, `privateFolder`, `createRunFolder`, `checkUrls`, `checkToken`, `fixSettings`: they refuse anything that isn't exactly what was meant. `removeFolder` removes the file with the run token first, by itself.
 - `./check` supports the manual release tests. `plantFiles` and `exposures`: harmless files with a mark for each route, and which marks were seen. `openCheckServer(plan)`: two tool servers, a web address and the place of the model, which the connector plays. `runToEnd` watches one start, `liveTurn` makes one real turn and closes its session and server, `retryLive` repeats an unproven turn in a fresh folder under the original deadline, `inCheckFolder` removes what a check made, and `outcomeOf` gives the verdict: what is neither proven closed nor proven open is no pass.

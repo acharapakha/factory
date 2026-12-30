@@ -46,6 +46,7 @@ import { askCodex } from "./question.ts";
 import { readQuota } from "./quota.ts";
 import { openSession, type Thread } from "./session.ts";
 import { ADAPTER_VERSION, EFFORTS } from "./settings.ts";
+import { readCodexUsage } from "./usage.ts";
 
 const faults = faultsOf(RuntimeFault);
 
@@ -184,6 +185,7 @@ export function codexRuntime(options: CodexRuntimeOptions, host: CodexHost = {})
         return { status: "unavailable", checkId: "codex.program_missing" };
       }
     },
+    readUsage: readCodexUsage,
     start: (spec) => faults.outward(() => prepare({ used: {} }, spec)),
     resume: (ref, spec) =>
       faults.outward(async () => {

@@ -19,9 +19,15 @@ export type Cause = "quota" | "rate" | "login" | "provider" | "settings" | "unkn
 export type Frame =
   | { readonly kind: "session"; readonly id: string }
   /** A piece of an answer of the model. An answer has several pieces and may have no words at all. */
-  | { readonly kind: "text"; readonly id: string; readonly text: string; readonly done: boolean; readonly usage: Usage }
+  | {
+      readonly kind: "text";
+      readonly id: string;
+      readonly text: string;
+      readonly done: boolean;
+      readonly usage?: Usage;
+    }
   /** An answer that broke off and may have used tokens. */
-  | { readonly kind: "broken_answer"; readonly id: string; readonly text: string; readonly usage: Usage }
+  | { readonly kind: "broken_answer"; readonly id: string; readonly text: string; readonly usage?: Usage }
   | ({
       readonly kind: "tool";
       readonly id: string;
@@ -78,9 +84,9 @@ function step(step: Fields): readonly Frame[] {
       const { text_delta: words = "", state } = step;
       if (typeof words !== "string") throw unknown();
       const id = stepId(step);
-      const usage = isFields(step.usage) ? counts(step.usage) : {};
-      if (state !== "ACTIVE" && state !== "DONE") return [{ kind: "broken_answer", id, text: words, usage }];
-      return [{ kind: "text", id, text: words, done: state === "DONE", usage }];
+      const answer = { id, text: words, ...(step.usage !== undefined && { usage: answerCounts(step.usage) }) };
+      if (state !== "ACTIVE" && state !== "DONE") return [{ kind: "broken_answer", ...answer }];
+      return [{ kind: "text", ...answer, done: state === "DONE" }];
     }
     case "tool":
       return [tool(step)];
@@ -131,6 +137,15 @@ export function readComplaint(complaint: string): Reason | undefined {
   if (code === 429 && status === "RESOURCE_EXHAUSTED") return QUOTA.test(words) ? usedUp(words) : { cause: "rate" };
   if (code === 401 || code === 403) return { cause: "login" };
   return typeof code === "number" && code >= 500 && code < 600 ? { cause: "provider" } : undefined;
+}
+
+function answerCounts(usage: unknown): Usage {
+  try {
+    return isFields(usage) ? counts(usage) : {};
+  } catch {
+    // Keep the answer, but invalidate the running measurement.
+    return {};
+  }
 }
 
 /** The program counts cached input apart from the other input. Thinking is already part of its output. */

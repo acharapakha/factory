@@ -47,6 +47,7 @@ import { askClaude } from "./question.ts";
 import { readQuota } from "./quota.ts";
 import { openSession } from "./session.ts";
 import { ADAPTER_VERSION, fixSettings, isSessionId, type NativeSession } from "./settings.ts";
+import { readClaudeUsage } from "./usage.ts";
 
 export { type ClaudeAccount, readClaudeAccount } from "./account.ts";
 export { askClaude };
@@ -191,6 +192,7 @@ export function claudeRuntime(options: ClaudeRuntimeOptions, host?: ClaudeHost):
       faults.outward(async () =>
         readQuota((await readProgram()).path, account, QUOTA_TIMEOUT_MS, undefined, host?.runBriefly),
       ),
+    readUsage: readClaudeUsage,
     start: (spec) => faults.outward(() => prepare({ mode: "start", id: randomUUID() }, spec)),
     resume: (ref, spec) =>
       faults.outward(async () => {
