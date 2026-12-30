@@ -12,7 +12,7 @@ import { isNamedProjectFile, legacyProjectMode } from "../../apps/api/src/bindin
 import { validateProjectName } from "../../packages/contracts/src/index.ts";
 import { claimsOf, parseProjectFileWithLaunch } from "../../packages/features/projects/src/api/index.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
-import { isAllowedHost } from "../../packages/features/projects/src/switches.ts";
+import { internetOf, isAllowedHost } from "../../packages/features/projects/src/switches.ts";
 
 const MAX_FILE = 64 * 1024;
 
@@ -64,9 +64,15 @@ function withoutNetwork(text: string) {
   if (!yaml.ok) return;
   const input: unknown = yaml.value.doc.toJSON();
   if (!mapping(input)) return;
-  const { allowedHosts, ...settings } = input;
-  if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost))) return;
-  return { allowedHosts, settings };
+  const { internet, allowedHosts, ...settings } = input;
+  if (!internetOf(input)) return;
+  if (
+    internet !== "open" &&
+    allowedHosts !== undefined &&
+    (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost))
+  )
+    return;
+  return { network: { internet, allowedHosts }, settings };
 }
 
 type ConflictField = "name" | "repository" | "team" | "projectId" | "profileId";
@@ -174,7 +180,9 @@ export function readProjects(
       throw new Error(`${file}: configuration.connectors has a work-source with an invalid connectorInstanceId.`);
 
     let allowedHosts = launch.allowedHosts ?? [];
-    if (file === legacy && launch.allowedHosts === undefined) {
+    if (launch.ignoredAllowedHosts)
+      notices.push(`Project ${JSON.stringify(label)} ignores allowedHosts with internet: open.`);
+    if (launch.internet !== "open" && file === legacy && launch.allowedHosts === undefined) {
       allowedHosts = legacyAllowedHosts.split(",").flatMap((host) => host.trim() || []);
       if (!allowedHosts.every(isAllowedHost))
         throw new Error(`${file}: FACTORY_ALLOWED_HOSTS contains an invalid hostname.`);
@@ -191,7 +199,7 @@ export function readProjects(
         if (
           updated &&
           earlier &&
-          !isDeepStrictEqual(earlier.allowedHosts, updated.allowedHosts) &&
+          !isDeepStrictEqual(earlier.network, updated.network) &&
           isDeepStrictEqual(earlier.settings, updated.settings)
         )
           return;
