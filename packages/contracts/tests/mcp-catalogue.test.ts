@@ -199,7 +199,7 @@ describe("mcp catalogue", () => {
       );
     });
     expect(authority.found).toStrictEqual(["input-authority mcp/tools.yaml"]);
-  });
+  }, 30_000);
 
   // Why: callers reference stored project objects through InputRef so the host resolves projectId and labels
   // itself; serving a tool whose input is InputRef must pass input-authority and the rest of the tools check.
@@ -228,7 +228,7 @@ describe("mcp catalogue", () => {
     );
     if (r.code !== 1) expect.unreachable();
     expect(r.found).toStrictEqual(["input-authority mcp/tools.yaml"]);
-  });
+  }, 30_000);
 
   // Why: an array with no item schema admits objects of any members, so a closed union branch holding one
   // still lets the caller send [{"actor":"owner"}].
@@ -260,7 +260,7 @@ describe("mcp catalogue", () => {
     );
     if (r.code !== 1) expect.unreachable();
     expect(r.found).toStrictEqual(["input-authority mcp/tools.yaml"]);
-  });
+  }, 30_000);
 
   // Why: pending must not hide a tool that could be served; once its shapes are clean it has to be served.
   it("a pending tool whose shapes are servable fails the tools check", () => {

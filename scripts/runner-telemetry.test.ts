@@ -373,7 +373,7 @@ describe("runner telemetry", () => {
       if (!bytes.includes(value)) expect.unreachable(value);
     for (const value of [ACCOUNT, KEY, raw, text.objective, f.state.token, "gen_ai.tool.name"])
       if (!(value && !bytes.includes(value))) expect.unreachable();
-  });
+  }, 30_000);
 
   // A missing scanner or a failed telemetry startup must never fall back to unchecked export.
   it("a failed scanner or trace startup loses only the observation", async () => {

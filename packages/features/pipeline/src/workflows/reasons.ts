@@ -81,6 +81,7 @@ const REASONS = [
   "spend_unknown",
   "progress_silent",
   "progress_loop",
+  "protected_path",
   "protected_value_shown",
   "brief_withheld",
   "report_withheld",

@@ -21,7 +21,8 @@ import { head } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
 import type { Prepared } from "./prepare.ts";
 import { hash, Refusal, requireHost, take } from "./private.ts";
-import { checkPush, type PushInput } from "./push.ts";
+import { checkPush, findRefusedPaths, type PushInput, type RefusedPaths } from "./push.ts";
+import { correctionForRefused, describeRefused } from "./refused-paths.ts";
 import { scan, withhold } from "./scan.ts";
 import { commandRunner } from "./workspace-tools/container.ts";
 
@@ -180,6 +181,27 @@ async function keepAnswer(host: SessionHostOptions, { content, output }: Prepare
   return hash(text);
 }
 
+/** What the check before a push gets for this commit. Its copy of the commits goes to `copy`. */
+async function pushInput(
+  host: SessionHostOptions,
+  { content, folders }: Prepared,
+  request: TurnExecution,
+  revision: string,
+  copy: string,
+): Promise<PushInput> {
+  requireHost(content.workspace && folders.workspace, "workspace_missing");
+  const { repository, baseRevision } = content.workspace;
+  return {
+    ...(await host.policy(request, revision)),
+    repository,
+    baseRevision,
+    headRevision: revision,
+    sourceBranch: "work",
+    runPath: folders.workspace,
+    mirrorPath: copy,
+  };
+}
+
 async function freeze(
   host: SessionHostOptions,
   p: Prepared,
@@ -188,15 +210,13 @@ async function freeze(
   revision: string,
   scope: PushInput["scope"] | undefined,
   checks: ChangeChecks | undefined,
+  clean: (text: string) => Promise<boolean>,
   signal: AbortSignal,
 ) {
-  const { resources, content, folders } = p;
-  requireHost(
-    content.workspace && folders.workspace && resources.plan.workspace === "isolated_clone",
-    "workspace_missing",
-  );
-  const { repository, baseRevision } = content.workspace;
+  const { resources } = p;
+  requireHost(resources.plan.workspace === "isolated_clone", "workspace_missing");
   let summaryDigest: Digest | undefined;
+  let refused: RefusedPaths | undefined;
   const checked = await checkPush(
     {
       ...p.output,
@@ -205,21 +225,22 @@ async function freeze(
         summaryDigest = hash(canonicalJson(JSON.parse(JSON.stringify(summary))));
         await host.stage(id, summary, diff, mirrorPath(host.root, id), summaryDigest);
       },
+      refused: (paths) => {
+        refused = paths;
+      },
     },
     {
-      ...(await host.policy(request, revision)),
-      repository,
-      baseRevision,
-      headRevision: revision,
-      sourceBranch: "work",
-      runPath: folders.workspace,
-      mirrorPath: unsealed(resources.scratch, id),
+      ...(await pushInput(host, p, request, revision, unsealed(resources.scratch, id))),
       ...(scope && { scope }),
     },
     (code) => host.report(code),
     signal,
   );
-  if (!checked.ok) throw new Refusal(checked.error.kind);
+  if (!checked.ok) {
+    if (refused)
+      host.report(checked.error.kind, `Run ${request.fence.runId}. ${await describeRefused(refused, clean)}`);
+    throw new Refusal(checked.error.kind);
+  }
   requireHost(summaryDigest, "summary_missing");
   return summaryDigest;
 }
@@ -287,7 +308,7 @@ export async function finish(
   journalId: string,
   first: Events,
   objective: string,
-  /** Ends the checks and the second go early enough to seal the first commit. */
+  /** Ends the checks and the corrections early enough to seal the last commit. */
   extra: AbortSignal,
   /** Gives the turn to the writer once more, with this added to its objective. Nothing comes back if that failed. */
   again: (note: string) => Promise<Events | undefined>,
@@ -299,12 +320,37 @@ export async function finish(
   let { quota, lastMessage } = first;
   let now = await standing(host, p, request, first.end, signal);
   // The agent's program and its calls have ended, so nothing changes the workspace meanwhile.
-  const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
-  const check = async ({ final, isHelper, delegating, wipCommit, adoptedHead }: typeof now) => {
+  const cleanUntil = (until: AbortSignal) => async (text: string | Uint8Array) =>
+    !(await findingIn(output, text, until).catch(() => "unavailable"));
+  const clean = cleanUntil(extra);
+  /** Decides nothing: the check before the seal still follows, also after a look that failed or took too long. */
+  const look = async ({ final, wipCommit }: typeof now) => {
+    if (!final || !wipCommit) return undefined;
+    if (extra.aborted) return "unknown";
+    const late = Promise.withResolvers<"unknown">();
+    extra.addEventListener("abort", () => late.resolve("unknown"), { once: true });
+    const found = pushInput(host, p, request, wipCommit, unsealed(resources.scratch, `${journalId}-paths`))
+      .then((input) => findRefusedPaths(output.runGit, input, extra))
+      .catch(() => "unknown" as const);
+    return Promise.race([found, late.promise]);
+  };
+  let refused: RefusedPaths | undefined;
+  let ran: Awaited<ReturnType<typeof runChangeChecks>>;
+  const check = async (state: typeof now) => {
+    const { final, isHelper, delegating, wipCommit, adoptedHead } = state;
     const revision = wipCommit ?? adoptedHead;
-    return final && revision && content.workspace && !isHelper && !delegating
-      ? await runChangeChecks(box, { baseRevision: content.workspace.baseRevision, revision }, clean, extra)
-      : undefined;
+    ran = undefined;
+    const found = await look(state);
+    refused = found === "unknown" ? undefined : found;
+    // The factory check resets its workspace. Edits beside commits that are or may be refused stay for the correction.
+    if (!refused && final && revision && content.workspace && !isHelper && !delegating)
+      ran = await runChangeChecks(
+        box,
+        { baseRevision: content.workspace.baseRevision, revision },
+        clean,
+        extra,
+        found === "unknown",
+      );
   };
   const leftOver = async ({ final, wipCommit, delegating }: typeof now) =>
     final && (wipCommit || delegating) && p.carriedPaths?.size
@@ -312,11 +358,17 @@ export async function finish(
       : [];
   let left = await leftOver(now);
   // The factory check resets its workspace. Leave the carried edits available for the correction.
-  const ran = left.length ? undefined : await check(now);
-  let checks = ran?.checks;
-  // A correction has its own points to follow, so only the first pass gets the look.
+  if (!left.length) await check(now);
+  let told = false;
+  async function correctRefused() {
+    if (!refused || told) return;
+    told = true;
+    await correct(await correctionForRefused(refused, clean), true);
+  }
+  await correctRefused();
+  // A correction has its own points to follow, so only the first pass gets the lean look.
   const { baseRevision, start, nextWriter } = content.workspace ?? {};
-  const looks = now.final && !now.isHelper && !now.delegating && !start && !nextWriter;
+  const looks = !refused && now.final && !now.isHelper && !now.delegating && !start && !nextWriter;
   const paths = left.map((path) => JSON.stringify(path)).join("\n");
   const notes = [
     left.length &&
@@ -332,26 +384,31 @@ export async function finish(
       now.wipCommit &&
       (await leanLook(host, box, objective, { baseRevision, revision: now.wipCommit }, clean, extra)),
   ];
-  const note = notes.filter(Boolean).join("\n\n");
-  if (note) {
+  async function correct(note: string, withdrawable = false) {
     const second = await again(note);
     quota = second?.quota ?? quota;
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
     const next =
       second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
-    if (second && next?.final && (next.wipCommit || next.adoptedHead || now.adoptedHead || next.delegating)) {
+    const committed = next && (next.wipCommit || next.adoptedHead || now.adoptedHead || next.delegating);
+    // Refused commits can also be taken back altogether. Edits that are left show that the correction isn't finished.
+    const withdrawn = async () => withdrawable && !(await changedWorkspacePaths(box, signal)).length;
+    if (second && next?.final && (committed || (await withdrawn()))) {
       const remaining = await leftOver(next);
       if (
         !remaining.length &&
         (left.length || (next.wipCommit ?? next.adoptedHead) !== (now.wipCommit ?? now.adoptedHead) || next.delegating)
       )
-        checks = (await check(next))?.checks;
+        await check(next);
       left = remaining;
       ({ lastMessage } = second);
       now = next;
     }
     // Otherwise the first commit is still the finished work. The seal reads it by its ID.
   }
+  const note = notes.filter(Boolean).join("\n\n");
+  if (note && !refused) await correct(note);
+  await correctRefused();
   if (left.length) {
     host.report(
       "carried_work_uncommitted",
@@ -383,7 +440,8 @@ export async function finish(
         isHelper && helperStartHead && content.delegation?.variant === "helper"
           ? { startHead: helperStartHead, allowedPaths: content.delegation.allowedPaths }
           : undefined,
-        checks,
+        ran?.checks,
+        cleanUntil(signal),
         signal,
       );
     if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
@@ -401,7 +459,7 @@ export async function finish(
     requireHost(facts, "facts_missing");
     const failureObservations = [...facts.failureObservations];
     if (final && start?.adoptable && !wipCommit && !isHelper && !delegating) {
-      const end = checks?.[0]?.end;
+      const end = ran?.checks[0].end;
       if (!adoptedHead || (end?.variant === "exited" && end.exitCode !== 0)) {
         failureObservations.push({
           logicalTurn,

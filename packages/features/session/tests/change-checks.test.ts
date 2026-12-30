@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { Server } from "node:http";
 import { dirname, join } from "node:path";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
@@ -731,6 +732,214 @@ describe("repository change checks", () => {
       yield { type: "turn.completed", stopReason: "end" };
     };
     expect<unknown>((await w.finish(5 * 60_000 + 5000)).head).toBe(w.f.state.head);
+  });
+
+  /** A writer whose commits the check before the push refuses. Each further go does what `correct` does. */
+  function refusedWriter(
+    kind: "hidden" | "link",
+    correct: (w: ReturnType<typeof writer>) => void,
+    name = "ci.yml",
+    scripts = {},
+  ) {
+    const w = writer(objective("Keep the API compatible."), scripts);
+    const path = kind === "hidden" ? `.github/${name}` : "outside";
+    if (kind === "hidden") w.write(path, "changed");
+    else symlinkSync("/etc", join(w.f.workspace, path));
+    w.commit();
+    rmSync(join(w.f.workspace, path));
+    w.f.state.head = w.commit();
+    let goes = 0;
+    w.f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+      if (++goes > 1) correct(w);
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    return { w, path };
+  }
+
+  // Why: the writer used to hear only of an interruption, and finished with the same commits again.
+  for (const [kind, rule] of [
+    ["hidden", "no commit may touch a protected file"],
+    ["link", "A link must be relative"],
+  ] as const)
+    it(`the writer corrects commits that the push would refuse in the same turn: ${kind}`, async () => {
+      const { w, path } = refusedWriter(kind, ({ f, commit }) => {
+        git(f.workspace, "reset", "--soft", f.launch.workspace?.baseRevision ?? "");
+        f.state.head = commit();
+      });
+      const refused = w.f.state.head;
+      const { head } = await w.finish();
+      expect<unknown>(head).toBe(w.f.state.head);
+      // The work of the refused commits and the edits beside them are all in the corrected one.
+      const base = w.f.launch.workspace?.baseRevision ?? "";
+      expect(git(w.f.workspace, "diff", "--name-only", base, head).split("\n").filter(Boolean)).toStrictEqual([
+        "added.mjs",
+        "left.txt",
+        "tests/new.test.mjs",
+        "value.mjs",
+      ]);
+      expect(git(w.f.workspace, "show", `${head}:added.mjs`)).toContain("export const value = 2;");
+      expect<unknown>(head).not.toBe(refused);
+      expect(w.f.inputs).toHaveLength(2);
+      const note = w.f.inputs[1]?.objective.text ?? "";
+      expect(note).toContain(JSON.stringify(path));
+      expect(note).toContain(rule);
+      expect(w.f.errors).toStrictEqual([]);
+    });
+
+  for (const kind of ["hidden", "link"] as const)
+    it(`commits that stay refused after one correction end the turn, and the log names the run and the file: ${kind}`, async () => {
+      const { w, path } = refusedWriter(kind, ({ f, write, commit }) => {
+        write("more.txt", "more");
+        f.state.head = commit();
+      });
+      await expect(w.finish()).rejects.toMatchObject({
+        type: "turn_lost",
+        details: [{ reason: "protected_path" }, []],
+      });
+      expect(w.f.inputs).toHaveLength(2);
+      expect(w.f.errors).toStrictEqual(["protected_path"]);
+      expect(w.f.advice[0]).toContain(`Run ${execution.fence.runId}. `);
+      expect(w.f.advice[0]).toContain(JSON.stringify(path));
+      expect(w.f.steps).not.toContain("stage");
+    });
+
+  // Why: a change can consist of nothing but what is refused. The refused commit must not come back then.
+  for (const clean of [true, false])
+    it(`a writer who takes the refused commits back ${clean ? "ends without a commit" : "but leaves edits isn't finished"}`, async () => {
+      const { w } = refusedWriter("hidden", ({ f }) => {
+        f.state.head = f.launch.workspace?.baseRevision ?? "";
+        git(f.workspace, "reset", "--hard", f.state.head);
+        if (!clean) writeFileSync(join(f.workspace, "more.txt"), "more");
+      });
+      const host = await w.f.open();
+      await host.ready();
+      const content = { objective: objective("Keep the API compatible."), messages: [] };
+      const running = host.run({ ...execution, turnContentDigest: digest(content) });
+      if (clean) {
+        const result = await running;
+        expect(result).toMatchObject({ variant: "completed", turnOutcome: "result" });
+        expect(result.wipCommit).toBeUndefined();
+        expect(w.f.errors).toStrictEqual(["no_commit"]);
+      } else await expect(running).rejects.toMatchObject({ details: [{ reason: "protected_path" }, []] });
+      expect(w.f.inputs).toHaveLength(2);
+      expect(w.f.steps).not.toContain("stage");
+      await host.end();
+    });
+
+  // Why: the look must leave the time to seal a change that is fine, whatever it hangs on.
+  it.each(["policy", "git", "cleanup"] as const)(
+    "a look at the commits that hangs on its %s ends with the time for corrections, and the commit is sealed",
+    async (step) => {
+      const w = writer(objective("Keep the API compatible."), {});
+      jest.useFakeTimers();
+      let hung = 0;
+      const hang = () => {
+        hung++;
+        jest.advanceTimersByTime(6000);
+        return new Promise<never>(() => {});
+      };
+      const { policy } = w.f.options;
+      if (step === "policy") w.f.options.policy = (...args) => (hung ? policy(...args) : hang());
+      const sink = w.f.options.output(w.f.receipt);
+      if (step === "git")
+        w.f.options.output = () => ({
+          ...sink,
+          runGit: (request, done) => void (request.signal ? hang() : sink.runGit?.(request, done)),
+        });
+      const { rm } = fs;
+      if (step === "cleanup")
+        spyOn(fs, "rm").mockImplementation((path, options) =>
+          String(path).endsWith("-paths.git") ? hang() : rm(path, options),
+        );
+      expect<unknown>((await w.finish(5 * 60_000 + 5000)).head).toBe(w.f.state.head);
+      expect(hung).toBe(1);
+      expect(w.f.inputs).toHaveLength(1);
+    },
+  );
+
+  // Why: the factory check resets the workspace, and the next attempt goes on from what is in it.
+  it.each([
+    ["works", 0, 2],
+    ["fails before the correction", 1, 1],
+    ["fails after the correction", 2, 2],
+  ])("no check resets the edits beside commits that are refused when the look at them %s", async (_, failing, goes) => {
+    const { w } = refusedWriter(
+      "link",
+      ({ f, write, commit }) => {
+        expect(readFileSync(join(f.workspace, "left.txt"), "utf8")).toBe("left");
+        write("more.txt", "more");
+        f.state.head = commit();
+        write("more.txt", "uncommitted");
+      },
+      undefined,
+      BASE_SCRIPTS,
+    );
+    const { containers, policy } = w.f.options;
+    let asked = 0;
+    w.f.options.policy = async (...args) => {
+      if (++asked === failing) throw new Error("The policy can't be read");
+      return policy(...args);
+    };
+    const { remove } = containers;
+    let kept = "";
+    containers.remove = (...args) => {
+      const file = join(w.f.workspace, goes === 1 ? "left.txt" : "more.txt");
+      if (existsSync(file)) kept = readFileSync(file, "utf8");
+      return remove(...args);
+    };
+    await expect(w.finish()).rejects.toMatchObject({ details: [{ reason: "protected_path" }, []] });
+    expect(w.f.inputs).toHaveLength(goes);
+    expect(w.ran).toStrictEqual([]);
+    expect(kept).toBe(goes === 1 ? "left" : "uncommitted");
+  });
+
+  // Why: without the look nobody knows whether the commit is refused, so its approval must not claim a finished check.
+  it("a failed look leaves the check of a commit with edits beside it unfinished, and the commit is sealed", async () => {
+    const w = writer(objective("Keep the API compatible."));
+    const { policy } = w.f.options;
+    let asked = 0;
+    w.f.options.policy = async (...args) => {
+      if (++asked === 1) throw new Error("The policy can't be read");
+      return policy(...args);
+    };
+    const { head, checks } = await w.finish();
+    expect<unknown>(head).toBe(w.f.state.head);
+    expect<unknown>(checks).toStrictEqual([
+      { command: CHECK, end: { variant: "not_finished", reason: "sandbox_failed" } },
+    ]);
+    expect(w.ran).toStrictEqual([]);
+  });
+
+  // Why: the correction of refused commits must not use up the one for a failed check.
+  it("the check runs on the corrected commit, and its failure still goes to the writer", async () => {
+    const { w } = refusedWriter(
+      "link",
+      ({ f, write, commit }) => {
+        if (f.inputs.length > 2) return;
+        git(f.workspace, "reset", "--soft", f.launch.workspace?.baseRevision ?? "");
+        rmSync(join(f.workspace, "left.txt"));
+        write("value.mjs", `export { value } from "./added.mjs";\n`);
+        f.state.head = commit();
+      },
+      undefined,
+      BASE_SCRIPTS,
+    );
+    const { head, checks } = await w.finish();
+    expect<unknown>(head).toBe(w.f.state.head);
+    expect<unknown>(w.revisions).toStrictEqual([w.f.state.head]);
+    expect(git(w.f.workspace, "show", `${head}:added.mjs`)).toContain("export const value = 2;");
+    expect(checks?.[0]?.end).toStrictEqual(failed);
+    expect(w.f.inputs).toHaveLength(3);
+    expect(w.f.inputs[2]?.objective.text).toContain("The factory check failed on that commit");
+  });
+
+  it("a protected value in a refused file's name reaches neither the writer nor the log", async () => {
+    const { w } = refusedWriter("hidden", () => {}, "previous-bearer");
+    await expect(w.finish()).rejects.toMatchObject({ type: "turn_lost" });
+    const note = w.f.inputs[1]?.objective.text ?? "";
+    expect(note).toContain("The file names were withheld.");
+    expect(JSON.stringify([note, w.f.advice])).not.toContain("previous-bearer");
   });
 
   it("runs nothing when the base does not provide the script, even if the change adds it", async () => {

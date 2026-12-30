@@ -81,6 +81,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   snapshot.effectiveScope.projectId = start.projectId;
   snapshot.effectiveScope.machineId = "host";
   const intervals: RunInterval[] = [];
+  const warnings: unknown[][] = [];
   const transitions: wire.RunTransitionRequest[] = [];
   const releases: wire.SlotRelease[] = [];
   const admissions: wire.TurnMeterRequest[] = [];
@@ -300,6 +301,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     fakes,
     hooks,
     intervals,
+    warnings,
     transitions,
     admissions,
     executions,
@@ -337,6 +339,7 @@ export class Lab {
       start: wire.RunStart;
       fakes: Partial<AllActivities>;
       intervals?: RunInterval[];
+      warnings?: unknown[][];
       hooks?: { dataConverter?: WorkerOptions["dataConverter"] };
       legacyChoice?: boolean;
       restartAt?: Promise<void>;
@@ -357,7 +360,10 @@ export class Lab {
     const control = this.env.worker({
       activities: fakes("control"),
       taskQueue: CONTROL_QUEUE,
-      sinks: timingSink(f.intervals ?? []),
+      sinks: {
+        ...timingSink(f.intervals ?? []),
+        __temporal_logger: { warn: { fn: (_info: unknown, ...line: unknown[]) => void f.warnings?.push(line) } },
+      },
       ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
     });
     const host = this.env.worker({ activities: fakes("host"), taskQueue: hostQueue("host") });

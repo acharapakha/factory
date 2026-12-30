@@ -664,7 +664,7 @@ export class ItemRun {
       return;
     }
     if (own && !this.#mayFail()) {
-      for (const reason of [...SPEND, ...STALLED]) if (endedBy(error, reason)) return this.#endsWith(reason);
+      for (const reason of [...SPEND, ...STUCK]) if (endedBy(error, reason)) return this.#endsWith(reason);
       // The run cannot switch, or the item has used its last replacement.
       if (outcome?.variant === "superseded") {
         this.#endsWith("run_needs_another_provider");
@@ -1062,7 +1062,8 @@ const SHOWN = "protected_value_shown";
 const MISFITS = ["unknown_frame", "program_mismatch"] as const;
 /** A run that the owner stopped got no new session. */
 const NOT_RESUMED = ["provision_failed", "auth_isolation_unsupported"] as const;
-const STALLED = ["progress_silent", "progress_loop"] as const;
+/** What several fresh starts of the same run didn't change. */
+const STUCK = ["progress_silent", "progress_loop", "protected_path"] as const;
 const SPEND = ["spend_limit", "spend_unknown"] as const;
 
 /**
@@ -1075,7 +1076,7 @@ function saysSafe(returned: RunOutcome | null, error: unknown, helper = false): 
   return [
     ...(helper ? ["out_of_scope"] : []),
     ...MISFITS,
-    ...STALLED,
+    ...STUCK,
     ...NOT_RESUMED,
     ...SPEND,
     "quota_retries_exhausted",

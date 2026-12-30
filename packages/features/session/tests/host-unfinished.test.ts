@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs, * as fsPromises from "node:fs/promises";
 import { Server } from "node:http";
 import { dirname, join } from "node:path";
@@ -10,6 +10,7 @@ import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import type { TurnObservation } from "../src/activities/host/index.ts";
 import { outputBuffer } from "../src/api/index.ts";
+import { git } from "./git.ts";
 import { closeHostFixtures, execution, fixtureHost, hash, lookup, text, turn } from "./host-fixture.ts";
 
 const revision = "1".repeat(40);
@@ -531,6 +532,42 @@ describe("unfinished writer work", () => {
     const next = writer(f.root, retry);
     await (await next.open()).ready();
     next.restored();
+  });
+
+  // Why: a correction can fail too. The next attempt then goes on from the work instead of repeating it.
+  it("takes the work of a writer whose commits stay refused before the push", async () => {
+    const source = join(fixtureHost().root, "source");
+    mkdirSync(source);
+    git(source, "init", "--template=", "--initial-branch=work");
+    writeFileSync(join(source, "tracked"), "base");
+    git(source, "commit", "-qm", "base");
+    const f = writer(undefined, execution, git(source, "rev-parse", "HEAD"));
+    const { prepare } = f.options.workspace;
+    f.options.workspace.prepare = async (request) => {
+      const result = await prepare(request);
+      git(source, "clone", source, f.workspace);
+      return result;
+    };
+    const host = await f.open();
+    await host.ready();
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      if (f.inputs.length === 1) {
+        writeFileSync(f.file, "committed");
+        symlinkSync("/etc", join(f.workspace, "outside"));
+        git(f.workspace, "commit", "-qm", "change");
+        f.state.head = git(f.workspace, "rev-parse", "HEAD");
+        writeFileSync(f.extra, "uncommitted");
+        expect(git(f.workspace, "status", "--porcelain")).toBe("new");
+      }
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    await expect(host.run(execution)).rejects.toMatchObject({ details: [{ reason: "protected_path" }, []] });
+    expect(f.inputs).toHaveLength(2);
+    const [kept] = f.kept();
+    if (!kept) expect.unreachable();
+    expect(readFileSync(join(kept, "tracked"), "utf8")).toBe("committed");
+    expect(readFileSync(join(kept, "new"), "utf8")).toBe("uncommitted");
   });
 
   it("keeps the mounted work when the writer's container is already gone", async () => {

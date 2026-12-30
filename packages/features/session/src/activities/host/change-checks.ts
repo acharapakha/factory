@@ -100,12 +100,16 @@ if (entry) fs.unlinkSync(path);
 fs.writeFileSync(path, JSON.stringify({ ...manifest, scripts }, null, 2) + "\\n", { flag: "wx" });
 `;
 
-/** Check the finished commit using the root scripts from its pinned base. */
+/**
+ * Check the finished commit using the root scripts from its pinned base. The check resets the workspace, so with
+ * `keepEdits` it doesn't start beside uncommitted edits.
+ */
 export async function runChangeChecks(
   box: Sandbox,
   { baseRevision, revision }: { baseRevision: string; revision: string },
   isClean: (text: string | Uint8Array) => Promise<boolean>,
   signal: AbortSignal,
+  keepEdits = false,
 ): Promise<Ran | undefined> {
   const runner = commandRunner(box);
   const until = Date.now() + LIMIT_MS;
@@ -132,6 +136,10 @@ export async function runChangeChecks(
   }
   if (typeof scripts?.["check:changed"] !== "string") return undefined;
 
+  if (keepEdits) {
+    const edits = await git("status", "--porcelain", "--untracked-files=all");
+    if (edits.kind !== "exited" || !passed(edits) || edits.output.head.length) return setupFailed(edits);
+  }
   const clean = async () =>
     passed(await git("reset", "--quiet", "--hard", revision)) && passed(await git("clean", "-fdq"));
   if (!(await clean()))

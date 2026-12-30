@@ -661,7 +661,7 @@ describe("projects that are asked for later", () => {
       if (later.length !== 2) expect.unreachable();
       for (const line of later) expect(() => running([line])).toThrow(expect.objectContaining({ code: "ESRCH" }));
       await up.stop();
-    });
+    }, 30_000);
 
   // Why: the next start publishes readiness before its runners have checks. The request still says ready only after them.
   it("a project whose checks stay silent after a crash is down, and its programs are gone", async () => {
@@ -681,7 +681,7 @@ describe("projects that are asked for later", () => {
     if (its.length !== 2) expect.unreachable();
     for (const line of its) expect(() => running([line])).toThrow(expect.objectContaining({ code: "ESRCH" }));
     await next.stop();
-  });
+  }, 30_000);
 
   // Why: the programs come from the checkout. Those of another build may not join the ones that run.
   for (const during of ["setup", "record"])

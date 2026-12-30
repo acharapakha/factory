@@ -130,11 +130,12 @@ class Clash extends Error {
 export class TooLarge extends Error {}
 
 /** The folder with a repository's objects and their size. It borrows none from elsewhere and holds `maxBytes` at most. */
-async function ownObjects(repository: string, maxBytes = Number.POSITIVE_INFINITY) {
+async function ownObjects(repository: string, maxBytes = Number.POSITIVE_INFINITY, signal?: AbortSignal) {
   const objects = join(repository, "objects");
   for (const path of [repository, objects]) requireValid((await lstat(path)).isDirectory());
   let size = 0;
   for await (const entry of await opendir(objects, { recursive: true })) {
+    signal?.throwIfAborted();
     requireValid((entry.isFile() || entry.isDirectory()) && !/^(http-)?alternates$/i.test(entry.name));
     if (maxBytes !== Number.POSITIVE_INFINITY && entry.isFile())
       size += (await lstat(join(entry.parentPath, entry.name))).size;
@@ -155,7 +156,14 @@ function quoted(path: string) {
 }
 
 export type RunGit = (
-  request: { cwd: string; args: string[]; env: NodeJS.ProcessEnv; input: Buffer | undefined; maxBuffer: number },
+  request: {
+    cwd: string;
+    args: string[];
+    env: NodeJS.ProcessEnv;
+    input: Buffer | undefined;
+    maxBuffer: number;
+    signal?: AbortSignal;
+  },
   done: (
     error: Pick<childProcess.ExecFileException, "code" | "killed" | "signal"> | null,
     stdout: Buffer,
@@ -163,12 +171,12 @@ export type RunGit = (
     writeFailed?: boolean,
   ) => void,
 ) => void;
-const execute: RunGit = ({ cwd, args, env, input, maxBuffer }, done) => {
+const execute: RunGit = ({ cwd, args, env, input, maxBuffer, signal }, done) => {
   let writeFailed = false;
   const child = childProcess.execFile(
     "git",
     args,
-    { cwd, env, encoding: "buffer", timeout: 30000, killSignal: "SIGKILL", maxBuffer },
+    { cwd, env, encoding: "buffer", timeout: 30000, killSignal: "SIGKILL", maxBuffer, ...(signal && { signal }) },
     (error, stdout, stderr) => done(error, stdout, stderr, writeFailed),
   );
   child.stdin
@@ -181,7 +189,7 @@ const execute: RunGit = ({ cwd, args, env, input, maxBuffer }, done) => {
 
 // Only the pack operations see another repository's objects. Git always runs in a new bare repository, so no setting,
 // hook, filter or merge driver of the others can apply.
-export function mirror(cwd: string, length: number, run: RunGit = execute) {
+export function mirror(cwd: string, length: number, run: RunGit = execute, signal?: AbortSignal) {
   function git(
     args: readonly [string, ...string[]],
     input?: Buffer,
@@ -192,7 +200,14 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
     return new Promise<Buffer>((resolve, reject) => {
       requireValid(!debuglog("child_process").enabled);
       run(
-        { cwd, args: [...flags, ...args], env: { ...env, GIT_DIR: cwd }, input, maxBuffer: EXACT_LIMITS.maxInputBytes },
+        {
+          cwd,
+          args: [...flags, ...args],
+          env: { ...env, GIT_DIR: cwd },
+          input,
+          maxBuffer: EXACT_LIMITS.maxInputBytes,
+          ...(signal && { signal }),
+        },
         (error, stdout, stderr, writeFailed) => {
           // A buffer limit can also kill the child. Keep the bounded evidence for the scan.
           if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
@@ -235,7 +250,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
 
   const init = () => git(["init", "--bare", "--template=", `--object-format=${length === 64 ? "sha256" : "sha1"}`]);
   async function take(repository: string, head: string, maxBytes?: number) {
-    const { objects, size } = await ownObjects(repository, maxBytes).catch(filesystemFailure);
+    const { objects, size } = await ownObjects(repository, maxBytes, signal).catch(filesystemFailure);
     // Git writes a temporary pack to its own object folder. The source stays as it is for its other readers.
     const scratch = join(cwd, "scratch");
     await mkdir(join(scratch, "pack"), { recursive: true }).catch(filesystemFailure);

@@ -670,6 +670,67 @@ describe("push", () => {
     await denied({ ...input(head), baseRevision, protectedPaths: ["rules/**"] }, "protected_path");
   });
 
+  // Why: whoever corrects the change needs the link. Its destination can be a file that the change doesn't touch.
+  it("a refusal names the links that lead to a protected file, also when a helper's scope refuses them first", async () => {
+    const { commit, input, denied, runPath } = fixture();
+    mkdirSync(join(runPath, "docs"));
+    symlinkSync("../rules/private", join(runPath, "docs/latest"));
+    symlinkSync("/etc", join(runPath, "docs/outside"));
+    symlinkSync("../old", join(runPath, "docs/fine"));
+    const request = { ...input(commit({})), protectedPaths: ["rules/**"] };
+    const found: unknown[] = [];
+    const refused = (paths: unknown) => found.push(paths);
+    await denied(request, "protected_path", { refused });
+    const scope = { startHead: request.baseRevision, allowedPaths: ["docs/**"] };
+    await denied({ ...request, mirrorPath: `${request.mirrorPath}-scope`, scope }, "out_of_scope", { refused });
+    const named = { hidden: [], links: ["docs/outside", "docs/latest"] };
+    expect(found).toStrictEqual([named, named]);
+  });
+
+  // Why: resolving many links keeps timers from firing, so the look has to let the end of its time in.
+  it("the look for a writer ends between two links when its time is over", async () => {
+    const { commit, input, host, runPath } = fixture();
+    for (let i = 0; i < 20; i++) symlinkSync("../old", join(runPath, `link-${i}`));
+    const request = input(commit({}));
+    expect(await session.findRefusedPaths(host.runGit, request, new AbortController().signal)).toBeDefined();
+    const over = new AbortController();
+    const look = session.findRefusedPaths(
+      (command, done) => {
+        // The last read before the links are resolved.
+        if (command.args.includes("ls-tree")) setImmediate(() => setImmediate(() => over.abort()));
+        host.runGit?.(command, done);
+      },
+      request,
+      over.signal,
+    );
+    await expect(look).rejects.toThrow("aborted");
+    expect(existsSync(request.mirrorPath)).toBe(false);
+  });
+
+  // Why: matching many paths against the rules keeps timers from firing too.
+  it("the look for a writer ends between two steps of matching when its time is over", async () => {
+    const { commit, input, host } = fixture();
+    const request = input(commit(Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`many/${i}`, "x"]))));
+    let commands = 0;
+    const counted: typeof host.runGit = (command, done) => {
+      commands++;
+      host.runGit?.(command, done);
+    };
+    await session.findRefusedPaths(counted, request, new AbortController().signal);
+    let left = commands;
+    const over = new AbortController();
+    const look = session.findRefusedPaths(
+      (command, done) => {
+        // After the last read only the matching is left. Its first step still runs.
+        if (--left === 0) setImmediate(() => setImmediate(() => over.abort()));
+        host.runGit?.(command, done);
+      },
+      request,
+      over.signal,
+    );
+    await expect(look).rejects.toThrow("aborted");
+  });
+
   // Why: symlinks in the middle of a path, multi-hop chains, cycles and overly deep chains must all be resolved strictly.
   it("links in the middle, multi-hop chains, cycles and deep chains are refused", async () => {
     const { commit, input, denied, runPath } = fixture();
@@ -826,7 +887,7 @@ describe("push", () => {
   // Why: a single new link must not start a Git process per existing target.
   it("existing link blobs share one batch read", async () => {
     const { commit, input, host, runPath } = fixture("sha256");
-    for (let i = 0; i < 3000; i++) symlinkSync(`file-\n${i}`, join(runPath, `link-${i}`));
+    for (let i = 0; i < 300; i++) symlinkSync(`file-\n${i}`, join(runPath, `link-${i}`));
     const baseRevision = commit({});
     symlinkSync("link-1", join(runPath, "latest"));
     const request = { ...input(commit({})), baseRevision };

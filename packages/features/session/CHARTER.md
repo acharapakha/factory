@@ -203,7 +203,7 @@ If that journal can't be read, or names no end, it is asked for once more before
 If it still says nothing, the run fails with `run_end_unproven`, also with a result.
 A run that goes on in a new history carries the list of the turns that no journal tells of (`unread`).
 Without that list, it counts as if a stopped turn had no journal.
-A run that ends with an error says nothing, except `safe` in the details of `unknown_frame`, `program_mismatch`, `progress_silent`, `progress_loop`, a resume that got no sandbox, spending refusals `spend_limit` and `spend_unknown`, and the quota failures `quota_retries_exhausted` and `quota_reset_too_far`.
+A run that ends with an error says nothing, except `safe` in the details of `unknown_frame`, `program_mismatch`, `progress_silent`, `progress_loop`, `protected_path`, a resume that got no sandbox, spending refusals `spend_limit` and `spend_unknown`, and the quota failures `quota_retries_exhausted` and `quota_reset_too_far`.
 **Every end has limits:** a run that is cancelled, has failed or has to leave its provider stops waiting for whatever it hangs on after five minutes and fails with `end_overdue`.
 Only a completed run waits on, so that an outage doesn't cost its result.
 Then each run has three minutes for the journal and the fence, and two for its sandbox.
@@ -506,6 +506,19 @@ The read-only researcher can also return a triage finding or a single test for t
   `previousCheckFailure` from `./activities` frames the scanned output from the previous sealed summary for the new round's writer, using the output's digest so a retry gives the same frame.
   The note withholds the output if the summary or an earlier change in its lineage has sensitive labels.
   A summary that is stored already keeps its first `checks`.
+- Before it stops the sandbox, the host looks for what `checkPush` would refuse as `protected_path` in the finished commit.
+  A finding gives the writer, also a helper, one correction turn of its own in the same session, with the rule and up to 20 files of each kind.
+  The names pass the exact and pattern scans first, or the note says that they are withheld.
+  A writer who takes the refused commits back and leaves no edits ends without a commit.
+  The look decides nothing: `checkPush` still checks the last commit.
+  The host stops waiting for the look when the time for corrections ends.
+  It comes before each factory check, which resets the workspace and so doesn't run on refused commits.
+  After a look that failed, the factory check runs only if the workspace has no uncommitted edits, and otherwise counts as not finished.
+  If `checkPush` refuses a commit that still breaks these rules, `report` gets its reason with the run and the scanned names, and the turn is lost.
+  That reason is `out_of_scope` for a helper whose link also leaves its paths.
+  A writer's workspace is then parked for the next attempt like other interrupted work.
+  A run whose last fresh start ends that way fails with `protected_path`.
+  The workflow logs the run and the reason of every lost turn.
 - With `ask`, the host also takes one quick look at the first finished commit of a writer who works on the whole ticket: a small model gets the ticket, the added source lines without tests and generated files, the folders touched and the diff, and says whether the change is more than the ticket needs. A "yes" names at most three places, which go to the writer in the same second go, so it uses none of the item's returns. The look takes at most two minutes. If it fails, or a scan withholds its text, `report` gets `lean_look_failed` and the commit goes on unchanged. Its tokens are not in the turn's usage.
 - On a changed result the host closes the tools, stops the sandbox and calls `checkPush` with the policy for that exact head. `stage` stores the summary, diff and private mirror location by journal ID. The mirror gets to that location just before the turn is sealed, so a turn that ends any other way leaves none. A summary without a completed journal names no mirror. The seal covers the summary digest. Unchanged work produces no mirror. **`removeEndedMirrors` removes the mirror after the item has ended.** Session teardown removes the disposable clone and preserves the mirror and journal.
 - Optional `tracing` hooks register the proxy token, run token and digest for local redaction until attempt cleanup. Only a new execution starts a trace. Hooks receive turn identities, provider and model, and a success or failure indication. They must return immediately. The host never hands them the execution function.

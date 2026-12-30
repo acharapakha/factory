@@ -339,6 +339,7 @@ export function gitCommand(cwd: string, argv: readonly string[], input: Buffer =
             ? must(commits.get(revision(last.slice(0, -2)))?.parents[0])
             : revision(last);
       if (cmd !== "read-tree") r.head = id;
+      if (args.includes("--soft")) return "";
       r.staged.clear();
       restore(cwd, treeOf(id));
       return "";

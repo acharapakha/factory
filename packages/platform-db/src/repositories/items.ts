@@ -510,6 +510,7 @@ const OUTLINE_REASONS = new Set([
   "progress_loop",
   "progress_silent",
   "proposal_not_allowed",
+  "protected_path",
   "protected_value_shown",
   "rejected",
   "remediation_closed",
