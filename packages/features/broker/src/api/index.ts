@@ -93,6 +93,7 @@ export function readChecks(body: unknown) {
   const checks = body.queued ? attempt?.refusal?.tested : fact?.status === "known" ? fact.checks : undefined;
   if (!checks || (body.queued ? checks.headSha === head : checks.headSha !== head)) return;
   const { overall, headSha, entries, awaited } = checks;
+  if (overall === "failed" && !body.queued && body.rerun) return;
   if (overall !== "green" && !(overall === "failed" && attempt?.reason === "final_check_condition_unmet")) return;
   return {
     at: new Date(live.checkedAtMs).toISOString(),

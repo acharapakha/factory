@@ -601,6 +601,17 @@ describe("broker", () => {
     expect(readChecks(f.store.op)).toBeUndefined();
   });
 
+  it("keeps a running rerun pending when the approver loses eligibility", async () => {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.host.rerunFailed = async () => "running";
+    expect(await ask(0, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(await ask(1, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    f.store.access.approverEligible = false;
+    expect(await ask(2, "failed")).toStrictEqual(["denied", "ci_failed:test"]);
+    expect(readChecks(f.store.op)).toBeUndefined();
+  });
+
   it("starts the rerun after the head and base settle, and waits for that job to pass", async () => {
     const f = await atMerge([]);
     const ask = mergeAsker(f);
