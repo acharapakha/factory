@@ -413,7 +413,7 @@ describe("installed", () => {
     expect(tampered.status).toBe(1);
     expect(tampered.stdout).toBe("");
     expect(tampered.stderr).toMatch(/deploy\/local\/command\.ts.*changed/);
-  }, 20_000);
+  });
 });
 
 afterEach(async () => {

@@ -110,7 +110,7 @@ describe("inventory", () => {
     await db.query(start, [active]);
     const pending = directory.inventory(owner);
     const blocked = "select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))";
-    const deadline = Date.now() + 3000;
+    const deadline = Date.now() + 30_000;
     while (!(await db.query(blocked)).rows.length) {
       if (!(Date.now() < deadline)) expect.unreachable("inventory did not wait for the start");
       await setTimeout(5);

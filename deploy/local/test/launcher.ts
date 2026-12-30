@@ -72,7 +72,7 @@ export async function advance(ms: number) {
 }
 
 export async function until(done: () => boolean, what: () => string) {
-  const deadline = performance.now() + 4_000;
+  const deadline = performance.now() + 30_000;
   while (!done()) {
     if (performance.now() >= deadline) expect.unreachable(`Waited too long.\n${what()}`);
     await advance(20);

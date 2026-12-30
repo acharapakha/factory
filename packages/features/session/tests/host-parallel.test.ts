@@ -114,7 +114,7 @@ describe("host parallel", () => {
     expect(await a.run(f.other)).toStrictEqual(sealed);
     expect(f.released).toStrictEqual([f.other.fence.runId]);
     if (!(await hostClean(f.root))) expect.unreachable();
-  }, 5000);
+  });
 
   // Why: scheduling does not count a reproduction, so the host must neither refuse the run it granted nor exceed its places.
   it("a reproduction takes a place beside one session, and the next run waits for it", async () => {
@@ -155,7 +155,7 @@ describe("host parallel", () => {
     expect(await next).toBe("ready");
     const { assignmentId, sessionId, runId } = third;
     await a.calls["session.teardown.v1"]({ ...teardown, assignmentId, sessionId, runId, fence: aFence({ runId }) });
-  }, 5000);
+  });
 
   // Why: without a sign of life the workflow gives a waiting reproduction up after 30 seconds, and that ends the ticket.
   it("a reproduction that waits for another one is alive, and never starts once it is cancelled", async () => {
@@ -215,7 +215,7 @@ describe("host parallel", () => {
     f.finish[1].resolve();
     if ((await second).variant !== "completed") expect.unreachable();
     expect(f.released).toStrictEqual([f.other.fence.runId]);
-  }, 5000);
+  });
 
   // A crash after both writes, before either workspace could be removed.
   it("both seals survive a restart with unfinished cleanup", async () => {
@@ -239,7 +239,7 @@ describe("host parallel", () => {
     expect(await restarted.run(execution)).toStrictEqual(first);
     expect(await restarted.run(f.other)).toStrictEqual(second);
     expect(f.released.sort()).toStrictEqual([execution.fence.runId, f.other.fence.runId]);
-  }, 5000);
+  });
 
   it("restart retries both cleanups, matching each leftover container to its run", async () => {
     const f = pair();
@@ -318,7 +318,7 @@ describe("host parallel", () => {
     if ((await ending).disposition !== "removed") expect.unreachable();
     if ((await next).variant !== "ready") expect.unreachable();
     await f.endOther(a);
-  }, 5000);
+  });
 
   // A run can be stopped before its sandbox is ready. Nothing is active then, but its place will be free.
   it("a run waits for a session that is stopped while it is prepared", async () => {
@@ -344,7 +344,7 @@ describe("host parallel", () => {
     if ((await ending).disposition !== "removed") expect.unreachable();
     if ((await next).variant !== "ready") expect.unreachable();
     await f.endOther(a);
-  }, 5000);
+  });
 
   it("a cleanup record that cannot be read blocks the recovery of every run", async () => {
     const f = fixtureHost();
@@ -370,7 +370,7 @@ describe("host parallel", () => {
     const { runId, attemptId, generation, assignmentId, sessionId } = third;
     const end = { ...teardown, runId, assignmentId, sessionId, fence: { runId, attemptId, generation } };
     if ((await a.calls["session.teardown.v1"](end)).disposition !== "removed") expect.unreachable();
-  }, 5000);
+  });
 
   // A program that hangs must not make the others look unavailable.
   it("the status of one profile does not wait for the program of another", async () => {
@@ -408,5 +408,5 @@ describe("host parallel", () => {
       hostId: f.options.hostId,
     });
     expect(profiles.map((p) => p.variant)).toStrictEqual(["ready", "ready"]);
-  }, 5000);
+  });
 });

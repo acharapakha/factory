@@ -195,7 +195,7 @@ describe("verify main", () => {
     await started.promise;
     jest.advanceTimersByTime(1000);
     expect<unknown>(await result).toStrictEqual(unknown);
-  }, 2000);
+  });
 
   it("another system or an unreadable host leaves no proof", async () => {
     const f = fixture({});

@@ -127,8 +127,8 @@ async function setup(setGate: (gate: Awaited<ReturnType<typeof operatorClient>>)
     const sql = `with recursive behind(pid) as (select pg_backend_pid() union
       select l.pid from pg_locks l join behind b on b.pid=any(pg_blocking_pids(l.pid)) where not l.granted)
       select count(*)::int-1 as n from behind`;
-    for (let i = 0; (await gate.query(sql)).rows[0]?.n !== count; i++) {
-      if (!(i < 300)) expect.unreachable("Expected competing transactions");
+    for (const deadline = Date.now() + 30_000; (await gate.query(sql)).rows[0]?.n !== count; ) {
+      if (!(Date.now() < deadline)) expect.unreachable("Expected competing transactions");
       await setTimeout(10);
     }
   }

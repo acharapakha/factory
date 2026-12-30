@@ -37,5 +37,5 @@ describe("envelopes", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 15_000);
+  });
 });

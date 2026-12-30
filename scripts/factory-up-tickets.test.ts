@@ -371,7 +371,7 @@ describe("factory up tickets", () => {
       expectNoPasswords(factory, first.text + last.text);
       expect((await factory.start("resume")).text).toContain("Starting runner");
     });
-  }, 20_000);
+  });
 
   it("a changed program starts a new round of its ticket instead of the program", async () =>
     withStartLock(async () => {

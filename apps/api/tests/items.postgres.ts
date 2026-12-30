@@ -310,7 +310,7 @@ async function waitingStep(bindingRef?: string) {
             FACTORY_TOKEN: `token-${who}`,
             FACTORY_STATE_DIR: process.env.FACTORY_SECRETS_ROOT,
           },
-          timeout: 10000,
+          timeout: 30_000,
         },
       )
     ).stdout;

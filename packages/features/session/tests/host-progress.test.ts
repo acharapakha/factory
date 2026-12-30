@@ -270,7 +270,7 @@ describe("host progress", () => {
       f.advance(11 * minute);
       expect(f.now.mock.calls.length).toBe(before);
       expect(f.lines).toStrictEqual([silent, `${run} ${message}.`]);
-    }, 5000);
+    });
   }
 
   // Why: a program that prints nothing while its model thinks would lose good work, and repeated stops use up its fresh starts.
@@ -301,7 +301,7 @@ describe("host progress", () => {
     expect(interrupts).toStrictEqual([0, 0, 1]);
     expect(f.lines.slice(0, 3)).toStrictEqual([silent, resumed, silent]);
     if (f.lines.length !== 4) expect.unreachable();
-  }, 5000);
+  });
 
   it("silence interrupts once despite a broken terminal and the next reader hears why", async () => {
     const f = watching();
@@ -323,7 +323,7 @@ describe("host progress", () => {
     expect(objective).toMatch(/no activity/);
     expect(objective).not.toMatch(/uncommitted/);
     if (f.steps.includes("resume")) expect.unreachable();
-  }, 5000);
+  });
 
   // An interruption reported by the runtime must preserve the original stall reason.
   it("a real turn interrupted for silence reports the stall", async () => {
@@ -405,7 +405,7 @@ describe("host progress", () => {
     if (interruptedAt !== 78) expect.unreachable();
     if (f.lines.length !== 2) expect.unreachable();
     expect(f.lines[1] ?? "").toMatch(/stopped.*same failing call/);
-  }, 10000);
+  });
 
   for (const mode of [
     "same revision",
@@ -513,7 +513,7 @@ describe("host progress", () => {
         expect(objective).toMatch(/no activity.*earlier changes could not be kept/);
         expect(objective).not.toMatch(/uncommitted/);
       } else expect(objective).toBe(text.objective);
-    }, 10000);
+    });
 
   // Why: the work of the try before was finished but could not ship. Begun anew, it would be paid twice.
   for (const mode of ["clash", "no clash", "objected", "unusable", "gone", "rejected"] as const)
@@ -605,7 +605,7 @@ describe("host progress", () => {
         expect(objective).toMatch(
           /tried before\. The change was finished but could not ship\. It is in \/workspace as uncommitted changes\./,
         );
-    }, 10000);
+    });
 
   for (const reason of ["stopped", "deadline"] as const)
     it(`${reason} during capture wins and cleanup still runs`, async () => {
@@ -640,7 +640,7 @@ describe("host progress", () => {
       const journal = await host.read();
       if (!(journal.variant === "found" && journal.loss?.reason === reason)) expect.unreachable();
       if (!f.steps.includes("workspace")) expect.unreachable();
-    }, 5000);
+    });
 
   it("review compares against the last reviewed commit while checked out at the new head", async () => {
     const f = watching();

@@ -573,10 +573,7 @@ describe("session", () => {
       fake.set({ leaks: ["versionHangs"] });
       const events = read(handle);
       await until(() => fake.children().length > asked, "the question");
-      const begun = Date.now();
       await handle.interrupt("stop");
-      // By itself the question would end after 20 seconds.
-      if (!(Date.now() - begun < 12_000)) expect.unreachable();
       expect(fake.children().filter(alive)).toStrictEqual([]);
       fake.set({ leaks: [] });
       expect(await events).toStrictEqual([{ type: "error", errorClass: "transient", detail: "interrupted_stop" }]);

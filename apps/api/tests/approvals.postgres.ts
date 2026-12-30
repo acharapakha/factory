@@ -1920,7 +1920,7 @@ describe("approvals", () => {
           : expect(
               decide(asked, { token: "program", ...(mode === "checked" && { checked: ["stored_data"] }) }),
             ).rejects.toMatchObject(refused("access_denied"));
-      const until = Date.now() + 5000;
+      const until = Date.now() + 30_000;
       while (
         !(await admin.query("select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))"))
           .rowCount

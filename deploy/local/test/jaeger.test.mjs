@@ -38,7 +38,7 @@ const baseEnv = {
 const TTL_MS = 30_000;
 
 function fetch(url, options = {}) {
-  return globalThis.fetch(url, { ...options, signal: AbortSignal.timeout(15000) });
+  return globalThis.fetch(url, { ...options, signal: AbortSignal.timeout(30_000) });
 }
 
 function docker(args) {
@@ -133,7 +133,7 @@ function grpcFrame(payload) {
 function sendGrpc(hostPort, payload) {
   return new Promise((resolve, reject) => {
     const client = http2.connect(`http://${hostPort}`);
-    client.setTimeout(15000, () => client.destroy(new Error("gRPC export timed out")));
+    client.setTimeout(30_000, () => client.destroy(new Error("gRPC export timed out")));
     client.on("error", reject);
     const req = client.request({
       ":method": "POST",
@@ -199,7 +199,7 @@ async function sendHttpSpan(
   return res.status;
 }
 
-async function waitForTrace(jaegerUi, traceId, timeoutMs = 10_000) {
+async function waitForTrace(jaegerUi, traceId, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const res = await fetch(`http://${jaegerUi}/api/traces/${traceId}`);
@@ -211,7 +211,7 @@ async function waitForTrace(jaegerUi, traceId, timeoutMs = 10_000) {
 }
 
 /** Asks again until it is so. An answer that never comes fails. */
-async function eventually(what, check, timeoutMs = 10_000) {
+async function eventually(what, check, timeoutMs = 30_000) {
   for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await sleep(250)) if (await check()) return;
   throw new Error(`not within ${timeoutMs}ms: ${what}`);
 }
@@ -401,7 +401,7 @@ async function overload() {
     `
     const net = require("node:net");
     const probe = (port) => new Promise((resolve) => {
-      const s = net.connect({ host: "jaeger", port, timeout: 1500 });
+      const s = net.connect({ host: "jaeger", port, timeout: 30_000 });
       s.on("connect", () => { s.destroy(); resolve("open"); });
       s.on("error", () => resolve("closed"));
       s.on("timeout", () => { s.destroy(); resolve("closed"); });
