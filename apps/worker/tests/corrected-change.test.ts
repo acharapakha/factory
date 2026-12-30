@@ -230,7 +230,7 @@ describe("corrected change", () => {
     await publish(first);
     main = clash;
     expect(await joinCurrent()).toMatchObject({ variant: "refused", reason: "base_clash:ours" });
-    const previous = required(await ship.lastChange(itemId, db));
+    const { headRevision: previous } = required(await ship.lastChange(itemId, db));
     expect(previous).toBe(first.headRevision);
 
     writer = "w2";

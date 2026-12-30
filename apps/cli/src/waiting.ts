@@ -1,5 +1,13 @@
 import { ApiError, type CallOptions } from "@acharapakha/factory-contracts/sdk";
-import { commandLine, notMoving, notMovingLine, PROGRAM, quoted } from "@acharapakha/factory-contracts/words";
+import {
+  commandLine,
+  notMoving,
+  notMovingLine,
+  PROGRAM,
+  quoted,
+  readRoundRetry,
+  statusSentence,
+} from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf } from "./critical.ts";
 import type { Outcome, Verb } from "./index.ts";
@@ -102,11 +110,13 @@ async function openSteps({ client }: Scope, call: CallOptions) {
 }
 
 function nothingWaits(data: object): boolean {
-  const { approvals, questions, steps, stopped, stalled, unknown } = data as Record<
-    "approvals" | "questions" | "steps" | "stopped" | "stalled" | "unknown",
+  const { approvals, questions, steps, stopped, retries, stalled, unknown } = data as Record<
+    "approvals" | "questions" | "steps" | "stopped" | "retries" | "stalled" | "unknown",
     readonly unknown[]
   >;
-  return [approvals, questions, steps, stopped, stalled ?? [], unknown].every((list) => list.length === 0);
+  return [approvals, questions, steps, stopped, retries ?? [], stalled ?? [], unknown].every(
+    (list) => list.length === 0,
+  );
 }
 
 /** Everything that waits for the owner. What this login can't read is named, so that silence never looks like "nothing". */
@@ -150,20 +160,25 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
       const stopped = stoppedWork(workRows.found, asking, !unknown.includes("questions"));
       const awaitingApproval = new Set(approvals.found.map(({ itemId }) => itemId));
       const clock = Date.now();
-      const stalled = workRows.found.flatMap(({ ticket, status: work, reason, progress }) => {
+      const retries = [];
+      const stalled = [];
+      for (const { ticket, status: work, reason, progress } of workRows.found) {
         const { itemId } = work;
-        const entry = notMoving(
-          {
-            work,
-            reason,
-            progress,
-            openApprovals: awaitingApproval.has(itemId) ? 1 : null,
-            openQuestion: asking.has(itemId),
-          },
-          clock,
-        );
-        return entry ? [{ itemId, ticket: ticket.key, ...entry }] : [];
-      });
+        const facts = {
+          work,
+          reason,
+          progress,
+          openApprovals: awaitingApproval.has(itemId) ? 1 : null,
+          openQuestion: asking.has(itemId),
+        };
+        if (work.status === "running" && readRoundRetry(reason) && progress.waitsFor?.kind !== "workflow_missing") {
+          const { now, next } = statusSentence(facts, clock);
+          retries.push({ itemId, ticket: ticket.key, now, next });
+        } else {
+          const entry = notMoving(facts, clock);
+          if (entry) stalled.push({ itemId, ticket: ticket.key, ...entry });
+        }
+      }
       const more = approvals.more || questions.more || steps.more;
       const lines = [
         ...approvals.found.flatMap(({ approvalId, itemId, title, critical, ownerDecides }) => [
@@ -178,6 +193,7 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
             : []),
         ]),
         ...steps.found.map(({ stepId, goal }) => `Step ${stepId}: ${quoted(goal)}`),
+        ...retries.flatMap(({ itemId, ticket, now, next }) => [`${ticket} (${itemId}): ${now}`, `  Next: ${next}`]),
         ...stalled.map((row) => `${row.ticket} (${row.itemId}). ${notMovingLine(row, clock)}`),
         ...stopped.found.flatMap(({ itemId, ticket, now, next }) => [
           `Stopped ${ticket} (${itemId}): ${now}`,
@@ -196,6 +212,7 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
           questions: questions.found,
           steps: steps.found,
           stopped: stopped.found,
+          ...(retries.length > 0 && { retries }),
           ...(stalled.length > 0 && { stalled }),
           unknown,
           more,

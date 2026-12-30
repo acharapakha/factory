@@ -114,7 +114,7 @@ const branchOf = (itemId: string) => `factory/${itemId}`;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 interface ForRuns {
-  lastChange(itemId: string, read: Reads): Promise<string | undefined>;
+  lastChange(itemId: string, read: Reads): Promise<{ headRevision: string; finishedRevision?: string } | undefined>;
   /** The writer whose sealed change was pushed on this pass, before a possible join. */
   writer(
     scope: { itemId: string; traversalId: string },
@@ -614,7 +614,10 @@ export function shipping(
           const finished = await changeIn(itemId, item, [step.traversalId], read, entry);
           if (finished) {
             const joined = await lastJoin(read, { itemId, traversalId: step.traversalId });
-            return joined?.from === finished.headRevision ? joined.headRevision : finished.headRevision;
+            return {
+              headRevision: joined?.from === finished.headRevision ? joined.headRevision : finished.headRevision,
+              finishedRevision: finished.headRevision,
+            };
           }
         }
         if (step.round) break;
@@ -628,10 +631,10 @@ export function shipping(
           const joined = (await joinsOf(read, itemId))
             .filter((j) => j.from === change.headRevision)
             .sort((a, b) => b.number - a.number)[0];
-          return joined?.headRevision ?? change.headRevision;
+          return { headRevision: joined?.headRevision ?? change.headRevision, finishedRevision: change.headRevision };
         }
       }
-      return round?.headRevision;
+      if (round?.headRevision) return { headRevision: round.headRevision };
     },
     async writer({ itemId, traversalId }, read) {
       const change = await finishedChange(itemId, traversalId, read);

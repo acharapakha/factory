@@ -26,6 +26,8 @@ export {
   notMovingLine,
   type Progress,
   type Reason,
+  readRoundRetry,
+  roundRetryReason,
   statusSentence,
   stoppedNext,
   type Work,

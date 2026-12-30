@@ -48,7 +48,10 @@ export interface PipelineOptions {
   readonly closeApprovals: (itemId: ItemId) => Promise<void>;
   /** Whether this revision is stored as accepted for the traversal. Without it no shipped stage passes. */
   readonly isAccepted?: (request: StageRequest & { readonly acceptedRevisionRef: string }) => Promise<boolean>;
-  readonly lastChange?: (itemId: ItemId, read: Reads) => Promise<string | undefined>;
+  readonly lastChange?: (
+    itemId: ItemId,
+    read: Reads,
+  ) => Promise<Pick<RoundState, "headRevision" | "finishedRevision"> | undefined>;
   readonly refresh?: () => Promise<{ repository: string; baseRevision: string } | undefined>;
   readonly hostId?: string;
   readonly readResult?: (digest: Digest) => Promise<Uint8Array | undefined>;
@@ -141,8 +144,7 @@ export function pipelineActivities({
           }),
         };
       }
-      const headRevision = await lastChange?.(itemId, read);
-      const round = { ...position, ...(headRevision && { headRevision }) };
+      const round = { ...position, ...(await lastChange?.(itemId, read)) };
       if (!delivery) return round;
       const { operationId, traversalId: oldTraversal, stepId, operationKey } = delivery;
       if (delivery.published) return { ...round, completedPublication: { traversalId: oldTraversal, operationKey } };

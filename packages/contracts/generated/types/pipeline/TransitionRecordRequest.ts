@@ -35,4 +35,11 @@ export interface TransitionRecordRequest {
   };
   reasonRef?: Id;
   ciWaitUntil?: Instant;
+  /**
+   * When the next round starts and why, while two consecutive rounds ended alike.
+   */
+  roundRetry?: {
+    at: Instant;
+    reason: Id;
+  };
 }

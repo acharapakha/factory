@@ -6,6 +6,7 @@ import {
   missingWorkflowCommand,
   notMoving,
   PROGRAM,
+  readRoundRetry,
 } from "@acharapakha/factory-contracts/words";
 import { type Approval, approvalCard, mergeOnly } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
@@ -309,7 +310,7 @@ function resumeVerb(commands: Commands): Verb {
   return {
     name: "resume",
     summary:
-      "Use resume <item> to let a paused item or its stopped run go on. Use resume <item> <run> for a particular run.",
+      "Use resume <item> to start a scheduled retry or let a paused item or its stopped run go on. Use resume <item> <run> for a particular run.",
     options: commandOption,
     async run({ args, options, project }) {
       const [id, named] = args;
@@ -318,7 +319,12 @@ function resumeVerb(commands: Commands): Verb {
         return { status: "usage", message: `use ${PROGRAM} resume <item> [<run>] [--command-id <id>]` };
       return commands.read(project, ["GetWorkStatus", "ResumeWork", "GetCommand"], async (scope, request) => {
         const { status, tasks, revision } = await scope.client.getWorkStatus(id, request);
-        const item = status === "paused" && named === undefined;
+        const retry =
+          named === undefined &&
+          status === "running" &&
+          scope.operations.includes("GetWorkReason") &&
+          readRoundRetry(await scope.client.getWorkReason(id, request));
+        const item = named === undefined && (status === "paused" || retry);
         const runs = !item && tasks.variant === "known" ? tasks.items.flatMap(({ run }) => run ?? []) : [];
         // A stop can hold up the replacement of a superseded run. Its ID still names that wait.
         const [run, ...others] = runs.filter(
@@ -350,7 +356,9 @@ function resumeVerb(commands: Commands): Verb {
         if (outcome.status !== "applied") return outcome;
         return {
           ...outcome,
-          note: `The run goes on as soon as a run slot is free. If the agent had finished this step, its result counts. If not, a new session starts the step from its beginning: the files and commits from before the stop are lost. See how far it is with: ${commandLine(project, "status", id)}`,
+          note: retry
+            ? "The factory starts the next try now."
+            : `The run goes on as soon as a run slot is free. If the agent had finished this step, its result counts. If not, a new session starts the step from its beginning: the files and commits from before the stop are lost. See how far it is with: ${commandLine(project, "status", id)}`,
         };
       });
     },
@@ -530,6 +538,7 @@ function readStatus(
       // Null means that it can't be read, which must never look like "nothing waits".
       goesOn:
         ["received", "running", "stopping"].includes(work.status) &&
+        !readRoundRetry(reason) &&
         approvals?.length === 0 &&
         openQuestion !== true &&
         openQuestion !== null &&
@@ -622,7 +631,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     {
       name: "status",
       summary:
-        "Show progress on <item>, or on the newest item of a ticket's key. With --wait <seconds> it looks until the item needs somebody, has ended or the time is over.",
+        "Show progress on <item>, or on the newest item of a ticket's key. With --wait <seconds> it looks until a retry is scheduled, the item needs somebody, it ends or the time is over.",
       usage: "<item|ticket> [--wait <seconds>] [--json]",
       options: { wait: { type: "string" } },
       run: async ({ args, project, options }) => {

@@ -304,6 +304,11 @@ export const itemArea = (tx: Tx, project: string) => ({
       }
     }
     const enter = change.enter ?? request.enteredStage;
+    if (active) {
+      if (request.roundRetry && fromState === "running" && toState === "running" && !enter)
+        active.roundRetry = request.roundRetry;
+      else delete active.roundRetry;
+    }
     const { turnKind } = change;
     if (turnKind !== undefined && (!enter || (turnKind !== "agent" && turnKind !== "delivery")))
       invalid("Invalid stage turn");

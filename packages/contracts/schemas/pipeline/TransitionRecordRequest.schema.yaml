@@ -46,3 +46,11 @@ properties:
         enum: [agent, delivery]
   reasonRef: { $ref: "urn:factory:common:Id:1" }
   ciWaitUntil: { $ref: "urn:factory:common:Instant:1" }
+  roundRetry:
+    description: When the next round starts and why, while two consecutive rounds ended alike.
+    type: object
+    additionalProperties: false
+    required: [at, reason]
+    properties:
+      at: { $ref: "urn:factory:common:Instant:1" }
+      reason: { $ref: "urn:factory:common:Id:1" }

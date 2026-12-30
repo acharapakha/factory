@@ -14,7 +14,12 @@ import {
   type WorkStatus,
 } from "@acharapakha/factory-contracts";
 import type { JsonValue } from "@acharapakha/factory-contracts/digest";
-import { AGENT_REPORTS_HEADER, type AgentReport, notMoving } from "@acharapakha/factory-contracts/words";
+import {
+  AGENT_REPORTS_HEADER,
+  type AgentReport,
+  notMoving,
+  roundRetryReason,
+} from "@acharapakha/factory-contracts/words";
 import { readChange, type StoredWait } from "@acharapakha/factory-features/broker/api";
 import { readAgentReport } from "@acharapakha/factory-features/session/api";
 import {
@@ -118,7 +123,8 @@ async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(item
 }
 
 function reasonOf({ projectId }: ProjectContext, itemId: ItemId, work: Work, { change }: Outside): WorkReason {
-  const endReason = work.item?.endReason ?? neverBegan(work);
+  const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
+  const endReason = retry ? roundRetryReason(retry) : (work.item?.endReason ?? neverBegan(work));
   // Once the rerun window closes the worker still has the item's own time to return the change.
   const wait = change?.wait;
   const rerun = wait?.until && Date.parse(wait.until) > Date.now() ? wait : undefined;

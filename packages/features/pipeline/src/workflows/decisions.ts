@@ -175,6 +175,7 @@ export function commandRefusal(
     readonly tasks?: Readonly<Record<AssignmentId, TaskState>>;
     readonly runsStopped: boolean;
     readonly stoppedRuns: readonly RunId[];
+    readonly roundRetry?: WorkItemState["roundRetry"];
   },
 ): CommandRefusal | null {
   const refuse = (message: string, code: ProblemCode = "invalid_request"): CommandRefusal => ({ code, message });
@@ -200,7 +201,7 @@ export function commandRefusal(
     case "stop":
       return tag === "running" ? null : notNow;
     case "resume":
-      return tag === "paused" ? null : notNow;
+      return tag === "paused" || (tag === "running" && now.roundRetry) ? null : notNow;
     case "cancel":
     case "request_migration":
       return isOver(now.item) ? notNow : null;
@@ -524,7 +525,7 @@ export function reviewReturn(def: ValidWorkType, stageId: string, counters: Edge
     back.value.edge.to.variant !== "stage"
   )
     return null;
-  return (answer: ReviewReturn | null): GateExit | null =>
+  return (answer: ReviewReturn | null): Extract<GateExit, { result: "finding" }> | null =>
     answer?.variant === "returned" ? { result: "finding", findingId: answer.ref, kind: "sent_back" } : null;
 }
 
@@ -657,6 +658,14 @@ export function nextStage(
 }
 
 export function nextRound(previous: WorkItemState["round"], reason: EndReason, headRevision?: string) {
+  const repeated = previous?.reason === reason && (!headRevision || previous.headRevision === headRevision);
+  const delayMs = repeated ? retryDelay(previous.delayMs) : 0;
+  return { reason, delayMs, ...(headRevision && { headRevision }) };
+}
+
+export const retryDelay = (previous: number) => Math.min(600_000, Math.max(60_000, previous * 2));
+
+export function legacyNextRound(previous: WorkItemState["round"], reason: EndReason, headRevision?: string) {
   const repeated = previous && previous.headRevision === headRevision;
   const delayMs = repeated ? Math.min(3_600_000, Math.max(60_000, previous.delayMs * 2)) : 0;
   return { reason, delayMs, ...(headRevision && { headRevision }) };

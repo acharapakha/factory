@@ -3,7 +3,7 @@ import type { ReviewReturn, ReviewReturnRequest } from "@acharapakha/factory-con
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, codeHost } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
-import { ANOTHER_RUNTIME, AT, cappedTicket, DIGEST, Lab, PROJECT, resolved, shippedType } from "./harness.ts";
+import { ANOTHER_RUNTIME, AT, cappedTicket, DIGEST, healthy, Lab, PROJECT, resolved, shippedType } from "./harness.ts";
 
 describe("a review before approval", () => {
   let lab: Lab;
@@ -15,6 +15,13 @@ describe("a review before approval", () => {
   const { entry, stagePlans } = shippedType("ticket-with-review");
   const ticket = { stagePlans, workDefinition: entry.definition };
   const returned = { variant: "returned", ref: "finding-1", number: 1 } as const;
+  const finishedCommit = (head: () => number): Fakes => {
+    const read = healthy()["pipeline.readRound.v1"];
+    if (!read) expect.unreachable();
+    return {
+      "pipeline.readRound.v1": async (request) => ({ ...(await read(request)), finishedRevision: `head-${head()}` }),
+    };
+  };
 
   for (const outcome of ["approve", "object", "old definition"] as const) {
     it(`an unsure review before approval, second look: ${outcome}`, async () => {
@@ -148,6 +155,7 @@ describe("a review before approval", () => {
         const { host, fakes } = codeHost(["green"]);
         const gate: Fakes = {
           ...fakes,
+          ...finishedCommit(() => host.head - 1),
           "gate.returnReview.v1": async () => {
             if (host.head > corrections) return { variant: "not_needed" };
             const number = host.head++;
@@ -155,13 +163,10 @@ describe("a review before approval", () => {
           },
         };
         await lab.item(ticket, gate, async (item) => {
-          if (corrections > 1) {
-            await item.called("gate.returnReview.v1", 3);
-            await item.sleep("1 minute");
-            await item.called("gate.returnReview.v1", 4);
-            await item.sleep("2 minutes");
-          }
+          const startedAt = await lab.env.currentTimeMs();
+          await item.called("gate.returnReview.v1", corrections);
           await item.called("approval.request.v1");
+          expect(await lab.env.currentTimeMs()).toBe(startedAt);
           const state = await item.state();
           const head = corrections + 1;
           if (state.usedApprovals.length !== 1) expect.unreachable();
@@ -193,27 +198,55 @@ describe("a review before approval", () => {
     const { host, fakes } = codeHost(["green"]);
     const unreviewed = shippedType("ticket-first");
     const workDefinition = cappedTicket(unreviewed.entry.definition);
-    await lab.item({ stagePlans: unreviewed.stagePlans, workDefinition }, fakes, async (item) => {
-      for (let count = 1; count <= 4; count++) {
-        await item.called("approval.request.v1", count);
-        const { approval, workDefinition: stored } = await item.state();
-        expect(stored).toEqual(workDefinition);
-        if (!approval) expect.unreachable();
-        const { approvalId, scopeDigest } = approval;
-        host.head++;
-        await item.resolveApproval("denied", { approvalId, scopeDigest, sentBack: true });
-        if (count >= 3) {
-          await lab.env.idle();
-          expect(item.inputs("approval.request.v1")).toHaveLength(count);
-          await item.sleep(count === 3 ? "1 minute" : "2 minutes");
+    await lab.item(
+      { stagePlans: unreviewed.stagePlans, workDefinition },
+      {
+        ...fakes,
+        ...finishedCommit(() => host.head - 1),
+      },
+      async (item) => {
+        const startedAt = await lab.env.currentTimeMs();
+        for (let count = 1; count <= 4; count++) {
+          await item.called("approval.request.v1", count);
+          const { approval, workDefinition: stored } = await item.state();
+          expect(stored).toEqual(workDefinition);
+          if (!approval) expect.unreachable();
+          const { approvalId, scopeDigest } = approval;
+          host.head++;
+          await item.resolveApproval("denied", { approvalId, scopeDigest, sentBack: true });
+          await item.called("approval.request.v1", count + 1);
+          expect(await lab.env.currentTimeMs()).toBe(startedAt);
         }
-      }
-      await approve(item, "appr-1-next-next-next-next");
-      const end = await item.result();
-      expect(end.item.tag).toBe("closed");
-      expect(end.edgeCounters).toMatchObject({ impl_passed: 5, ship_sent_back: 4 });
-      const starts = await item.runStarts();
-      expect(starts.filter(({ assignmentId }) => assignmentId === "implement-1")).toHaveLength(5);
+        await approve(item, "appr-1-next-next-next-next");
+        const end = await item.result();
+        expect(end.item.tag).toBe("closed");
+        expect(end.edgeCounters).toMatchObject({ impl_passed: 5, ship_sent_back: 4 });
+        const starts = await item.runStarts();
+        expect(starts.filter(({ assignmentId }) => assignmentId === "implement-1")).toHaveLength(5);
+      },
+    );
+  });
+
+  it("waits after consecutive review returns of the same finished writer commit", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const gate: Fakes = {
+      ...fakes,
+      ...finishedCommit(() => 1),
+      "gate.returnReview.v1": async () => {
+        host.base++;
+        return { ...returned, ref: `finding-${host.base}` };
+      },
+    };
+    await lab.item(ticket, gate, async (item) => {
+      const { roundRetry } = await item.until("repeated review return", (state) => !!state.roundRetry);
+      expect(roundRetry).toEqual({
+        at: new Date((await lab.env.currentTimeMs()) + 60_000).toISOString(),
+        reason: "review_objected",
+      });
+      expect(item.inputs("gate.returnReview.v1")).toHaveLength(2);
+      expect(item.inputs("approval.request.v1")).toHaveLength(0);
+      await item.command({ variant: "cancel" });
+      expect((await item.result()).item.tag).toBe("cancelled");
     });
   });
 

@@ -182,6 +182,7 @@ with fixed kinds and carry no turn content or decision evidence.
 - Update `pipeline.ownerCommand.v1` accepts pause, resume, stop, cancel and request_migration.
   Stop, cancel and resume may name one run.
   A resume of a run that the owner has not stopped is refused, and so is one for an item that is being cancelled.
+  An item resume during a scheduled round retry records the command and releases the timer.
   A stop or resume of one run raises the item's revision before the run hears of it, so a resume decided before the stop and a cancel decided before the resume are stale.
   The run records its own phase separately, usually after it chooses a runtime.
   Until then a read can still show a stopped run with the new revision, and a cancel with that revision can succeed.
@@ -352,15 +353,17 @@ with fixed kinds and carry no turn content or decision evidence.
   The workflow closes outstanding work, reads storage and continues as new on the same item.
   The next stage is `implement` once reached and the initial stage otherwise.
   Entry refreshes the target and pins the last finished change, base and reason together.
-  Without a new head the wait grows from one minute to an hour by doubling, even when the reason changes.
-  The owner can cancel during the wait.
+  The next round starts immediately after a different finished writer commit or a different reason.
+  A repeated reason with the same writer commit or no finished commit waits one minute, doubling up to ten minutes on consecutive repeats.
+  The workflow records the reason and next try time during that wait.
+  The owner can resume or cancel during the wait.
   A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total and latest ten ends into its next run.
   Every third return supplies the history to the incoming writer.
-  From the third return, a round that ended before shipping or sent the change back waits at least one minute, doubling to an hour.
-  Other shipping exits skip this additional wait because their approval could still be open.
+  Routed returns to a writer use the same comparison, including the distinction between review, checks and owner returns.
+  The `round-progress-backoff` patch preserves the timers already scheduled under the earlier backoff rules.
   The `unlimited-ticket-returns` patch applies the current return and second-look routes even when a ticket's stored definition has caps on those edges or a smaller transition budget.
   A workflow exception takes the same path.
-  An error reading the item or carrying out the restart gets the same growing wait before another read.
+  Storage and shipment reconciliation retry with their own backoff of up to ten minutes.
   Only a successful read showing that a stored record was lost or damaged permits failure.
   Before the first transition the item has no stored revision yet.
   Histories before `same-item-rounds` replay the old terminal path.
