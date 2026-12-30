@@ -64,7 +64,7 @@ export function transition(state: State, event: Event): State {
 
 type Tickets = Pick<NewVersion, "waitingFor" | "staysOpen">;
 const cannotSave = " Could not save the version. Check the data folder.";
-export function readVersion(file: string, comparing = false): State | undefined {
+export function readVersion(file: string): State | undefined {
   try {
     const stored: unknown = JSON.parse(readFileSync(file, "utf8"));
     if (stored && typeof stored === "object") {
@@ -83,7 +83,6 @@ export function readVersion(file: string, comparing = false): State | undefined 
     }
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
-    if (comparing && !(error instanceof SyntaxError)) throw error;
   }
   return { state: "failed", reason: "The stored choice cannot be read. Please choose again." };
 }
@@ -95,7 +94,7 @@ export function replaceVersion(file: string, before: State, next: State) {
   const fd = openSync(temporary, "wx", 0o600);
   let replaced = false;
   try {
-    if (!isDeepStrictEqual(readVersion(file, true) ?? { state: "current" }, before)) return false;
+    if (!isDeepStrictEqual(readVersion(file) ?? { state: "current" }, before)) return false;
     writeFileSync(fd, JSON.stringify(next));
     renameSync(temporary, file);
     replaced = true;
