@@ -4,6 +4,7 @@ import {
   type AssemblyRequest,
   type CommonPackDefaults,
   type ComponentRef,
+  type Digest,
   implementActivity,
   type LaunchContent,
   QUESTION_DENY,
@@ -60,6 +61,7 @@ export interface AssemblyHost {
     readonly workTypes: readonly WorkTypePackEntry[];
   };
   readonly catalogue: readonly ToolCatalogueEntry[];
+  readonly shippedSkillDigests?: ReadonlyMap<string, Digest>;
   /** The tools the gateway has a handler for. A run that needs another one is refused. */
   readonly servedTools: readonly string[];
   /** From the item's assignment. After a refusal the writer must work alone. */
@@ -599,14 +601,28 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
     settings: values,
     hardDeny,
     toolEntries: host.catalogue.filter(({ name }) => host.servedTools.includes(name)),
+    ...(host.shippedSkillDigests && { shippedSkillDigests: host.shippedSkillDigests }),
     ownSkills: own.skills,
     revokedDigests: release.revoked ? [manifest.digest] : [],
     // The login stays outside the sandbox. The session host proves that before each start, or refuses it.
     ...(original && { resumeFrom: original.assembly }),
   });
   if (!result.ok) {
+    const installed = host.shippedSkillDigests;
+    for (const error of result.error) {
+      if (error.rejected === "missing_component" && error.kind === "skill" && installed && !installed.has(error.name))
+        host.report?.(
+          `The shipped skill ${JSON.stringify(error.name)} is not installed. Use a build that includes it.`,
+        );
+    }
     // An assembly takes each digest once, and its refusal wouldn't tell the user which skills to change.
-    const held = [...manifest.skills, ...own.skills].filter(({ family }) => !deniesSkill(family));
+    const shipped = installed
+      ? manifest.skills.flatMap((ref) => {
+          const digest = installed.get(ref.family);
+          return digest === undefined ? [] : [{ ...ref, digest }];
+        })
+      : manifest.skills;
+    const held = [...shipped, ...own.skills].filter(({ family }) => !deniesSkill(family));
     for (const [i, { family, digest }] of held.entries()) {
       const same = held.slice(0, i).find((skill) => skill.digest === digest);
       if (!same || !result.error.some(({ rejected }) => rejected === "invalid_assembly")) continue;
