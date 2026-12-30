@@ -746,17 +746,15 @@ async function runnable(testCleanups: Cleanup[], type: "ticket_with_review" | "t
   write("project.parallelism.max_sessions: 2");
   expect(await refused()).toMatch(/a ticket is still open/);
   expect(await rows(projectId)).toStrictEqual(kept);
-  // An update of the factory can change how it starts Claude. Nobody changed the model then, so it isn't blamed.
+  // An open ticket can continue after the factory changes the Claude adapter version.
   write();
   await within(
     projectId,
     `update public.runtime_releases set manifest=regexp_replace(manifest::text,'claude-host-\\d+','claude-host-0','g')::jsonb`,
   );
   const updated = await run({ env: { FACTORY_WORKFLOW_BUILD: "build-2" } });
-  expect(updated).toMatch(
-    /starts Claude in another way \(claude-host-[1-9]\d*\) than they began with \(claude-host-0\)/,
-  );
-  expect(updated).not.toMatch(/The model/);
+  expect(updated).toMatch(/is active/);
+  expect(updated).not.toMatch(/Open tickets keep|The model/);
 }
 
 /** As the package manager installs it: a small script before the program. */
@@ -2715,15 +2713,15 @@ if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo
     expect(await refused({ env })).toMatch(/ticket is still open/);
     expect(await rows(projectId)).toStrictEqual(beforeAll);
 
-    // Same version and digest under another family do not supply a component an open ticket needs.
+    // Renaming the adapter family keeps the same profile, provider, version and configuration.
     configure(edit);
     await within(
       projectId,
       "update public.runtime_releases set manifest=replace(manifest::text,'runtime-claude-spare','earlier-adapter')::jsonb",
     );
-    expect(await run({ env: { ...env, FACTORY_WORKFLOW_BUILD: "build-2" } })).toMatch(
-      /session configuration is missing/,
-    );
+    const renamed = await run({ env: { ...env, FACTORY_WORKFLOW_BUILD: "build-2" } });
+    expect(renamed).toMatch(/is active/);
+    expect(renamed).not.toMatch(/Open tickets keep|session configuration is missing/);
 
     // The worker must check the additional pools too, or requests on another host wait indefinitely.
     await within(projectId, "update public.capacity_pools set host_id='elsewhere' where profile_id='other'");
