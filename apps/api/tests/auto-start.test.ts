@@ -43,6 +43,7 @@ async function run(mode: string, projects = [first], data = false) {
   expect(stderr).not.toMatch(/Secret/);
   return {
     events,
+    stalled: stderr.split("\n").filter((line) => line.includes("Not moving since")),
     lines: stderr.split("\n").filter((line) => /automatic|tickets to start|by itself|No tickets for/.test(line)),
   };
 }
@@ -63,6 +64,16 @@ function minutesOf(events: string[], name: string) {
 
 describe("auto start", () => {
   afterEach(() => closeFixtures());
+
+  it("logs an unattended approval at 30 minutes and again an hour later in manual mode", async () => {
+    const { events, stalled } = await run("not-moving");
+    expect(minutesOf(events, "not moving")).toEqual([30, 90]);
+    expect(events).not.toContain("queue");
+    expect(stalled).toEqual([
+      'Ticket "TICKET" (waiting). Not moving since 2026-01-05 12:00 UTC (30 min). The change is ready and waits for an approval.',
+      'Ticket "TICKET" (waiting). Not moving since 2026-01-05 12:00 UTC (1 h 30 min). The change is ready and waits for an approval.',
+    ]);
+  });
 
   it("automatic start reports the validation sentence for a broken own work type", async () => {
     const { events, lines } = await run("broken-work-type");

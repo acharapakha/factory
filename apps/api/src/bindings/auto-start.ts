@@ -1,5 +1,5 @@
 import type { ProjectId } from "@acharapakha/factory-contracts";
-import { commandLine } from "@acharapakha/factory-contracts/words";
+import { commandLine, notMovingLine } from "@acharapakha/factory-contracts/words";
 import { chooseWorkType, selectReadyTicket } from "@acharapakha/factory-features/intake/api";
 import { quoteRetroData, readRetroObjective } from "@acharapakha/factory-features/session/api";
 import { type ProjectContext, RETRO_SOURCE, readTogether, SUGGESTION_SOURCE } from "@acharapakha/factory-platform-db";
@@ -9,8 +9,10 @@ import { type AutomaticStorage, admitAuto, admitWithoutTracker, type IntakeSourc
 import type { ProjectReady } from "./readiness.ts";
 import type { readSuggestions } from "./suggestions.ts";
 import type { TicketReader } from "./trackers.ts";
+import { workNotMoving } from "./work.ts";
 
 const LOOK_MS = 60_000;
+const REPORT_MS = 60 * 60_000;
 /** A read of the queue costs the owner a part of their plan. */
 const QUEUE_GAP_MS = 300_000;
 /** These refusals are about one ticket, so the next one may still start. */
@@ -57,6 +59,7 @@ interface Options {
 
 interface Known {
   retroDay?: string;
+  stalled?: Map<string, number>;
   asked?: { readonly wall: number; readonly steady: number };
   /** The reasons already written, so that a lasting one is written once. */
   said: ReadonlySet<string>;
@@ -90,6 +93,7 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
   const projects = new Map<ProjectId, Known>();
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<void> | undefined;
+  let inspecting: Promise<void> | undefined;
   let stopped = false;
 
   /** Returns false if there was nothing to decide, which says nothing about an earlier reason. */
@@ -292,9 +296,40 @@ ${quoteRetroData({ title, change, expect })}`,
     }
   }
 
+  async function inspectWork() {
+    for (const projectId of served()) {
+      if (stopped) return;
+      const known = projects.get(projectId) ?? { said: new Set<string>() };
+      projects.set(projectId, known);
+      try {
+        const opened = await db.resolveScope(principal, projectId);
+        if (!opened.ok) continue;
+        const now = Date.now();
+        known.stalled ??= new Map();
+        const reported = known.stalled;
+        for (const row of await workNotMoving(opened.value, now)) {
+          if (stopped) return;
+          if (now - (reported.get(row.itemId) ?? -Infinity) < REPORT_MS) continue;
+          process.stderr.write(`Ticket ${JSON.stringify(row.ticket)} (${row.itemId}). ${notMovingLine(row, now)}\n`);
+          reported.set(row.itemId, now);
+        }
+        for (const [itemId, at] of reported) if (now - at >= REPORT_MS) reported.delete(itemId);
+      } catch {
+        if (!stopped) process.stderr.write(`Cannot inspect open work for ${projectId}.\n`);
+      }
+    }
+  }
+
   return {
     start() {
       timer = setInterval(() => {
+        inspecting ??= inspectWork()
+          .catch(() => {
+            if (!stopped) process.stderr.write("Cannot inspect open work.\n");
+          })
+          .finally(() => {
+            inspecting = undefined;
+          });
         running ??= look()
           .catch(() => {
             process.stderr.write("Cannot look for tickets to start.\n");
@@ -308,7 +343,7 @@ ${quoteRetroData({ title, change, expect })}`,
     async stop() {
       stopped = true;
       clearInterval(timer);
-      await running;
+      await Promise.all([running, inspecting]);
     },
   };
 }

@@ -102,6 +102,24 @@ describe("publication", () => {
     mock.restore();
   });
 
+  it("closes only the pending approval of a conflicted merge and can repeat the close", async () => {
+    for (const tag of ["pending", "approved", "denied"] as const) {
+      const f = mergeOnly();
+      await f.ready();
+      const grant = f.store.grant;
+      if (!grant) expect.unreachable();
+      grant.state = { tag, scope: grant.state.scope };
+      const { operationId, operationKey, scope, stepId: mergeStepId } = f.request("merge");
+      const input = { operationKey, scope, mergeStepId, approvalId: grant.state.scope.approvalId };
+      expect(await broker.closeConflictedMerge(f.store, operationId, { ...input, mergeStepId: "other" })).toBe(false);
+      for (let attempt = 0; attempt < 2; attempt++)
+        expect(await broker.closeConflictedMerge(f.store, operationId, input)).toBe(tag === "pending");
+      expect(f.store.grant?.state).toEqual(
+        tag === "pending" ? { ...grant.state, tag: "voided", cause: "target_changed" } : grant.state,
+      );
+    }
+  });
+
   it("the ended-item sweep closes a completed publication once and keeps its branch", async () => {
     const f = publication();
     await f.ready();

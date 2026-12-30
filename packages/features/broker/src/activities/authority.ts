@@ -52,8 +52,8 @@ function change(grant: BrokerApproval, event: ApprovalEvent) {
   grant.notifications.push(...result.value.effects);
 }
 
-export function invalidate(grant: BrokerApproval, cause: VoidCause) {
-  if (grant.state.tag === "approved") change(grant, { type: cause });
+export function invalidate(grant: BrokerApproval, cause: VoidCause, expected: "pending" | "approved" = "approved") {
+  if (grant.state.tag === expected) change(grant, { type: cause });
 }
 
 /** The code host or its connector refused such a call by a rule. */

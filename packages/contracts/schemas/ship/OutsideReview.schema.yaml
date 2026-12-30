@@ -2,6 +2,6 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:ship:OutsideReview:1
 title: OutsideReview
 $comment: "lifecycle: draft."
-description: Whether the approved pull request merged outside the factory, still needs a review, or can go through normal dispatch.
+description: Whether the pull request merged outside the factory, still needs a review, conflicts with its target, or can go through normal dispatch.
 type: string
-enum: [merged, wait, go_on]
+enum: [merged, wait, go_on, conflict]

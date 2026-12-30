@@ -46,7 +46,7 @@ A review follows a join only through stored proof from the reviewed head to the 
 The gate checks the original diff digest and records the review and the proof with the new diff.
 
 `./activities` exports `shipActivities(store, host, ci?, reviews?, main?)` and the storage types.
-`shipStore(context, { source, join, closeForJoin, facts, privateText, shipment })` is the store on the project's database.
+`shipStore(context, { source, join, closeForJoin, closeConflictedMerge, facts, privateText, shipment })` is the store on the project's database.
 The app resolves the source and the remaining facts through the `read` it receives, and passes
 the broker's `readShipment` as `shipment`. The gate reads all of them on one snapshot.
 `acceptedLookup(context)` returns a function that tells whether a revision reference was accepted for
@@ -110,7 +110,9 @@ The gate accepts GitHub's proof that the pull request merged exactly the approve
   The desk offers that way only then.
   A `review_return` records a finding before approval and counts toward the return limit.
   It proves neither an owner decision nor a push.
-- `gate.outsideReview.v1` answers `go_on` without a host read so a workflow already waiting for review can resume.
+- `gate.outsideReview.v1` reads mergeability for the exact published head of a planned merge.
+  After a confirmed conflict, the workflow can ask the broker to close the pending merge approval before it joins the target branch.
+  The broker leaves a recorded owner answer in force.
 - `gate.recordAccepted.v1` binds a verified merge to its decision and carries forward
   labels from the approved change and accepted first parent. An approval that a cancel
   voided still counts for the complete operation it was used for: the merge was sent before

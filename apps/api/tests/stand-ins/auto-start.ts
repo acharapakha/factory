@@ -109,6 +109,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
   const width = mode === "four" ? 4 : mode === "retro-suggestion" || retryMode ? 3 : 2;
   const measurementMode = mode === "retro-measurement";
   const day = 24 * 3_600_000;
+  const movedAt = new Date(Date.now());
   const deliveredAt = new Date(Date.now() - 7 * day);
   const suggestion = {
     title: "Shorten checks",
@@ -263,6 +264,14 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
     },
     readTogether: async ({ projectId }: database.ProjectContext, work: (read: unknown) => unknown) =>
       work({
+        openIntakes: async () =>
+          mode === "not-moving" ? [{ itemId: "waiting", ticket: { identifier: "TICKET" } }] : [],
+        itemEffects: async () => new Map(),
+        waitingForSlot: async () => new Set(),
+        missingWorkflows: async () => new Set(),
+        repairWaits: async () => new Map(),
+        latestApprovalId: async () => "pending-approval",
+        approval: async () => ({ state: { tag: "pending" } }),
         automaticPlaces: async () =>
           admission.mode === "manual" || admission.draining
             ? 0
@@ -281,7 +290,10 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
           return { itemId: `work-${id}`, status, failed: status === "failed", retryable: false };
         },
         deliveredAt: async () => deliveredAt,
-        work: async () => ({ movedAt: new Date(deliveredAt.getTime() + day) }),
+        work: async () =>
+          mode === "not-moving"
+            ? { item: { status: "running" }, movedAt, runs: [] }
+            : { movedAt: new Date(deliveredAt.getTime() + day) },
         startedWork: async () => {
           if (measurementMode)
             return [
@@ -525,6 +537,9 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
       });
       record(`queue response ${response.status} ${response.headers.get("Factory-Ticket-Label-Refusals")}`);
       await response.body?.cancel();
+    } else if (mode === "not-moving") {
+      admission.mode = "manual";
+      await minutes(91);
     } else if (mode === "switched") {
       Object.assign(admission, { mode: "manual" });
       await minutes(1);
@@ -594,7 +609,10 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
     },
   } satisfies NonNullable<Parameters<typeof serve>[1]>;
 
-  const recordError = (text: string) => errors.push(text);
+  const recordError = (text: string) => {
+    if (text.includes("Not moving since")) record("not moving");
+    return errors.push(text);
+  };
   const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
     recordError(String(chunk));
     return true;

@@ -47,6 +47,7 @@ async function ask(states: Partial<Record<keyof typeof plans, string>>, operatio
       facts: unexpected,
       privateText: unexpected,
       shipment: unexpected,
+      closeConflictedMerge: async () => expect.unreachable(),
       closeForJoin: async () => fresh,
       join: async () => async (proof) => {
         proofs.push(proof);

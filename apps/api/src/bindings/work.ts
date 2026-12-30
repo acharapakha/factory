@@ -14,7 +14,7 @@ import {
   type WorkStatus,
 } from "@acharapakha/factory-contracts";
 import type { JsonValue } from "@acharapakha/factory-contracts/digest";
-import { AGENT_REPORTS_HEADER, type AgentReport } from "@acharapakha/factory-contracts/words";
+import { AGENT_REPORTS_HEADER, type AgentReport, notMoving } from "@acharapakha/factory-contracts/words";
 import { readChange, type StoredWait } from "@acharapakha/factory-features/broker/api";
 import { readAgentReport } from "@acharapakha/factory-features/session/api";
 import {
@@ -162,6 +162,38 @@ function progressOf(
     pullRequest: pullRequest.variant === "known" ? shown(pullRequest) : { variant: pullRequest.variant },
     ...(waitsFor && { waitsFor }),
   };
+}
+
+/** Reads only open tickets, with their current wait and any pending delivery approval. */
+export function workNotMoving(context: ProjectContext, now: number) {
+  return readTogether(context, async (read) => {
+    const intakes = (await read.openIntakes()).flatMap(({ itemId, ticket }) =>
+      validateItemId(itemId) ? [{ itemId, ticket }] : [],
+    );
+    if (intakes.length === 0) return [];
+    const outside = await outsideOf(
+      read,
+      intakes.map(({ itemId }) => itemId),
+    );
+    const found = [];
+    for (const { itemId, ticket } of intakes) {
+      const work = await read.work(itemId);
+      if (!work) continue;
+      const status = statusOf(context, itemId, work);
+      const change = outside(itemId);
+      const facts = {
+        work: status,
+        reason: reasonOf(context, itemId, work, change),
+        progress: progressOf(context, itemId, work, change),
+      };
+      if (!notMoving({ ...facts, openApprovals: null }, now)) continue;
+      const id = await read.latestApprovalId(itemId);
+      const approval = id && (await read.approval(id));
+      const stalled = notMoving({ ...facts, openApprovals: approval && approval.state.tag === "pending" ? 1 : 0 }, now);
+      if (stalled) found.push({ itemId, ticket: ticket.identifier, ...stalled });
+    }
+    return found;
+  });
 }
 
 const PAGE_SIZE = 25;

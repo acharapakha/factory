@@ -1,4 +1,4 @@
-import { commandLine, PROGRAM, reasonText } from "@acharapakha/factory-contracts/words";
+import { commandLine, notMoving, PROGRAM, reasonText } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import { READ_CHANGE } from "./diff-verb.ts";
 import type { Verb } from "./index.ts";
@@ -62,8 +62,11 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
         const items = page.items.map((row) => {
           const { status: work, reason, progress } = row;
           const openApprovals = approvalsOf(work.itemId)?.length ?? null;
-          const { now, next } = summary({ work, reports: scope.reports, reason, progress, openApprovals }, Date.now());
-          return { ...row, now, next };
+          const facts = { work, reports: scope.reports, reason, progress, openApprovals };
+          const clock = Date.now();
+          const { now, next } = summary(facts, clock);
+          const stalled = notMoving(facts, clock);
+          return { ...row, now, next, ...(stalled && { notMoving: stalled }) };
         });
         // A cursor comes from an earlier ticket, so an empty page behind it doesn't mean that none was started.
         const nothing =

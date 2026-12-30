@@ -79,6 +79,7 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   It follows the same rules, leaves a drain and existing work alone, and starts nothing by itself.
   In the mode `auto`, `auto-start.ts` looks once a minute for room and takes the next ready ticket.
   A running ticket keeps its place through all rounds.
+  The same minute timer reads open tickets even when automatic starts are off and logs each ticket that has not moved for 30 minutes without an active agent, at most once per hour.
 - `GetDeliveryOrder` tells the project's readers, chat logins included, which item holds the delivery turn, its stage and since when, and which items follow, or that the order is undecided. It grants nothing.
 - `GetTicket` asks the tracker for the current text and revision of one ticket, or the reason intake cannot read it. Only the owner in person can ask. The answer must never be cached.
 - `SubmitIntake` checks an optional `expectedRevision` against the same read it stores.

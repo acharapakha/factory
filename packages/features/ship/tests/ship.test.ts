@@ -1292,6 +1292,28 @@ describe("ship", () => {
       if (!validateId(reason)) expect.unreachable(reason);
   });
 
+  it("watches only confirmed conflicts of the published head, without an approval or a new assessment", async () => {
+    const { store, input, mergeStepId } = await fixture({ openPr: 17, expectedOldRevision: head });
+    const check = () =>
+      store.run["gate.outsideReview.v1"]({
+        scope: input.scope,
+        operationKey: input.operationKey,
+        approvalId: "pending",
+        mergeStepId,
+      });
+    for (const [headSha, mergeability, expected] of [
+      [head, "calculating", "go_on"],
+      [head, "behind", "go_on"],
+      [base, "conflict", "go_on"],
+      [head, "conflict", "conflict"],
+    ] as const) {
+      store.pr = { ok: true, value: { state: "open", headSha, mergeability } };
+      expect(await check()).toBe(expected);
+    }
+    expect(store.records.size).toBe(0);
+    expect(store.targets).toStrictEqual([]);
+  });
+
   it("a strict queue keeps the critical review attached to the published head after the target advances", async () => {
     for (const situation of [
       "behind",

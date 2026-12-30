@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
-import { commandLine, deliveryLine, missingWorkflowCommand, PROGRAM } from "@acharapakha/factory-contracts/words";
+import {
+  commandLine,
+  deliveryLine,
+  missingWorkflowCommand,
+  notMoving,
+  PROGRAM,
+} from "@acharapakha/factory-contracts/words";
 import { type Approval, approvalCard, mergeOnly } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { checkedRefusal, criticalOf, criticalRefusal } from "./critical.ts";
@@ -407,7 +413,7 @@ function readStatus(
     // Null when the conversation could not be read, and undefined when the item can have no question.
     const openQuestion = talk ? question !== undefined : talk;
     let step: string | undefined;
-    // A wait has to know of a step even when the answer doesn't show it.
+    // An explicit wait also checks steps because an open step ends the wait.
     if (
       (!json || seen) &&
       work.status === "received" &&
@@ -468,8 +474,18 @@ function readStatus(
       ({ approvalId, title, canTakeBack }) =>
         `Approved: ${approvalId} ${JSON.stringify(title)}${canTakeBack ? `. Take it back with: ${commandLine(project, "withdraw", approvalId)}` : ""}`,
     );
+    const stalled = notMoving(
+      { work, reason, progress, openApprovals: approvals?.length ?? null, openQuestion, step },
+      Date.now(),
+    );
     const data = {
       ...work,
+      ...(stalled && {
+        notMoving:
+          json && work.status === "received" && progress.waitsFor?.kind !== "workflow_missing" && !approvals?.length
+            ? { since: stalled.since }
+            : stalled,
+      }),
       ...reason,
       ...progress,
       ...review,

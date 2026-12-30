@@ -7,6 +7,7 @@ import type {
 import { type AgentReport, agentNotes } from "./agent-report.ts";
 import words from "./en.json" with { type: "json" };
 import { reasonText } from "./reason-text.ts";
+import { span } from "./usage-text.ts";
 
 export type { Progress, Reason, Work };
 
@@ -186,6 +187,38 @@ export const lateStart = ({ lastTransitionAt }: Work, at: number) =>
   lastTransitionAt !== undefined && at - Date.parse(lastTransitionAt) >= 5 * 60_000;
 
 const ENDED = ["delivered", "closed", "failed", "cancelled"];
+
+const WORKING = ["admitting", "provisioning", "attached", "idle", "in_turn", "recovering", "stopping"];
+
+/** A ticket's last stored move and the wait visible from its current facts. */
+export function notMoving(facts: Facts, at: number) {
+  const { status, lastTransitionAt, tasks } = facts.work;
+  if (
+    !lastTransitionAt ||
+    !(at - Date.parse(lastTransitionAt) >= 30 * 60_000) ||
+    ENDED.includes(status) ||
+    status === "unknown"
+  )
+    return;
+  const missing = facts.progress.waitsFor?.kind === "workflow_missing";
+  if (
+    !missing &&
+    tasks.variant === "known" &&
+    (tasks.omitted > 0 ||
+      tasks.items.some(({ state, run }) => state === "running" || (run && WORKING.includes(run.phase))))
+  )
+    return;
+  const { now, next } = statusSentence(facts, at);
+  return {
+    since: lastTransitionAt,
+    waitingFor: !missing && facts.openApprovals ? words.status.now.approval : `${now} Next: ${next}`,
+  };
+}
+
+export function notMovingLine({ since, waitingFor }: { since: string; waitingFor?: string }, at: number) {
+  const duration = span(Math.floor((at - Date.parse(since)) / 60_000));
+  return `Not moving since ${minute(since)} (${duration}).${waitingFor ? ` ${waitingFor}` : ""}`;
+}
 
 /** What happens now, and what comes next or who has to act, at the given time in milliseconds. */
 export function statusSentence(facts: Facts, at: number): Sentence {

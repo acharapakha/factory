@@ -1323,6 +1323,7 @@ describe("shipped commit", () => {
 
       const store = shipStore(context, {
         ...worker,
+        closeConflictedMerge: async () => expect.unreachable(),
         closeForJoin: async () => expect.unreachable(),
         shipment: readShipment,
         privateText: async (input, read) => publicationFindings(await worker.resolve(input, read)),

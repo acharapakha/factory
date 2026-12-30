@@ -402,6 +402,7 @@ const SHIP_STEPS = {
     runtime_revoked: "planning",
   },
   awaiting_approval: {
+    target_moved: { allowed: "joining", otherwise: "finding" },
     approved: "dispatching",
     rejected: "finding",
     sent_back: "finding",
