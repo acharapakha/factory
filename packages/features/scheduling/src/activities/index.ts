@@ -184,7 +184,10 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
     (reviews && (!providers.length || !providers.every(validateId))) ||
     exclusions.some((id) => id !== "lead" || !writers);
   const independent =
-    writers?.delegated || exclusions.includes("lead") || configured?.distinct_provider_from === "lead";
+    writers?.delegated ||
+    writers?.requireIndependent ||
+    exclusions.includes("lead") ||
+    configured?.distinct_provider_from === "lead";
   const excludedProviders = unproven ? manifest.profiles.map((p) => p.provider) : independent ? providers : [];
   const now = new Date().toISOString();
   const instant = parseWireInstant(now);

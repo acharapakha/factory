@@ -237,33 +237,44 @@ const listOf = (context: ProjectContext, cursor: string | undefined, limit: numb
     };
   });
 
-/**
- * What the last review of the item's change said. An answer is one only when it counted: its run completed, and the item
- * went on from there. A run that was ended may still have stored what its reviewer said. The route forgets a review once
- * the item goes back to it or to a stage before it, so an answer from there is about an earlier change. The review that
- * follows is stored only from its first session on, and may never get one.
- */
-const reviewOf = (context: ProjectContext, itemId: WorkReview["itemId"]): Promise<WorkReview | undefined> =>
-  readTogether(context, async (read) => {
+/** The latest review counts after its run completes and the item proceeds or delivers its research report. */
+async function reviewOf(
+  context: ProjectContext,
+  itemId: WorkReview["itemId"],
+  clean: Parameters<Handler>[5],
+): Promise<WorkReview | undefined> {
+  const snapshot = await readTogether(context, async (read) => {
     const item = await read.item(itemId);
     if (!item && !(await read.intake(itemId))) return undefined;
-    const found = await read.review(itemId);
+    const review = await read.review(itemId);
     const previous = item?.route.at(-2);
-    if (previous?.stageId === "review" && found?.traversalId !== previous.traversalId)
-      return { projectId: context.projectId, itemId, review: { variant: "none" } };
-    const answerOf = (review: NonNullable<typeof found>): WorkReview["review"] => {
-      const { runId, headRevision, phase, answer } = review;
-      const wentOn = !!item && item.route.at(-1)?.traversalId !== review.traversalId;
-      const counts = !!item && item.route.some(({ traversalId }) => traversalId === review.traversalId);
-      const given = answer !== null && phase === "completed" && counts;
-      // A run that broke keeps its phase, but the item goes on without it, or ends in that stage.
-      const over = wentOn || !item || OVER.includes(item.status) || (ENDED.includes(phase) && !given);
-      if (!given || !wentOn) return { variant: over ? "unanswered" : "running", runId, headRevision };
-      const { schemaVersion: _, ...said } = answer;
-      return { variant: "answered", runId, ...said };
-    };
-    return { projectId: context.projectId, itemId, review: found ? answerOf(found) : { variant: "none" } };
+    const stale = previous?.stageId === "review" && review?.traversalId !== previous.traversalId;
+    return { item, review: stale ? null : review };
   });
+  if (!snapshot) return undefined;
+  const { item, review } = snapshot;
+  const scope = { projectId: context.projectId, itemId };
+  if (!review) return { ...scope, review: { variant: "none" } };
+
+  const { runId, headRevision, phase, answer } = review;
+  const last = item?.route.at(-1);
+  const wentOn = !!item && last?.traversalId !== review.traversalId;
+  const deliveredPlan =
+    item?.workType === "research" &&
+    (item.status === "delivered" || item.status === "closed") &&
+    last?.stageId === "review" &&
+    last.traversalId === review.traversalId &&
+    item.route.at(-2)?.stageId === "investigate";
+  const counts = item?.route.some(({ traversalId }) => traversalId === review.traversalId);
+  const given = answer !== null && phase === "completed" && counts;
+  if (given && (wentOn || deliveredPlan) && (!deliveredPlan || (await clean?.(answer)))) {
+    const { schemaVersion: _, ...said } = answer;
+    return { ...scope, review: { variant: "answered", runId, ...said } };
+  }
+  // A run that broke keeps its phase, but the item goes on without it, or ends in that stage.
+  const over = wentOn || !item || OVER.includes(item.status) || (ENDED.includes(phase) && !given);
+  return { ...scope, review: { variant: over ? "unanswered" : "running", runId, headRevision } };
+}
 
 /**
  * The answer to a step stays stored when the item has gone on. It counts while the item itself says that it waits, and
@@ -429,9 +440,9 @@ export function workBindings(
     ],
     [
       "GetWorkReview",
-      async (caller, _input, { projectId, id }) => {
+      async (caller, _input, { projectId, id }, _stepUp, _check, clean) => {
         const context = await open(db, caller, projectId);
-        return context && validateItemId(id) ? reviewOf(context, id) : undefined;
+        return context && validateItemId(id) ? reviewOf(context, id, clean) : undefined;
       },
     ],
     ["StopWork", control("StopWork", "stop")],

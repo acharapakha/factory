@@ -32,21 +32,22 @@ describe("readiness", () => {
     const plain = readPack("pack-ticket/work-types/ticket-first.yaml");
     const reviewed = readPack("pack-ticket/work-types/ticket-with-review.yaml");
     const research = readPack("pack-ticket/work-types/research.yaml");
-    const reading = { ...research, definition: { ...research.definition, typeId: "reading" } };
-    const kinds = [plain, reviewed, reading];
+    const reading = readPack("pack-ticket/work-types/retro.yaml");
+    const kinds = [plain, reviewed, research, reading];
     const plainId = plain.definition.typeId;
     const reviewedId = reviewed.definition.typeId;
-    expect(selectLabeledWorkType(["reading", "reading"], reviewed, kinds)).toStrictEqual({ ok: true, value: reading });
+    expect(selectLabeledWorkType(["retro", "retro"], reviewed, kinds)).toStrictEqual({ ok: true, value: reading });
+    expect(selectLabeledWorkType(["research"], reviewed, kinds)).toStrictEqual({ ok: true, value: research });
     expect(selectLabeledWorkType([reviewedId], plain, kinds)).toStrictEqual({ ok: true, value: reviewed });
     expect(selectLabeledWorkType([plainId], reviewed, kinds)).toStrictEqual({
       ok: false,
       error: "work_type_not_allowed",
     });
-    expect(selectLabeledWorkType(["reading", reviewedId], plain, kinds)).toStrictEqual({
+    expect(selectLabeledWorkType(["retro", reviewedId], plain, kinds)).toStrictEqual({
       ok: false,
       error: "conflicting_work_types",
     });
-    for (const labels of [undefined, [], ["Reading", " reading", "unknown"]]) {
+    for (const labels of [undefined, [], ["Retro", " retro", "unknown"]]) {
       expect(selectLabeledWorkType(labels, plain, kinds)).toStrictEqual({ ok: true, value: undefined });
     }
   });

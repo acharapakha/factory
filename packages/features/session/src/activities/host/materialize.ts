@@ -11,8 +11,8 @@ import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
 export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
   if (!workspace) return { hosts: [] };
-  // A review reads the host's sealed copy of the finished change, or the checked copy of its join. It needs no network, so it gets none.
-  if (review) {
+  // Change reviews use the sealed mirror or a checked join. Plan reviews use the original revision.
+  if (review && (review.baseRevision !== workspace.baseRevision || review.joinedMirror || review.previousMirror)) {
     const path = review.joinedMirror
       ? join(dirname(host.root), "joined", review.joinedMirror)
       : mirrorPath(host.root, review.journalId);
@@ -21,6 +21,7 @@ export async function localSource(host: SessionHostOptions, { workspace, review,
   const { path, hosts } = await host.repository(workspace.repository);
   requireHost(isAbsolute(path) && !path.startsWith("//"), "local_repository_required");
   const { baseRevision } = workspace;
+  if (review) return { repository: { path, baseRevision }, hosts: [] };
   const start = workspace.continueFrom ?? workspace.start;
   // The repository never had the earlier commit. The mirror of the turn that made it has it with all before it.
   const repository = start

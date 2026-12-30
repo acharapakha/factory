@@ -110,6 +110,8 @@ function checkStart(
   }
   const roles = [];
   for (const { stageId, primaryRole } of workType.stageBindings) {
+    // The optional review uses live eligibility when the report is ready.
+    if (workType.definition.typeId === "research" && stageId === "review") continue;
     const tasks = start.value.stagePlans[stageId]?.tasks ?? [];
     if (choices && (primaryRole !== "researcher" || choices.bindings.researcher?.chain.length)) {
       if (tasks.length) roles.push(primaryRole);

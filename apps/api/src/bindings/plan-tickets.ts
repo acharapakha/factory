@@ -13,6 +13,7 @@ import {
   checkRules,
   formats,
   type ProjectId,
+  type ReviewAnswer,
   validateId,
   validateItemId,
   validateLabels,
@@ -72,6 +73,11 @@ interface ChangedPlanTicket {
   readonly differs: CreatedTicket["differs"];
 }
 
+type PlanReview =
+  | { readonly state: "passed"; readonly digest: string }
+  | { readonly state: "failed"; readonly reasons?: ReviewAnswer["reasons"]; readonly detail?: string }
+  | { readonly state: "no_second_provider" };
+
 type PlanStatus =
   | {
       readonly state: "published";
@@ -79,6 +85,8 @@ type PlanStatus =
       readonly linearProjectId?: string;
       readonly created: readonly CreatedTicket[];
       readonly links: number;
+      readonly review: PlanReview;
+      readonly moved?: readonly string[];
       readonly changed?: readonly ChangedPlanTicket[];
     }
   | {
@@ -232,6 +240,7 @@ interface CandidatePlan {
   readonly itemId: string;
   readonly intake: Intake;
   readonly deliveredAtMs: number;
+  readonly reviewTraversalId?: string;
 }
 
 const planStorage = {
@@ -247,11 +256,18 @@ const planStorage = {
           if (!item || !intake || !validateItemId(itemId)) continue;
           if (item.workType !== "research" || ticket.title?.startsWith("Plan:") !== true) continue;
           if (item.status !== "delivered" && item.status !== "closed") continue;
-          if (item.route.at(-1)?.stageId !== "investigate") continue;
+          const last = item.route.at(-1);
+          if (last?.stageId !== "investigate" && last?.stageId !== "review") continue;
+          if (last.stageId === "review" && item.route.at(-2)?.stageId !== "investigate") continue;
           const end = item.status === "closed" ? await read.deliveredAt(itemId) : (movedAt ?? null);
           const deliveredAtMs = end?.getTime() ?? null;
           if (deliveredAtMs === null || deliveredAtMs <= sinceMs) continue;
-          found.push({ itemId, intake, deliveredAtMs });
+          found.push({
+            itemId,
+            intake,
+            deliveredAtMs,
+            ...(last.stageId === "review" && { reviewTraversalId: last.traversalId }),
+          });
         }
         after = page.length === PAGE ? (page.at(-1)?.itemId ?? null) : null;
       } while (after !== null);
@@ -259,8 +275,35 @@ const planStorage = {
     });
   },
   report: (context: ProjectContext, itemId: string) => readTogether(context, (read) => read.researchReport(itemId)),
+  async review(
+    context: ProjectContext,
+    itemId: string,
+    traversalId: string,
+    report: { runId: string; traversalId: string; resultDigest: string | null },
+    revision: string,
+  ): Promise<PlanReview> {
+    return readTogether(context, async (read) => {
+      const review = await read.review(itemId);
+      if (!review || review.traversalId !== traversalId) return { state: "no_second_provider" };
+      const [writers, reviewers] = await Promise.all([
+        read.traversalRuns(itemId, report.traversalId),
+        read.traversalRuns(itemId, traversalId),
+      ]);
+      const author = writers.find(({ runId }) => runId === report.runId);
+      const reviewer = reviewers.find(({ runId }) => runId === review.runId);
+      if (!author || !reviewer || author.provider === reviewer.provider) return { state: "no_second_provider" };
+      const { answer } = review;
+      if (review.phase !== "completed" || !answer)
+        return { state: "failed", detail: "No valid review answer was recorded." };
+      if (answer.diffDigest !== report.resultDigest || answer.headRevision !== revision)
+        return { state: "failed", detail: "The review covers a different plan." };
+      return answer.answer === "approve"
+        ? { state: "passed", digest: answer.diffDigest }
+        : { state: "failed", reasons: answer.reasons };
+    });
+  },
 };
-/** Publishes the tickets of finished `Plan: …` research items in Backlog once per plan. */
+/** Publishes finished plans once and promotes tickets after an independent pass. */
 export function planTickets(
   env: NodeJS.ProcessEnv,
   db: Repositories,
@@ -331,7 +374,7 @@ export function planTickets(
     };
     const teamFacts = new Map<string, Awaited<ReturnType<WorkSource["liveFacts"]>>>();
 
-    for (const { itemId, intake } of candidates) {
+    for (const { itemId, intake, reviewTraversalId } of candidates) {
       if (signal.aborted) return;
       const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
       if (connectorInstanceId !== permission.connectorInstanceId) continue;
@@ -547,6 +590,24 @@ export function planTickets(
         continue;
       }
 
+      let review: PlanReview;
+      try {
+        review = reviewTraversalId
+          ? await storage.review(context, itemId, reviewTraversalId, stored, report.sourceRevision)
+          : { state: "no_second_provider" };
+      } catch {
+        backOff(itemKey);
+        continue;
+      }
+      if (review.state === "failed" && review.reasons) {
+        const scanned = await scanJson(review.reasons, checks, { signal });
+        if (scanned === "scan_timeout" || scanned === "POLICY_STORE_UNAVAILABLE") {
+          if (signal.aborted) return;
+          backOff(itemKey);
+          continue;
+        }
+        if (scanned !== "clean") review = { state: "failed", detail: "The review reasons failed the secret check." };
+      }
       if (!(await current()) || signal.aborted) return;
 
       const linearProjectId = planTicket.value.projectId;
@@ -604,6 +665,20 @@ export function planTickets(
           }
           return res;
         },
+        async updateIssueStatus(input) {
+          if (signal.aborted || !(await current()))
+            return {
+              ok: false,
+              error: {
+                kind: "scope_violation",
+                rule: "allowed_teams",
+                reason: "Plan publishing is no longer active",
+              },
+            };
+          const res = await publisher.updateIssueStatus(input);
+          if (!res.ok) lastErrorKind = res.error.kind;
+          return res;
+        },
         async createBlockingRelation(input) {
           const res = await publisher.createBlockingRelation(input);
           if (!res.ok) lastErrorKind = res.error.kind;
@@ -618,7 +693,8 @@ export function planTickets(
         teamId,
         ...(linearProjectId !== undefined && { projectId: linearProjectId }),
         journalFile,
-        todo: false,
+        todo: review.state === "passed",
+        checkRevision: review.state === "passed",
         keepUnknown: true,
         retry: initialRetry,
       });
@@ -626,15 +702,23 @@ export function planTickets(
       if (published.ok) {
         retries.delete(itemKey);
         retries.delete(teamKey);
-        const changed: ChangedPlanTicket[] = published.created
-          .filter((ticket) => ticket.differs.length > 0 && !rewrittenAtCreation.has(ticket.key))
-          .map(({ key, identifier, differs }) => ({ key, identifier, differs }));
+        const changed: ChangedPlanTicket[] = published.created.flatMap(({ key, identifier, differs }) => {
+          const differences =
+            review.state === "passed"
+              ? published.changed?.find((ticket) => ticket.key === key)?.differs
+              : rewrittenAtCreation.has(key)
+                ? undefined
+                : differs;
+          return differences?.length ? [{ key, identifier, differs: differences }] : [];
+        });
         await writePrivateJson(statusFile, {
           state: "published",
           teamId,
           ...(linearProjectId !== undefined && { linearProjectId }),
           created: published.created,
           links: published.links,
+          review,
+          ...(published.moved.length > 0 && { moved: published.moved }),
           ...(changed.length > 0 && { changed }),
         } satisfies PlanStatus);
         continue;

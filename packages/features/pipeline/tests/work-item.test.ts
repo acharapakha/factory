@@ -111,7 +111,7 @@ describe("WorkItemWorkflow", () => {
     await lab.item(
       {
         workDefinition: entry.definition,
-        stagePlans: { brief: plan("one"), investigate: plan("two") },
+        stagePlans: { brief: plan("one"), investigate: plan("two"), review: stage() },
         historySoftLimit: 1,
       },
       {
@@ -155,6 +155,51 @@ describe("WorkItemWorkflow", () => {
       },
     );
   });
+
+  for (const profileId of ["default", "gives_up"]) {
+    it(`delivers a plan after its optional review ends with ${profileId}`, async () => {
+      const { entry } = shippedType("research");
+      const research = (id: string) => stage({ ...task(id), roleMode: "code" });
+      await lab.item(
+        {
+          workDefinition: entry.definition,
+          stagePlans: {
+            brief: research("brief-task"),
+            investigate: research("report-task"),
+            review: stage(task("review-task", profileId)),
+          },
+        },
+        {
+          "pipeline.assessStage.v1": async ({ requestId, ...scope }) => ({
+            variant: "passed",
+            evidence: {
+              ...scope,
+              assessmentRef: requestId,
+              outputs:
+                scope.stageId === "brief"
+                  ? [{ outputId: "brief", outputRef: "brief-result" }]
+                  : [{ outputId: "report", outputRef: "report-result" }],
+              checkpoints: scope.stageId === "brief" ? [{ checkpointId: "direction", evidenceRef: "choice" }] : [],
+            },
+          }),
+        },
+        async (item) => {
+          expect((await item.result()).item.tag).toBe("closed");
+          expect(
+            records(item)
+              .filter((record) => record.enteredStage)
+              .map((record) => record.enteredStage?.stageId),
+          ).toEqual(["brief", "investigate", "review"]);
+          expect(
+            records(item).some(
+              (record) =>
+                record.toState === "delivered" && record.stageEvidence?.outputs[0]?.outputRef === "report-result",
+            ),
+          ).toBe(true);
+        },
+      );
+    });
+  }
 
   // The host runs between two assessments. Only its matching report may open the writer stage.
   for (const end of ["non_bug", "refused", "red"] as const)

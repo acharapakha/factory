@@ -27,6 +27,7 @@ import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 export interface ReviewWriters {
   readonly providers: readonly string[];
   readonly delegated: boolean;
+  readonly requireIndependent?: boolean;
 }
 
 export interface AssemblyInput {
@@ -217,11 +218,11 @@ export function assembleSession(input: AssemblyInput): Result<SessionAssembly, r
   for (const binding of [input.binding, settings["project.bindings.{role}"]?.[role.roleId]])
     if (binding?.distinct_provider_from) distinct.add(binding.distinct_provider_from);
   if (input.writers) {
-    const { providers, delegated } = input.writers;
+    const { providers, delegated, requireIndependent } = input.writers;
     if (
       !isList(providers, validateId) ||
       !providers.length ||
-      ((delegated || distinct.has("lead")) && providers.includes(profile.provider))
+      ((delegated || requireIndependent || distinct.has("lead")) && providers.includes(profile.provider))
     )
       return err([{ rejected: "provider_independence_unproven", role: "lead" }]);
     distinct.delete("lead");

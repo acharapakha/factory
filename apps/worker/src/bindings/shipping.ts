@@ -843,6 +843,39 @@ export function shipping(
       };
     },
     async reviewed(itemId, traversalId, read) {
+      const item = await read.item(itemId);
+      if (item?.workType === "research") {
+        const last = item.route.at(-1);
+        if (
+          last?.stageId !== "review" ||
+          last.traversalId !== traversalId ||
+          item.route.at(-2)?.stageId !== "investigate"
+        )
+          return undefined;
+        const intake = await read.intake(itemId);
+        if (!intake?.ticket.title?.startsWith("Plan:") || intake.repository !== repoId || !intake.baseRevision)
+          return undefined;
+        const report = await read.researchReport(itemId);
+        if (!report?.resultDigest || !report.labels || (report.labels.untrusted && report.labels.sensitive))
+          return undefined;
+        const runs = await read.traversalRuns(itemId, report.traversalId);
+        const author = runs.find(({ runId }) => runId === report.runId);
+        if (!author) return undefined;
+        const journalId = await read.runResult(report.runId);
+        if (!journalId || !/^journal-[0-9a-f]{64}$/.test(journalId)) return undefined;
+        const baseRevision = intake.baseRevision;
+        return {
+          plan: true,
+          writers: { providers: [author.provider], delegated: false, requireIndependent: true },
+          workspace: { repository: repoId, baseRevision },
+          // Reuse the review envelope. Its digest covers the exact report containing the proposed list.
+          review: {
+            baseRevision,
+            diffDigest: report.resultDigest,
+            journalId,
+          },
+        };
+      }
       const change = await changeOf(itemId, traversalId, read);
       if (!change) return undefined;
       const { headRevision, baseRevision, journalId, summary, joinedMirror } = change;

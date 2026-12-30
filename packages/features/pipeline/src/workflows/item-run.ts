@@ -683,7 +683,11 @@ export class ItemRun {
   /** The work type goes on to another stage when this one fails, so no run's failure ends the item. */
   #mayFail(): boolean {
     const stageId = this.state.stage?.traversal.stageId;
-    return stageId !== undefined && failureLeadsOn(this.state.workDefinition, stageId) !== undefined;
+    return (
+      stageId !== undefined &&
+      ((this.state.workDefinition.typeId === "research" && stageId === "review") ||
+        failureLeadsOn(this.state.workDefinition, stageId) !== undefined)
+    );
   }
 
   /** Tells the open runs to end, and waits until they have. One that had completed before still hands its result in. */

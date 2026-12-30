@@ -351,7 +351,16 @@ export function pipelineActivities({
         );
       };
       const outputId = first ? "brief" : "report";
-      if (acceptedRevisionRef || (!first && stageId !== "investigate") || stored?.traversalId !== traversalId)
+      const producer =
+        stageId === "review" && work.item.route.at(-2)?.stageId === "investigate"
+          ? work.item.route.at(-2)?.traversalId
+          : traversalId;
+      if (
+        acceptedRevisionRef ||
+        (!first && stageId !== "investigate" && stageId !== "review") ||
+        !stored ||
+        stored.traversalId !== producer
+      )
         return reject(first ? "invalid_brief" : "invalid_report");
       if (first && direction) {
         if (direction.traversalId !== traversalId) return reject("invalid_brief");

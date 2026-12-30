@@ -279,8 +279,16 @@ export const itemArea = (tx: Tx, project: string) => ({
         invalid("Missing research evidence");
       outputLabels = current.labels;
       if (toState === "delivered") {
-        if (stageEvidence.stageId !== "investigate" || output.outputId !== "report" || !(await chosenBrief(tx, itemId)))
+        if (
+          (stageEvidence.stageId !== "investigate" &&
+            (stageEvidence.stageId !== "review" || route.at(-2)?.stageId !== "investigate")) ||
+          output.outputId !== "report" ||
+          !(await chosenBrief(tx, itemId))
+        )
           invalid("Research delivery requires the chosen brief and report");
+      } else if (stageEvidence.stageId === "investigate") {
+        if (toState !== "running" || output.outputId !== "report" || !(await chosenBrief(tx, itemId)))
+          invalid("Research review requires the chosen brief and report");
       } else if (
         stageEvidence.stageId !== "brief" ||
         output.outputId !== "brief" ||

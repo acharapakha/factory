@@ -347,6 +347,7 @@ export function httpHandler(
     const scansResult =
       researchRead ||
       route.operationId === "GetWorkStatus" ||
+      route.operationId === "GetWorkReview" ||
       route.operationId === "ListWork" ||
       route.operationId === "SubmitDirection" ||
       route.operationId === "ListSuggestions" ||
