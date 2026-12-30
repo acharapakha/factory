@@ -48,6 +48,7 @@ export interface InstanceProjects {
        * @maxItems 0
        */
       allowedHosts: string[];
+      approvedHosts?: ProjectNetworkHosts;
       packageHosts?: ProjectNetworkHosts;
       /**
        * Why a draft left out the source project's denial of agent questions.

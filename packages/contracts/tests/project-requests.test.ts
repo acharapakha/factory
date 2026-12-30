@@ -69,9 +69,10 @@ describe("project requests", () => {
   });
 
   // Why: The owner needs the selected configuration without private credentials.
-  it("discovery reports copied effort and work type and no network hosts", () => {
+  it("discovery reports copied effort and work type and the approved network hosts", () => {
     const accepts = (fields: object) => list([{ ...row, ...requested, found: { ...found, ...fields } }]);
     expect(accepts({ workType: "ticket", effort: "medium" })).toBeTruthy();
+    expect(accepts({ approvedHosts: ["docs.example.org"] })).toBeTruthy();
     const invalid = [
       { repository: "acme/.." },
       { account: "not a login" },
@@ -82,6 +83,7 @@ describe("project requests", () => {
       { effort: undefined },
       { workType: "two words" },
       { allowedHosts: ["docs.example.org"] },
+      { approvedHosts: ["https://docs.example.org"] },
       { skippedPaths: ["   "] },
       { skippedPaths: ["tools/\nrelease"] },
       { skippedPaths: undefined },

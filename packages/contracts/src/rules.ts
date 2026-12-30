@@ -3262,6 +3262,7 @@ const GROWING_ANSWERS = {
         effort: true,
         workType: true,
         allowedHosts: true,
+        approvedHosts: true,
         packageHosts: true,
         skippedPaths: true,
         questionNotice: true,
