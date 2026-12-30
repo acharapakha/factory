@@ -2201,7 +2201,8 @@ export async function factoryCommand(
 }
 
 // Replace the process before taking locks. Deleting variables in place can leave the original environment visible.
-/** Says that this process has restarted itself already: it holds its ID, which a restart keeps and no parent shares. */
+/** Says that this process has restarted itself already: it holds its ID, which a restart keeps and no parent shares.
+ * Whoever forges it on purpose only keeps their own variables: the list is not a guard against the person who starts the factory. */
 export const FILTERED = "FACTORY_ENV_FILTERED";
 
 export async function restartEnvironment(command: string | undefined, env: NodeJS.ProcessEnv, run = ask) {
