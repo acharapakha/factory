@@ -351,6 +351,8 @@ export function httpHandler(
     };
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const scansResult =
+      route.operationId === "ListInstanceProjects" ||
+      route.operationId === "ChangeProject" ||
       route.operationId === "AskTicket" ||
       route.operationId === "GetRunCommand" ||
       researchRead ||
@@ -389,7 +391,12 @@ export function httpHandler(
         answer = { ...(result as TicketText), answer: { variant: "refusal", reason: scanned } } satisfies TicketText;
       else if (scanned !== "clean") throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     }
-    if (privateText || researchRead || route.operationId === "GetTicket")
+    if (
+      privateText ||
+      researchRead ||
+      route.operationId === "GetTicket" ||
+      route.operationId === "ListInstanceProjects"
+    )
       response.setHeader("cache-control", "no-store");
     if (answer instanceof JsonWithHeaders) {
       for (const [name, value] of Object.entries(answer.headers)) response.setHeader(name, value);

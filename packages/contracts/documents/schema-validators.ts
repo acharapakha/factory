@@ -2186,6 +2186,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "proposalId",
   "proposalRef",
   "proposedDefault",
+  "proposedDevcontainer",
   "proposedType",
   "provenance",
   "provenanceId",

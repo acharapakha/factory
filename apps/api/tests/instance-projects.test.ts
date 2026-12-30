@@ -112,6 +112,11 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
     },
     instanceProjects({
       owner: async () => person.actor,
+      data: root,
+      tree: async (_program, args) => {
+        if (!args.includes("refs/heads/trunk")) throw new Error("Wrong branch");
+        return { stdout: `100644 blob ${"a".repeat(40)}\t.devcontainer.json\0` };
+      },
       readiness: { ...readiness, launcherGone: () => gone },
       folder: settings.FACTORY_PROJECT_REQUESTS,
       ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === person.actor.actorId,
@@ -176,6 +181,30 @@ function changes(folder: string) {
 }
 
 describe("instance projects", () => {
+  // Why: Listing a repository may suggest a file, but must never override a choice or disclose private setup text.
+  it("proposes only for an unset environment and shows the owner the checked file value", async () => {
+    const { as, folder } = await setup();
+    const file = join(dirname(folder), "project.yaml");
+    const base = `projectId: ${first}
+configuration:
+  configId: config
+  repos: [{ repoId: main, codeHostInstanceId: host, externalRepoId: remote, baseRef: trunk }]
+  connectors: []
+  profileImports: []
+`;
+    const list = async (who = "owner") => (await as(who).listInstanceProjects()).projects[0];
+    writeFileSync(file, base, { mode: 0o600 });
+    expect(await list()).toMatchObject({ environment: "null", proposedDevcontainer: ".devcontainer.json" });
+    expect(readFileSync(file, "utf8")).toBe(base);
+    writeFileSync(file, `${base}environment: { commands: { build: make } }`);
+    const current = await list();
+    expect(current).not.toHaveProperty("proposedDevcontainer");
+    expect(current?.environment).toBe('{"run":"container","commands":{"build":"make"}}');
+    expect(await list("chat")).not.toHaveProperty("environment");
+    writeFileSync(file, `${base}environment: { instructions: synthetic-secret }`);
+    expect(JSON.stringify(await list())).not.toContain("synthetic-secret");
+  });
+
   afterEach(() => closeFixtures());
   // Why: whoever may ask can bring the factory to a repository. The answer must also be true after a crash.
   it("the owner and their chat ask for a project, and nobody else can", async () => {

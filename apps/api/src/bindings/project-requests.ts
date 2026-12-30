@@ -34,6 +34,7 @@ import {
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { type ProjectEnvironment, projectEnvironment } from "@acharapakha/factory-features/projects/api";
 
 type RequestIdentity = { instanceId: string; principalScopeId: string; requestId: string };
 type Addition = Pick<RequestProjectInput, "repository" | "linearTeam" | "providers" | "allowedHosts">;
@@ -43,6 +44,7 @@ export type ProjectSettingsChange = {
   /** What the caller had seen. The same command against another revision is another command. */
   expectedRevision?: string;
   linearTeams?: readonly string[];
+  environment?: ProjectEnvironment | null;
   model?: string;
   effort?: string;
   workType?: string;
@@ -129,6 +131,8 @@ export function isProjectAdditions(value: unknown): value is ProjectAdditions {
   );
 }
 
+// A change can carry the environment from a full project file plus its request envelope.
+const changeLimit = 68 * 1024;
 const requestLimit = 8 * 1024;
 export const stateLimit = 64 * 1024;
 const keyPattern = /^[0-9a-f]{64}$/;
@@ -190,14 +194,18 @@ function teamName(value: unknown): value is string {
 
 function isSettingsChange(value: unknown): value is ProjectSettingsChange {
   if (
-    !fields(value, ["projectId"], ["linearTeams", "model", "effort", "workType", "expectedRevision"]) ||
+    !fields(value, ["projectId"], ["environment", "linearTeams", "model", "effort", "workType", "expectedRevision"]) ||
     !uuid(value.projectId)
   )
     return false;
-  const { linearTeams: teams, projectId: _, expectedRevision, ...ids } = value;
+  const { linearTeams: teams, projectId: _, expectedRevision, environment, ...ids } = value;
+  if (environment !== undefined && environment !== null) {
+    const checked = projectEnvironment(environment);
+    if (typeof checked === "string" || !isDeepStrictEqual(checked, environment)) return false;
+  }
   return (
     (expectedRevision === undefined || validateId(expectedRevision)) &&
-    (teams !== undefined || Object.keys(ids).length > 0) &&
+    (teams !== undefined || environment !== undefined || Object.keys(ids).length > 0) &&
     Object.values(ids).every((id) => validateId(id)) &&
     (!("linearTeams" in value) ||
       (Array.isArray(teams) && teams.length > 0 && teams.every(teamName) && new Set(teams).size === teams.length))
@@ -352,7 +360,7 @@ function finishPublication(file: string, fd: number): void {
   syncFolder(folder);
 }
 
-function readRecord<T>(file: string, valid: (value: unknown) => value is T, limit = requestLimit): T | undefined {
+export function readPrivateText(file: string, limit: number) {
   if (file !== join(dirname(file), basename(file))) throw new Error("Invalid project request file name.");
   let fd: number;
   try {
@@ -380,22 +388,28 @@ function readRecord<T>(file: string, valid: (value: unknown) => value is T, limi
       size += count;
     }
     if (size > limit) throw new Error("Project request record is too large.");
-    let value: unknown;
-    try {
-      value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)));
-    } catch {
-      throw new Error("Project request record is not valid UTF-8 JSON.");
-    }
-    if (!valid(value)) throw new Error("Invalid project request record.");
-    return value;
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
   } finally {
     closeSync(fd);
   }
 }
 
+function readRecord<T>(file: string, valid: (value: unknown) => value is T, limit = requestLimit): T | undefined {
+  const text = readPrivateText(file, limit);
+  if (text === undefined) return;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error("Project request record is not valid UTF-8 JSON.");
+  }
+  if (!valid(value)) throw new Error("Invalid project request record.");
+  return value;
+}
+
 export function readRequest(file: string): ProjectRequest | undefined {
   if (!/^[0-9a-f]{64}\.request\.json$/.test(basename(file))) throw new Error("Invalid project request file name.");
-  const request = readRecord(file, isRequest);
+  const request = readRecord(file, isRequest, changeLimit);
   if (request && basename(file) !== `${requestKey(request)}.request.json`)
     throw new Error("Project request record does not match its file name.");
   return request;
@@ -421,7 +435,7 @@ export async function store(folder: string, request: ProjectRequest) {
   privateFolder(folder);
   const text = JSON.stringify(request);
   const candidate: unknown = JSON.parse(text);
-  if (!isRequest(candidate) || Buffer.byteLength(text) > requestLimit)
+  if (!isRequest(candidate) || Buffer.byteLength(text) > (isChange(candidate) ? changeLimit : requestLimit))
     throw new Error("Invalid project request record.");
   const key = requestKey(candidate);
   const { request: file } = requestPaths(folder, key);

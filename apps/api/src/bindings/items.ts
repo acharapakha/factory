@@ -214,6 +214,7 @@ export async function openItems(
     ...commandBindings(approving),
     ...ticketBindings(db, source),
     ...instanceProjects({
+      data,
       owner: logins.owner,
       readiness,
       folder: requests,
