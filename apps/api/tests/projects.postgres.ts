@@ -2473,6 +2473,44 @@ exit 1
     }
   });
 
+  it("initial automatic admission and the provider selection are scoped to the new project", async () => {
+    const { projectId: other, write: writeOther, run } = project("manual-admission");
+    writeOther();
+    await run();
+
+    const { projectId, file, write } = project("selected-provider");
+    write(undefined, "ticket_with_review");
+    const text = readFileSync(file, "utf8").replace(/^(provider|profileId|model|effort): .*\n/gm, "");
+    writeFileSync(file, `${text}\nproviders: [codex]\n`);
+    const selected = pool("codex", "test");
+    const env = {
+      ...installCodex("1.0.0", ["test"]),
+      FACTORY_MODELS: JSON.stringify({ ...pool("claude", "claude-test-1"), ...selected }),
+    };
+    const setup = async () => {
+      const result = await start(["setup", file, "--automatic"], { env }).ended;
+      expect(result.ok, result.output).toBe(true);
+    };
+    const policy = (id: string) => inside(id, "select mode, max_open, revision from public.admission_policy");
+    await setup();
+    expect(await policy(projectId)).toEqual([{ mode: "auto", max_open: 1, revision: 1 }]);
+    expect(await policy(other)).toEqual([]);
+    const [coding, review, research] = Object.keys(selected);
+    const roles = await setting(projectId, "explain", "project.bindings.{role}");
+    expect(
+      Object.fromEntries(
+        roles.members.map(({ path, value }: { path: { member: string }; value: unknown }) => [path.member, value]),
+      ),
+    ).toEqual({
+      lead: { chain: [coding] },
+      validator: { chain: [review] },
+      researcher: { chain: [research] },
+    });
+    await within(projectId, "update public.admission_policy set mode='manual', revision=2");
+    await setup();
+    expect(await policy(projectId)).toEqual([{ mode: "manual", max_open: 1, revision: 2 }]);
+  });
+
   // A new model on the machine must not look like a change of the file, and the file's own profile takes no work then.
   it("the models of this machine take every role, whatever the project file says about models", async () => {
     const { projectId, run } = project("machine-models");
