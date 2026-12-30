@@ -308,7 +308,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         result,
         sealed: files,
         final,
-      } = await finish(host, p, request, record.journalId, first, text.objective, extra, again, signal);
+      } = await finish(p.resources.host, p, request, record.journalId, first, text.objective, extra, again, signal);
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
       if (final && p.resources.plan.work)
@@ -407,7 +407,7 @@ export async function createSessionHost(options: SessionHostOptions) {
             test.traversalId !== traversalId
           )
             return { resultDigest, outcome: { variant: "refused", reason: "invalid_test" } } as const;
-          const runner = await host.reproduction.open((await host.repository(repository)).path);
+          const runner = await host.reproduction.open((await host.repository(repository)).path, itemId);
           const bytes = Buffer.from(test.body.source);
           const { kind: variant, ...details } = await runner.red(
             test.sourceRevision,

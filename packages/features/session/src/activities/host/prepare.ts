@@ -69,13 +69,18 @@ export async function prepare(
   requireHost(model === check.profile.model && effort === check.profile.effort, "profile_mismatch");
   const { passed } = check;
   const { pins, evidence } = await check.launch(binding);
-  const { containers, image, root } = host;
-  const checked = take(await containers.inspectImage(image), "image_missing");
+  let checked = take(await host.containers.inspectImage(host.image), "image_missing");
   requireHost(
     checked.id === sandboxImageDigest ||
-      (checked.repoDigests.includes(image) && image.endsWith(`@${sandboxImageDigest}`)),
+      (checked.repoDigests.includes(host.image) && host.image.endsWith(`@${sandboxImageDigest}`)),
     "image_mismatch",
   );
+  if (binding.environment) {
+    host = { ...host, image: binding.environment.image, containers: binding.environment.containers };
+    checked = take(await host.containers.inspectImage(host.image), "image_missing");
+    requireHost(checked.repoDigests.includes(host.image), "image_mismatch");
+  }
+  const { containers, image, root } = host;
   requireHost((await read(attemptPath(root, receipt))) === undefined, "turn_lost");
   const source = await localSource(host, content);
   const proxyToken = source.hosts.length ? randomBytes(32).toString("hex") : undefined;
@@ -329,6 +334,7 @@ export async function prepare(
       conversationKey,
       directory,
       content,
+      projectBrief: binding.environment?.brief,
       factoryTools: binding.factoryTools,
       folders,
       output,
