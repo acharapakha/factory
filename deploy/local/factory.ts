@@ -2201,8 +2201,13 @@ export async function factoryCommand(
 }
 
 // Replace the process before taking locks. Deleting variables in place can leave the original environment visible.
+/** Says that the launcher has restarted itself already. */
+export const FILTERED = "FACTORY_ENV_FILTERED";
+
 export async function restartEnvironment(command: string | undefined, env: NodeJS.ProcessEnv, run = ask) {
-  if (command !== "up" && command !== "resume") return;
+  // Once only, and by the mark alone: a system adds variables of its own to every new process, so comparing what is
+  // there with what was kept would restart it forever.
+  if ((command !== "up" && command !== "resume") || env[FILTERED] !== undefined) return;
   const stack = forStack(env);
   const clean: Record<string, string> = {
     ...stack,
@@ -2231,14 +2236,14 @@ export async function restartEnvironment(command: string | undefined, env: NodeJ
   };
   // Keep the startup refusal for test switches without carrying their values.
   for (const name of TEST_VARIABLES) if (env[name] !== undefined) clean[name] = "";
-  if (env.COMPOSE_PROJECT_NAME === undefined && Object.keys(env).some((name) => env[name] !== stack[name])) {
+  clean[FILTERED] = "1";
+  if (env.COMPOSE_PROJECT_NAME === undefined) {
     const config = await stackCommand(run, env, "config", "--format", "json");
     const name = config && JSON.parse(config).name;
     if (typeof name !== "string" || !name) throw new Error("Cannot determine the local Compose project.");
     clean.COMPOSE_PROJECT_NAME = name;
-    return clean;
   }
-  if (Object.keys(env).some((name) => env[name] !== clean[name])) return clean;
+  return clean;
 }
 
 if (import.meta.main) {
@@ -2250,5 +2255,6 @@ if (import.meta.main) {
     if (!process.execve) throw new Error("Starting the factory needs Node.js with process.execve support.");
     process.execve(process.execPath, process.argv, clean);
   }
+  delete process.env[FILTERED];
   process.exitCode = await factoryCommand(process.argv.slice(2), process.env);
 }
