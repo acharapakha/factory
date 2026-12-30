@@ -75,12 +75,14 @@ Look, write once, look again in a separate process. If the wanted state is alrea
 - **No webhooks.** Polling reads the tickets changed in the window and the comment times of every ticket in the allowed teams, because nothing shows that a comment changes its ticket's time. A ticket deleted while pages are read can push another one out of that poll.
 - **No proof of who wrote something.** Everything is `unattributed`, so ticket text stays untrusted. A comment whose change time is after its creation counts as edited.
 - **Unknown integrations and limits.** `liveFacts()` reports integrations as `unknown`. `health()` reports no rate limit.
-- **A person's login.** Linear shows the factory's changes as the owner's. `health()` reports `service`, because the port has no word for a person.
+- **A person's login.** Linear shows the factory's changes as the owner's.
+  `health()` reports `service` for the agent binding.
 - **No relation IDs.** The ID is made from the two tickets and the type.
 
 ### Known limits in the port's conformance suite
 
-Three cases cannot pass, because they need facts that Linear's agent tools do not return:
+The product check runs with the agent's real read and write shapes and declares unavailable revision authorship.
+Three cases in the full protocol suite need facts that Linear's agent tools do not return:
 
 | Case                | Missing fact                            |
 | ------------------- | --------------------------------------- |
@@ -88,7 +90,8 @@ Three cases cannot pass, because they need facts that Linear's agent tools do no
 | Authorship evidence | A separate edit timestamp for comments  |
 | Polling windows     | A separate edit timestamp for comments  |
 
-The tests pin the check where each case stops. They also run each case with only these facts filled in, so everything else in it is checked.
+The tests pin the check where each case stops.
+They also run each case with only these facts filled in, so everything else in it is checked.
 
 ## Cost
 

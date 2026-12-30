@@ -12,8 +12,14 @@ import { type OpenRuntime, workerRuntimeCases } from "../src/conformance/worker-
 import { isProviderConnector, type RuntimeValues } from "../src/worker-runtime/index.ts";
 import { checkExport, lockOptions } from "./connector-policy.ts";
 
-const SUITES = new Map<string, (open: unknown) => readonly { name: string; run: () => Promise<void> }[]>([
-  ["work-source", (open) => workSourceCases(open as OpenWorkSource)],
+const SUITES = new Map<
+  string,
+  (
+    open: unknown,
+    reportGaps: (names: readonly string[]) => void,
+  ) => readonly { name: string; run: () => Promise<void> | Promise<string | undefined> }[]
+>([
+  ["work-source", (open, reportGaps) => workSourceCases(open as OpenWorkSource, reportGaps)],
   ["worker-runtime", (open) => workerRuntimeCases(open as OpenRuntime<RuntimeValues>, 15_000)],
 ]);
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -65,7 +71,12 @@ export async function checkConnector(
     const { open, provider } = await loadModule(file);
     if (typeof open !== "function") return fail(`${file} exports no function \`open\`.`);
 
-    const cases = [...suite(open)];
+    let trackerGaps: readonly string[] = [];
+    const cases = [
+      ...suite(open, (names) => {
+        trackerGaps = names;
+      }),
+    ];
     const skipped: string[] = [];
     if (kind === "worker-runtime") {
       if (typeof provider !== "function") return fail(`${file} exports no function \`provider\`.`);
@@ -77,12 +88,14 @@ export async function checkConnector(
     let status = 0;
     for (const { name, run: runCase } of cases) {
       try {
-        await runCase();
+        const unchecked = await runCase();
+        if (unchecked) skipped.push(unchecked);
       } catch (error) {
         status = fail(caseFailure(name, error));
       }
     }
     if (skipped.length) writeError(`Not checked: ${skipped.join(", ")}.`);
+    if (trackerGaps.length) writeError(`Declared tracker gaps: ${trackerGaps.join(", ")}.`);
     return status;
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));

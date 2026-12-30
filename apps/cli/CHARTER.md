@@ -37,6 +37,7 @@ A token is never read from the command line. The registry escapes control codes 
 - `factory connector guide <kind>` shows how to build a `work-source` or `worker-runtime` connector with the skill `build-connector` and the interface types.
   It shows an example for `work-source` and both conformance suites and their stand-in types for `worker-runtime`.
   `factory connector check <id>` runs `packages/ports/scripts/check-connector.ts` on `own/connectors/<id>` in the factory's folder with the kind from the line `kind:` of its `connector.yaml`.
+  For trackers it names the tool gaps declared by the stand-in, including when the check passes.
   For worker runtimes it names the provider cases that the locked process leaves unchecked.
   A failed check prints the failed cases and exits 1.
   A check over 2 minutes is stopped.

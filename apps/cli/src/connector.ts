@@ -6,7 +6,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROGRAM } from "@acharapakha/factory-contracts/words";
+import { connectorCheckNotes, PROGRAM } from "@acharapakha/factory-contracts/words";
 import { factoryHome } from "./commands.ts";
 import type { Outcome, Verb } from "./index.ts";
 
@@ -99,8 +99,8 @@ async function check(
   });
   if (late) return refused("check_timeout", `The check of ${id} took more than 2 minutes and was stopped.`);
   if (passed) {
-    const skipped = kind === "worker-runtime" ? output.match(/^Not checked: [^\r\n]+\.$/gm)?.at(-1) : undefined;
-    const text = skipped ? `Checked cases passed: ${id} (${kind}). ${skipped}` : `All cases passed: ${id} (${kind}).`;
+    const { gaps, skipped } = connectorCheckNotes(kind, output);
+    const text = `${skipped ? "Checked" : "All"} cases passed: ${id} (${kind}).${gaps ? ` Declared tracker gaps: ${gaps}.` : ""}${skipped ? ` ${skipped}` : ""}`;
     return { status: "ok", data: { passed, message: text }, text };
   }
   // The report ends with the failed cases. A folder that can't be checked gets one sentence instead.

@@ -18,7 +18,7 @@ import { PassThrough, Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { acceptedOwn, addOwn } from "../../../packages/platform/own/src/index.ts";
 import { git as fakeGit } from "../../../packages/platform/own/tests/repository.ts";
-import { type OpenWorkSource, workSourceCases } from "../../../packages/ports/src/work-source/conformance.ts";
+import { check as checkInMemory } from "../../../packages/ports/tests/fixtures/check-connector.ts";
 import { ownCommand } from "../own.ts";
 
 const testCleanups: (() => unknown)[] = [];
@@ -33,21 +33,10 @@ const git: typeof fakeGit = async (root, args, stdin) => {
   return { ...result, stdout, bytes: Buffer.from(stdout) };
 };
 
-async function check(kind: string, folder: string): Promise<string[]> {
-  expect(kind).toBe("work-source");
-  const file = join(folder, "conformance.ts");
-  if (!existsSync(file)) return [`There is no conformance.ts in ${folder}.`];
-  const failures: string[] = [];
-  const { open }: { open: OpenWorkSource } = await import(pathToFileURL(file).href);
-  for (const { name, run } of workSourceCases(open)) {
-    try {
-      await run();
-    } catch (error) {
-      failures.push(`${name} ${String(error)}`);
-    }
-  }
-  return failures;
-}
+const check: NonNullable<Parameters<typeof ownCommand>[4]> = async (kind, folder) => {
+  const { status, output } = await checkInMemory(kind, folder, (file) => import(pathToFileURL(file).href));
+  return status === 0 ? { failed: [], report: output } : { failed: output.trim().split("\n") };
+};
 
 const repository = join(import.meta.dirname, "../../..");
 const VALUE = `tracker-key-${"x".repeat(600)}`;
@@ -194,11 +183,34 @@ describe("own", () => {
       "Last change: Read the tracker \\u{1b}[2Jnow",
     ];
     if (!shown.includes(about.join("\n"))) expect.unreachable(shown);
+    expect(shown).toMatch(
+      /It passed its check\. Once accepted, it runs with your logins\.\nThis tool can't tell: who takes part, labels, who wrote a change, who can see a project, other kinds of status than its own\.\nNot checked: an unknown kind of status\.\n[^\n]+\n[^\n]*Type yes to accept it: /,
+    );
     expect(shown).toMatch(/Type yes to accept it: [\s\S]*Accepted the connector tracker\.$/);
     expect(await state()).toStrictEqual({ accepted: ["tracker"], waiting: [] });
 
     appendFileSync(join(folder, "index.ts"), "// more\n");
     expect(await state()).toStrictEqual(WAITS);
+  });
+
+  it("a passing check with no gaps or unchecked cases adds no lines", async () => {
+    const { at } = await example();
+    const shown = await typing(at, "no\r", ACCEPT, undefined, async () => ({ failed: [] }));
+    expect(shown).toMatch(
+      /It passed its check\. Once accepted, it runs with your logins\.\nA new tracker is available while the factory runs\. A new version of a loaded tracker takes effect at the next start\.\n[^\n]*Type yes to accept it: /,
+    );
+  });
+
+  it("a passing provider check shows its last unchecked line safely before asking", async () => {
+    const { at } = await example((source) => source.replace("kind: work-source", "kind: worker-runtime"));
+    const shown = await typing(at, "no\r", ACCEPT, undefined, async () => ({
+      failed: [],
+      report: "Not checked: earlier case.\nNot checked: models, signed out, \u001b[2Jquota.\n",
+    }));
+    expect(shown).toMatch(
+      /It passed its check\. Once accepted, it runs with your logins\.\nNot checked: models, signed out, \\u\{1b\}\[2Jquota\.\nThis connector takes effect at the next start\.\n[^\n]*Type yes to accept it: /,
+    );
+    expect(shown).not.toContain("earlier case");
   });
 
   it("a tool is shown and approved without running its command, and a change makes it wait", async () => {
@@ -242,8 +254,12 @@ describe("own", () => {
     expect(await state()).toStrictEqual(WAITS);
   });
 
+  // The connector says that its login works although the tracker refused it.
+  const HONEST = '{ status: "unavailable", reason: failure(cause).kind }';
+  const WRONG = '{ status: "ok", workspaceId: "w", actorId: "a", actorKind: "human" }';
+
   it("a connector whose suite fails is not asked about, and the case is named", async () => {
-    const { at, stored } = await example((source) => source.replace("polling: true,", "polling: false,"));
+    const { at, stored } = await example((source) => source.replace(HONEST, WRONG));
     const shown = await typing(at, "yes\r", ACCEPT);
     expect(shown).toMatch(/^The check of tracker failed, so it can't be accepted:\n {2}capabilities and health /);
     expect(shown).not.toMatch(/Type yes/);
@@ -251,13 +267,13 @@ describe("own", () => {
   });
 
   it("swapping in a passing version for the suite can't approve the failing version", async () => {
-    const { at, folder, stored } = await example((source) => source.replace("polling: true,", "polling: false,"));
+    const { at, folder, stored } = await example((source) => source.replace(HONEST, WRONG));
     const entry = join(folder, "index.ts");
     const failing = readFileSync(entry, "utf8");
     let checked: string | undefined;
     const swap: typeof check = async (kind, copy) => {
       checked = copy;
-      writeFileSync(entry, failing.replace("polling: false,", "polling: true,"));
+      writeFileSync(entry, failing.replace(WRONG, HONEST));
       try {
         return await check(kind, copy);
       } finally {

@@ -4,12 +4,14 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   type AuthenticatedWebhookEvent,
   type AuthenticatedWebhookPayload,
+  type IssueFacts,
   MARKER_KEY,
   type ObjectAuthorshipEvidence,
   type PollBatch,
   type PollCursor,
   type PolledChange,
   type QueueDependency,
+  type QueueReader,
   type QueueTicket,
   type RenderedWorkSourceFields,
   type RenderedWorkSourcePayload,
@@ -833,7 +835,22 @@ export async function openInMemoryWorkSource(
     return null;
   };
 
-  const source: WorkSource = {
+  const source: WorkSource & QueueReader = {
+    instanceId,
+    getIssueFacts: async (ids) => {
+      const activeFault = checkFault();
+      if (activeFault) return err(activeFault);
+      const facts: IssueFacts[] = [];
+      for (const id of ids) {
+        const stored = issues.get(id);
+        if (!stored || !allowedTeams.has(stored.teamId)) return err({ kind: "not_found", resource: "issue", id });
+        const result = materializeIssue(stored);
+        if (!result.ok) return result;
+        const { identifier, teamId, archived, sourceRevision, relations, state } = result.value;
+        facts.push({ id, identifier, teamId, archived, sourceRevision, relations, category: state.category });
+      }
+      return ok(facts);
+    },
     capabilities: () => ({
       port: "work-source",
       connector: "connector-work-source-stub",
@@ -990,11 +1007,19 @@ export async function openInMemoryWorkSource(
             canceled: hasFault("queue_calls_cancelled_closed") ? "closed" : "cancelled",
             duplicate: "unknown",
           };
-          return [{ key: other.identifier, state: found.ok ? (states[found.value.category] ?? "open") : "unknown" }];
+          return [
+            {
+              key: other.identifier,
+              sourceId: other.id,
+              state: found.ok ? (states[found.value.category] ?? "open") : "unknown",
+            },
+          ];
         });
         const { identifier: key, title, priority, createdAtMs } = issue;
         tickets.push({
           key,
+          sourceId: issue.id,
+          sourceRevision: issue.sourceRevision,
           title,
           url: `https://tracker.example/${key}`,
           category,
@@ -2069,13 +2094,14 @@ export async function openInMemoryWorkSource(
         id,
         identifier,
         teamId: input.teamId,
+        ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
         ...(persistedMilestone !== undefined ? { milestoneId: persistedMilestone } : {}),
         title: input.title,
         description: input.description,
         stateId,
         labelIds: input.labelIds !== undefined ? [...input.labelIds].sort() : [],
         priority: input.priority ?? 0,
-        archived: input.archived ?? false,
+        archived: input.archived === true || input.projectArchived === true,
         createdAtMs,
         updatedAtMs,
         sourceRevision,

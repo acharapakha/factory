@@ -110,7 +110,7 @@ export type WorkSourceHealth =
       readonly status: "ok";
       readonly workspaceId: string;
       readonly actorId: string;
-      readonly actorKind: "app" | "service";
+      readonly actorKind: "app" | "service" | "human";
       readonly rateLimit?: WorkSourceRateLimitSnapshot;
     }
   | { readonly status: "unavailable"; readonly reason: string };
@@ -686,7 +686,7 @@ export interface WorkSourceObserver {
 /** The replaceable work-source effect port. */
 export interface WorkSource {
   capabilities(): WorkSourceCapabilities;
-  effectDeclarations(): readonly WorkSourceEffectDeclaration[];
+  effectDeclarations?(): readonly WorkSourceEffectDeclaration[];
   health(): Promise<WorkSourceHealth>;
   render(
     destination: WorkSourceRenderDestination,
@@ -699,13 +699,13 @@ export interface WorkSource {
   /** The open tickets of the allowed teams, in no promised order, without their texts and comments. */
   listQueue(): Promise<WorkSourceResult<WorkSourceQueue>>;
   listWorkflowStates(teamId: string): Promise<WorkSourceResult<readonly WorkflowStateInfo[]>>;
-  authenticateWebhook(input: WebhookAuthenticateInput): Promise<WorkSourceResult<WebhookAuthOutcome>>;
-  resolveWebhookScope(event: AuthenticatedWebhookEvent): Promise<WorkSourceResult<WebhookScopeOutcome>>;
-  pollChanges(cursor: PollCursor): Promise<WorkSourceResult<PollBatch>>;
+  authenticateWebhook?(input: WebhookAuthenticateInput): Promise<WorkSourceResult<WebhookAuthOutcome>>;
+  resolveWebhookScope?(event: AuthenticatedWebhookEvent): Promise<WorkSourceResult<WebhookScopeOutcome>>;
+  pollChanges?(cursor: PollCursor): Promise<WorkSourceResult<PollBatch>>;
   createIssue(input: CreateIssueInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
-  updateIssue(input: UpdateIssueInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
+  updateIssue?(input: UpdateIssueInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
   updateIssueStatus(input: UpdateIssueStatusInput): Promise<WorkSourceResult<IssueMutationReceipt>>;
-  createComment(input: CreateCommentInput): Promise<WorkSourceResult<CommentMutationReceipt>>;
+  createComment?(input: CreateCommentInput): Promise<WorkSourceResult<CommentMutationReceipt>>;
   createBlockingRelation(input: CreateBlockingRelationInput): Promise<WorkSourceResult<RelationMutationReceipt>>;
-  probe(query: WorkSourceProbeQuery): Promise<WorkSourceResult<WorkSourceProbeResult>>;
+  probe?(query: WorkSourceProbeQuery): Promise<WorkSourceResult<WorkSourceProbeResult>>;
 }

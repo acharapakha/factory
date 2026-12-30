@@ -1,11 +1,11 @@
-// The smallest work-source connector that passes the suite: it only polls, and has no webhooks, milestones,
-// client IDs, proven authors or writing of relations. `TrackerApi` describes the example HTTP service.
+// A work-source connector for a tool with open and done states. `TrackerApi` describes its HTTP service.
 // Take only types from the factory: a folder of your own can't import its code.
 
 import type {
+  IssueFacts,
   ObjectAuthorshipEvidence,
-  PollCursor,
   QueueDependencyState,
+  QueueReader,
   RenderedWorkSourcePayload,
   UnattributedAuthorshipReason,
   WorkflowStateCategory,
@@ -17,7 +17,6 @@ import type {
   WorkSourceIntegrationSnapshot,
   WorkSourceIssue,
   WorkSourceLiveFacts,
-  WorkSourceProbeResult,
   WorkSourceRelationType,
   WorkSourceRenderPayload,
   WorkSourceResult,
@@ -36,6 +35,7 @@ export interface Ticket {
   readonly id: string;
   readonly key: string;
   readonly teamId: string;
+  readonly projectId?: string;
   readonly title: string;
   readonly body: string;
   readonly stateId: string;
@@ -67,10 +67,10 @@ export interface Link {
 }
 
 export interface Team {
-  readonly visibility: "private" | "workspace";
-  readonly memberAccountIds: readonly string[];
-  readonly hasGuests: boolean;
-  readonly integrations: readonly WorkSourceIntegrationSnapshot[];
+  readonly visibility?: "private" | "workspace";
+  readonly memberAccountIds?: readonly string[];
+  readonly hasGuests?: boolean;
+  readonly integrations?: readonly WorkSourceIntegrationSnapshot[];
   /** The tool cut its lists of members or integrations. */
   readonly truncated?: boolean;
 }
@@ -82,7 +82,7 @@ export interface State {
   readonly category: string;
 }
 
-export type Patch = Partial<Pick<Ticket, "title" | "body" | "stateId" | "labelIds" | "priority">>;
+export type Patch = Partial<Pick<Ticket, "title" | "body" | "projectId" | "stateId" | "labelIds" | "priority">>;
 
 /** The tool. A failed call throws an error with the HTTP `status`, or none if the reply was lost. */
 export interface TrackerApi {
@@ -90,11 +90,17 @@ export interface TrackerApi {
   team(teamId: string): Promise<Team>;
   states(teamId: string): Promise<readonly State[]>;
   tickets(): Promise<readonly Ticket[]>;
+  issueFacts(ids: readonly string[]): Promise<
+    readonly {
+      readonly ticket: Pick<Ticket, "id" | "key" | "teamId" | "archived" | "revision">;
+      readonly state: State | undefined;
+      readonly links: readonly Link[];
+    }[]
+  >;
   notes(): Promise<readonly Note[]>;
   links(): Promise<readonly Link[]>;
   create(ticket: Patch & { readonly teamId: string; readonly title: string; readonly body: string }): Promise<Ticket>;
   update(id: string, patch: Patch): Promise<Ticket>;
-  addNote(ticketId: string, body: string): Promise<Note>;
 }
 
 const TRACKER_URL = "https://tracker.example";
@@ -158,11 +164,11 @@ export const connector: WorkSourceConnector = {
       team: (id) => request(`/team?id=${encodeURIComponent(id)}`),
       states: (id) => request(`/states?teamId=${encodeURIComponent(id)}`),
       tickets: () => request("/tickets"),
+      issueFacts: (ids) => request("/issue-facts", "POST", { ids }),
       notes: () => request("/notes"),
       links: () => request("/links"),
       create: (ticket) => request("/tickets", "POST", ticket),
       update: (id, patch) => request(`/tickets?id=${encodeURIComponent(id)}`, "PATCH", patch),
-      addNote: (ticketId, body) => request("/notes", "POST", { ticketId, body }),
     };
     return connect(api, { instanceId: connectorInstanceId, allowedTeamIds });
   },
@@ -187,7 +193,6 @@ const CATEGORIES: readonly string[] = [
 const MARKER_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const LINK = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>()[\]]+/gi;
 const PAGE = 50;
-const OVERLAP_MS = 5_000;
 
 const ok = <T>(value: T): WorkSourceResult<T> => ({ ok: true, value });
 const fail = <T = never>(error: WorkSourceError): WorkSourceResult<T> => ({ ok: false, error });
@@ -241,7 +246,7 @@ function sent<K extends WorkSourceRenderPayload["kind"]>(rendered: RenderedWorkS
 export function connect(
   api: TrackerApi,
   { instanceId, allowedTeamIds }: { readonly instanceId: string; readonly allowedTeamIds: readonly string[] },
-): WorkSource {
+): WorkSource & QueueReader & Required<Pick<WorkSource, "updateIssue">> {
   const allowed = new Set(allowedTeamIds);
   const visible = async () => (await api.tickets()).filter((ticket) => allowed.has(ticket.teamId));
   const find = async (id: string) => (await visible()).find((ticket) => ticket.id === id);
@@ -265,7 +270,7 @@ export function connect(
       objectKind,
       sourceRevision: revision,
       verdict: "unattributed",
-      ...(reason && { unattributedReason: reason }),
+      unattributedReason: reason ?? "edited_unverified",
     };
   }
 
@@ -280,15 +285,27 @@ export function connect(
     authorship: authorship("comment", note, note.editedAtMs),
   });
 
+  const relationsOf = (id: string, links: readonly Link[]) =>
+    links
+      .filter((link) => link.from === id || link.to === id)
+      .map(({ id, from, to, type }) => ({
+        id,
+        direction: from === id ? ("forward" as const) : ("inverse" as const),
+        type,
+        issueId: from,
+        relatedIssueId: to,
+      }));
+
   async function issue(ticket: Ticket): Promise<WorkSourceIssue> {
     const state = await stateOf(ticket);
     if (!state) throw new Error("unknown state");
     const notes = (await api.notes()).filter((note) => note.ticketId === ticket.id);
-    const links = (await api.links()).filter((link) => link.from === ticket.id || link.to === ticket.id);
+    const links = await api.links();
     return {
       id: ticket.id,
       identifier: ticket.key,
       teamId: ticket.teamId,
+      ...(ticket.projectId !== undefined && { projectId: ticket.projectId }),
       title: ticket.title,
       description: ticket.body,
       state: {
@@ -305,63 +322,29 @@ export function connect(
       sourceRevision: ticket.revision,
       authorship: authorship("issue", ticket),
       comments: notes.map(comment),
-      relations: links.map(({ id, from, to, type }) => ({
-        id,
-        direction: from === ticket.id ? "forward" : "inverse",
-        type,
-        issueId: from,
-        relatedIssueId: to,
-      })),
+      relations: relationsOf(ticket.id, links),
     };
   }
 
   const receipt = ({ id, key, teamId, revision, updatedAtMs }: Ticket) =>
     ok({ issueId: id, identifier: key, teamId, sourceRevision: revision, updatedAtMs });
-  const noteReceipt = ({ id, ticketId, revision, updatedAtMs }: Note) =>
-    ok({ commentId: id, issueId: ticketId, sourceRevision: revision, updatedAtMs });
-
   return {
+    instanceId,
     capabilities: () => ({
       port: "work-source",
       connector: "connector-example",
       webhooks: false,
-      polling: true,
+      polling: false,
       clientSuppliedIds: false,
       perRevisionAuthor: false,
       blockingRelations: false,
       milestones: false,
     }),
 
-    effectDeclarations: () =>
-      (
-        [
-          ["work_source_create_issue", "find_issue_by_external_key"],
-          ["work_source_update_issue", "read_issue_state"],
-          ["work_source_update_status", "read_issue_state"],
-          ["work_source_comment", "find_comment_by_marker"],
-          ["work_source_create_relation", "find_blocking_relation"],
-        ] as const
-      ).map(([effectClass, probe]) => ({
-        effectClass,
-        reach_floor: "project_inert",
-        shipping: false,
-        caller_controlled:
-          effectClass === "work_source_comment"
-            ? ["body"]
-            : effectClass === "work_source_create_issue" || effectClass === "work_source_update_issue"
-              ? ["title", "description", "labels", "milestone", "priority"]
-              : [],
-        live_facts: ["audience", "integrations"],
-        triggers_executor: { probe: "team_integrations", on_unknown: "project_active" },
-        probe,
-        absenceAuthoritativeAfter: "never",
-        tier: effectClass === "work_source_update_status" ? "T0" : "T1",
-      })),
-
     health: async () => {
       try {
         const { workspaceId, actorId } = await api.me();
-        return { status: "ok", workspaceId, actorId, actorKind: "app" };
+        return { status: "ok", workspaceId, actorId, actorKind: "human" };
       } catch (cause) {
         return { status: "unavailable", reason: failure(cause).kind };
       }
@@ -426,9 +409,12 @@ export function connect(
         try {
           const { visibility, memberAccountIds, hasGuests, integrations, truncated } = await api.team(teamId);
           return ok({
-            teamVisibility: visibility,
-            audience: truncated ? unknown : { memberAccountIds, hasGuests },
-            integrations: truncated ? unknown : integrations,
+            teamVisibility: visibility ?? unknown,
+            audience:
+              truncated || memberAccountIds === undefined || hasGuests === undefined
+                ? unknown
+                : { memberAccountIds, hasGuests },
+            integrations: truncated ? unknown : (integrations ?? unknown),
             checkedAtMs,
           });
         } catch {
@@ -442,6 +428,30 @@ export function connect(
           ref.kind === "id" ? one.id === ref.id : one.key === ref.identifier,
         );
         return ticket ? ok(await issue(ticket)) : missing("issue", ref.kind === "id" ? ref.id : ref.identifier);
+      }),
+
+    getIssueFacts: (ids) =>
+      attempt(async () => {
+        const wanted = new Set(ids);
+        const facts: IssueFacts[] = [];
+        for (const { ticket, state, links } of await api.issueFacts(ids)) {
+          const { id, key, teamId, archived, revision } = ticket;
+          if (!wanted.delete(id)) return fail({ kind: "malformed_payload", reason: "unexpected batch issue" });
+          if (!allowed.has(teamId)) return missing("issue", id);
+          if (!state || state.teamId !== teamId || !CATEGORIES.includes(state.category))
+            return fail({ kind: "malformed_payload", reason: "unknown state category" });
+          facts.push({
+            id,
+            identifier: key,
+            teamId,
+            category: state.category as WorkflowStateCategory,
+            archived,
+            sourceRevision: revision,
+            relations: relationsOf(id, links),
+          });
+        }
+        for (const id of wanted) return missing("issue", id);
+        return ok(facts);
       }),
 
     listIssues: ({ markerPrefix, teamIds, stateIds, includeArchived, limit = PAGE, after }) =>
@@ -474,17 +484,21 @@ export function connect(
                 : category === undefined || category === "duplicate" || !CATEGORIES.includes(category)
                   ? "unknown"
                   : "open";
-          return { key: blocker?.key ?? id, state };
+          return { key: blocker?.key ?? id, sourceId: id, state };
         };
         const tickets = [];
         let backlog = 0;
         for (const ticket of all.filter((one) => allowed.has(one.teamId) && !one.archived)) {
           const category = (await stateOf(ticket))?.category;
+          if (category === undefined || !CATEGORIES.includes(category))
+            return fail({ kind: "malformed_payload", reason: "unknown queue state category" });
           if (category === "triage" || category === "backlog") backlog += 1;
           if (category !== "unstarted" && category !== "started") continue;
           const blockers = links.filter((link) => link.type === "blocks" && link.to === ticket.id);
           tickets.push({
             key: ticket.key,
+            sourceId: ticket.id,
+            sourceRevision: ticket.revision,
             title: ticket.title,
             url: `${TRACKER_URL}/${encodeURIComponent(ticket.key)}`,
             category: category as "unstarted" | "started",
@@ -505,64 +519,6 @@ export function connect(
         return ok(states.map((state) => ({ ...state, category: state.category as WorkflowStateCategory })));
       }),
 
-    authenticateWebhook: async () => unsupported("webhooks"),
-    resolveWebhookScope: async () => unsupported("webhooks"),
-
-    pollChanges: (cursor: PollCursor) =>
-      attempt(async () => {
-        const tickets = await visible();
-        const teams = new Map(tickets.map((ticket) => [ticket.id, ticket.teamId]));
-        const notes = (await api.notes()).filter((note) => teams.has(note.ticketId));
-        // A window ends at the newest change there is, by the clock of the tool.
-        const window = cursor.inProgress ?? {
-          windowStartMs: cursor.watermarkMs - OVERLAP_MS,
-          windowEndMs: [...tickets, ...notes].reduce((end, one) => Math.max(end, one.updatedAtMs), cursor.watermarkMs),
-          phase: "issues" as const,
-          endCursor: null,
-        };
-        const [time = "0", last = ""] = window.endCursor?.split(/:(.*)/) ?? [];
-        // The next page starts after the last one seen, not at a count: changes don't move it.
-        const page = <T extends { readonly id: string; readonly updatedAtMs: number }>(all: readonly T[]) =>
-          all
-            .filter(
-              ({ id, updatedAtMs }) =>
-                updatedAtMs >= window.windowStartMs &&
-                updatedAtMs <= window.windowEndMs &&
-                (updatedAtMs > Number(time) || (updatedAtMs === Number(time) && id > last)),
-            )
-            .sort((a, b) => a.updatedAtMs - b.updatedAtMs || (a.id < b.id ? -1 : 1))
-            .slice(0, PAGE);
-        const read = window.phase === "issues" ? page(tickets) : page(notes);
-        const changes = await Promise.all(
-          read.map(async (one) =>
-            "key" in one
-              ? {
-                  kind: "issue" as const,
-                  sourceEventId: `poll:issue:${one.id}:${one.updatedAtMs}` as const,
-                  observedAtMs: one.updatedAtMs,
-                  issue: await issue(one),
-                }
-              : {
-                  kind: "comment" as const,
-                  sourceEventId: `poll:comment:${one.id}:${one.updatedAtMs}` as const,
-                  observedAtMs: one.updatedAtMs,
-                  issueId: one.ticketId,
-                  teamId: teams.get(one.ticketId) ?? "",
-                  comment: comment(one),
-                },
-          ),
-        );
-        const full = read.length === PAGE ? read.at(-1) : undefined;
-        const windowCompleted = !full && window.phase === "comments";
-        const inProgress = full
-          ? { ...window, endCursor: `${full.updatedAtMs}:${full.id}` }
-          : { ...window, phase: "comments" as const, endCursor: null };
-        const nextCursor = windowCompleted
-          ? { watermarkMs: window.windowEndMs }
-          : { watermarkMs: cursor.watermarkMs, inProgress };
-        return ok({ changes, nextCursor, windowCompleted });
-      }),
-
     createIssue: ({ rendered, clientIssueId }) =>
       attempt(async () => {
         const fields = sent(rendered, "create_issue");
@@ -571,7 +527,7 @@ export function connect(
           return fail({ kind: "scope_violation", rule: "allowed_teams", reason: "the team is not allowed" });
         if (clientIssueId !== undefined) return unsupported("clientSuppliedIds");
         if (fields.milestoneId !== undefined) return unsupported("milestones");
-        const { teamId, title, description, stateId, labelIds, priority, markerKey } = fields;
+        const { teamId, title, description, projectId, stateId, labelIds, priority, markerKey } = fields;
         if (markerKey && (await visible()).some((one) => one.teamId === teamId && marked(one.body, markerKey)))
           return fail({ kind: "conflict", resource: "issue", message: "an issue with this marker exists" });
         return receipt(
@@ -579,6 +535,7 @@ export function connect(
             teamId,
             title,
             body: description,
+            ...(projectId !== undefined && { projectId }),
             ...(stateId !== undefined && { stateId }),
             ...(labelIds && { labelIds }),
             ...(priority !== undefined && { priority }),
@@ -586,6 +543,7 @@ export function connect(
         );
       }, "createIssue"),
 
+    // Optional generic edits are separate from the operations used by admission.
     updateIssue: ({ rendered }) =>
       attempt(async () => {
         const fields = sent(rendered, "update_issue");
@@ -612,81 +570,6 @@ export function connect(
         return receipt(await api.update(issueId, { stateId }));
       }, "updateIssueStatus"),
 
-    createComment: ({ rendered }) =>
-      attempt(async () => {
-        const fields = sent(rendered, "comment");
-        if (!fields) return invalid("rendered", "not the rendered comment");
-        const { issueId, body, markerKey } = fields;
-        if (!(await find(issueId))) return missing("issue", issueId);
-        const before =
-          markerKey && (await api.notes()).find((note) => note.ticketId === issueId && marked(note.body, markerKey));
-        if (before)
-          return before.body === body
-            ? noteReceipt(before)
-            : fail({ kind: "conflict", resource: "issue", message: "a comment with this marker exists" });
-        return noteReceipt(await api.addNote(issueId, body));
-      }, "createComment"),
-
     createBlockingRelation: async () => unsupported("blockingRelations"),
-
-    probe: (query) =>
-      attempt<WorkSourceProbeResult>(async () => {
-        const observedAtMs = Date.now();
-        const absent = ok({ variant: "absent" as const, authoritative: false, observedAtMs });
-        const present = (targetId: string, fields: readonly string[]) =>
-          ok(
-            fields.length
-              ? {
-                  variant: "present_conflicting" as const,
-                  targetId,
-                  observedAtMs,
-                  conflict: { kind: "fields" as const, fields, reason: "the tracker has other values" },
-                }
-              : { variant: "present_matching" as const, targetId, observedAtMs },
-          );
-        const differing = (ticket: Ticket, expected: Readonly<Record<string, unknown>>) => {
-          const { title, description, stateId, priority, labelIds } = expected;
-          const wanted = { title, description, stateId, priority, labelIds };
-          const found: Record<string, unknown> = { ...ticket, description: ticket.body };
-          found.labelIds = [...ticket.labelIds].sort();
-          return Object.entries(wanted).flatMap(([name, value]) =>
-            value === undefined || JSON.stringify(value) === JSON.stringify(found[name]) ? [] : [name],
-          );
-        };
-        if (query.kind === "blocking_relation") return unsupported("blockingRelations");
-        const expected = query.expectedRendered?.renderedFields;
-        const wrong = () => invalid("expectedRendered", "it is not for this target");
-
-        if (query.kind === "issue") {
-          const { mappedExternalId, markerKey, teamId } = query;
-          const ticket = (await visible()).find(
-            (one) =>
-              one.id === mappedExternalId ||
-              (markerKey !== undefined && (!teamId || one.teamId === teamId) && marked(one.body, markerKey)),
-          );
-          if (!ticket) return absent;
-          if (expected && expected.kind !== "create_issue") return wrong();
-          if (!expected) return present(ticket.id, []);
-          const team = ticket.teamId === expected.teamId ? [] : ["teamId"];
-          return present(ticket.id, [...team, ...differing(ticket, expected)]);
-        }
-
-        const ticket = await find(query.issueId);
-        if (!ticket) return missing("issue", query.issueId);
-        if (expected && (!("issueId" in expected) || expected.issueId !== ticket.id)) return wrong();
-        if (query.kind === "comment") {
-          if (expected && expected.kind !== "comment") return wrong();
-          const note = (await api.notes()).find(
-            (one) => one.ticketId === ticket.id && marked(one.body, query.markerKey),
-          );
-          if (!note) return absent;
-          return present(note.id, expected && expected.body !== note.body ? ["body"] : []);
-        }
-        if (expected && expected.kind !== "update_issue" && expected.kind !== "update_status") return wrong();
-        return present(ticket.id, [
-          ...differing(ticket, { stateId: query.expectedStateId }),
-          ...differing(ticket, { ...expected }),
-        ]);
-      }),
   };
 }
