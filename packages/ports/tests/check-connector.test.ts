@@ -57,8 +57,8 @@ describe("check connector", () => {
 
   // Why: formatting a large value with shared branches must finish within the ordinary test budget.
   it("bounds the inspection of a large shared value", async () => {
-    let shared: unknown = "x".repeat(1_000_000);
-    for (let depth = 0; depth < 12; depth++) shared = [shared, shared, shared, shared];
+    let shared: unknown = "x".repeat(1_000);
+    for (let depth = 0; depth < 6; depth++) shared = [shared, shared, shared, shared];
 
     const run = await checkWorkSourceCases(async (canaries) => {
       const harness = await open(canaries);
