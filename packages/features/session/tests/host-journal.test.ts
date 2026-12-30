@@ -141,12 +141,13 @@ describe("host journal", () => {
     expect(await fs.readdir(spool(f))).toEqual([]);
   });
 
-  for (const ending of ["completed", "stopped", "lost", "unmeasured", "invalid final"] as const) {
+  for (const ending of ["completed", "stopped", "lost", "unmeasured", "invalid final", "incomplete final"] as const) {
     it(`saves running counts before the next frame and sends only usable totals when ${ending}`, async () => {
-      const completed = ending === "completed" || ending === "invalid final";
+      const completed = ending === "completed" || ending === "invalid final" || ending === "incomplete final";
       const f = fixtureHost();
       const sent: unknown[] = [];
       let report: UsageReport | undefined;
+      let recovered = false;
       let saved: Buffer | undefined;
       const open = f.options.createRuntime;
       f.options.createRuntime = (options) => {
@@ -164,6 +165,7 @@ describe("host journal", () => {
           },
           async readUsage(checkpoint) {
             expect(checkpoint).toBe("native-record");
+            recovered = true;
             return ending === "lost" || ending === "invalid final" ? measurement : undefined;
           },
         };
@@ -190,7 +192,9 @@ describe("host journal", () => {
           return;
         }
         if (completed) {
-          yield ending === "invalid final" ? { ...measurement, cachedTokens: 11 } : { ...measurement, outputTokens: 5 };
+          if (ending === "incomplete final") yield { ...event, outputTokens: 5 };
+          else if (ending === "invalid final") yield { ...measurement, cachedTokens: 11 };
+          else yield { ...measurement, outputTokens: 5 };
           yield terminal;
         } else yield { type: "error", errorClass: "transient", detail: "output_ended_early" };
       };
@@ -210,10 +214,11 @@ describe("host journal", () => {
         } else await expect(turn).rejects.toMatchObject({ type: "turn_lost" });
         await host.end();
       }
+      if (ending === "incomplete final" || ending === "invalid final") expect(recovered).toBe(true);
       expect(sent).toEqual(
-        ending === "unmeasured" || ending === "invalid final"
+        ending === "unmeasured" || ending === "incomplete final"
           ? []
-          : [completed ? { ...counts, outputTokens: 5 } : counts],
+          : [ending === "completed" ? { ...counts, outputTokens: 5 } : counts],
       );
       expect(await fs.readdir(spool(f))).toEqual([]);
       // Restart from just the file the host had before it saw any end, without recovering the turn journal.

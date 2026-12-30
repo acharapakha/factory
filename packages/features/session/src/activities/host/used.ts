@@ -233,12 +233,13 @@ export function attemptUsage(
       async function snapshot(counts: TokenCounts, final = false) {
         if (!before || !total) return;
         const measured = add(before, counts);
-        if (final) source = undefined;
         if (!measured) {
-          if (!final) return;
-          total = undefined;
-          return discard();
+          // Withdraw the earlier snapshot, keeping the native checkpoint for recovery.
+          if (!reported) return;
+          reported = false;
+          return source ? save(source) : discard();
         }
+        if (final) source = undefined;
         if (!final && reported && (!newer(total, measured) || isDeepStrictEqual(measured, total))) return;
         reported = true;
         total = measured;

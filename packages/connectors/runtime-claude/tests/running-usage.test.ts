@@ -59,6 +59,8 @@ it("keeps measured assistant calls when a failed result gives zeros and reads on
     if (!resumed) expect.unreachable();
     await appendFile(path, `${row("second")}${row("second", 5)}{`);
     expect(await fake.open().readUsage?.(resumed)).toEqual({ ...counts, outputTokens: 5 });
+    await appendFile(path, `\n${row("third", -1)}`);
+    expect(await fake.open().readUsage?.(resumed)).toBeUndefined();
   } finally {
     if (home === undefined) delete process.env.HOME;
     else process.env.HOME = home;
@@ -66,7 +68,8 @@ it("keeps measured assistant calls when a failed result gives zeros and reads on
   }
 });
 
-it("keeps assistant counts when a smaller result drains after a stop", async () => {
+const smallerResults = [{ output_tokens: 1 }, { input_tokens: 4, cache_creation_input_tokens: 4 }];
+it.each(smallerResults)("keeps assistant counts when a smaller result drains after a stop %j", async (smaller) => {
   const fake = install();
   try {
     const handle = await fake.runtime.start(fake.spec);
@@ -81,7 +84,7 @@ it("keeps assistant counts when a smaller result drains after a stop", async () 
           message: { id: "first", usage, content: [{ type: "text", text: "Work" }] },
         },
       ],
-      result: { is_error: true, usage: { ...usage, output_tokens: 1 } },
+      result: { is_error: true, usage: { ...usage, ...smaller } },
     });
     let latest: unknown;
     await handle.measureUsage?.(async (counts) => {

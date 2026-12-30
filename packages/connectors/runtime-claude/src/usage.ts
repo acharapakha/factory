@@ -9,6 +9,7 @@ const projects = () => join(process.env.HOME ?? homedir(), ".claude", "projects"
 
 export function claudeMeter() {
   const counts = new Map<string, Required<Usage>>();
+  const incomplete = new Set<string>();
   let inputTokens = 0;
   let outputTokens = 0;
   let cachedTokens = 0;
@@ -19,21 +20,28 @@ export function claudeMeter() {
         !counts.size ||
         (usage.inputTokens !== undefined &&
           usage.cachedTokens !== undefined &&
-          usage.inputTokens - usage.cachedTokens >= inputTokens - cachedTokens &&
+          usage.cacheWriteTokens !== undefined &&
+          usage.inputTokens - usage.cachedTokens - usage.cacheWriteTokens >=
+            inputTokens - cachedTokens - cacheWriteTokens &&
           usage.cachedTokens >= cachedTokens &&
           usage.outputTokens !== undefined &&
           usage.outputTokens >= outputTokens &&
-          usage.cacheWriteTokens !== undefined &&
           usage.cacheWriteTokens >= cacheWriteTokens)
       );
     },
-    observe({ id, usage }: Extract<Frame, { kind: "counts" }>): Usage {
+    observe({ id, usage }: Extract<Frame, { kind: "counts" }>): Usage | undefined {
+      if (!usage) {
+        incomplete.add(id);
+        return;
+      }
+      incomplete.delete(id);
       const before = counts.get(id);
       counts.set(id, usage);
       inputTokens += usage.inputTokens - (before?.inputTokens ?? 0);
       outputTokens += usage.outputTokens - (before?.outputTokens ?? 0);
       cachedTokens += usage.cachedTokens - (before?.cachedTokens ?? 0);
       cacheWriteTokens += usage.cacheWriteTokens - (before?.cacheWriteTokens ?? 0);
+      if (incomplete.size) return;
       return { inputTokens, outputTokens, cachedTokens, cacheWriteTokens };
     },
   };

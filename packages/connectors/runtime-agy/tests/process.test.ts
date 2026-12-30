@@ -327,6 +327,20 @@ describe("process", () => {
       expect<unknown>((await play({ lines: [...lines, end()] })).at(-2)).toStrictEqual(usage(1));
     });
 
+    it("withdraws running counts after an incomplete answer", async () => {
+      const told = (id: number, usage: object) => step(id, "agent_response", "DONE", { text_delta: "Done.", usage });
+      const full = { ...NOTHING, input_tokens: 4 };
+      fake.set({ lines: [init, told(1, full), told(2, { input_tokens: 2 }), told(3, full), end({ status: "ERROR" })] });
+      const handle = openSession(fake.plan({ urls }), fake.host);
+      let latest: unknown;
+      await handle.measureUsage?.(async (counts) => {
+        latest = counts;
+      });
+      const events = await Array.fromAsync(handle.turn(input));
+      expect(events.some((event) => event.type === "usage")).toBe(false);
+      expect(latest).toEqual({});
+    });
+
     it("leaves usage for native recovery when more cached input hides less fresh input", async () => {
       const counts = { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 };
       const told = step(9, "agent_response", "DONE", { text_delta: "Done.", usage: counts });

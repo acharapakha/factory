@@ -126,12 +126,13 @@ async function checkServers(urls: ServerUrls, token: string, signal: AbortSignal
 
 /**
  * The tokens of one turn. The program tells them after each answer of the model and again as a sum at the end. After a
- * stop the sum can know more than the answers did. A running reading counts just the answers that reported.
+ * stop the sum can know more than the answers did. An incomplete report withdraws the running sum until corrected.
  * After a failure a sum of zero counts only if the provider refused before the model took any step.
  */
 function meter(report?: UsageReport) {
   /** By answer: a report that comes again replaces the one before. */
   const answers = new Map<string, Required<Omit<Usage, "cacheWriteTokens">>>();
+  const incomplete = new Set<string>();
   let begun = false;
   let retries = 0;
   let result: Result | undefined;
@@ -140,7 +141,7 @@ function meter(report?: UsageReport) {
       if (["text", "broken_answer", "tool", "unnamed", "shortened"].includes(frame.kind)) begun = true;
       // One such line comes with a refusal. With more of them nobody knows how the earlier tries ended.
       if (frame.kind === "retry" && ++retries > 1) begun = true;
-      if (frame.kind === "text" || frame.kind === "broken_answer") {
+      if ((frame.kind === "text" || frame.kind === "broken_answer") && frame.usage) {
         const { inputTokens, cachedTokens, outputTokens } = frame.usage;
         if (
           inputTokens !== undefined &&
@@ -148,12 +149,10 @@ function meter(report?: UsageReport) {
           outputTokens !== undefined &&
           (inputTokens || outputTokens)
         ) {
+          incomplete.delete(frame.id);
           answers.set(frame.id, { inputTokens, cachedTokens, outputTokens });
-          if (report && opened) {
-            const running = this.running();
-            if (running) await report(running);
-          }
-        }
+        } else incomplete.add(frame.id);
+        if (opened && report) await report(incomplete.size ? {} : this.running());
       } else if (frame.kind === "completed" || frame.kind === "failed") {
         result = frame;
         // The process may still be draining when its host goes away.
@@ -164,7 +163,6 @@ function meter(report?: UsageReport) {
       }
     },
     running() {
-      if (!answers.size) return;
       let inputTokens = 0,
         cachedTokens = 0,
         outputTokens = 0;
@@ -179,8 +177,8 @@ function meter(report?: UsageReport) {
     total(readable: boolean): Usage | undefined {
       if (result === undefined) return undefined;
       const { usage: sum } = result;
-      const running = this.running();
-      if (running) {
+      if (answers.size) {
+        const running = this.running();
         const { inputTokens, cachedTokens, outputTokens } = sum;
         if (
           inputTokens !== undefined &&
@@ -192,7 +190,7 @@ function meter(report?: UsageReport) {
         )
           return sum;
         // Leave the host free to read later native counts when the sum is unusable.
-        return report ? undefined : running;
+        return report || incomplete.size ? undefined : running;
       }
       if (Object.values(sum).some(Boolean)) return sum;
       const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);

@@ -30,7 +30,7 @@ export type Frame =
       readonly extras: number;
     }
   | { readonly kind: "working" }
-  | { readonly kind: "counts"; readonly id: string; readonly usage: Required<Usage> }
+  | { readonly kind: "counts"; readonly id: string; readonly usage?: Required<Usage> }
   | { readonly kind: "text"; readonly text: string }
   /** The program tells a provider's error where an answer would stand. `alone`: the line holds nothing else. */
   | { readonly kind: "provider_error"; readonly alone: boolean }
@@ -171,13 +171,14 @@ export function assistantCounts(fields: Fields): Extract<Frame, { kind: "counts"
   const { message } = fields;
   if (
     !isFields(message) ||
-    !isFields(message.usage) ||
-    typeof message.id !== "string" ||
-    !message.id ||
+    message.usage === undefined ||
     message.model === "<synthetic>" ||
     typeof fields.error === "string"
   )
     return;
+  const id = typeof message.id === "string" ? message.id : "";
+  const incomplete = { kind: "counts", id } as const;
+  if (!id || !isFields(message.usage)) return incomplete;
   try {
     const { inputTokens, cachedTokens, outputTokens, cacheWriteTokens } = counts(message.usage);
     if (
@@ -187,11 +188,11 @@ export function assistantCounts(fields: Fields): Extract<Frame, { kind: "counts"
       cacheWriteTokens === undefined ||
       !(inputTokens || outputTokens)
     )
-      return;
-    return { kind: "counts", id: message.id, usage: { inputTokens, cachedTokens, outputTokens, cacheWriteTokens } };
+      return incomplete;
+    return { kind: "counts", id, usage: { inputTokens, cachedTokens, outputTokens, cacheWriteTokens } };
   } catch {
     // A malformed usage snapshot does not discard the assistant message.
-    return undefined;
+    return incomplete;
   }
 }
 

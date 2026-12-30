@@ -156,7 +156,8 @@ async function* readTurn(
       if (frame.kind === "counts") {
         if (reading.state === "streaming" || reading.state === "stopping") {
           worked = true;
-          await report?.(meter.observe(frame));
+          const running = meter.observe(frame);
+          await report?.(running ?? {});
         }
         continue;
       }
