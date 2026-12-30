@@ -107,6 +107,11 @@ describe("work retry reads", () => {
       return answer.endReason;
     };
     expect(await code({ kind: "automatic_return" })).toBe("returned:unnamed_check");
+    expect(await code({ kind: "automatic_return", body: { number: 2 } })).toBe("returned:repair-2-unnamed_check");
+    expect(await list(caller, {}, params)).toMatchObject({
+      items: [{ status: { stage: { stageId: "ship" } }, reason: { endReason: "returned:repair-2-unnamed_check" } }],
+    });
+    expect(await code({ kind: "automatic_return", body: { number: "2" } })).toBe("returned:unnamed_check");
     expect(await code({ kind: "review_return", body: { objections: ["weaker_test", 1] } })).toBe(
       "returned:review:weaker_test",
     );
@@ -126,7 +131,13 @@ describe("work retry reads", () => {
 
     // The code host chose the check's name, so a member and a chat only get one that is public and passed the scan.
     traversal = { ...stage, traversalSeq: 6 };
-    last = { itemId, kind: "automatic_return", body: { dispatchAttemptId: "try-1" }, reason: null, operation: {} };
+    last = {
+      itemId,
+      kind: "automatic_return",
+      body: { dispatchAttemptId: "try-1", number: 2 },
+      reason: null,
+      operation: {},
+    };
     const check = { inQueue: true, names: ["unit"], hostNames: ["unit", "private lint"] };
     const failed = spyOn(broker, "readFailedCheck");
     const owner = principal("owner");
@@ -137,7 +148,7 @@ describe("work retry reads", () => {
       scanned.push(value);
       return passes;
     };
-    const unnamed = "returned:queue_check";
+    const unnamed = "returned:repair-2-queue_check";
     for (const [who, isPublic, clean, said] of [
       [member, false, scan(true), unnamed],
       [chat, false, scan(true), unnamed],

@@ -233,6 +233,9 @@
     }
   ],
   "status": {
+    "repairStage": "Stage: {stage}.",
+    "repairRound": "Repair round {number}.",
+    "turnPercent": "{percent} % of this turn done",
     "nobody": " Nobody has to do anything now.",
     "until": " until {time}",
     "by": "by {time}",

@@ -136,6 +136,8 @@ interface Outside {
   readonly repair: string | undefined;
   /** Why the item went back, as a code, until an approval after it was given. */
   readonly returned: string | undefined;
+  /** The ordinal of the recorded return, which starts a repair round. */
+  readonly repairRound?: number;
   /** The failed check of that return. The code leaves its names out, and only `checkNaming` adds them. */
   readonly failedCheck: StoredFailedCheck | undefined;
 }
@@ -147,15 +149,16 @@ const checkKind = ({ inQueue }: StoredFailedCheck) => (inQueue ? "queue_check" :
 function returnedFor(
   { kind, body: { via, objections }, reason }: LastReturn,
   check: StoredFailedCheck | undefined,
+  repairRound: number | undefined,
 ): string {
-  if (check) return returnReason(checkKind(check));
+  if (check) return returnReason(checkKind(check), [], repairRound);
   switch (kind) {
     case "automatic_return":
-      return returnReason("unnamed_check");
+      return returnReason("unnamed_check", [], repairRound);
     case "review_return":
-      return returnReason("review", Array.isArray(objections) ? objections.filter(validateId) : []);
+      return returnReason("review", Array.isArray(objections) ? objections.filter(validateId) : [], repairRound);
     case "sent_back":
-      return validateId(via) ? returnReason("program", [via]) : returnReason("person");
+      return validateId(via) ? returnReason("program", [via], repairRound) : returnReason("person", [], repairRound);
     case "round":
       // What follows the colon can be file or check names from the code host.
       return returnReason("round", reason?.split(":").slice(0, 1));
@@ -171,12 +174,18 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
   return (itemId) => {
     const last = returns.get(itemId);
     const failedCheck = last && readFailedCheck(last.operation, last.body.dispatchAttemptId);
+    const number = last?.body.number;
+    const repairRound =
+      last?.kind !== "unknown" && typeof number === "number" && Number.isSafeInteger(number) && number > 0
+        ? number
+        : undefined;
     return {
       workflowMissing: missing.has(itemId),
       repair: repairs.get(itemId),
       change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
       waitsForSlot: waiting.has(itemId),
-      returned: last && returnedFor(last, failedCheck),
+      returned: last && returnedFor(last, failedCheck, repairRound),
+      ...(repairRound !== undefined && { repairRound }),
       failedCheck,
     };
   };
@@ -188,13 +197,13 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
  */
 function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Parameters<Handler>[5]) {
   const isOwnerLogin = !isChat(caller) && caller.verifiedOwnerChannel && isOwner(context);
-  return async (reason: WorkReason, { returned, failedCheck: check }: Outside): Promise<WorkReason> => {
+  return async (reason: WorkReason, { returned, repairRound, failedCheck: check }: Outside): Promise<WorkReason> => {
     const { endReason } = reason;
     if (!check?.names.length || !returned || !endReason?.endsWith(returned)) return reason;
     if (!(isOwnerLogin || check.isPublic) || !(await clean?.([check.names, check.hostNames]))) return reason;
     return {
       ...reason,
-      endReason: endReason.slice(0, -returned.length) + returnReason(checkKind(check), check.names),
+      endReason: endReason.slice(0, -returned.length) + returnReason(checkKind(check), check.names, repairRound),
     };
   };
 }

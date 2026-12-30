@@ -170,6 +170,8 @@ describe("earlier try", () => {
     expect(new Set(next?.labels.uSources)).toEqual(
       new Set(["website", "pass before", "reviewer-input", digest(["review", first, "review", reviewer])]),
     );
+    const long = { ...answer, reasons: Array(10).fill({ ...reason, text: "a".repeat(2000) }) };
+    expect((await objected({ review: { ...review, answer: long } }))?.objection?.length).toBeLessThanOrEqual(16_384);
     const both = { ...review, other: { runId: other, answer } };
     const two = await objected({ review: both, otherLabels: { ...labels, uSources: ["other-input"] } });
     expect(two?.labels.uSources).toEqual(expect.arrayContaining(["reviewer-input", "other-input"]));
