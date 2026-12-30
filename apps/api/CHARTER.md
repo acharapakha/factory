@@ -324,11 +324,13 @@ The launcher's `project find <request> <first file> <project ID>` runs only whil
 
 `project edit <request> [profile...]` writes the next version of a project's file for a change request. It reads `<key>.earlier.yaml`, the launcher's exact copy of the file, looks up the teams that the request names, and writes `<key>.draft.yaml` and `<key>.found.json` as `project find` does. The other arguments are the profile names of all other projects. If the project has one of them too, a new model or effort usually gets profiles of its own. With an automatic Codex reviewer the command refuses a change that would need a separate primary profile. It opens no database and changes no project.
 
-Both commands ask the listed trackers that expose `find`, including Linear, unless a tracker title qualifies the search as `Tracker: Team`.
+Project addition asks the listed trackers that expose `find`, including Linear, unless a tracker title qualifies the search as `Tracker: Team`.
 An exact match can supply settings even when another tracker needs a login or gives no answer.
 An ambiguous search reports qualified choices only when matches come from multiple trackers.
 Each qualified choice uses a full name or key that resolves to its team on that tracker.
-A change can select teams on the project's existing tracker and instance.
+An own tracker's team is displayed with its tracker title and its full name, or with its key when the full name is too long.
+A change reads the project's file first and asks only its existing tracker for each key or full name.
+A team must belong to the project's existing tracker instance.
 
 `project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude, Codex or Antigravity (`agy`) profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.
 

@@ -45,7 +45,7 @@ export interface Discovery {
 const login = { ok: false, code: "linear_login" } as const;
 const validTeam = (team: TrackerTeam) => validateContract("urn:factory:projects:ProjectTeamMatch:1", team).ok;
 
-async function searchTeam(entry: TrackerEntry, name: string): Promise<TrackerFindResult> {
+export async function searchTeam(entry: TrackerEntry, name: string): Promise<TrackerFindResult> {
   try {
     const found = await entry.find?.(name);
     if (found?.ok) {
@@ -126,13 +126,17 @@ export async function findTrackerTeam(query: string, list: readonly TrackerEntry
   return { ok: false, code: "team_ambiguous", step: "ticket_tracker", matches };
 }
 
-export function addTeamSummary(found: Extract<TrackerFindResult, { ok: true }>, list: readonly TrackerEntry[]) {
+export function addTeamSummary(
+  found: Extract<TrackerFindResult, { ok: true }>,
+  list: readonly TrackerEntry[],
+  short = false,
+) {
   const { key, name } = found.team;
   const { connector } = found.settings;
   const entry = trackerNamed(list, connector);
   if (!entry || trackerNamed(trackers({}), connector)) return { key, name };
   const qualified = { key, name: `${entry.title}: ${name}` };
-  return validTeam({ ...found.team, ...qualified }) ? qualified : { key, name };
+  return !short && validTeam(qualified) ? qualified : { key, name: `${entry.title}: ${key}` };
 }
 
 export function teamProblem(result: Extract<TeamSearch, { ok: false }>): TeamProblem {
@@ -216,10 +220,7 @@ export async function findProject(
   if (!stored?.snapshot) return answer(invalid);
 
   const { account, repo, baseBranch, settings: codeHost } = repository;
-  const {
-    team: { key, name },
-    settings: tracker,
-  } = team;
+  const { settings: tracker } = team;
   const result = draftProjectFile(
     parsed.value,
     defaults,
@@ -243,7 +244,7 @@ export async function findProject(
     skippedPaths: result.skippedPaths,
     ...(result.questionNotice && { questionNotice: result.questionNotice }),
   };
-  if (Buffer.byteLength(JSON.stringify(summary)) > lookupLimit) summary.team = { key, name };
+  if (Buffer.byteLength(JSON.stringify(summary)) > lookupLimit) summary.team = addTeamSummary(team, list, true);
   if (!isProjectRequestFound(summary) || Buffer.byteLength(JSON.stringify(summary)) > lookupLimit)
     return answer(invalid);
   await replace(draft, result.text);

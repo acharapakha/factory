@@ -14,7 +14,7 @@ const CHANGE = "[--team <team>]... [--model <model>] [--effort <effort>] [--work
 export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "project",
-    summary: `List or control projects with project list, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add <owner>/<repository> --team <team> [--name <name>]. Use "Tracker: Team" to search one tracker. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
+    summary: `List or control projects with project list, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add <owner>/<repository> --team <team> [--name <name>]. For project add, use "Tracker: Team" to search one tracker. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
     options: {
       team: { type: "string", multiple: true },
       name: string,

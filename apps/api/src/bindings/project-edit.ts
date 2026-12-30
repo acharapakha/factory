@@ -1,18 +1,30 @@
 // The launcher's step that writes the next version of a project's file. It changes no project and opens no database.
 import { dirname } from "node:path";
 import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
-import { changeProjectFile, machineDefaults } from "@acharapakha/factory-features/projects/api";
+import { changeProjectFile, machineDefaults, parseProjectFile } from "@acharapakha/factory-features/projects/api";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type Discovery, findTrackerTeam, replace, type TeamProblem, teamProblem } from "./project-find.ts";
+import { type Discovery, replace, searchTeam, type TeamProblem } from "./project-find.ts";
 import { type Env, ownerLogin, SetupProblem } from "./project-operator.ts";
-import { isChange, readRequest, requestKey, requestPaths } from "./project-requests.ts";
-import { loadTrackers } from "./trackers.ts";
+import { isChange, isProjectRequestProblem, readRequest, requestKey, requestPaths } from "./project-requests.ts";
+import { loadTrackers, trackerNamed, trackers } from "./trackers.ts";
 
 /** What the edit wrote, for the launcher. A refusal leaves no next version behind. */
 export type Edited = { ok: true; ownProfile?: string } | TeamProblem;
 
 export const editUsage = "project edit <request> [profile of another project...]";
+
+export async function changeTeamLookup(connector: string, env: Env, outside: Partial<Discovery>) {
+  if (outside.team) return outside.team;
+  const entry = outside.trackers
+    ? trackerNamed(outside.trackers, connector)
+    : (trackerNamed(trackers(env), connector) ?? trackerNamed(await loadTrackers(env), connector));
+  return async (name: string) => {
+    // Linear supplies the same matches and refusal codes as it did before trackers were selectable.
+    if (entry?.id === "connector-linear") return (await entry.find?.(name)) ?? { ok: false, code: "linear_login" };
+    return entry ? searchTeam(entry, name) : ({ ok: false, code: "team_not_found" } as const);
+  };
+}
 
 export async function editProject(
   args: readonly string[],
@@ -34,39 +46,47 @@ export async function editProject(
   };
 
   const { linearTeams, projectId: _, expectedRevision: _seen, ...change } = request.change;
-  const list = linearTeams && !outside.team ? (outside.trackers ?? (await loadTrackers(env))) : [];
-  const trackers = [];
-  const teamIds: string[] = [];
-  for (const name of linearTeams ?? []) {
-    const team = await (outside.team ? outside.team(name) : findTrackerTeam(name, list));
-    if (!team.ok) return answer(teamProblem(team));
-    trackers.push(team.settings);
-    teamIds.push(...team.settings.allowedTeamIds);
-  }
-
   const packs = await loadPacks();
   const { entries } = await loadOwnWorkTypes(env.FACTORY_OWN_ROOT, packs, whyOwnWorkTypeCannotRun, console.error);
   const workTypes = [...packs.workTypes, ...entries];
   const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes });
-  const result = changeProjectFile(
-    await readFile(earlier),
-    { ...change, ...(linearTeams && { teamIds: [...new Set(teamIds)] }) },
-    taken,
-    defaults,
-  );
+  const text = await readFile(earlier);
+  const teamIds = new Set<string>();
+  let differentWorkspace = false;
+  if (linearTeams) {
+    const parsed = parseProjectFile(text, defaults);
+    if (!parsed.ok) {
+      console.error(`The project file can't take this change: ${parsed.error.code}`);
+      return answer({ ok: false, code: "setup_failed" });
+    }
+    const tracker = parsed.value.configuration.connectors.find(({ port }) => port === "work-source");
+    if (!tracker) return answer({ ok: false, code: "team_not_found" });
+    const findTeam = await changeTeamLookup(tracker.connector, env, outside);
+    for (const name of linearTeams) {
+      const team = await findTeam(name);
+      if (!team.ok) {
+        const { code } = team;
+        const problem = { code, ...("matches" in team && { matches: [...team.matches] }) };
+        return answer({
+          ok: false,
+          ...(isProjectRequestProblem({ step: "checking", ...problem }) ? problem : { code }),
+        });
+      }
+      differentWorkspace ||=
+        team.settings.connector !== tracker.connector ||
+        team.settings.connectorInstanceId !== tracker.connectorInstanceId;
+      for (const id of team.settings.allowedTeamIds) teamIds.add(id);
+    }
+  }
+  const result = changeProjectFile(text, { ...change, ...(linearTeams && { teamIds: [...teamIds] }) }, taken, defaults);
   if (!result.ok) {
     const { code } = result.error;
     if (code === "custom_profiles") return answer({ ok: false, code });
     console.error(`The project file can't take this change: ${code}`);
     return answer({ ok: false, code: "setup_failed" });
   }
-  if (
-    trackers.some(
-      ({ connector, connectorInstanceId }) =>
-        connector !== result.value.trackerConnector || connectorInstanceId !== result.value.tracker,
-    )
-  )
-    return answer({ ok: false, code: "team_not_found" });
+  // Report lookup and file-edit refusals before a workspace mismatch, as in the Linear edit.
+  if (differentWorkspace) return answer({ ok: false, code: "team_not_found" });
   await replace(draft, result.value.text);
   const { ownProfile } = result.value;
   return answer({ ok: true, ...(ownProfile && { ownProfile }) });

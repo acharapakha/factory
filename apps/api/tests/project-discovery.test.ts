@@ -10,6 +10,7 @@ import {
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { TrackerFindResult } from "@acharapakha/factory-ports/work-source";
+import { changeTeamLookup } from "../src/bindings/project-edit.ts";
 import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
 import type { TrackerEntry } from "../src/bindings/trackers.ts";
 
@@ -47,10 +48,34 @@ describe("project team discovery", () => {
     expect(addTeamSummary(linear, list)).toEqual({ key: "WEB", name: "Website" });
   });
 
-  it("keeps the original add team name when the qualified name exceeds the contract", () => {
+  // Why: the confirmation must still identify the tracker when its team's full name cannot fit.
+  it("shows the qualified team key when the qualified team name exceeds the contract", () => {
     const name = "W".repeat(100);
     const long = { ...own, team: { ...own.team, name } };
-    expect(addTeamSummary(long, [entry(long, "Vikunja", async () => long)])).toEqual({ key: "WEB", name });
+    expect(addTeamSummary(long, [entry(long, "Vikunja", async () => long)])).toEqual({
+      key: "WEB",
+      name: "Vikunja: WEB",
+    });
+  });
+
+  // Why: a team on another tracker with the same name must not affect a project's change.
+  it("asks only the project's tracker when both trackers have the same team name", async () => {
+    const asked: string[] = [];
+    const list = [
+      entry(linear, "Linear", async (name) => {
+        asked.push(`Linear: ${name}`);
+        return linear;
+      }),
+      entry(own, "Vikunja", async (name) => {
+        asked.push(`Vikunja: ${name}`);
+        return own;
+      }),
+    ];
+    for (const match of [linear, own]) {
+      const find = await changeTeamLookup(match.settings.connector, {}, { trackers: list });
+      expect(await find("Website")).toEqual(match);
+    }
+    expect(asked).toEqual(["Linear: Website", "Vikunja: Website"]);
   });
 
   // Why: Two trackers can use the same team name and key, and both choices must survive the public refusal.
