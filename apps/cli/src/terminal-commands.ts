@@ -678,7 +678,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     cancelVerb(commands),
     {
       name: "take-over",
-      summary: "Record that the owner took over a cancelled or failed item.",
+      summary: "Stop and copy active work for the owner, or mark a cancelled or failed item taken over.",
       options: commandOption,
       async run({ args, options, project }) {
         const [id] = args;
@@ -688,15 +688,33 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
             status: "usage",
             message: `use ${PROGRAM} take-over <item> [--command-id <id>]`,
           };
+        let handover: { checkout: string; file: string; command: string } | undefined;
         const outcome = await commands.submit({
           commandId,
           project,
           operation: "TakeOverWork",
           input: { id },
           send: (client, commandId, { id }, call) =>
-            client.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} }, call),
+            client.takeOverWork(
+              id,
+              { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} },
+              {
+                ...call,
+                timeoutMs: 180_000,
+                onHandover: (value) => {
+                  handover = value;
+                },
+              },
+            ),
         });
-        return outcome.status === "applied" ? { ...outcome, note: "Taken over." } : outcome;
+        if (outcome.status !== "applied") return outcome;
+        if (!handover) return { ...outcome, note: "Taken over." };
+        const { checkout, file, command } = handover;
+        return {
+          status: "ok",
+          data: { ...outcome, ...handover },
+          text: `Taken over.\nCheckout: ${checkout}\nHandover: ${file}\nStart a new conversation\n${command}`,
+        };
       },
     },
     diffVerb(commands),

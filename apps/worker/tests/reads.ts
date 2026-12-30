@@ -20,6 +20,8 @@ export function database(rows: Partial<Reads>): Reads {
       own: false,
     }),
     work: unexpected,
+    handoverRuns: unexpected,
+    handoverHistory: unexpected,
     workRuns: unexpected,
     startedWork: unexpected,
     delegation: unexpected,

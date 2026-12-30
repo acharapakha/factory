@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
-import { chmodSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -66,6 +76,7 @@ export function startedServiceTests(cli: {
   async function setup(
     settings: (id: ProjectId) => Readonly<Record<string, string>> = () => ({}),
     others: readonly Project[] = [],
+    checkout?: NonNullable<Parameters<typeof workBindings>[3]>["checkout"],
   ) {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-started-")));
     fixtureCleanups.push(() => rmSync(home, { recursive: true }));
@@ -180,7 +191,19 @@ export function startedServiceTests(cli: {
       runner = runnerSettings(env);
       const handle = service(options, [
         ...bindings,
-        ...workBindings(db, build, runner),
+        ...workBindings(
+          db,
+          build,
+          runner,
+          checkout
+            ? {
+                data: home,
+                checkout,
+                files: { get: async () => expect.unreachable() },
+                ownsInstance: async () => true,
+              }
+            : undefined,
+        ),
         ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
       ]);
       send = handle;
@@ -803,13 +826,73 @@ export function startedServiceTests(cli: {
     it("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
     it("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
     it("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
+    it("stops, retries a failed copy while paused, then cancels once and returns the verified handover", async () => {
+      let copies = 0;
+      const { grant, factory, seedItem, items, intakes, outbox } = await setup(undefined, [], async ({ folder }) => {
+        if (++copies === 1) throw new Error("copy failed");
+        mkdirSync(join(folder, "work"));
+        return "No change was recorded, starting from the ticket base";
+      });
+      grant(1);
+      const id = "item-1";
+      await seedItem(id);
+      const intake = intakes.get(id) ?? expect.unreachable();
+      Object.assign(intake, { repository: "repository", base_revision: "a".repeat(40) });
+      Object.assign(intake.ticket, { objective: { text: password, labels: clean } });
+      const state = (status: string) =>
+        items.set(id, {
+          item_id: id,
+          status,
+          depth: 0,
+          work_type: "task",
+          cohort: { variant: "stable" },
+          manifest_id: null,
+          fact_ref: "start",
+          revision: "1",
+          route: [],
+          edges: [],
+          links: [],
+          end_reason: null,
+          ci_wait_until: null,
+        });
+      state("running");
+      const push = outbox.push.bind(outbox);
+      spyOn(outbox, "push").mockImplementation((row) => {
+        const command = row.payload as { variant: string };
+        state(command.variant === "stop" ? "paused" : "cancelled");
+        return push(row);
+      });
+      const take = () => factory("take-over", id, "--json");
+      const first = await take();
+      expect(first.code, first.output).toBe(1);
+      expect(first.output).toContain("could not be verified");
+      expect(items.get(id)?.status).toBe("paused");
+      expect(items.get(id)?.taken_at).toBeUndefined();
+      expect((await factory("cancel", id, "stop")).output).toContain("takeover_under_way");
+      expect(items.get(id)?.status).toBe("paused");
+      const second = await take();
+      expect(second.code, second.output).toBe(0);
+      const { checkout, file, command } = JSON.parse(second.output);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      const text = readFileSync(file, "utf8");
+      expect(text).toContain("No change was recorded");
+      expect(text).toContain("[withheld]");
+      expect(text).not.toContain(password);
+      expect(command).toContain(checkout);
+      expect(command).toContain("codex 'Read ../HANDOVER.md");
+      expect((await factory("take-over", id)).output).toContain(file);
+      expect(copies).toBe(2);
+      expect(items.get(id)?.taken_at).toBeDefined();
+      expect(outbox.slice(-2).map((row) => row.payload)).toMatchObject([{ variant: "stop" }, { variant: "cancel" }]);
+    });
+
     it("the terminal lets only the project owner take over ended work without dispatching anything", async () => {
       const { grant, seedItem, factory, owner, items, outbox, enableChat, terminalOf } = await setup();
       grant(1);
       const id = "item-1";
       await seedItem(id);
       const take = () => factory("take-over", id);
-      expect((await take()).output).toContain("Only a cancelled or failed item can be taken over.");
+      expect((await take()).output).toContain("Take-over needs an admitted item");
       items.set(id, {
         item_id: id,
         status: "cancelled",

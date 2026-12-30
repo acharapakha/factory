@@ -4,6 +4,7 @@ import {
   validateId,
   validateItemId,
   validateSettingsSnapshotResult,
+  validateTransitionRecordRequest,
   validateWorkTypePackEntry,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
@@ -14,6 +15,7 @@ import { read as approval, newestOfItem } from "../statements/approvals.ts";
 import {
   direction,
   earlierLabels,
+  handoverRuns,
   itemReviews,
   lastReviews,
   type ReviewRow,
@@ -28,6 +30,7 @@ import {
   workRuns,
 } from "../statements/assemblies.ts";
 import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
+import { byItem } from "../statements/citations.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect, publications, publicationUpdates } from "../statements/effects.ts";
@@ -37,6 +40,7 @@ import { missingWorkflows } from "../statements/lost-items.ts";
 import { type ItemTiming, itemIntervals, itemTurnTimings } from "../statements/observations.ts";
 import { questionsHeld } from "../statements/releases.ts";
 import { continuation, openQuestions, remarks } from "../statements/remarks.ts";
+import { itemEvidence, maxItemEvidence } from "../statements/run-evidence.ts";
 import { itemAttemptUsage, itemTurns, itemUsage, reviewLabels, runReport, runResult } from "../statements/runs.ts";
 import { lastSnapshot, snapshotByRef } from "../statements/settings.ts";
 import * as ship from "../statements/ship.ts";
@@ -150,6 +154,27 @@ export function reads(tx: Tx, projectId: string) {
     },
     /** What `readWork` gives. */
     work: async (itemId: string) => (await workOf(tx, known(itemId))) ?? null,
+    handoverRuns: (id: string) => tx.query(handoverRuns, known(id)),
+    async handoverHistory(id: string) {
+      const [snapshot] = await tx.query(itemEvidence, known(id), maxItemEvidence);
+      if (!snapshot?.content) throw new Error("Incomplete item evidence");
+      const { entries, artifacts } = snapshot.content;
+      const rounds = entries.flatMap(({ body }) => {
+        if (body.variant !== "fact" || body.factType !== "item.transition") return [];
+        const request = body.data?.value;
+        return validateTransitionRecordRequest(request) &&
+          request.itemId === id &&
+          request.enteredStage &&
+          request.reasonRef
+          ? [{ visit: request.enteredStage.traversalId, reason: request.reasonRef }]
+          : [];
+      });
+      return {
+        rounds,
+        artifacts: artifacts.filter((a) => a.mediaKind === "stage_finding"),
+        citations: await tx.query(byItem, id, false),
+      };
+    },
     workRuns: (itemId: string) => tx.query(workRuns, known(itemId)),
     /** The items that tickets started, each with its work, the newest start first, from the one that follows `after`. */
     async startedWork(after: string | null, limit: number) {
@@ -382,6 +407,20 @@ export async function readPlanAnswer(
   const author = writers.find(({ runId }) => runId === report.runId);
   const reviewer = reviewers.find(({ runId }) => runId === review.runId);
   return author && reviewer && author.provider !== reviewer.provider ? { ...review, answer: review.answer } : null;
+}
+
+/** Serialize the final host write with the owner's takeover of an already-ended item. */
+export function closePublication(
+  ctx: ProjectContext,
+  itemId: string,
+  operationId: string,
+  close: () => Promise<boolean>,
+) {
+  return repository(ctx).run(async (tx) => {
+    await tx.query(ship.holdItem, itemId);
+    if (!(await tx.query(items.endedPublications, operationId)).length) return false;
+    return close();
+  });
 }
 
 /** Runs `work` on one read-only snapshot: all its reads see the same commit. */

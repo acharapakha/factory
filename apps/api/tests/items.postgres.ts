@@ -51,9 +51,17 @@ import {
   relayOnce,
   reserveTurn,
   revokeRuntimeRelease,
+  takeOverWork,
   takeStageTurn,
 } from "@acharapakha/factory-platform-db";
-import { clean, closeLiveProjects, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
+import {
+  clean,
+  closeLiveProjects,
+  now,
+  openOwner,
+  openProject,
+  startRun,
+} from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { intakeBindings } from "../src/bindings/intake.ts";
@@ -614,6 +622,59 @@ describe("items", () => {
   afterEach(closeLiveProjects);
 
   afterEach(() => closeFixtures());
+
+  it("reserves before stop, keeps the reservation after failure and only records a verified end", async () => {
+    const project = await setup();
+    const { projectId, asOwner, start, owner } = project;
+    const { context } = await openOwner(project);
+    const ref = (await start("first")).resultingRef;
+    const id = ref?.id;
+    if (!validateItemId(id) || !ref?.provenanceRef) expect.unreachable();
+    await recordAdmission(context, ref.provenanceRef, {
+      variant: "admitted",
+      repository: "repo",
+      baseRevision: "base",
+    });
+    await asOwner(
+      `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin',null)`,
+      [projectId, id],
+    );
+    const request = {
+      commandId: "take",
+      target: id,
+      operationName: "TakeOverWork",
+      originalSchemaId: "urn:factory:work:TakeOverWork:1",
+      payload: {},
+      preconditions: {},
+      causation: { variant: "root" as const, correlationId: "take" },
+      servingBuild: "test",
+    };
+    let folder = "";
+    const state = async (status: string) => {
+      await asOwner("update public.items_projection set status=$3 where project_id=$1 and item_id=$2", [
+        projectId,
+        id,
+        status,
+      ]);
+    };
+    await expect(
+      takeOverWork(context, request, async (hold) => {
+        expect(hold.prior).toBe("running");
+        folder = hold.folder;
+        await state("paused");
+        expect(await readTogether(context, (read) => read.handoverRuns(id))).toEqual([]);
+        throw new Error("copy failed");
+      }),
+    ).rejects.toThrow("copy failed");
+    expect((await owner.getWorkStatus(id)).status).toBe("paused");
+    const result = await takeOverWork(context, request, async (hold) => {
+      expect(hold.folder).toBe(folder);
+      await state("cancelled");
+      expect((await start("again")).decline?.recovery).toEqual({ variant: "ref", recoveryRef: "ticket_taken_over" });
+    });
+    expect(result.disposition).toBe("applied");
+    expect((await owner.getWorkStatus(id)).status).toBe("taken_over");
+  });
 
   for (const end of ["cancelled", "failed"]) {
     it(`only the verified owner can take over a ${end} item and keep its publication`, async () => {

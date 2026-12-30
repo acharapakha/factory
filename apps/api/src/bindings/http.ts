@@ -333,7 +333,11 @@ export function httpHandler(
     };
     const cleanResult = async (value: unknown) => {
       const result = await scan(value);
-      if (route.operationId === "SubmitDirection" && result !== "clean" && result !== "quarantined")
+      if (
+        (route.operationId === "SubmitDirection" || route.operationId === "TakeOverWork") &&
+        result !== "clean" &&
+        result !== "quarantined"
+      )
         throw new OperationProblem(result);
       return result === "clean";
     };
@@ -348,6 +352,7 @@ export function httpHandler(
       route.operationId === "GetWorkStatus" ||
       route.operationId === "GetWorkReview" ||
       route.operationId === "ListWork" ||
+      route.operationId === "TakeOverWork" ||
       route.operationId === "SubmitDirection" ||
       route.operationId === "ListSuggestions" ||
       route.operationId === "ListSuggestionWork" ||

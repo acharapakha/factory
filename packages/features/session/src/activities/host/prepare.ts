@@ -16,7 +16,7 @@ import { hash, privateParent, Refusal, read, requireHost, take } from "./private
 import type { checks } from "./probe.ts";
 import { attach } from "./proxy.ts";
 import { scan, withhold } from "./scan.ts";
-import { reportWork, retireWork, workLocation } from "./unfinished.ts";
+import { heldForHandover, reportWork, retireWork, workLocation } from "./unfinished.ts";
 import { serveWorkspaceTools } from "./workspace-tools/index.ts";
 
 export type Checks = ReturnType<typeof checks>;
@@ -197,6 +197,7 @@ async function prepareOnce(
       projectId,
       activeValues: () => values(true),
     };
+    if (writer) requireHost(!(await heldForHandover(root, runId)), "turn_lost");
     const carried = await fresh.take(receipt, revision, writer ? box : undefined);
     const slot = writer && revision && folders.workspace && workLocation(receipt, folders.workspace, revision);
     const kept =
@@ -204,7 +205,8 @@ async function prepareOnce(
         ? await fresh.recoverWork(resources, revision, slot, { box, output })
         : undefined;
     if (slot && revision && folders.workspace) await resources.saveWork({ workspace: folders.workspace, revision });
-    if (kept) await retireWork(kept.path, (line) => reportWork(host, "unfinished_work_remove_failed", line));
+    if (kept && !(await heldForHandover(root, runId)))
+      await retireWork(kept.path, (line) => reportWork(host, "unfinished_work_remove_failed", line));
     const recoveryNote = kept?.note ?? carried?.note;
     const continued =
       !recoveryNote && earlier ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection) : undefined;

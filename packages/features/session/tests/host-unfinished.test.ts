@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { validateFence, validateLogicalTurn } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
+import { handoverCheckout, keepForHandover } from "../src/activities/host/index.ts";
 import { closeHostFixtures, execution, fixtureHost, hash, lookup, text, turn } from "./host-fixture.ts";
 
 const revision = "1".repeat(40);
@@ -121,6 +122,73 @@ describe("unfinished writer work", () => {
       mock.restore();
       jest.useRealTimers();
     }
+  });
+
+  it("retains the original on a failed move and verifies an independent checkout after retry", async () => {
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    f.edit();
+    const runs = join(f.root, "runs");
+    await keepForHandover(f.root, execution.fence.runId);
+    const blocker = join(runs, "kept");
+    writeFileSync(blocker, "blocked");
+    await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+    expect(readFileSync(f.extra, "utf8")).toBe("uncommitted");
+    rmSync(blocker);
+    await host.end();
+    const [source] = f.kept();
+    if (!source) expect.unreachable();
+    mkdirSync(join(source, ".git", "objects"));
+    writeFileSync(join(source, ".git", "HEAD"), revision);
+    writeFileSync(join(source, ".git", "index"), "index");
+    writeFileSync(join(source, "ignored"), "ignored");
+    const folder = join(f.root, "owner");
+    mkdirSync(folder);
+    const input = {
+      folder,
+      runs,
+      writers: [{ ...execution.logicalTurn, runId: execution.fence.runId, base: revision, stopped: true }],
+      repository: join(f.root, "project"),
+      base: revision,
+      branch: "owner",
+    };
+    const scanned: string[] = [];
+    await handoverCheckout(
+      input,
+      async (value) => {
+        scanned.push(value);
+        return true;
+      },
+      ({ cwd, args }, done) => {
+        expect(cwd.startsWith(runs)).toBe(false);
+        const output = args.includes("remote.origin.url")
+          ? "https://example.invalid/team/project.git"
+          : args.includes("cat-file")
+            ? "commit\n"
+            : args.includes("ls-files")
+              ? `100644 ${revision} 0\ttracked\0`
+              : args.includes("check-ignore")
+                ? "ignored\0"
+                : args.includes("rev-parse") || args.includes("write-tree")
+                  ? revision
+                  : "";
+        done(null, Buffer.from(output), Buffer.alloc(0));
+      },
+    );
+    const copy = join(folder, "work");
+    expect(readFileSync(join(copy, "new"), "utf8")).toBe("uncommitted");
+    expect(readFileSync(join(copy, "tracked"), "utf8")).toBe("committed");
+    expect(scanned.join(" ")).toContain("uncommitted");
+    expect(existsSync(join(copy, "ignored"))).toBe(false);
+    expect(existsSync(join(copy, ".git", "config"))).toBe(false);
+    expect(f.kept()).toEqual([source]);
+    const noGit = () => expect.unreachable();
+    await expect(
+      handoverCheckout({ ...input, writers: [...input.writers, ...input.writers] }, noGit, noGit),
+    ).rejects.toThrow("multiple_writers");
+    rmSync(source, { recursive: true });
+    await expect(handoverCheckout(input, noGit, noGit)).rejects.toThrow("missing_writer");
   });
 
   it("takes the workspace left by a crashed host", async () => {

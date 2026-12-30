@@ -1,12 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { type AssemblyReceipt, type RunId, validateRunId } from "@acharapakha/factory-contracts";
+import { type RunId, validateRunId } from "@acharapakha/factory-contracts";
 import { MAX_RUNS } from "../../questions.ts";
 import type { SessionHostOptions } from "./bindings.ts";
-import { hash } from "./private.ts";
+import { hash, read, replace } from "./private.ts";
 
-export function workLocation(receipt: AssemblyReceipt, workspace: string, revision: string) {
+// Cleanup also runs at startup, before the runner can ask the database about ended items.
+const marker = (root: string, run: string) => join(root, `handover-${hash(run).slice(7)}`);
+export const keepForHandover = (root: string, run: string) => replace(marker(root, run), "keep");
+export const heldForHandover = async (root: string, run: string) => (await read(marker(root, run))) !== undefined;
+
+export function workLocation(
+  receipt: { projectId: string; runId: string; assignmentId: string },
+  workspace: string,
+  revision: string,
+) {
   const { projectId, assignmentId, runId } = receipt;
   const run = dirname(workspace);
   if (!isAbsolute(workspace) || basename(workspace) !== "workspace" || basename(run) !== runId) return;
@@ -41,17 +50,18 @@ export async function retireWork(path: string, report: (line: string) => void) {
   return true;
 }
 
-export async function parkWork(host: SessionHostOptions, workspace: string, slot: string, name: string) {
+export async function parkWork(host: SessionHostOptions, workspace: string, slot: string, name: string, held: boolean) {
   try {
     // On a retry of cleanup the original path may already have been moved.
     if (!(await lstat(workspace).catch((error) => (absent(error) ? undefined : Promise.reject(error))))) return true;
-    if (!(await retireWork(slot, () => {}))) throw new Error("kept workspace could not be replaced");
+    if (held && (await workMember(slot))) throw new Error("kept workspace already present");
+    if (!held && !(await retireWork(slot, () => {}))) throw new Error("kept workspace could not be replaced");
     await mkdir(slot, { recursive: true, mode: 0o700 });
     await rename(workspace, join(slot, name));
     return true;
   } catch {
-    reportWork(host, "unfinished_work_keep_failed", "The workspace could not be moved and will be emptied");
-    return false;
+    reportWork(host, "unfinished_work_keep_failed", "The workspace could not be moved and cleanup must retry");
+    throw new Error("unfinished_work_keep_failed");
   }
 }
 

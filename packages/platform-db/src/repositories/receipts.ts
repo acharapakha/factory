@@ -9,6 +9,8 @@ import { commandKey, digest, type JsonValue } from "@acharapakha/factory-contrac
 import type { ProjectContext } from "../bindings.ts";
 import { COMMAND_RECEIPT_INITIAL, commandReceiptStep } from "../machines/command_receipt.generated.ts";
 import { accept, deliveredCommand, receipt, receiptByKey, recordChannel } from "../statements/delivery.ts";
+import { handover, lockStarts } from "../statements/intakes.ts";
+import { pendingShipment } from "../statements/items.ts";
 import * as relay from "../statements/relay.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
@@ -161,6 +163,24 @@ export async function acceptCommand(
 ): Promise<CommandReceipt> {
   const { target, preconditions, payload, originalSchemaId } = structuredClone(request);
   return disposeCommand(ctx, request, async (tx, key) => {
+    if (request.operationName === "ResumeWork" || request.operationName === "CancelWork") {
+      await tx.query(lockStarts, ctx.projectId);
+      const [held] = await tx.query(handover, target);
+      if (
+        held &&
+        ((await tx.query(pendingShipment, target)).length ||
+          !(
+            typeof preconditions === "object" &&
+            preconditions &&
+            "handover" in preconditions &&
+            preconditions.handover === held.folder
+          ))
+      )
+        return {
+          variant: "declined",
+          decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_under_way" } },
+        };
+    }
     const sent = dispatch?.(key) ?? { contract: originalSchemaId, payload };
     await enqueueIntent(tx, ctx.projectId, { kind: "dispatch", dedupeKey: key, target, preconditions, ...sent }, key);
     return undefined;

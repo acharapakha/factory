@@ -17,7 +17,7 @@ import type { HostAgent } from "./agent-comparison.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
-import { parkWork, retireWork, workLocation } from "./unfinished.ts";
+import { heldForHandover, parkWork, retireWork, workLocation } from "./unfinished.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
 
@@ -149,9 +149,12 @@ export class Resources {
     if (work) this.plan.work = work;
     else if (this.plan.work) delete this.plan.work;
     else return;
-    await this.save().catch(() =>
-      this.#report("unfinished_work_marker_failed", "The workspace's recovery record could not be saved"),
-    );
+    // Never let an agent start if crash recovery would empty its workspace.
+    if (work && !work.finalJournal) await this.save();
+    else
+      await this.save().catch(() =>
+        this.#report("unfinished_work_marker_failed", "The workspace's recovery record could not be saved"),
+      );
   }
   /** Only an attempt without a token can be prepared again. */
   issued() {
@@ -292,9 +295,10 @@ export class Resources {
         const slot = work && workLocation(receipt, work.workspace, work.revision);
         let kept = false;
         if (work && slot) {
-          if (work.finalJournal && (await finished(host.root, work.finalJournal)))
+          const held = await heldForHandover(host.root, receipt.runId);
+          if (!held && work.finalJournal && (await finished(host.root, work.finalJournal)))
             await retireWork(slot, (line) => this.#report("unfinished_work_remove_failed", line));
-          else kept = await parkWork(host, work.workspace, slot, `${receipt.runId}.${this.operationId}`);
+          else kept = await parkWork(host, work.workspace, slot, `${receipt.runId}.${this.operationId}`, held);
         }
         take(
           await emptyRunFolders(containers, {

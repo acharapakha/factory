@@ -9,6 +9,8 @@ import { checkRules } from "./rules.ts";
 import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
+  HANDOVER_HEADER,
+  handoverDetails,
   progressLine,
   SUGGESTION_OWN_COMMITS_HEADER,
   TICKET_LABEL_REFUSALS_HEADER,
@@ -43,6 +45,7 @@ function readReports(header: string | null): AgentReport[] {
 }
 
 export interface CallOptions {
+  readonly onHandover?: (details: ReturnType<typeof handoverDetails>) => void;
   /** Live estimates for this list or status only. Empty also on an older server. */
   readonly onAgentReports?: (reports: readonly AgentReport[]) => void;
   readonly signal?: AbortSignal;
@@ -250,6 +253,14 @@ export function transport({
     if (matches && !matches(value)) throw new Error("Invalid response target");
     if (schemaId === "urn:factory:work:WorkList:1" || schemaId === "urn:factory:work:WorkStatus:1")
       call.onAgentReports?.(readReports(response.headers.get(AGENT_REPORTS_HEADER)));
+    if (path.endsWith("/take-over") && call.onHandover) {
+      const header = response.headers.get(HANDOVER_HEADER);
+      if (header) {
+        const { checkout } = JSON.parse(decodeURIComponent(header));
+        if (typeof checkout !== "string" || !checkout.endsWith("/work")) throw new Error(invalid);
+        call.onHandover(handoverDetails(checkout.slice(0, -5)));
+      }
+    }
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketLabelRefusals) {
       const codes = response.headers.get(TICKET_LABEL_REFUSALS_HEADER);
       if (codes && /^[-cd]{1,500}$/.test(codes)) call.onTicketLabelRefusals(codes);

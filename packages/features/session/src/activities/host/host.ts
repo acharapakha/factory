@@ -31,6 +31,7 @@ import { observations } from "./observer.ts";
 import { type Checks, type Prepared, prepare } from "./prepare.ts";
 import { hash, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
+import { heldForHandover } from "./unfinished.ts";
 import { attemptUsage, recoverUsage } from "./used.ts";
 
 /** What a turn may take when no activity limits it. */
@@ -324,7 +325,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       end.resolve();
       const carried = recorded && earlier && loss.reason === earlier.reason && !stop.aborted ? earlier : undefined;
       if (carried) fresh.keep(request.fence.runId, carried);
-      if (owned && p && (p.exposed.aborted || carried?.patch)) await p.resources.saveWork(undefined);
+      if (owned && p && (p.exposed.aborted || (carried?.patch && !(await heldForHandover(root, request.fence.runId)))))
+        await p.resources.saveWork(undefined);
       // Cleanup already in progress leaves its pending resources for teardown.
       const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
       if (stopped) {

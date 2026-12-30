@@ -83,8 +83,8 @@ It reads the broker's own calls and probes, never the title or text of the chang
 - Once shipment recovery settles, the broker can close an open, unmerged pull request that the item itself opened at a verified push from the same item, including one that updated the pull request.
   It identifies the pull request from stored proof and uses the host’s expected-head check.
   It gives a public reason, leaves the branch in place, and logs unreadable facts and refused closes.
-  The broker checks for a takeover before contacting the host.
-  If the owner takes over after that check, the pull request may still close.
+  The broker checks for a takeover before contacting the host and again under the item lock through the close.
+  A reservation also keeps the pull request open.
   Turn release proceeds independently.
 
 - A verified owner can adopt a matching result or abandon the rest of the operation once no step is uncertain. Only authoritative absence can release a reserved use. An owner check rechecks uncertain writes and prior absences. A verified step stays verified after later edits. A step whose attempts were all rejected needs no further proof. If a probe once judged one of them absent, that write is looked for again. The decision records the owner and cites the probe when one was needed.

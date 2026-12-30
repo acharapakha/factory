@@ -100,6 +100,7 @@ export class ItemStartStore {
     this.#on(storedManifest, () => []);
     this.#raw(itemEvidence, () => [{ evidence: { entries: [], artifacts: [] } }]);
     this.#on(projectActive, () => [true]);
+    this.#on(intakes.handover, () => []);
     this.#on(intakes.lockStarts, () => []);
     this.#on(intakes.lockOrigin, () => []);
     this.#on(intakes.admissionPolicy, () => []);

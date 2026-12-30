@@ -44,6 +44,7 @@ describe("entries", () => {
       "carriedApproval",
       "changeAdmission",
       "checkRunTokenBinding",
+      "closePublication",
       "commitTurn",
       "countUnreadMail",
       "declineCommand",

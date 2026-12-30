@@ -432,7 +432,7 @@ export async function recordTurnUsage(ctx: ProjectContext, usage: sql.TurnUsage)
     await tx.query(sql.saveUsage, ctx.projectId, runId, ...numbers, cacheWriteTokens ?? null);
   });
 }
-/** The runs among these whose item has ended. A run that isn't stored is not among them. */
+/** Ended runs eligible for cleanup. A takeover or reservation protects the source. */
 export async function readEndedRuns(ctx: ProjectContext, runIds: readonly string[]) {
   const asked = [...runIds];
   if (asked.length > 100 || !asked.every((id) => C.validateRunId(id))) invalid("runs");

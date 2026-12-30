@@ -18,6 +18,7 @@ import type { JsonValue } from "@acharapakha/factory-contracts/digest";
 import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
+  HANDOVER_HEADER,
   notMoving,
   roundRetryReason,
 } from "@acharapakha/factory-contracts/words";
@@ -37,6 +38,7 @@ import {
 import { isChat } from "./chat-login.ts";
 import { pullRequestUrl } from "./code-hosts.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
+import { type HandoverHost, prepareHandover } from "./handover.ts";
 import { type Binding, type Handler, JsonWithHeaders, OperationProblem } from "./http.ts";
 
 type Work = NonNullable<Awaited<ReturnType<typeof readWork>>>;
@@ -315,6 +317,7 @@ export function workBindings(
   db: Repositories,
   servingBuild: string,
   live?: Parameters<typeof readAgentReport>[2],
+  host?: HandoverHost,
 ): readonly Binding[] {
   async function withReports(
     caller: ClientPrincipal,
@@ -463,14 +466,31 @@ export function workBindings(
     ["CancelWork", control("CancelWork", "cancel")],
     [
       "TakeOverWork",
-      async (caller, input, { projectId, id }, _stepUp, check) => {
+      async (caller, input, { projectId, id }, _stepUp, check, clean, checkLogin) => {
         const context = await openForOwner(db, caller, projectId);
         if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
         const command = readCommand(input);
         if (command.expectedRevision !== undefined || !validateTakeOverWork(command.payload))
           throw new OperationProblem("invalid_request");
         await check?.();
-        return storeCommand(takeOverWork(context, commandRequest("TakeOverWork", id, command, {}, servingBuild)));
+        // Only the installation owner may receive local paths. Project owners can still mark ended items.
+        const local = host && (await host.ownsInstance(caller)) ? host : undefined;
+        const request = commandRequest("TakeOverWork", id, command, {}, servingBuild);
+        let location: string | undefined;
+        const receipt = await storeCommand(
+          takeOverWork(
+            context,
+            request,
+            local && clean
+              ? async (reservation) => {
+                  location = await prepareHandover(local, context, id, request, reservation, clean, checkLogin);
+                }
+              : undefined,
+          ),
+        );
+        return location && receipt.disposition === "applied"
+          ? new JsonWithHeaders(receipt, { [HANDOVER_HEADER]: location, "cache-control": "no-store" })
+          : receipt;
       },
     ],
   ];

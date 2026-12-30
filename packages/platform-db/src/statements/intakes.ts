@@ -95,6 +95,24 @@ function decode(row: Readonly<Record<string, unknown>>): Intake {
   return { record, ticket, itemId, tryNumber, workType, repository, baseRevision };
 }
 
+export const handover = declare<[string], { folder: string; prior: ItemState }>(
+  "callback",
+  "select folder, prior_status from public.item_handovers where item_id=$1",
+  ({ folder, prior_status: prior }) => {
+    if (!validateId(folder) || !validateItemState(prior)) throw new Error("Invalid handover");
+    return { folder, prior };
+  },
+);
+export const reserveHandover = declare<[string], void>(
+  "callback",
+  `insert into public.item_handovers(project_id,item_id,folder,prior_status)
+   select project_id,item_id,gen_random_uuid(),status from public.items_projection i
+   where item_id=$1 and status not in ('failed','cancelled','closed','delivered')
+   and not exists(select from public.outbox o join public.command_receipts c on c.command_key=o.receipt_key
+     where o.target_ref=i.item_id and o.payload->>'variant' in ('resume','cancel') and c.receipt->>'disposition'='accepted')
+   on conflict do nothing`,
+  () => {},
+);
 export const lockEndedItem = declare<[string], boolean>(
   "callback",
   "select from public.items_projection where item_id=$1 and status in ('cancelled','failed') for update",
@@ -169,7 +187,8 @@ function decodeTry(row: Readonly<Record<string, unknown>>): LatestTry {
     throw new Error("Invalid stored intake");
   return { ...decode(row), status, endReason, undelivered };
 }
-const owned = "i.item_id in (select item_id from public.item_takeovers)";
+const owned =
+  "i.item_id in (select item_id from public.item_takeovers union all select item_id from public.item_handovers)";
 export const heldTickets = declare<[string], Intake>(
   "callback",
   `select ${columns} from public.intakes i where connector_id=$1 and ${owned}`,

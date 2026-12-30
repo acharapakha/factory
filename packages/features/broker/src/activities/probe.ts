@@ -22,7 +22,7 @@ import {
   partialState,
   type StepState,
 } from "@acharapakha/factory-domain/effects";
-import { type ProjectContext, readTogether, recordActivity } from "@acharapakha/factory-platform-db";
+import { closePublication, type ProjectContext, readTogether, recordActivity } from "@acharapakha/factory-platform-db";
 import {
   BASE_MOVED,
   type CodeHostProbeObservation,
@@ -782,7 +782,11 @@ export async function recoverShipment(
       }
       return heads;
     });
-    if (heads && (await closeEndedPull(deps, target, heads))) {
+    if (
+      heads &&
+      itemId &&
+      (await closeEndedPull(deps, target, heads, (write) => closePublication(deps.context, itemId, operationId, write)))
+    ) {
       await recordActivity(
         deps.context,
         {
@@ -837,6 +841,7 @@ async function closeEndedPull(
   deps: Probes,
   target: NonNullable<ReturnType<typeof publishedPull>>,
   heads: ReadonlySet<string>,
+  allowed: (write: () => Promise<boolean>) => Promise<boolean> = (write) => write(),
 ): Promise<boolean> {
   const { repo, branch, prNumber } = target;
   const read = await deps.host.liveFacts({ ...target, effectClass: "open_pr" }).catch(() => null);
@@ -854,17 +859,19 @@ async function closeEndedPull(
   }
 
   const comment = "The factory closed this pull request after the work item ended without merging the change.";
-  const closed = await deps.host.closePr({ repo, prNumber, expectedHeadSha: ref.sha, comment }).catch(() => null);
-  if (closed?.ok) return true;
-  const error = closed?.error;
-  console.warn("Could not close the pull request for an ended shipment.", error?.kind ?? "unreadable");
-  return (
-    error !== undefined &&
-    error.kind !== "ambiguous" &&
-    error.kind !== "rate_limited" &&
-    !(error.kind === "unavailable" && error.retryable) &&
-    !(error.kind === "precondition_failed" && error.reason === HOST_UNREADABLE)
-  );
+  return allowed(async () => {
+    const closed = await deps.host.closePr({ repo, prNumber, expectedHeadSha: ref.sha, comment }).catch(() => null);
+    if (closed?.ok) return true;
+    const error = closed?.error;
+    console.warn("Could not close the pull request for an ended shipment.", error?.kind ?? "unreadable");
+    return (
+      error !== undefined &&
+      error.kind !== "ambiguous" &&
+      error.kind !== "rate_limited" &&
+      !(error.kind === "unavailable" && error.retryable) &&
+      !(error.kind === "precondition_failed" && error.reason === HOST_UNREADABLE)
+    );
+  });
 }
 
 export async function recover(deps: Probes, tx: BrokerTransaction): Promise<"pending" | "needs_owner" | "settled"> {

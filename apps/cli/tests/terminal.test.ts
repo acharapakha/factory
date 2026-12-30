@@ -63,12 +63,12 @@ describe("terminal", () => {
     expect(queue.lastTries[0].ended).toBe("Taken over");
   });
 
-  it("take-over explains why an active item is refused", async () => {
+  it("take-over explains when an item cannot be reserved", async () => {
     const { run } = await setup("still-running");
     const result = await run("take-over", "item-1");
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Only a cancelled or failed item can be taken over.");
-    expect(result.stderr).toContain("A start that never became an item cannot be taken over.");
+    expect(result.stderr).toContain("Take-over needs an admitted item");
+    expect(result.stderr).toContain("no resume or cancellation in flight");
   });
 
   for (const scenario of ["disconnect", "talk-lost"]) {

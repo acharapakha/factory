@@ -12,6 +12,7 @@ export {
 export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, TurnFacts, Values } from "./bindings.ts";
 export { runChangeChecks } from "./change-checks.ts";
 export { hostClean, REPRODUCTIONS } from "./cleanup.ts";
+export { handoverCheckout } from "./handover.ts";
 export { createSessionHost } from "./host.ts";
 export { type Join, type JoinRequest, joinBase } from "./join.ts";
 export { canAbandonTurn } from "./journal.ts";
@@ -26,7 +27,7 @@ export { handleOutput, type OutputHost, type OutputReason, type SessionOutput } 
 export { Refusal } from "./private.ts";
 export { publishTurns } from "./publish.ts";
 export { checkPush, type PocRecord, type PushHost, type PushInput } from "./push.ts";
-export { removeEndedWork } from "./unfinished.ts";
+export { keepForHandover, removeEndedWork } from "./unfinished.ts";
 export {
   emptyRunFolders,
   serveWorkspaceTools,

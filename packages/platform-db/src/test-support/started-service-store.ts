@@ -19,6 +19,8 @@ import * as approvalSql from "../statements/approvals.ts";
 import * as assembliesSql from "../statements/assemblies.ts";
 import * as capacitySql from "../statements/capacity.ts";
 import * as channelSql from "../statements/channel.ts";
+import { checkpoints, visits } from "../statements/checkpoints.ts";
+import { byItem } from "../statements/citations.ts";
 import * as coreSql from "../statements/core.ts";
 import * as deliverySql from "../statements/delivery.ts";
 import * as effectsSql from "../statements/effects.ts";
@@ -28,7 +30,9 @@ import * as lostSql from "../statements/lost-items.ts";
 import * as projectSql from "../statements/project-active.ts";
 import * as relaySql from "../statements/relay.ts";
 import * as remarksSql from "../statements/remarks.ts";
+import { itemEvidence } from "../statements/run-evidence.ts";
 import * as runSql from "../statements/runs.ts";
+import { holdItem, returns, sentBack } from "../statements/ship.ts";
 import * as spendSql from "../statements/spend.ts";
 import * as talkSql from "../statements/talk.ts";
 import type { Statement } from "../statements.ts";
@@ -42,8 +46,8 @@ type IntakeRow = {
   item_id: string;
   try_number: number;
   work_type: string;
-  repository: null;
-  base_revision: null;
+  repository: string | null;
+  base_revision: string | null;
   status: null;
   end_reason: null;
   undelivered: boolean;
@@ -69,6 +73,7 @@ export function openMemoryProject(id: string = crypto.randomUUID()) {
     grants: new Map<string, number>(),
     intakes: new Map<string, IntakeRow>(),
     items: new Map<string, Row>(),
+    handovers: new Map<string, Row>(),
     traversalRuns: [] as Row[],
     spendStarts: [] as Row[],
     spendRuns: [] as Row[],
@@ -162,8 +167,32 @@ function transaction(project: Project): ProjectTx {
         });
         return [];
       }
+      case itemEvidence:
+        return [{ evidence: { entries: [], artifacts: [] } }];
+      case assembliesSql.earlierChange:
+      case assembliesSql.handoverRuns:
+      case visits:
+      case checkpoints:
+      case byItem:
+      case returns:
+      case sentBack:
+      case holdItem:
+        return [];
       case intakesSql.heldTickets:
-        return [...intakes.values()].filter((i) => project.items.get(i.item_id)?.taken_at);
+        return [...intakes.values()].filter(
+          (i) => project.items.get(i.item_id)?.taken_at || project.handovers.has(i.item_id),
+        );
+      case intakesSql.handover: {
+        const row = project.handovers.get(String(first));
+        return row ? [row] : [];
+      }
+      case intakesSql.reserveHandover: {
+        const id = String(first),
+          item = project.items.get(id);
+        if (item?.status === "running" && !project.handovers.has(id))
+          project.handovers.set(id, { folder: crypto.randomUUID(), prior_status: item.status });
+        return [];
+      }
       case intakesSql.lockEndedItem: {
         const item = project.items.get(String(first));
         return item?.status === "failed" || item?.status === "cancelled" ? [{}] : [];
@@ -183,7 +212,7 @@ function transaction(project: Project): ProjectTx {
           .slice(-1)
           .map((i) => ({
             ...i,
-            taken_over: !!project.items.get(i.item_id)?.taken_at,
+            taken_over: !!project.items.get(i.item_id)?.taken_at || project.handovers.has(i.item_id),
           }));
       case intakesSql.deliveryWaits:
         return [];

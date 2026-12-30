@@ -350,6 +350,7 @@ export const endedPublications = declare<[string | null], string>(
    join public.items_projection i on i.project_id=o.project_id and i.item_id=o.proposal->'scope'->>'itemId'
    where ($1::text is null or o.operation_id=$1) and i.status in ('failed','cancelled')
      and not exists(select from public.item_takeovers where item_id=i.item_id)
+     and not exists(select from public.item_handovers where item_id=i.item_id)
      and i.end_reason is distinct from 'cancelled_after_merge'
      and o.state in ('complete','abandoned','superseded_by_route')
      and not exists(select from public.activity_results a where a.workflow_id='publication-cleanup/'||o.operation_id and a.effect_seq=0

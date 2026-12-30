@@ -338,7 +338,9 @@ export const itemTurns = declare<[string], { turns: number; uncounted: number }>
 export const endedRuns = declare<[readonly string[]], C.RunId>(
   "callback",
   `select r.run_id from public.runs r join public.items_projection i on (i.project_id,i.item_id)=(r.project_id,r.item_id)
- where r.run_id=any($1::varchar[]) and i.status in ('delivered','failed','closed','cancelled') order by r.run_id`,
+ where r.run_id=any($1::varchar[]) and i.status in ('delivered','failed','closed','cancelled')
+   and not exists(select from public.item_handovers where item_id=i.item_id)
+   and not exists(select from public.item_takeovers where item_id=i.item_id) order by r.run_id`,
   ({ run_id: runId }) => {
     if (!C.validateRunId(runId)) throw new Error("Invalid stored run");
     return runId;

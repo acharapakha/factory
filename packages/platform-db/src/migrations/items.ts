@@ -3,6 +3,15 @@ import { id, key, scoped } from "./scoped.ts";
 
 const item = key("item_id");
 
+// Reservation before stop. Only item_takeovers means the owner received the work.
+export const handovers: Expansion = {
+  tables: {
+    item_handovers: scoped("platform", { item_id: id, folder: "uuid", prior_status: id }, ["item_id"], {
+      references: { items_projection: item },
+    }),
+  },
+};
+
 export const takeovers: Expansion = {
   tables: {
     item_takeovers: scoped("platform", { item_id: id, command_key: "uuid", taken_at: "instant" }, ["item_id"], {

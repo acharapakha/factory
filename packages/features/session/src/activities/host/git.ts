@@ -200,6 +200,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
           else if (error?.code === 1 && step === "merge-tree" && stdout.length) reject(new Clash(stdout));
           else if (typeof error?.code === "string") reject(new Interrupted(step, "spawn failed"));
           else if (error && EXHAUSTED.test(stderr.toString("latin1"))) reject(new Interrupted(step, "resources"));
+          else if (error?.code === 1 && step === "check-ignore" && !writeFailed && !stderr.length) resolve(stdout);
           else if (error?.code === 1 && step === "merge-base") reject(new NotAncestor(step));
           else if (error && (step === "pack-objects" || step === "fsck")) {
             // Diagnostics are in the C locale. Confirm absence in the same store before blaming the input.
@@ -449,6 +450,13 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
   return {
     init,
     take,
+    local: (args: [string, ...string[]], input?: Buffer, work?: string, index?: string) =>
+      git(args, input, {
+        ...environment,
+        ...(work && { GIT_WORK_TREE: work }),
+        ...(index && { GIT_INDEX_FILE: index }),
+      }),
+    verify,
     updateRef: (ref: string, id: string) => git(["update-ref", ref, id]),
     descends,
     merge,

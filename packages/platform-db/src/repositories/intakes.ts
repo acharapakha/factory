@@ -24,13 +24,14 @@ import { projectActive } from "../statements/project-active.ts";
 import { readSetup } from "../statements/projects.ts";
 import type { QuotaAccount } from "../statements/quota.ts";
 import { release as storedRelease } from "../statements/releases.ts";
+import { holdItem } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
 import { labelCursor } from "./evidence.ts";
 import { enqueueIntent } from "./outbox.ts";
 import { lockQuotaAccount } from "./quota.ts";
-import { type CommandRequest, disposeCommand } from "./receipts.ts";
+import { type CommandRequest, disposeCommand, replayCommand } from "./receipts.ts";
 import { invalid } from "./refusal.ts";
 import { runtimeReleaseOf } from "./releases.ts";
 import { json } from "./runs.ts";
@@ -85,23 +86,46 @@ function itemRef(projectId: string, kind: "item" | "running_item", itemId: strin
 const isRef = (value: object): value is Ref => validateContract("urn:factory:common:Ref:1", value).ok;
 
 /** The first command keeps its time, including when a repeat uses a fresh command ID. */
-export function takeOverWork(ctx: ProjectContext, request: CommandRequest) {
+export async function takeOverWork(
+  ctx: ProjectContext,
+  request: CommandRequest,
+  prepare?: (reservation: ReturnType<typeof sql.handover.decode>) => Promise<void>,
+) {
   const { owner, ownerChannel } = repository(ctx);
   if (!owner || !ownerChannel) invalid("Verified owner required");
   const { target, payload, operationName } = request;
   if (operationName !== "TakeOverWork" || !validateItemId(target) || !validateTakeOverWork(payload))
     invalid("Invalid takeover");
+  let prepared = false;
+  let shipping = false;
+  if (prepare) {
+    const replay = await replayCommand(ctx, request);
+    if (replay && replay.disposition !== "applied") return replay;
+    const reservation = await repository(ctx).run(async (tx) => {
+      await tx.query(sql.lockStarts, ctx.projectId);
+      await tx.query(holdItem, target);
+      if ((await tx.query(pendingShipment, target)).length) return null;
+      if (!replay) await tx.query(sql.reserveHandover, target);
+      return (await tx.query(sql.handover, target))[0];
+    });
+    shipping = reservation === null;
+    if (reservation) {
+      await prepare(reservation);
+      prepared = true;
+    }
+  }
   return disposeCommand(ctx, request, async (tx, key) => {
     await tx.query(sql.lockStarts, ctx.projectId);
-    if (!(await tx.query(sql.lockEndedItem, target))[0])
-      return {
-        variant: "declined",
-        decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_requires_end" } },
-      };
-    if ((await tx.query(pendingShipment, target)).length)
+    const [closed] = await tx.query(sql.lockEndedItem, target);
+    if (shipping || (await tx.query(pendingShipment, target)).length)
       return {
         variant: "declined",
         decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_pending_shipment" } },
+      };
+    if (!closed || (!prepared && (await tx.query(sql.handover, target)).length))
+      return {
+        variant: "declined",
+        decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_requires_end" } },
       };
     await tx.query(sql.takeOver, ctx.projectId, target, key);
     await tx.query(sql.supersedeTrackerUpdates, target, "pending", "unstarted");

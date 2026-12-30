@@ -517,6 +517,11 @@ The agent's CLI on the host has no other way to act.
 
 `removeMirrors(root, journalIds)` deletes the Git mirrors of these turns at `<root>/<journalId>.git`. The host itself calls it for a turn that is lost. For an ended item, call it on the host after the item's workflow has closed, because a push can read a mirror until then. It can be repeated, and it refuses a name that could lead out of the folder. The root itself is trusted: it is a private folder of the owner, and a link in its place is followed.
 
+`handoverCheckout` builds an independent owner branch from one stopped writer, the last sealed change or the ticket base.
+It runs Git only in trusted folders, imports objects and index entries, scans changes, and checks file bytes, modes and links.
+A failed move of unfinished work leaves the workspace and cleanup marker for another try.
+The caller excludes reservations and takeovers from ended-run sweeps.
+
 `removeEndedMirrors(root, ended)` does this for every mirror in the folder whose item has ended, as `ended` says of its run. A mirror without a whole journal stays, and is returned, because nothing says whose it is.
 
 `emptyRunFolders(runtime, sandbox)` empties a run's home, and its workspace if the agent could write there, as the sandbox user in a new container. Call it after the run's own container is removed and before its network and folders are.

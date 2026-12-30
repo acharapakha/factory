@@ -64,6 +64,9 @@ entries: [".", "./temporal", "./sdk", "./words", "./digest", "./operations"]
 
 What crosses every boundary of the factory: JSON Schema 2020-12 shapes, the OpenAPI 3.1 API, AsyncAPI 3 events, the MCP tool catalogue, and one declaration per activity, child workflow, signal and Update. It exists so clients, features, workers and connectors that change on their own schedules share one testable account of the wire.
 
+For a completed handover the optional `Factory-Handover` response header carries percent-encoded JSON with the checkout path, file path and command.
+The SDK derives the command from the validated checkout path.
+
 ## Boundary
 
 - **Owns:** schemas, declarations (name, version, input and result schema, implementing feature, allowed callers, identity, failure modes), generated types, generated standalone validators, the client SDK, canonical JSON and the digests over it, compatibility fixtures and published baselines, and the `contract_lifecycle` machine file with its generated table.

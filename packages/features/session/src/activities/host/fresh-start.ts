@@ -8,7 +8,7 @@ import type { OutputHost } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { Refusal, requireHost } from "./private.ts";
 import { scan, withhold } from "./scan.ts";
-import { reportWork, retireWork, workMember } from "./unfinished.ts";
+import { heldForHandover, reportWork, retireWork, workMember } from "./unfinished.ts";
 import { type CommandEnd, commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
 const limitMs = 30_000;
@@ -226,7 +226,7 @@ export function freshStarts(host: SessionHostOptions) {
     const note = (line: string) => reportWork(host, "unfinished_work_unusable", line);
     const name = await workMember(slot).catch(async () => {
       note("The kept folder could not be opened");
-      await retireWork(slot, () => {});
+      if (!(await heldForHandover(host.root, resources.scope.runId))) await retireWork(slot, () => {});
     });
     if (!name) return;
     const path = join(slot, name);
@@ -280,7 +280,7 @@ export function freshStarts(host: SessionHostOptions) {
     if (!patch) note("The kept workspace could not be read or its changes failed the checks");
     else if (patch.length) {
       const reason = await apply(p.box, revision, patch).catch(async () => {
-        await retireWork(path, note);
+        if (!(await heldForHandover(host.root, resources.scope.runId))) await retireWork(path, note);
         throw new Refusal("unfinished_work_reset_failed");
       });
       if (!reason) return { path, note: `The earlier attempt was interrupted. ${restored} ${goAhead}` };

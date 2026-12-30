@@ -71,6 +71,61 @@ export const launchOf = declare<Execution, C.LaunchContent>(
     return content;
   },
 );
+/** All visits, including the ones a return trimmed from the current route. */
+export const handoverRuns = declare<
+  [string],
+  {
+    runId: C.RunId;
+    assignmentId: C.AssignmentId;
+    visit: string;
+    phase: string;
+    head: string | null;
+    base: string | null;
+    joined?: { head: string; mirror: string };
+  }
+>(
+  "callback",
+  `select r.run_id,r.assignment_id,r.traversal_id,f.run_state->>'tag' phase,r.head_revision,j.head,j.mirror,
+  (select coalesce(v.launch_content#>>'{workspace,continueFrom,headRevision}',v.launch_content#>>'{workspace,start,headRevision}',v.launch_content#>>'{workspace,baseRevision}') from public.session_assemblies a
+    join public.visible_launch_content v using(project_id,session_id)
+    where a.project_id=r.project_id and a.run_id=r.run_id and v.launch_content->>'writer'='true'
+    order by a.generation desc limit 1) base
+  from public.runs r join public.run_fences f using(project_id,run_id)
+  left join public.stage_turns s using(project_id,item_id,traversal_id)
+  left join lateral (
+    select body#>>'{joined,headRevision}' head, body#>>'{joined,mirror}' mirror from public.ship_records
+    where project_id=r.project_id and subject_id=r.item_id and kind='joined' and body#>>'{result,variant}'='joined'
+      and body#>>'{joined,from}'=r.head_revision
+    order by (body#>>'{request,number}')::bigint desc limit 1
+  ) j on true
+  where r.item_id=$1 order by s.sequence,public.run_began_at(r.run_id),r.run_id`,
+  ({
+    run_id: runId,
+    assignment_id: assignmentId,
+    traversal_id: visit,
+    phase,
+    head_revision: head,
+    base,
+    head: joined,
+    mirror,
+  }) => {
+    if (
+      !C.validateRunId(runId) ||
+      !C.validateAssignmentId(assignmentId) ||
+      !C.validateId(visit) ||
+      !C.validateId(phase) ||
+      (head !== null && !C.validateId(head)) ||
+      (base !== null && !C.validateId(base))
+    )
+      throw new Error("Invalid handover run");
+    const run = { runId, assignmentId, visit, phase, head, base };
+    if (joined === null && mirror === null) return run;
+    if (!C.validateId(joined) || !C.validateId(mirror) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(mirror))
+      throw new Error("Invalid joined change");
+    return { ...run, joined: { head: joined, mirror } };
+  },
+);
+
 /** The latest recorded launch of each run, across the item's traversals. */
 export const workRuns = declare<[string], C.WorkRuns["runs"][number]>(
   "callback",
