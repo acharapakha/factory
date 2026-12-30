@@ -1284,9 +1284,11 @@ describe("factory", () => {
     const unused = async () => expect.unreachable();
     for (const command of ["up", "resume"]) {
       const clean = await restartEnvironment(command, caller, unused);
-      expect(clean).toStrictEqual({ ...settings, FACTORY_ENV_FILTERED: "1" });
+      expect(clean).toStrictEqual({ ...settings, FACTORY_ENV_FILTERED: String(process.pid) });
       // Whatever the system adds to the new process, it is not restarted again.
       expect(await restartEnvironment(command, { ...clean, __CF_USER_TEXT_ENCODING: "0x1F5" }, unused)).toBeUndefined();
+      // A mark that someone else left behind lets nothing through.
+      expect(await restartEnvironment(command, { ...caller, FACTORY_ENV_FILTERED: "1" }, unused)).toStrictEqual(clean);
     }
     expect(await restartEnvironment("project", caller, unused)).toBeUndefined();
   });
@@ -1299,7 +1301,11 @@ describe("factory", () => {
         expect(env).toEqual(caller);
         return JSON.stringify({ name: env.BRANCH ?? "default" });
       });
-      expect(clean).toEqual({ COMPOSE_PROJECT_NAME: "blue", FACTORY_TEST_STAND_INS: "", FACTORY_ENV_FILTERED: "1" });
+      expect(clean).toEqual({
+        COMPOSE_PROJECT_NAME: "blue",
+        FACTORY_TEST_STAND_INS: "",
+        FACTORY_ENV_FILTERED: String(process.pid),
+      });
       await expect(restartEnvironment(command, caller, async () => undefined)).rejects.toThrow("Compose project");
     }
   });
