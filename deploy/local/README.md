@@ -186,6 +186,8 @@ A release has no Git repository. Its `build.json` names the commit and the diges
 
 Each line under `The factory can't start yet:` is one thing to do. Then run `pnpm factory:up` again.
 
+After a crash, `pnpm factory:up` stops surviving programs recorded by the earlier launcher and removes its leftover proxy container. It reports each cleanup as it goes.
+
 | It says                                                                                   | Do this                                                                              |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `there is no folder …`                                                                    | Check its disk first. Run `pnpm factory:secrets` only if you want an empty folder.   |
@@ -211,7 +213,7 @@ Each line under `The factory can't start yet:` is one thing to do. Then run `pnp
 | `Unset …`                                                                                 | Remove that variable from your shell. It is for tests.                               |
 | `An earlier start still runs …`                                                           | Run the `kill` command in the line.                                                  |
 | `The command of an earlier backup still runs …`                                           | Wait until it has ended, or run the `kill` command in the line. It may still write.  |
-| `The proxy's container of an earlier start is still there`                                | `docker rm -f factory-proxy`                                                         |
+| `The proxy's container of an earlier start is still there`                                | For `resume`, `stopped` or `up --after-update`, run the printed command.             |
 | `… can't be used. Project file, line …`                                                   | Step 1. Correct that line.                                                           |
 | `The factory runs from its Git repository …`                                              | Clone with Git or install a release with its `build.json`.                           |
 | `Release file … was added`                                                                | Move that file out of the release's folder.                                          |

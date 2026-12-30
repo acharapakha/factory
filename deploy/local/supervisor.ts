@@ -129,6 +129,7 @@ const SITS_OUT = 75;
 const HELD = ["/bin/sh", "-c", 'read -r go && exec "$@" </dev/null', "held"] as const;
 /** For the last lines of a program that has ended. */
 const DRAIN_MS = 2_000;
+export const DEFAULT_STOP_WITHIN_MS = 20_000;
 
 /** Lines of Node that aren't the message of an error: its stack, its values, Node's version and warnings. */
 const NOT_THE_MESSAGE = /^(\s|[}\]]|$|Node\.js v|\(node:|\(Use `node)/;
@@ -265,7 +266,7 @@ export async function supervise(options: Supervision, system: SupervisorSystem =
       return;
     }
     send(child, "SIGTERM");
-    const grace = options.stopWithinMs ?? program.stopWithinMs ?? 20_000;
+    const grace = options.stopWithinMs ?? program.stopWithinMs ?? DEFAULT_STOP_WITHIN_MS;
     const limit = timer(grace);
     if ((await Promise.race([ended, limit.done])) === "late") {
       report(`${program.name} did not stop in ${grace / 1000} s and is killed`);
