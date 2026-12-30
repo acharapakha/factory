@@ -2139,13 +2139,51 @@ describe("items", () => {
     });
   }
 
+  it("an accepted cancel ends a repeatedly refused start and prevents a late send", async () => {
+    const { id, context, owner, cancel, asOwner, relay } = await lostItem("target_rejected");
+    expect((await relay(accepting.inspect))?.state).toBe("pending");
+    await asOwner("update public.outbox set created_at=now()-interval '1 minute',next_try=now() where target_ref=$1", [
+      id,
+    ]);
+    let sends = 0;
+    const targets: RelayTargets = {
+      ...accepting,
+      inspect: async () => ({ state: "missing" }),
+      dispatch: async ({ contract }) => {
+        if (contract.includes("OwnerCommand")) return "target_not_found";
+        sends++;
+        return "target_rejected";
+      },
+    };
+    const late = await relayOnce(context, {
+      ...targets,
+      async check() {
+        await cancel("accept", acceptMissing(id));
+        expect(await relayOnce(context, targets, undefined, "dispatch")).toBeNull();
+        await asOwner(
+          "update public.outbox set claim_until=now(),next_try=now()+interval '1 hour' where target_ref=$1 and claim_id is not null",
+          [id],
+        );
+        expect((await relayOnce(context, targets, undefined, "dispatch"))?.outcome).toBe("applied");
+        return "absent";
+      },
+    });
+    expect(late?.state).toBe("lost_claim");
+    expect((await owner.getWorkStatus(id)).status).toBe("cancelled");
+    await asOwner("update public.outbox set next_try=now() where target_ref=$1", [id]);
+    expect((await relayOnce(context, targets, undefined, "dispatch"))?.state).toBe("dead");
+    expect(sends).toBe(0);
+  });
+
   // A start can reach Temporal and lose its reply before the item stores its first transition.
   it("an unacknowledged start keeps the ticket until the owner can settle it", async () => {
     const { id, relay, cancel, start, owner, context, asOwner } = await lostItem("uncertain");
     await cancel("early");
-    await asOwner("update public.outbox set created_at=now()-interval '1 day',next_try=now() where target_ref=$1", [
-      id,
-    ]);
+    await asOwner(
+      `update public.outbox set created_at=now()-interval '1 day',
+        next_try=case when receipt_key is null then now() else now()+interval '1 hour' end where target_ref=$1`,
+      [id],
+    );
     const expired = await relayOnce(context, {
       ...accepting,
       check: async () => {
@@ -2166,7 +2204,7 @@ describe("items", () => {
 
     // No fact or acknowledged delivery ties this start to a server, even after retention.
     const missing: RelayTargets["inspect"] = async () => ({ state: "missing" });
-    if ((await relay(missing))?.outcome !== "workflow_missing") expect.unreachable();
+    expect((await relay(missing))?.outcome).toBe("retry_exhausted");
     await asOwner("update public.outbox set next_try=now()-interval '8 days' where id=$1", [expired.id]);
     await cancel("late");
     if ((await relay(missing))?.outcome !== "workflow_missing") expect.unreachable();

@@ -151,6 +151,7 @@ The machine definitions live in `machines/` and their generated tables live in `
   An owner who accepts missing history with the exact cancel reason below can do so before or after the recorded end.
   Open workflows still block release.
   For an open item, including one without a turn, the sweep checks closure and host cleanup and queues one recovery per closed execution from the stored start and position.
+  If a research item's workflow closes, the factory leaves the item open with a `workflow_missing` warning without restarting the workflow, and a person can cancel the item.
   Missing history blocks recovery until a later sweep can confirm closure.
   A merged item keeps its merge and needs no ticket place while it waits for the target branch or its repair.
 
@@ -315,7 +316,8 @@ It moves only the stored clock. Used codes stay used, a lock keeps its remaining
   Each attempt shares one deadline at 80% of its lease.
 - `relayOnce(context, targets, leaseMs = 60000, kind?)` returns null when idle. Otherwise it reports the row ID, kind, attempt, state, outcome, safe failure code and whether the row was at least a minute old when claimed. Use `listRelayProblems(context, limit = 100)` for dead rows and pending rows at least a minute old, oldest first. Inventory excludes dead starts known to be undelivered or dismissed, declined owner commands, and dead starts or approval signals for closed, failed or cancelled items. Dead wakes and dead human step signals whose targets have ended also drop out of inventory. The relay keeps their receipts.
 - A claim locks the directory authorization join (`FOR SHARE` on principal, grant or binding, and project), then one due pending row by `(next_try, id)` with `FOR UPDATE SKIP LOCKED`. Commit the fresh claim ID, expiry and incremented attempt before any external call. The finish transaction takes the same directory locks, then locks the same pending row by project, row ID and claim ID with `FOR UPDATE SKIP LOCKED`. It checks expiry after locking and before writing. A lost claim changes nothing. Only a winning completion can then update the matching accepted receipt by command key through `settle_receipt`. Its new disposition and the outbox outcome commit together. No transaction holds two outbox rows. Receipt acceptance inserts the new receipt before the outbox row, so a relay can only see the pair after commit.
-- An owner command waits for pending item and run starts so it cannot overtake them.
+- An owner command waits for pending item and run starts.
+  A whole-item cancel can pass an unclaimed item start after a minute.
   A delivered item can restart only to finish closing.
 - Before sending an item start, the relay checks its exact delivery in Temporal history.
   A failed read before any send can record `never_sent` in `delivery_outcome`.

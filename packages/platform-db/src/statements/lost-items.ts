@@ -54,9 +54,7 @@ export const restart = declare<[string, string], boolean>(
       and jsonb_typeof(input#>'{workDefinition,requiredOutputs}')='array' and input->'stagePlans' ? (input#>>'{workDefinition,initialStage}')
       and input#>>'{intake,projectId}'=project_id::text and input#>>'{intake,sourceObjectId}' is not null
       and (visit is null or (visit ? 'traversalSeq' and input->'stagePlans' ? (visit->>'stageId')))
-      and (input#>>'{workDefinition,typeId}' is distinct from 'research' or (
-        (visit is null or visit->>'stageId'=input#>>'{workDefinition,initialStage}')
-        and not exists(select from public.research_directions where item_id=$1)))
+      and input#>>'{workDefinition,typeId}' <> 'research'
       and (status not in ('running','paused') or manifest_id is not null)
       and (status<>'stopping' or cancel->>'toState'='stopping')
   ), queued as (

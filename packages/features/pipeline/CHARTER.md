@@ -378,6 +378,7 @@ with fixed kinds and carry no turn content or decision evidence.
   Histories before `same-item-rounds` replay the old terminal path.
 - After confirmed workflow closure and cleanup, a replacement execution reconciles the stored position before resuming the same item.
   It retains the revision, traversal, activity sequence, merge and cancellation.
+  If a research item's workflow closes, the factory leaves the item open with a `workflow_missing` warning without restarting the workflow, and a person can cancel the item.
   Missing history leaves the item waiting for the next inspection.
 - A cancel that leaves a ship operation behind has that as its reason.
 - **What the owner should see is recorded when it changes:** the stage the item enters, and until when it waits for CI.

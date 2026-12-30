@@ -57,7 +57,7 @@ export interface RelayTargets {
 
 // Leave ample margin before Temporal drops history after seven days.
 const maxAgeSeconds = 24 * 60 * 60;
-const expired = (row: Claim) => !row.openStart && row.retryAge >= maxAgeSeconds;
+const expired = (row: Claim) => !row.openStart && row.age >= maxAgeSeconds;
 type Result = RelayAnswer | "publication_rejected" | "retry_exhausted" | typeof WORKFLOW_MISSING;
 const invalid = "invalid_dispatch_contract";
 interface Lost {
@@ -95,6 +95,10 @@ async function deliver(
   if (row.ended) return prior === "duplicate" ? prior : "target_rejected";
   if (prior === "absent" && expired(row)) return "retry_exhausted";
   if (prior === "absent" && row.openStart && !row.neverSent && row.age >= 6 * maxAgeSeconds) return "uncertain";
+  if (prior === "absent" && row.openStart) {
+    const [allowed] = await repository(ctx).run((tx) => tx.query(sql.canSendStart, row.id, row.nonce));
+    if (!allowed || limit.signal.aborted) return "uncertain";
+  }
   // The timeout can win while dispatch is still in flight. Drop the proof before calling it.
   if (prior === "absent") row.neverSent = false;
   const result = prior === "absent" ? await targets.dispatch(intent, limit) : prior;
