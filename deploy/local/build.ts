@@ -1,11 +1,12 @@
-import { createHash, hash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { createHash, hash, randomBytes } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { GITLEAKS } from "../../packages/platform/scan/src/pin.ts";
 import { ask, PLAIN, pick } from "./command.ts";
 
 const REPOSITORY = join(import.meta.dirname, "../..");
 const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+export const RELEASE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/;
 const stat = (file: string) => lstatSync(file, { throwIfNoEntry: false });
 
 function contents(file: string, info = stat(file)) {
@@ -134,7 +135,12 @@ function manifest(file: string) {
     !record(value) ||
     !(
       (value.version === 1 && Object.keys(value).length === 4) ||
-      (value.version === 2 && Object.keys(value).length === 5 && digest(value.archive))
+      (value.version === 2 &&
+        digest(value.archive) &&
+        (Object.keys(value).length === 5 ||
+          (Object.keys(value).length === 6 &&
+            typeof value.release === "string" &&
+            RELEASE_VERSION.test(value.release))))
     ) ||
     typeof value.commit !== "string" ||
     !COMMIT.test(value.commit) ||
@@ -157,6 +163,7 @@ function manifest(file: string) {
   }
   return {
     commit: value.commit,
+    release: value.version === 2 && typeof value.release === "string" ? value.release : undefined,
     modules: value.modules,
     files,
     archive: value.version === 2 ? value.archive : undefined,
@@ -164,7 +171,7 @@ function manifest(file: string) {
 }
 
 function release(root: string, file: string) {
-  const { commit, files, modules, archive } = manifest(file);
+  const { commit, release: releaseVersion, files, modules, archive } = manifest(file);
   const actual = inventory(root);
   const paths = new Set([...files.keys(), ...actual.files.keys()]);
   for (const path of [...paths].sort()) {
@@ -180,7 +187,7 @@ function release(root: string, file: string) {
       throw new Error(`Release file ${path} changed.`);
   }
   if (actual.modules !== modules) throw new Error("The release's node_modules changed.");
-  return { commit, archive };
+  return { commit, release: releaseVersion, archive };
 }
 
 /** Verify everything eligible to ship and return the explicit archive entries. */
@@ -193,13 +200,46 @@ export function releaseArchivePaths(root: string): string[] {
   return [...actual.paths, "build.json"];
 }
 
+/** Record the packaged version in a verified staged release manifest. */
+export function recordReleaseVersion(root: string, releaseVersion: string): void {
+  if (!RELEASE_VERSION.test(releaseVersion)) throw new Error("Invalid release version.");
+  if (stat(join(root, ".git"))) throw new Error("Cannot pack a Git checkout.");
+  const file = join(root, "build.json");
+  const { commit, files, modules, archive } = manifest(file);
+  if (!archive) throw new Error("Restage the release to record its archive inventory in build.json.");
+  const build = { version: 2, release: releaseVersion, commit, files: Object.fromEntries(files), modules, archive };
+  const temporary = `${file}.${randomBytes(8).toString("hex")}.new`;
+  writeFileSync(temporary, `${JSON.stringify(build, null, 2)}\n`, { flag: "wx" });
+  try {
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+/** Verify an unpacked release and return its version and 12-character build ID. */
+export function readInstalledRelease(repository = REPOSITORY): {
+  readonly version: string;
+  readonly commit: string;
+  readonly build: string;
+} {
+  const manifestPath = join(repository, "build.json");
+  if (stat(join(repository, ".git")) || !stat(manifestPath)) {
+    throw new Error("This installation is not an unpacked release.");
+  }
+  const { commit, release: version } = release(repository, manifestPath);
+  if (!version) throw new Error("This release has no version in build.json.");
+  return { version, commit, build: commit.slice(0, 12) };
+}
+
 /** Git can find a parent checkout, so select the release before asking Git anything. */
 export async function readBuild(env: NodeJS.ProcessEnv, repository = REPOSITORY, run: typeof ask = ask) {
   const manifestPath = join(repository, "build.json");
   const own = stat(join(repository, ".git"));
   if (!own && stat(manifestPath)) {
-    const { commit } = release(repository, manifestPath);
-    return { commit, build: commit.slice(0, 12) };
+    const { commit, release: version } = release(repository, manifestPath);
+    return { commit, build: commit.slice(0, 12), ...(version !== undefined && { release: version }) };
   }
 
   // A broken .git of its own must not lead to the repository above it.

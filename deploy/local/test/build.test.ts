@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { GITLEAKS } from "../../../packages/platform/scan/src/pin.ts";
-import { readBuild, sameBuild, writeBuild } from "../build.ts";
+import { readBuild, readInstalledRelease, recordReleaseVersion, sameBuild, writeBuild } from "../build.ts";
 import { offline, startCommand } from "./start-command.ts";
 
 const testCleanups: (() => unknown)[] = [];
@@ -208,6 +208,49 @@ describe("build", () => {
     const result = await startCommand(["up"], { HOME, PATH: HOME }, { ...offline, repository: root });
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toMatch(/entry\.ts.*changed/);
+  });
+
+  // Why: an installed release archive carries its version in build.json and must verify integrity before reporting it.
+  it("records and verifies the packaged release version and rejects checkouts or malformed versions", async () => {
+    const { root, file, put } = folder();
+    put("entry.ts", "export {};\n");
+    expect(() => readInstalledRelease(root)).toThrow(/not an unpacked release/);
+
+    writeBuild(root, commit);
+    expect(() => readInstalledRelease(root)).toThrow(/no version in build\.json/);
+    for (const bad of ["", "-1.0.0", "1.2.3\nbad", "1.2.3/bad", "1.2.3 bad"]) {
+      expect(() => recordReleaseVersion(root, bad)).toThrow(/Invalid release version/);
+    }
+
+    recordReleaseVersion(root, "1.2.3-rc.1+4");
+    expect(readInstalledRelease(root)).toStrictEqual({
+      version: "1.2.3-rc.1+4",
+      commit,
+      build: commit.slice(0, 12),
+    });
+    expect(await readBuild({}, root, async () => undefined)).toStrictEqual({
+      commit,
+      build: commit.slice(0, 12),
+      release: "1.2.3-rc.1+4",
+    });
+
+    const recorded = JSON.parse(readFileSync(file("build.json"), "utf8"));
+    for (const invalid of [
+      { ...recorded, release: "" },
+      { ...recorded, release: 123 },
+      { ...recorded, extra: true },
+      { version: 1, release: "1.2.3", commit, files: recorded.files, modules: recorded.modules },
+    ]) {
+      put("build.json", JSON.stringify(invalid));
+      expect(() => readInstalledRelease(root)).toThrow(/build\.json/);
+    }
+
+    put("build.json", `${JSON.stringify(recorded, null, 2)}\n`);
+    mkdirSync(file(".git"));
+    expect(() => readInstalledRelease(root)).toThrow(/not an unpacked release/);
+    rmSync(file(".git"), { recursive: true });
+    put("entry.ts", "changed\n");
+    expect(() => readInstalledRelease(root)).toThrow(/entry\.ts.*changed/);
   });
 });
 
