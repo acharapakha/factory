@@ -230,6 +230,8 @@ async function firstTicket(
     if (readdirSync(folder).some((file) => file.endsWith(".md"))) return;
     const title = (await answer("What should the first ticket do? Press Enter to skip.")).trim();
     if (!title) return;
+    // The tracker refuses such a folder, and a write through a link would land elsewhere.
+    if (!lstatSync(folder).isDirectory()) throw new Error(`${folder} is a link or not a folder.`);
     for (let number = 1; ; number++) {
       try {
         writeFileSync(join(folder, `${number}.md`), `# ${title}\n`, { mode: 0o600, flag: "wx" });

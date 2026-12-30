@@ -11,6 +11,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -221,6 +222,20 @@ describe("setup", () => {
       expect(readFileSync(join(tickets, "1.md"), "utf8")).toBe("# Mine\n");
       expect(readFileSync(join(tickets, "2.md"), "utf8")).toBe("# Other\n");
       expect(said).toStrictEqual(["Created TASK-2. Follow its progress with factory status TASK-2."]);
+    });
+
+    it("nothing is written through a link that took the folder's place during the question", async () => {
+      const { tickets, said, start } = await firstStart();
+      const elsewhere = `${tickets}-elsewhere`;
+      mkdirSync(elsewhere);
+      const problem = await start(() => {
+        rmSync(tickets, { recursive: true });
+        symlinkSync(elsewhere, tickets);
+        return "Lost";
+      });
+      expect(readdirSync(elsewhere)).toStrictEqual([]);
+      expect(said).toStrictEqual([]);
+      expect(problem).toBe(`The first ticket was not saved. ${tickets} is a link or not a folder.`);
     });
 
     it("it is asked for only once tickets start by themselves, and a failed save is said", async () => {
