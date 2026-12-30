@@ -212,10 +212,10 @@ function isSettingsChange(value: unknown): value is ProjectSettingsChange {
   );
 }
 
-function isRequest(value: unknown, text: string): value is ProjectRequest {
+function isRequest(value: unknown, size: number): value is ProjectRequest {
   const identity = ["instanceId", "principalScopeId", "requestId", "name", "since"];
   if (!fields(value, identity, ["repository", "linearTeam", "providers", "allowedHosts", "change"])) return false;
-  if (Buffer.byteLength(text) > ("change" in value ? changeLimit : requestLimit)) return false;
+  if (size > ("change" in value ? changeLimit : requestLimit)) return false;
   const { instanceId, principalScopeId, since, ...input } = value;
   return (
     ("change" in value
@@ -371,7 +371,23 @@ function loneLegacyProject(home: string) {
   return !readdirSync(folder).some(isNamedProjectFile);
 }
 
+// The launcher installs a named project by linking its draft and keeps both names.
+function linkedDraft(file: string, fd: number) {
+  const folder = join(dirname(dirname(file)), "project-requests");
+  privateFolder(folder);
+  const project = fstatSync(fd, { bigint: true });
+  return readdirSync(folder).some((name) => {
+    if (!/^[0-9a-f]{64}\.draft\.yaml$/.test(name)) return false;
+    const draft = lstatSync(join(folder, name), { bigint: true, throwIfNoEntry: false });
+    return draft?.dev === project.dev && draft.ino === project.ino && draft.nlink === 2n;
+  });
+}
+
 export function readPrivateText(file: string, limit: number, kind: "record" | "named" | "legacy" = "record") {
+  return readPrivateFile(file, limit, kind)?.text;
+}
+
+function readPrivateFile(file: string, limit: number, kind: "record" | "named" | "legacy") {
   if (file !== join(dirname(file), basename(file))) throw new Error("Invalid project request file name.");
   let fd: number;
   try {
@@ -391,9 +407,8 @@ export function readPrivateText(file: string, limit: number, kind: "record" | "n
       (mode !== 0o600 && !(kind === "legacy" && legacyProjectMode(mode) && loneLegacyProject(dirname(file))))
     )
       throw new Error("Unsafe project request record.");
-    // The launcher installs a named project by linking its draft and keeps both names.
     // Without a name left, it was replaced after it was opened. It is still whole, and as it was a moment ago.
-    if (kind !== "named" && stat.nlink > 1) {
+    if (stat.nlink > 1 && !(kind === "named" && stat.nlink === 2 && linkedDraft(file, fd))) {
       if (file.endsWith(".request.json") || file.endsWith(".control.json")) finishPublication(file, fd);
       if (fstatSync(fd).nlink > 1) throw new Error("Linked project request record.");
     }
@@ -406,7 +421,7 @@ export function readPrivateText(file: string, limit: number, kind: "record" | "n
       size += count;
     }
     if (size > limit) throw new Error("Project request record is too large.");
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)), size };
   } finally {
     closeSync(fd);
   }
@@ -414,18 +429,18 @@ export function readPrivateText(file: string, limit: number, kind: "record" | "n
 
 function readRecord<T>(
   file: string,
-  valid: (value: unknown, text: string) => value is T,
+  valid: (value: unknown, size: number) => value is T,
   limit = requestLimit,
 ): T | undefined {
-  const text = readPrivateText(file, limit);
-  if (text === undefined) return;
+  const record = readPrivateFile(file, limit, "record");
+  if (!record) return;
   let value: unknown;
   try {
-    value = JSON.parse(text);
+    value = JSON.parse(record.text);
   } catch {
     throw new Error("Project request record is not valid UTF-8 JSON.");
   }
-  if (!valid(value, text)) throw new Error("Invalid project request record.");
+  if (!valid(value, record.size)) throw new Error("Invalid project request record.");
   return value;
 }
 
@@ -457,7 +472,7 @@ export async function store(folder: string, request: ProjectRequest) {
   privateFolder(folder);
   const text = JSON.stringify(request);
   const candidate: unknown = JSON.parse(text);
-  if (!isRequest(candidate, text)) throw new Error("Invalid project request record.");
+  if (!isRequest(candidate, Buffer.byteLength(text))) throw new Error("Invalid project request record.");
   const key = requestKey(candidate);
   const { request: file } = requestPaths(folder, key);
   const stored = await publish(file, text, key);

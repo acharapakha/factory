@@ -200,6 +200,21 @@ configuration:
     expect((await as("owner").listInstanceProjects()).projects[0]?.proposedDevcontainer).toBe(".devcontainer.json");
   });
 
+  it("withholds a named project's environment with an unrelated link, even alongside its draft", async () => {
+    const { as, folder, publish } = await setup();
+    publish({ open: true }, { names: { [first]: "docs" } });
+    const projects = join(dirname(folder), "projects");
+    mkdirSync(projects, { mode: 0o700 });
+    const file = join(projects, "docs.yaml");
+    writeFileSync(file, base, { mode: 0o600 });
+    linkSync(file, join(folder, "other"));
+    writeFileSync(join(folder, `${"a".repeat(64)}.draft.yaml`), base, { mode: 0o600 });
+    const list = async () => (await as("owner").listInstanceProjects()).projects[0];
+    expect(await list()).not.toHaveProperty("environment");
+    linkSync(file, join(folder, `${"b".repeat(64)}.draft.yaml`));
+    expect(await list()).not.toHaveProperty("environment");
+  });
+
   it("shows a readable legacy environment only while project.yaml is the sole project file", async () => {
     const { as, folder } = await setup();
     const file = join(dirname(folder), "project.yaml");
