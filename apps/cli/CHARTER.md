@@ -22,7 +22,9 @@ Of the workspace it may import the generated client (`contracts/sdk`), the HTTP 
 Its tests may also import the process testkit.
 It can also use Node built-ins and declared packages.
 
-A token is never read from the command line. The registry escapes control codes in all command output. The separate read-only viewer draws activity on the terminal during attach.
+A token is never read from the command line.
+The registry escapes control codes in all command output.
+The separate read-only viewer draws activity and the latest command on the terminal during attach.
 
 ## Interface
 
@@ -80,7 +82,11 @@ A token is never read from the command line. The registry escapes control codes 
   Without a run ID and with no agent working, the command tries only the newest run that has not ended.
   A folder can open only after preparation and before the run ends.
   The agent can see and overwrite edits, so keep the editor in restricted mode.
-- `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input. Leave with Ctrl-B d. It takes no `--json`. The CLI sends the client binding over private IPC. Only the viewer draws the activity, and the registry prints the outcome.
+- `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input.
+  Leave with Ctrl-B d.
+  It takes no `--json`.
+  The CLI sends the client binding and whether the project offers `GetRunCommand` over private IPC.
+  The viewer draws the activity and command, and the registry prints the outcome.
 - `factory take-over <item>` records that the owner took over a cancelled or failed item.
   Status and list show when the owner took over.
   The queue marks a taken-over last try as “Taken over”.

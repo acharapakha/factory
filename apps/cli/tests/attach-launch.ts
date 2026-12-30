@@ -7,6 +7,7 @@ import type { createRegistry } from "../src/index.ts";
 type Spawn = NonNullable<NonNullable<Parameters<typeof createRegistry>[1]>["spawnViewer"]>;
 
 export function fakeViewer() {
+  let commands: boolean | undefined;
   let root: string | undefined;
   const spawn: Spawn = (command, args, options) => {
     expect(command).toBe(process.execPath);
@@ -24,7 +25,8 @@ export function fakeViewer() {
       kill() {
         return true;
       },
-      send(binding: { baseUrl: string; token: string; root: string }) {
+      send(binding: { baseUrl: string; token: string; root: string; commands?: boolean }) {
+        commands = binding.commands;
         root = binding.root;
         expect(existsSync(root)).toBe(true);
         const client = createClient({ ...binding, projectId: "proj-1" });
@@ -43,6 +45,7 @@ export function fakeViewer() {
   };
   return {
     spawn,
+    commands: () => commands,
     expectCleaned() {
       if (!root) expect.unreachable("missing viewer directory");
       expect(existsSync(root)).toBe(false);
