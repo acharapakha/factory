@@ -11,10 +11,15 @@ export const isHostName = (name: string): boolean =>
 const MAX_FILE = 64 * 1024;
 
 /** Read the owner's file before each new sandbox. A read or parse failure cannot restore an older grant. */
-export async function sandboxHosts(proxy: HostSettings["proxy"], projectId: ProjectId): Promise<readonly string[]> {
+export async function sandboxHosts(
+  proxy: HostSettings["proxy"],
+  projectId: ProjectId,
+): Promise<readonly string[] | "any"> {
   const path = proxy?.projectFile;
   if (!proxy || !path) return proxy?.hosts ?? [];
-  const invalid = new Error("Cannot read the project's allowedHosts. Check the owner file and its permissions.");
+  const invalid = new Error(
+    "Cannot read the project's internet (open or listed) or allowedHosts. Check the owner file and its permissions.",
+  );
   try {
     await using file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const info = await file.stat();
@@ -33,6 +38,12 @@ export async function sandboxHosts(proxy: HostSettings["proxy"], projectId: Proj
     const doc = parseDocument(text, { prettyErrors: false, stringKeys: true });
     if (doc.errors.length || doc.warnings.length || !isMap(doc.contents) || doc.get("projectId") !== projectId)
       throw invalid;
+    if (doc.has("internet")) {
+      const internet = doc.get("internet", true);
+      if (!isScalar(internet) || internet.tag || internet.anchor) throw invalid;
+      if (internet.value === "open") return "any";
+      if (internet.value !== "listed") throw invalid;
+    }
     if (!doc.has("allowedHosts")) return proxy.hosts;
     const list = doc.get("allowedHosts", true);
     if (!isSeq(list) || list.tag || list.anchor) throw invalid;

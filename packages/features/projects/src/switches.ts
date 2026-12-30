@@ -43,6 +43,10 @@ export function criticalPathsIn(setting = "[]"): readonly string[] {
   return paths;
 }
 
+export function internetOf({ internet = "listed" }: Record<string, unknown>) {
+  return internet === "open" || internet === "listed" ? internet : undefined;
+}
+
 /** The same hostname grammar as the runner and proxy. */
 export const isAllowedHost = (name: unknown): name is string =>
   typeof name === "string" &&

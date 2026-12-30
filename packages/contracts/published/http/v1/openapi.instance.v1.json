@@ -1601,6 +1601,16 @@
                     "matches": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" } },
                     "missingHosts": { "$ref": "#/components/schemas/ProjectNetworkHosts_v1" }
                   }
+                },
+                "environment": {
+                  "description": "The owner's environment as JSON text, null when unset. Absent when unavailable.",
+                  "type": "string"
+                },
+                "proposedDevcontainer": {
+                  "description": "A file on the target branch that the owner can select explicitly.",
+                  "type": "string",
+                  "x-factory-open": true,
+                  "x-extensible-enum": [".devcontainer/devcontainer.json", ".devcontainer.json"]
                 }
               }
             }

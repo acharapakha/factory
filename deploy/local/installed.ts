@@ -66,7 +66,9 @@ export function invocation(args: readonly string[], entry = import.meta.filename
   const help =
     args.length === 0 || (args.length === 1 && (command === "help" || command === "--help" || command === "-h"));
   const version = args.length === 1 && command === "--version";
-  const program = command !== undefined && launcherCommands.includes(command) ? join(local, "factory.ts") : terminal;
+  const projectCli = command === "project" && (args[1] === "list" || args[1] === "change");
+  const program =
+    !projectCli && command !== undefined && launcherCommands.includes(command) ? join(local, "factory.ts") : terminal;
   return { root, help, version, program, args: [...args] };
 }
 

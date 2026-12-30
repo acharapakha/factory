@@ -98,3 +98,11 @@ properties:
             matches:
               type: array
               items: { $ref: "urn:factory:projects:ProjectTeamMatch:1" }
+        environment:
+          description: The owner's environment as JSON text, null when unset. Absent when unavailable.
+          type: string
+        proposedDevcontainer:
+          description: A file on the target branch that the owner can select explicitly.
+          type: string
+          enum: [.devcontainer/devcontainer.json, .devcontainer.json]
+          x-factory-open: true
