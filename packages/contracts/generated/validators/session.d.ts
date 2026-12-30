@@ -25,6 +25,7 @@ import type { ReproductionRequest } from "../types/session/ReproductionRequest.t
 import type { ReviewAnswer } from "../types/session/ReviewAnswer.ts";
 import type { RunActions } from "../types/session/RunActions.ts";
 import type { RunActivity } from "../types/session/RunActivity.ts";
+import type { RunCommand } from "../types/session/RunCommand.ts";
 import type { RunCommandSignal } from "../types/session/RunCommandSignal.ts";
 import type { RunFence } from "../types/session/RunFence.ts";
 import type { RunOutcome } from "../types/session/RunOutcome.ts";
@@ -85,6 +86,7 @@ export declare const validateReproductionRequest: Validator<ReproductionRequest>
 export declare const validateReviewAnswer: Validator<ReviewAnswer>;
 export declare const validateRunActions: Validator<RunActions>;
 export declare const validateRunActivity: Validator<RunActivity>;
+export declare const validateRunCommand: Validator<RunCommand>;
 export declare const validateRunCommandSignal: Validator<RunCommandSignal>;
 export declare const validateRunFence: Validator<RunFence>;
 export declare const validateRunOutcome: Validator<RunOutcome>;

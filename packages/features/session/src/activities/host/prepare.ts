@@ -10,6 +10,7 @@ import { attemptPath, Resources } from "./cleanup.ts";
 import { interrupted, type Replacement, RuntimeLoss } from "./execute.ts";
 import { changedWorkspacePaths, earlierObjection, type freshStarts } from "./fresh-start.ts";
 import { mirror } from "./git.ts";
+import { liveCommands } from "./live-command.ts";
 import { author, keepPushed, localSource, stageSkills } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
@@ -264,10 +265,12 @@ export async function prepare(
     await resources.issued();
     resources.move("issue");
     requireHost(!(await scan(output, Buffer.alloc(0))), "values_unavailable");
+    const commands = liveCommands(output);
     const tools = take(
       await serveWorkspaceTools({
         ...box,
         token,
+        watch: commands.watch,
         hosts: source.hosts,
         ...(research && { research: true }),
         ...(review &&
@@ -330,6 +333,7 @@ export async function prepare(
       factoryTools: binding.factoryTools,
       folders,
       output,
+      commands,
       tools,
       exposed: exposed.signal,
       async bound(presented: Fence, signal: AbortSignal) {

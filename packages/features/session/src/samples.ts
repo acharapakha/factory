@@ -1,11 +1,13 @@
 import {
   type ActivityRow,
+  type RunCommand,
   type RunOutput,
   type TurnExecution,
   validateContract,
   validateFence,
   validateInstant,
   validateLogicalTurn,
+  validateRunCommand,
 } from "@acharapakha/factory-contracts";
 
 import { type ConversationReport, isConversationReport } from "@acharapakha/factory-contracts/words";
@@ -102,7 +104,9 @@ export function isActivity(value: unknown): value is ActivityBatch {
 
 export const MESSAGE_BYTES = 16 * 1024;
 
+export type CommandSnapshot = NonNullable<RunCommand["snapshot"]>;
 export type OutputUpdate =
+  | { state: "command"; snapshot: CommandSnapshot }
   | { state: "text"; message: RunOutput["messages"][number] }
   | { state: "report"; line: ConversationReport; at: string }
   | { state: "withheld" | "unavailable" | "omitted" };
@@ -110,6 +114,19 @@ export type OutputSample = Execution & OutputUpdate;
 
 export function isOutput(value: unknown): value is OutputSample {
   if (!value || typeof value !== "object" || !("state" in value)) return false;
+  if (value.state === "command") {
+    if (!sample(value, 4) || !("snapshot" in value) || !value.snapshot) return false;
+    const { projectId, logicalTurnSeq: turn } = value.logicalTurn;
+    const answer = { projectId, runId: value.fence.runId, turn, snapshot: value.snapshot };
+    if (!validateRunCommand(answer) || !answer.snapshot) return false;
+    const { view } = answer.snapshot;
+    return (
+      view.variant !== "visible" ||
+      (view.command.isWellFormed() &&
+        view.lines.every((line) => line.isWellFormed()) &&
+        view.lines.join("\n").length <= 8192)
+    );
+  }
   if (value.state === "report")
     return (
       sample(value, 5) &&

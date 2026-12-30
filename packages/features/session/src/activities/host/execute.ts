@@ -229,6 +229,7 @@ export async function execute(
       if (handle.processInfo) resources.program = () => handle.processInfo?.();
     }
   }
+  using _commands = observation && p.commands.listen(observation.output);
   if (observation) live.start(observation.output);
   let stalled: RuntimeLoss | undefined;
   const progress = watchProgress(host, request.fence, runtime.quietMs, (reason) => {

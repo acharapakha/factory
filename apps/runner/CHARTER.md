@@ -70,6 +70,9 @@ Owns host-runner process startup, the check of its environment, and binding host
   The runner applies comparison orders only to that inventory's runner instance.
   A live turn enters ordinary loss recovery, and a closed workflow's host cleanup uses the same workspace preservation as teardown.
 - **Observation.** Each project has a separate worker that sends mapped activity to the API at most four times a second and a heartbeat every two seconds in silence. Only after the host checks the full text so far with both scanners does the worker receive a separate live message for the owner. It keeps up to 200 unsent rows and sends final timing separately. A slow or unreachable API loses observations after one second. The turn never waits for them.
+- The observer also receives the latest workspace command and output lines after both host scans.
+  It sends these replaceable snapshots on the private output channel.
+  The runner keeps no command history.
 - **Tracing.** Tracing is off by default. Set `FACTORY_TELEMETRY=true` at local launch to give the runner `FACTORY_WORKFLOW_BUILD` and `FACTORY_OTLP_TRACES_URL` (the loopback HTTP endpoint of the trace gate). A separate worker sends only turn identities, provider and known model aliases. It uses the pinned scanner and holds the protected values for exact matching. Invalid settings, a failed worker or a full queue disable tracing. Shutdown allows a short flush.
 - **Values no output may contain:** the run's token and its digest, the runner's key and every known provider account address. A sandbox gets no secret, so there is none to read or to look for. The general scanner looks for the rest.
 - When every worker is connected, the process prints `Runner ready for <project IDs> on host <host ID>`. Open work can proceed immediately. The runner reports confirmation separately for each project.
