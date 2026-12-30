@@ -595,6 +595,12 @@
       "major": 1,
       "digest": "sha256:2236f9b489469911892b234042098b5fbc2fa7579f6ac836cce94f965fcffa08"
     },
+    "urn:factory:human-desk:AskTicket:1": {
+      "family": "human-desk",
+      "name": "AskTicket",
+      "major": 1,
+      "digest": "sha256:12f2a4e6ab9c81777a0dcc01f27e03c567a5da66101c1fa5f1edfde7e27166c0"
+    },
     "urn:factory:human-desk:BindingFacts:1": {
       "family": "human-desk",
       "name": "BindingFacts",
@@ -942,6 +948,12 @@
       "name": "StepReportRef",
       "major": 1,
       "digest": "sha256:7347f4932b8a4c9a39be1d032ee401d38140032d84aed914f65e1dab3715a3cb"
+    },
+    "urn:factory:human-desk:TicketChat:1": {
+      "family": "human-desk",
+      "name": "TicketChat",
+      "major": 1,
+      "digest": "sha256:1fce0a671010493f0e0dea0c21c72bb4290b3412f9c9005e0d79e09bf102f720"
     },
     "urn:factory:human-desk:VerifiedHumanOutcome:1": {
       "family": "human-desk",
@@ -1547,7 +1559,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:f3cc99c5f4dd10c021c5661506654ebcddc37b40bc6ee9b99ffa1f8bf28d5807"
+      "digest": "sha256:9f41d490d3aa09b577985bc5a27d6910556c9fd4e9acbf7e7fe49902b1df83b3"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -6897,6 +6909,33 @@
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
+      "operationId": "AskTicket",
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/work/{id}/chat",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:human-desk:AskTicket:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:12f2a4e6ab9c81777a0dcc01f27e03c567a5da66101c1fa5f1edfde7e27166c0",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
       "operationId": "CancelWork",
       "method": "POST",
       "path": "/v1/projects/{projectId}/work/{id}/commands/cancel",
@@ -7849,6 +7888,28 @@
       "outputSchemaId": "urn:factory:intake:TicketText:1",
       "noStore": true,
       "outputDigest": "sha256:b943d57a987eeae55ce24823defea61ec388756acc96964873436f31b7eb26a6"
+    },
+    {
+      "operationId": "GetTicketChat",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/chat",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:human-desk:TicketChat:1",
+      "outputDigest": "sha256:1fce0a671010493f0e0dea0c21c72bb4290b3412f9c9005e0d79e09bf102f720"
     },
     {
       "operationId": "GetTicketQueue",

@@ -170,11 +170,15 @@ export function programArguments(
   ];
 }
 
-export const questionArguments = (profile: Profile, files: Files): readonly string[] => [
-  // Nothing continues a question, so the program keeps no record of it.
-  ...closedTurnArguments(profile, files, ["--no-subagents", "--ephemeral"]),
+export const questionArguments = (
+  profile: Profile,
+  files: Files,
+  chat?: { id: string | undefined },
+): readonly string[] => [
+  ...closedTurnArguments(profile, files, chat?.id ? [] : chat ? ["--no-subagents"] : ["--no-subagents", "--ephemeral"]),
   "--disable",
   "code_mode_host",
+  ...(chat?.id ? ["resume", chat.id] : []),
   "-",
 ];
 

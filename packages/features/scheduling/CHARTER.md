@@ -30,6 +30,7 @@ The database counts the held slots of a capacity pool under a lock and remembers
 
 `schedulingActivities({ context, hostId, packs, writers })` returns the activities of one project.
 
+- `allowance` also tells the API whether the stored account readings block a question.
 - `scheduling.admit.v1` grants a slot on `hostId`, or answers `unavailable` while the pool is full. The run polls with the same request. `heldBy` names the runs in the way. An attempt that was taken over is refused with `attempt_superseded`. A run whose stored state is final loses its slot to the next one, and so does a run whose item has ended or gone on to another stage: an item does that only once its runs have closed.
 - A second helper can take a spare place only when no other item is waiting for its first place and able to use it. A run returning to its own sandbox keeps its place.
 - `scheduling.release.v1` frees the slot. A generation older than the grant's is answered with `stale_generation` and changes nothing.

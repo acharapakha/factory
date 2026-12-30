@@ -1,4 +1,5 @@
 import { admissionVerb } from "./admission.ts";
+import { askVerb } from "./ask.ts";
 import { attachVerb } from "./attach.ts";
 import { commandVerb, createCommands, settingsVerb } from "./commands.ts";
 import { connectorVerb, type RunSuite } from "./connector.ts";
@@ -36,6 +37,12 @@ export function factoryRegistry(
     queueVerb(commands),
     waitingVerb(commands),
     spendVerb(commands),
+    askVerb((signal) =>
+      createCommands(binding, {
+        ...options,
+        signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal,
+      }),
+    ),
     settingsVerb(commands),
     ...terminalVerbs(commands),
   );

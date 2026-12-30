@@ -11,7 +11,7 @@ import {
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { closeForJoin, readFailedMerge, readShipment, recoverShipment } from "../src/activities/index.ts";
-import { readChange } from "../src/api/index.ts";
+import { readChange, readChecks } from "../src/api/index.ts";
 import { base, fixture, head, merged, old } from "./fakes.ts";
 
 const passedCheck = (name: string) =>
@@ -566,6 +566,52 @@ describe("broker", () => {
     }
   });
 
+  for (const held of [false, true]) {
+    it(`stops reporting green when a later poll sees pending checks${held ? " with approval held" : ""}`, async () => {
+      const f = await atMerge();
+      const ask = mergeAsker(f);
+      f.store.otherWrite = true;
+      expect(await ask(0, "green")).toStrictEqual(["proposed", undefined]);
+      expect(readChecks(f.store.op)?.overall).toBe("green");
+      if (held) Object.assign(f.store.access, { approverEligible: false });
+      expect(await ask(1, "pending")).toStrictEqual(["proposed", held ? "approval_held" : undefined]);
+      expect(readChecks(f.store.op)).toBeUndefined();
+    });
+  }
+
+  it("drops earlier green checks when a policy change denies a pending merge poll", async () => {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.store.otherWrite = true;
+    expect(await ask(0, "green")).toStrictEqual(["proposed", undefined]);
+    expect(readChecks(f.store.op)?.overall).toBe("green");
+    Object.assign(f.store.access, { policyRevision: "next" });
+    expect(await ask(1, "pending")).toStrictEqual(["denied", "policy_changed"]);
+    expect(readChecks(f.store.op)).toBeUndefined();
+  });
+
+  it("keeps a running rerun pending when a policy change denies the next poll", async () => {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.host.rerunFailed = async () => "running";
+    expect(await ask(0, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(await ask(1, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    Object.assign(f.store.access, { policyRevision: "next" });
+    expect(await ask(2, "failed")).toStrictEqual(["denied", "policy_changed"]);
+    expect(readChecks(f.store.op)).toBeUndefined();
+  });
+
+  it("keeps a running rerun pending when the approver loses eligibility", async () => {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.host.rerunFailed = async () => "running";
+    expect(await ask(0, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(await ask(1, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
+    f.store.access.approverEligible = false;
+    expect(await ask(2, "failed")).toStrictEqual(["denied", "ci_failed:test"]);
+    expect(readChecks(f.store.op)).toBeUndefined();
+  });
+
   it("starts the rerun after the head and base settle, and waits for that job to pass", async () => {
     const f = await atMerge([]);
     const ask = mergeAsker(f);
@@ -585,8 +631,10 @@ describe("broker", () => {
     expect(f.store.op.rerun?.state).toBe("due");
     expect(await ask(3, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
     expect(f.store.op.rerun?.state).toBe("sent");
+    expect(readChecks(f.store.op)).toBeUndefined();
     expect(await ask(4, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
     expect(await ask(5, "pending")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(readChecks(f.store.op)).toBeUndefined();
     expect(calls).toStrictEqual([
       [f.store.source.repo, head, false, f.store.source.branch, 7],
       [f.store.source.repo, head, true, f.store.source.branch, 7],
@@ -598,6 +646,7 @@ describe("broker", () => {
     }
     delete f.remote.facts.checks_on_head;
     await f.send("merge");
+    expect(readChecks(f.store.op)?.overall).toBe("green");
   });
 
   it("an old wait for a manual rerun still gets one real rerun", async () => {
@@ -1511,6 +1560,24 @@ describe("broker", () => {
           expect.unreachable();
     });
   }
+
+  it("keeps a removed queue group pending while its own checks are running", async () => {
+    const f = await atQueue();
+    await f.ask();
+    f.remove("failed_checks", merged);
+    f.host.getChecks = async () => ({ ok: true, value: { headSha: merged, overall: "pending", entries: [] } });
+    expect(await f.ask()).toMatchObject({ receiptState: "proposed" });
+    expect(readChecks(f.store.op)).toBeUndefined();
+  });
+
+  it("reports the failed queue group over the green pull request", async () => {
+    const f = await atQueue();
+    await f.ask();
+    f.remove("failed_checks", merged);
+    f.host.getChecks = async () => ({ ok: true, value: { ...redTarget.value, headSha: merged } });
+    expect(await f.ask()).toMatchObject({ receiptState: "denied" });
+    expect(readChecks(f.store.op)).toMatchObject({ headSha: merged, overall: "failed" });
+  });
 
   // Why: only the queue tested the change on the newest target. Its writer has to hear what failed there, or the change is
   // joined and queued again and again.

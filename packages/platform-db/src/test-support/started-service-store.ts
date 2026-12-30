@@ -19,18 +19,26 @@ import * as approvalSql from "../statements/approvals.ts";
 import * as assembliesSql from "../statements/assemblies.ts";
 import * as capacitySql from "../statements/capacity.ts";
 import * as channelSql from "../statements/channel.ts";
+import { byItem } from "../statements/citations.ts";
 import * as coreSql from "../statements/core.ts";
+import { stageFinal } from "../statements/delegations.ts";
 import * as deliverySql from "../statements/delivery.ts";
 import * as effectsSql from "../statements/effects.ts";
+import { forOwner } from "../statements/human-steps.ts";
 import * as intakesSql from "../statements/intakes.ts";
 import * as itemsSql from "../statements/items.ts";
 import * as lostSql from "../statements/lost-items.ts";
+import { itemIntervals, itemTurnTimings } from "../statements/observations.ts";
 import * as projectSql from "../statements/project-active.ts";
 import * as relaySql from "../statements/relay.ts";
 import * as remarksSql from "../statements/remarks.ts";
+import { itemEvidence } from "../statements/run-evidence.ts";
 import * as runSql from "../statements/runs.ts";
+import { bySubject, returns } from "../statements/ship.ts";
 import * as spendSql from "../statements/spend.ts";
+import { clock } from "../statements/step-up.ts";
 import * as talkSql from "../statements/talk.ts";
+import * as chatSql from "../statements/ticket-chat.ts";
 import type { Statement } from "../statements.ts";
 import type { ProjectTx } from "../transaction.ts";
 
@@ -72,6 +80,15 @@ export function openMemoryProject(id: string = crypto.randomUUID()) {
     traversalRuns: [] as Row[],
     spendStarts: [] as Row[],
     spendRuns: [] as Row[],
+    chats: new Map<string, { ticket: string; deadline: number; turn: object; session: unknown }>(),
+    returns: [] as Row[],
+    citations: [] as Row[],
+    questions: [] as Row[],
+    joins: [] as Row[],
+    findings: [] as Row[],
+    summaries: [] as Row[],
+    earlierLabels: [] as Row[],
+    finals: [] as Row[],
     reviews: [] as Row[],
     spendAttempts: [] as Row[],
     runs: new Map<string, RunRow>(),
@@ -89,6 +106,36 @@ function transaction(project: Project): ProjectTx {
   function rows(statement: { text: string }, values: readonly unknown[]): readonly Row[] {
     const [first, second, third] = values;
     switch (statement) {
+      case chatSql.history:
+        return [...project.chats.values()]
+          .filter((r) => r.ticket === first)
+          .map((r) => ({ ...structuredClone(r), project_id: projectId, expired: r.deadline <= Date.now() }));
+      case chatSql.insert:
+        project.chats.set(String(values[3]), {
+          ticket: String(second),
+          deadline: Number(values[4]),
+          turn: JSON.parse(String(values[5])),
+          session: null,
+        });
+        return [];
+      case chatSql.finish: {
+        const row = project.chats.get(String(second));
+        if (row && row.deadline > Date.now()) {
+          Object.assign(row.turn, JSON.parse(String(third)));
+          row.session = JSON.parse(String(values[3]));
+        }
+        return [];
+      }
+      case clock:
+        return [{ ms: String(Date.now()) }];
+      case effectsSql.serialize:
+      case approvalSql.newestOfItem:
+      case itemIntervals:
+      case itemTurnTimings:
+      case forOwner:
+        return [];
+      case bySubject:
+        return project.joins.filter((r) => r.kind === first && r.subject_id === second);
       case projectSql.projectActive:
       case projectSql.projectStatus:
         return [{ lifecycle: lifecycle.active, version: 1 }];
@@ -271,13 +318,46 @@ function transaction(project: Project): ProjectTx {
         return project.spendAttempts.filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
       case spendSql.spendRuns:
         return project.spendRuns.filter(({ item_id }) => Array.isArray(first) && first.includes(item_id));
+      case runSql.reviewLabels:
+        return project.reviews.filter((row) => row.run_id === first).map(({ labels }) => ({ labels, reviewed: true }));
+      case returns:
+        return project.returns.filter((r) => r.subject_id === first);
+      case byItem:
+        return project.citations.filter((r) => r.item_id === first);
+      case itemEvidence:
+        return [{ evidence: { entries: [], artifacts: project.findings.filter((r) => r.item_id === first) } }];
+      case stageFinal:
+        return project.finals.filter((r) => r.item_id === first && r.traversal_id === second);
+      case assembliesSql.itemChangeLabels: {
+        const summaries = project.summaries.filter((r) => r.item_id === first);
+        const heads = new Set(summaries.map((r) => r.head_revision));
+        for (const run of project.traversalRuns) {
+          if (run.item_id !== first) continue;
+          if (run.head_revision) heads.add(run.head_revision);
+          if (run.start) heads.add((run.start as Row).headRevision);
+        }
+        return [
+          ...Array.from(heads, (head_revision) => {
+            const body = summaries.find((r) => r.head_revision === head_revision)?.body as Row | undefined;
+            return { head_revision, revision: body?.headRevision, labels: body?.labels };
+          }),
+          ...project.earlierLabels.filter((r) => r.item_id === first).map((r) => ({ ...r, revision: r.head_revision })),
+        ];
+      }
+      case assembliesSql.earlierLabels:
+        return project.earlierLabels.filter((r) => r.item_id === first && r.head_revision === second);
+      case assembliesSql.summary:
+        return project.summaries.filter((r) => r.item_id === first && r.head_revision === second);
       case assembliesSql.itemReviews:
         return project.reviews.filter(({ item_id }) => item_id === first);
       case channelSql.sequence:
-        return [{ last: "0" }];
+        return [{ last: String(project.questions.filter((q) => q.item_id === first).length) }];
+      case remarksSql.openQuestions:
+        return project.questions.filter((q) => q.item_id === first && q.open);
+      case talkSql.questions:
+        return project.questions.filter((q) => q.item_id === first);
       case remarksSql.writer:
       case remarksSql.remarks:
-      case talkSql.questions:
       case itemsSql.factTimes:
       case assembliesSql.reviewPlan:
       case assembliesSql.lastReviews:

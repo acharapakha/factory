@@ -11,7 +11,7 @@ export { type AssemblyHost, recordAssembly, rulesWithRoundHistory } from "./asse
 export type { ControlOptions } from "./control.ts";
 export type { JournalFiles } from "./journal.ts";
 export { isPlanTitle, PLAN_RULES } from "./plan-rules.ts";
-export { previousCheckFailure } from "./previous-check.ts";
+export { previousCheckFailure, sensitiveChange } from "./previous-check.ts";
 export type { Interruption } from "./transitions.ts";
 
 /** Every control activity of the session, bound to one project. */

@@ -14,6 +14,7 @@ const checkedOn = priceLists.reduce(
   PROVIDERS[0].prices.checkedOn,
 );
 
+export const runPrices = { models, checkedOn };
 /**
  * What an item has used. No cost is recorded, so each counted attempt is listed as one whose cost is unknown, and the
  * answer never passes for complete. `turns_without_tokens` says how many turns the tokens leave out.
@@ -73,7 +74,7 @@ export function spendBindings(db: Repositories): readonly Binding[] {
       "GetItemRunSpend",
       async (caller, _input, { projectId, id }) => {
         const context = await openForOwnerOrChat(db, caller, projectId);
-        if (context && validateItemId(id)) return itemRunSpend(context, id, { models, checkedOn });
+        if (context && validateItemId(id)) return itemRunSpend(context, id, runPrices);
       },
     ],
     [

@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:530e81b8b7b15ea42120a9e0172aa5538348273e6ca2a8d2c699815b742cd706",
+    "http/v1/openapi.public.v1.json": "sha256:d25d563fee1c6e5d8453974df7d2e1faf750c8134dbb7831b3e5774a2e69c66f",
     "http/v1/openapi.instance.v1.json": "sha256:f81772fd0693db6eaa3586b4a14cfa7e64c5ec38e37c51cd18009e35f752bf50",
-    "compat/v1/openapi.compat.v1.json": "sha256:fa5f91640db9245d4d841670fdc5dbc4c86e46173a8fd37c745f51163dc2bd93"
+    "compat/v1/openapi.compat.v1.json": "sha256:a14c2dd4c9b92e75b0d6e4da3904dd3b96c91715937c8769339a159bb6833430"
   },
   "families": {
     "attach/v1": {
@@ -5906,6 +5906,84 @@
               "limit": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
             }
           }
+        },
+        "urn:factory:human-desk:AskTicket:1": {
+          "name": "AskTicket",
+          "digest": "sha256:a83365bc922d5276e68d4362a2b5e1f946748f6fbbeec60aa6749fab3ca3a1b9",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:human-desk:AskTicket:1",
+            "title": "AskTicket",
+            "description": "Ask one question about the ticket linked to this item.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text"],
+            "properties": { "text": { "type": "string", "minLength": 1, "maxLength": 4096 } }
+          }
+        },
+        "urn:factory:human-desk:TicketChat:1": {
+          "name": "TicketChat",
+          "digest": "sha256:536511ec4fba6370738e5db51c2a40188894173c1aad5a8899c6e80b03e640a5",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:human-desk:TicketChat:1",
+            "title": "TicketChat",
+            "description": "Ordered questions and untrusted answers shared by every start of a ticket. Prices are estimated at list rates.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "itemId", "state", "turns", "pricedUsd"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+              "state": { "enum": ["idle", "answering", "failed"] },
+              "pricedUsd": { "type": ["number", "null"], "minimum": 0 },
+              "turns": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "at", "question", "answer", "sources", "failure", "usage"],
+                  "properties": {
+                    "id": { "$ref": "urn:factory:common:Id:1" },
+                    "at": { "$ref": "urn:factory:common:Instant:1" },
+                    "question": { "type": "string" },
+                    "answer": { "type": ["string", "null"] },
+                    "failure": { "type": ["string", "null"] },
+                    "sources": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["id", "label", "quote"],
+                        "properties": {
+                          "id": { "type": "string" },
+                          "label": { "type": "string" },
+                          "quote": { "type": "string" }
+                        }
+                      }
+                    },
+                    "usage": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["provider", "model", "input", "cached", "output", "pricedUsd", "atMost"],
+                        "properties": {
+                          "provider": { "type": "string" },
+                          "model": { "type": "string" },
+                          "input": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+                          "cached": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+                          "output": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+                          "pricedUsd": { "type": ["number", "null"], "minimum": 0 },
+                          "atMost": { "type": "boolean" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "declarations": {},
@@ -6322,6 +6400,13 @@
               "used": 1,
               "limit": 2
             }
+          }
+        ],
+        "urn:factory:human-desk:AskTicket:1": [{ "name": "question", "value": { "text": "Why is it waiting?" } }],
+        "urn:factory:human-desk:TicketChat:1": [
+          {
+            "name": "empty",
+            "value": { "projectId": "proj-1", "itemId": "item-1", "state": "idle", "turns": [], "pricedUsd": 0 }
           }
         ]
       }
