@@ -21,6 +21,8 @@ const token = randomBytes(32).toString("base64url");
 const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
 
 interface Script {
+  readonly workspaceRoot?: string;
+  endAll?(): Promise<boolean>;
   readonly fileRoots?: WorkspaceToolsOptions["fileRoots"];
   readonly review?: WorkspaceToolsOptions["review"];
   /** What a command writes, once it is let go. */
@@ -45,13 +47,16 @@ async function serve(
   scan: WorkspaceToolsOptions["scan"] = async () => undefined,
 ) {
   const log: string[] = [];
+  const workdirs: (string | undefined)[] = [];
   const watched: string[] = [];
   let end = () => {};
   let sweeps = 0;
   const stalled = script.earlySweeps !== undefined || script.sweepExit !== undefined;
   if (stalled) jest.useFakeTimers();
   const runtime: WorkspaceToolsOptions["runtime"] = {
-    async exec(_id, _scope, { argv, stdin }: ExecSpec) {
+    ...(script.endAll && { endAll: script.endAll }),
+    async exec(_id, _scope, { argv, stdin, workdir }: ExecSpec) {
+      workdirs.push(workdir);
       if (!(stdin === undefined || stdin instanceof Uint8Array)) expect.unreachable();
       const sweep = argv.some((part) => part.includes("kill -KILL"));
       const run = argv[0] === "git" || argv[0] === "env" ? argv.join(" ") : String(argv.at(-1));
@@ -114,6 +119,7 @@ async function serve(
       return undefined;
     },
     fileRoots: script.fileRoots,
+    ...(script.workspaceRoot && { workspaceRoot: script.workspaceRoot }),
     ...(script.review && { review: script.review }),
   });
   if (!server.ok) expect.unreachable();
@@ -138,7 +144,7 @@ async function serve(
     const { result, error } = JSON.parse(await reply.text());
     return error ? `${error.code} ${error.message}` : result.content[0].text;
   }
-  return { url, log, watched, post, call, close, endCalls: server.value.endCalls };
+  return { url, log, workdirs, watched, post, call, close, endCalls: server.value.endCalls };
 }
 
 describe("workspace tools", () => {
@@ -233,6 +239,32 @@ describe("workspace tools", () => {
       expect(await call("write_file", { path: "n/f", content: "x".repeat(1024 * 1024 + 1) })).toMatch(/larger than/);
       expect(log).toStrictEqual([]);
     });
+  });
+
+  it("uses the run's workspace and ends its processes without a container sweep", async () => {
+    const workspaceRoot = "/work/a folder with ' and $";
+    let ended = 0;
+    const { call, post, log, workdirs } = await serve(cleanups, {
+      workspaceRoot,
+      async endAll() {
+        ended++;
+        return true;
+      },
+      output: (command, _, stdin) => {
+        if (command !== "file") return "";
+        const { fileRoots } = JSON.parse(Buffer.from(stdin ?? []).toString());
+        return JSON.stringify({ ok: true, text: fileRoots.workspace });
+      },
+    });
+    const list = await post({ jsonrpc: "2.0", id: "list", method: "tools/list" });
+    const descriptions = await list.text();
+    expect(descriptions).toContain(`relative to ${workspaceRoot}`);
+    expect(descriptions).toContain(`Bash command in ${workspaceRoot}`);
+    expect(await call("run", { command: "pwd" })).toContain("Exit code 0");
+    expect(await call("read_file", { path: "file" })).toContain(workspaceRoot);
+    expect(workdirs).toEqual([workspaceRoot, workspaceRoot]);
+    expect(log).toEqual(["pwd", "file"]);
+    expect(ended).toBe(2);
   });
 
   it("without /proc only an OS sandbox can use resolved names for files and grep", async () => {

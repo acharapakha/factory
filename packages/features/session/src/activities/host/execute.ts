@@ -21,6 +21,7 @@ import { Refusal, requireHost } from "./private.ts";
 import { watchProgress } from "./progress.ts";
 import { forgetConversation, reportWork, saveConversation } from "./unfinished.ts";
 import type { attemptUsage } from "./used.ts";
+import { workspaceRoot } from "./workspace-tools/container.ts";
 import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
 type Event = RuntimeEvent<Values>;
@@ -72,6 +73,7 @@ export async function execute(
     name === "checkpoint" ? !content.review && content.delegation?.variant !== "helper" : !readsOnly,
   );
   const writes = resources.plan.workspace === "isolated_clone";
+  const workspace = workspaceRoot(p.box);
   const runDir = join(resources.scratch, randomUUID());
   const spec: SessionSpec<Values> = {
     project: receipt.projectId,
@@ -79,7 +81,7 @@ export async function execute(
     fence: request.fence,
     assembly: receipt.assemblyDigest,
     ceiling: receipt.authorityCeilingRef,
-    workspace: content.workspace ? { kind: "clone", path: "/workspace" } : { kind: "none" },
+    workspace: content.workspace ? { kind: "clone", path: workspace } : { kind: "none" },
     runDir,
     gatewayUrl: host.gatewayUrl,
     workspaceToolsUrl: tools.url,
@@ -95,7 +97,7 @@ export async function execute(
             "Before each larger step call checkpoint with what you do now and what you expect next, in plain words. Skip single commands. Continue working if the tool is unavailable.",
           ]
         : []),
-      "Use /workspace for work. Ignore the host folder.",
+      `Use ${workspace} for work. Ignore the host folder.`,
       ...(writes
         ? [
             content.delegation?.variant === "helper"
@@ -152,7 +154,7 @@ export async function execute(
     possiblySeen = true;
     sessions?.refs.delete(receipt.sessionId);
     await forgetConversation(host, receipt.runId);
-    const files = restart?.directory ? "The earlier agent's files are in /workspace. " : "";
+    const files = restart?.directory ? `The earlier agent's files are in ${workspace}. ` : "";
     note = `${CONVERSATION_REPORTS[reason]}. ${files}Check any saved work and continue from there.`;
     report(reason);
   };

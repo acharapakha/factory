@@ -81,7 +81,7 @@ export async function stageSkills(host: SessionHostOptions, root: string, skills
 
 async function git(box: Sandbox, argv: string[]) {
   const result = await commandRunner(box).run(
-    { argv, workdir: "/workspace", limitMs: 15000, keep: { head: 128, tail: 0 } },
+    { argv, limitMs: 15000, keep: { head: 128, tail: 0 } },
     AbortSignal.timeout(20000),
   );
   requireHost(result.kind === "exited" && result.exitCode === 0 && !result.output.dropped, "workspace_git_failed");
