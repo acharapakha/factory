@@ -591,9 +591,9 @@ export function createCommands(
         });
 
         const { state: last, stopped, project } = await follow(client, requestId, { name, state, ...input });
-        if (stopped) return { status: "refused", ...stopped };
-        if (internet === "open" && !project.problem) project.now += ` ${OPEN_INTERNET_NOTICE}`;
+        if (internet === "open" && last !== "refused") project.now += ` ${OPEN_INTERNET_NOTICE}`;
         const { now } = project;
+        if (stopped) return { status: "refused", code: stopped.code, sentence: now };
         if (last !== "ready")
           return {
             status: "project_request",

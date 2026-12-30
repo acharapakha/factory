@@ -300,18 +300,36 @@ describe("projects", () => {
     }
   });
 
+  it("warns when an open project is down after its file was written", async () => {
+    const problem = { step: "repository_copy", code: "setup_failed" };
+    const { run } = await api([{ state: "down", projectId, problem }], { internet: "open" });
+    const { status, stderr } = await run(...add);
+    expect(status).toBe(1);
+    expect(stderr).toContain("Setup failed");
+    expect(stderr).toContain("any public internet address");
+  });
+
+  it("warns on a retry while an open project waits for the database", async () => {
+    const problem = { step: "checking", code: "database_unavailable" };
+    const { brief } = await api([{ state: "setting_up", projectId, problem }], { internet: "open" });
+    const { status, json } = await brief(EARLIER);
+    expect([status, json.status, json.requestId]).toStrictEqual([3, "pending", EARLIER]);
+    expect(json.message).toContain("database does not answer");
+    expect(json.message).toContain("any public internet address");
+  });
+
   // Why: A refused setup needs a reason the requester can act on.
   it("a refused request fails and says what to change", async () => {
     const matches = [
       { key: "DOC", name: "Docs" },
       { key: "DOCS", name: "Docs" },
     ];
-    const { run, call } = await api([
-      { state: "refused", problem: { step: "checking", code: "team_ambiguous", matches } },
-    ]);
+    const problem = { step: "checking", code: "team_ambiguous", matches };
+    const { run, call } = await api([{ state: "refused", problem }], { internet: "open" });
     const { status, stderr } = await run(...add);
     if (status !== 1) expect.unreachable();
     expect(stderr).toMatch(/Ask again with the key of the right one: DOC \("Docs"\), DOCS \("Docs"\)\./);
+    expect(stderr).not.toContain("any public internet address");
     const refused = await call("project_add", { repository: asked.repository, team: "Docs" });
     if (refused.isError !== true) expect.unreachable();
     if (refused.json.code !== "team_ambiguous") expect.unreachable();
