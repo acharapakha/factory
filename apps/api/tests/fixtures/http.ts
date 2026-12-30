@@ -56,7 +56,7 @@ export function exchange(server: Server, input: string) {
 
 // Keep requests in memory, including duplicate header lines that fetch would combine.
 export function service(...args: Parameters<typeof httpHandler>) {
-  jest.useFakeTimers();
+  jest.useFakeTimers({ doNotFake: ["performance"] });
   fixtureCleanups.push(() => {
     jest.useRealTimers();
   });
