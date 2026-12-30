@@ -280,7 +280,7 @@ export function shipStore(
       reviewer.run?.traversalId === reviewer.traversalId &&
       reviewer.run.phase === "completed" &&
       reviewer.run.answer?.headRevision === reviewer.run.headRevision &&
-      reviewer.run.headRevision !== source.headRevision &&
+      (reviewer.run.coveredHead ?? reviewer.run.headRevision) !== source.headRevision &&
       !reviewer.run.refusal
     ) {
       const { headRevision, diffDigest } = reviewer.run.answer;
@@ -289,7 +289,7 @@ export function shipStore(
         itemId,
         input.scope.traversalId,
         source,
-        headRevision,
+        reviewer.run.coveredHead ?? headRevision,
         diffDigest,
       );
       if (original) reviewer.original = original;

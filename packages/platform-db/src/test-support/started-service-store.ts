@@ -241,6 +241,7 @@ function transaction(project: Project): ProjectTx {
       case remarksSql.remarks:
       case talkSql.questions:
       case itemsSql.factTimes:
+      case assembliesSql.reviewPlan:
       case assembliesSql.lastReviews:
       case assembliesSql.workRuns:
       case coreSql.head:

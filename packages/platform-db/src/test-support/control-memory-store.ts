@@ -327,6 +327,7 @@ export class ControlMemory {
     on(assemblies.selectedRun, (d, item, traversal) =>
       [...d.identities].flatMap(([run, [i, t]]) => (item === i && traversal === t ? [run as C.RunId] : [])).slice(-1),
     );
+    on(assemblies.reviewPlan, () => []);
     on(assemblies.lastReviews, (d, item) =>
       item !== itemId
         ? []

@@ -22,6 +22,23 @@ oneOf:
       helpers:
         description: The writer of this project may ask for helpers. Absent means no.
         const: true
+      planOfReview:
+        description: The decision for a return, with the exact earlier answers it depends on.
+        type: object
+        additionalProperties: false
+        required: [kind, headRevision, diffDigest, previous, priorDigest]
+        properties:
+          kind: { type: string, enum: [mechanical, item, join, resolution, rewrite] }
+          headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+          diffDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: bytes }
+          previous: { $ref: "urn:factory:common:Id:1" }
+          priorDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }
+          only: { type: string, enum: [correctness, design] }
+          joinedBase:
+            description: Target where Git reproduced the entire earlier patch without a conflict or a changed entry.
+            type: string
+            pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
+          conflictTree: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
       bigChange:
         description: >-
           The change that this review stage looks at is big, so two reviewers look at it at once. Absent means one.

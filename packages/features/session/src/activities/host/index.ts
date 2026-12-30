@@ -12,6 +12,7 @@ export {
 export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, TurnFacts, Values } from "./bindings.ts";
 export { runChangeChecks } from "./change-checks.ts";
 export { hostClean, REPRODUCTIONS } from "./cleanup.ts";
+export { reviewChanges } from "./git.ts";
 export { createSessionHost } from "./host.ts";
 export { type Join, type JoinRequest, joinBase } from "./join.ts";
 export { canAbandonTurn } from "./journal.ts";

@@ -1063,6 +1063,8 @@ describe("ship", () => {
       expect(clean.record.facts?.review).toBe(prior.answer);
       expect(clean.verdict.reviewAfterJoin).toBeUndefined();
     }
+    const refused = await check({ traversalId, run: { ...run, refusal } });
+    expect(refused.named).toBeUndefined();
     const timely = await check({ traversalId, run: { ...run, answer: objection, refusal } });
     if (timely.verdict.secondLook !== undefined) expect.unreachable();
     if (!timely.verdict.reasons.includes("unfavourable")) expect.unreachable();
