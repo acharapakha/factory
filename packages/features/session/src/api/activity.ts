@@ -54,6 +54,7 @@ interface Window extends Snapshot {
   batch: number;
   sequence: number;
   received: number;
+  lastEventAt: string | undefined;
   expiry: NodeJS.Timeout;
 }
 
@@ -84,27 +85,32 @@ export function activityBuffer() {
     const remaining = received + 6_000 - performance.now();
     if (remaining <= 0) return;
     const id = key(update);
-    const previous = current(id);
+    const window = current(id);
     const { batch, rows, role } = update;
     const startedAt = new Date(update.startedAtMs).toISOString();
+    if (window?.startedAt && (window.startedAt > startedAt || window.role !== role)) return;
+    // A correction can launch again under the same reservation, with its own sequence.
+    const previous = window?.startedAt === startedAt ? window : undefined;
     if (
       previous &&
       (previous.freshness === "finished" ||
         previous.batch >= batch ||
-        previous.role !== role ||
-        previous.startedAt !== startedAt ||
         (rows[0] && rows[0].sequence <= previous.sequence))
     )
       return;
 
     const last = rows.at(-1);
     const finished = last?.phase === "turn" && last.status !== "working";
+    const eventMs = last && update.startedAtMs + last.elapsedMs;
+    const lastEventAt =
+      eventMs !== undefined && eventMs < Date.UTC(10000, 0) ? new Date(eventMs).toISOString() : previous?.lastEventAt;
     remove(id);
     turns.set(id, {
       batch,
       role,
       startedAt,
       received,
+      lastEventAt,
       expiry: setTimeout(current, Math.ceil(remaining), id, true).unref(),
       sequence: last?.sequence ?? previous?.sequence ?? 0,
       freshness: finished ? "finished" : "running",
@@ -123,5 +129,13 @@ export function activityBuffer() {
     const { role, startedAt, freshness, rows } = turn;
     return { role, startedAt, freshness, rows: rows.slice() };
   }
-  return { publish, read };
+  function agentActivity(execution: Execution) {
+    const turn = turns.get(key(execution));
+    if (!turn?.startedAt) return;
+    const { startedAt, lastEventAt } = turn;
+    const finished = turn.freshness === "finished";
+    return { startedAt, lastEventAt, finished, changedAt: finished ? (lastEventAt ?? startedAt) : startedAt };
+  }
+
+  return { publish, read, agentActivity };
 }

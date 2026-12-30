@@ -36,6 +36,7 @@ export interface RuntimeReleaseRecord {
 }
 
 export interface StageRuntimePinOptions {
+  planOfReview?: Extract<RuntimeResolution, { variant: "resolved" }>["planOfReview"];
   stageRuntimeRef: string;
   settingsSnapshotRef: string;
   pinnedAt: string;
@@ -126,7 +127,14 @@ const activity = recordActivityWith((tx, project) => ({
       if (!inserted) conflict();
     }
     const { runtimeManifestRef, compatibilityEvidenceRef, selectionRevision } = runtime;
-    return { variant: "resolved", stageRuntimeRef, runtimeManifestRef, compatibilityEvidenceRef, selectionRevision };
+    return {
+      variant: "resolved",
+      stageRuntimeRef,
+      runtimeManifestRef,
+      compatibilityEvidenceRef,
+      selectionRevision,
+      ...(options.planOfReview && { planOfReview: options.planOfReview }),
+    };
   },
 }));
 

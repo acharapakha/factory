@@ -76,7 +76,8 @@ The draft round read carries the stored position, decision, head and the finishe
 A draft stage entry can carry the recent round ends and their total.
 A draft transition can carry the reason and time of a scheduled round retry.
 A transition can name a verified refusal as the cause of cancellation or a completed merge as proof of delivery with a note.
-The draft launch can name a previous mirror for comparison without changing the review answer.
+The draft launch can name a previous mirror and a reviewed head for recreating a conflicted comparison tree without changing the review answer.
+The draft runtime resolution can name the earlier answers and the review required on a return.
 It can also name the sealed local copy of the last push for a continuing writer.
 
 - `.` exports `buildAttachCommand`, which builds read-only attach arguments from a grant and structured target.
@@ -99,7 +100,9 @@ It can also name the sealed local copy of the last push for a continuing writer.
   The integers are percent done from 0 to 100 and minutes left from 0 to 1440.
   On list and status reads the SDK passes the checked `Factory-Agent-Reports` header to the optional `onAgentReports` callback.
   It passes an empty list when the header is missing or unreadable.
-  The shared status sentence uses the estimates only in `now`.
+  An entry with a line carries the estimate and its time.
+  An entry without a line carries the last observed agent event.
+  The shared status sentence uses both only in `now`.
 - `./words` provides the shared status sentences, reasons, state labels, tracker failures, approval warnings, change and usage text, and command lines. Clients validate command arguments before formatting them. After changing the words, run `node scripts/apple-generate.ts <folder>` for the checkout of the Mac and iPhone apps.
 - The shared status sentence reads a scheduled retry from the open work reason code and names its reason and time.
 - `./sdk` exports `createClient(options: ClientOptions)`, `ApiError` and `canonicalJson` for verifying result digests. Pass `baseUrl` and a bearer `token` for authenticated calls. A `projectId` selects project calls and project receipt polling. Without one, `awaitDisposition(commandId)` polls the instance receipt. Pass an optional `signal` to cancel and `onDeprecation` to handle the first notice per client. The client checks responses against their generated validators and cross-field rules. `ApiError.problem` holds the bootstrap core and `ApiError.versions` the discovery result when available.

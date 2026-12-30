@@ -59,6 +59,27 @@ describe("the shipped type with a review", () => {
     });
   });
 
+  for (const kind of ["mechanical", "item"] as const) {
+    it(`starts only the reviewers needed on return (${kind})`, async () => {
+      const planOfReview = {
+        kind,
+        headRevision: "a".repeat(40),
+        diffDigest: DIGEST,
+        previous: "before",
+        priorDigest: DIGEST,
+        ...(kind === "item" && { only: "design" as const }),
+      };
+      const calls: Fakes = { "releases.resolveRuntime.v1": async () => ({ ...resolved("rt-1"), planOfReview }) };
+      await lab.item(reviewed("default"), calls, async (item) => {
+        await item.until("approval pending", approvalPending);
+        const starts = (await item.runStarts()).slice(1).map(({ assignmentId }) => assignmentId);
+        expect<unknown>(starts).toEqual(kind === "item" ? ["review-1-design"] : []);
+        await item.resolveApproval("approved");
+        expect((await item.result()).item.tag).toBe("closed");
+      });
+    });
+  }
+
   // The reviewer may already have handed in a result when its runtime is revoked.
   it("a completed review is repeated when its runtime is revoked during assessment", async () => {
     const waiting = Promise.withResolvers<void>();

@@ -9,24 +9,26 @@ import type { createCommands } from "../apps/cli/src/commands.ts";
 import { criticalRefusal } from "../apps/cli/src/critical.ts";
 import { diffVerb } from "../apps/cli/src/diff-verb.ts";
 import { refusalMessage } from "../apps/cli/src/refusal-message.ts";
-import { workText } from "../apps/cli/src/status-text.ts";
+import { summary, workText } from "../apps/cli/src/status-text.ts";
 import { Lab as WholePath } from "../apps/worker/tests/whole-path/lab.ts";
 import { TABLE } from "../apps/worker/tests/whole-path/table.ts";
 import { places, plan } from "../deploy/local/factory.ts";
 import { type Program, type SupervisorSystem, supervise } from "../deploy/local/supervisor.ts";
 import { webRequests } from "../deploy/local/test/releases.ts";
 import { inventoryBlockers, reopen, waitForUpdate } from "../deploy/local/update.ts";
+import { githubCodeHost } from "../packages/connectors/github/src/index.ts";
 import { publishedTexts } from "../packages/connectors/github/src/published.ts";
 import { localStepUp, memoryStepUpStore } from "../packages/connectors/stepup-local/src/index.ts";
 import { digest, digestBytes } from "../packages/contracts/src/digest.ts";
 import { type BaseJoinRequest, validateRunId } from "../packages/contracts/src/index.ts";
-import { usageLines } from "../packages/contracts/src/words/index.ts";
+import { minute, usageLines } from "../packages/contracts/src/words/index.ts";
 import { criticalFindings } from "../packages/domain/policy/src/critical.ts";
 import { brokerActivities, pullRequestText } from "../packages/features/broker/src/activities/index.ts";
 import { publishedChange } from "../packages/features/broker/src/activities/published.ts";
-import { fixture } from "../packages/features/broker/tests/fakes.ts";
+import { readChange } from "../packages/features/broker/src/api/index.ts";
+import { fixture, head } from "../packages/features/broker/tests/fakes.ts";
 import { card, type StoredApproval } from "../packages/features/human-desk/src/api/card.ts";
-import { restless } from "../packages/features/pipeline/tests/code-host.ts";
+import { codeHost, restless } from "../packages/features/pipeline/tests/code-host.ts";
 import type { Fakes } from "../packages/features/pipeline/tests/contract-checks.ts";
 import { type Item, Lab, PROJECT, shipPlan, shippedType } from "../packages/features/pipeline/tests/harness.ts";
 import type { Reads } from "../packages/platform-db/src/index.ts";
@@ -175,6 +177,161 @@ describe(title, () => {
   afterAll(async () => {
     await Promise.all([lab.env.teardown(), runner.close()]);
   });
+
+  // Every poll starts fresh broker and GitHub bindings. The initial failed checks can outlive the POST.
+  for (const ending of ["green", "red", "refused", "crash"] as const) {
+    it(`the first poll is red, then the rerun is ${ending}`, async () => {
+      const f = fixture();
+      await f.ready();
+      await f.send("push");
+      await f.send("pr");
+      const repo = f.store.source.repo;
+      const root = `https://api.github.com/repos/${repo.owner}/${repo.name}`;
+      const run = {
+        id: 22,
+        url: `${root}/actions/runs/22`,
+        repository: { url: root },
+        head_sha: head,
+        head_branch: f.store.source.branch,
+        pull_requests: [{ number: 7 }],
+        workflow_id: 1,
+        event: "pull_request",
+        check_suite_id: 8,
+        run_attempt: 1,
+        status: "completed",
+        conclusion: "failure",
+      };
+      const posts: string[] = [];
+      const failed = {
+        name: "test",
+        kind: "check_run",
+        suiteId: 8,
+        appId: 7,
+        checkRunId: 10,
+        status: "completed",
+        conclusion: "failure",
+      } as const;
+      f.remote.facts.checks_on_head = {
+        status: "known",
+        checks: { headSha: head, overall: "failed", entries: [failed], awaited: "ci_failed:test" },
+      };
+      const { entry, stagePlans } = shippedType(ending === "green" ? "ticket-with-review" : "ticket-first");
+      const { host, fakes } = codeHost(["green"]);
+      const dispatch = fakes["effect.dispatch.v1"];
+      if (!dispatch) expect.unreachable();
+      const activities: Fakes = {
+        ...fakes,
+        "effect.dispatch.v1": async (request) => {
+          if (request.stepId !== "merge" || host.head !== 1) return dispatch(request);
+          const open = () =>
+            githubCodeHost({
+              gh: {
+                hostname: "github.com",
+                account: "owner",
+                allowedRepos: [repo],
+                exec: async () => "synthetic-login",
+              },
+              transport: async ({ method, url }) => {
+                if (method === "POST") {
+                  posts.push(url);
+                  if (ending === "crash" || ending === "red") f.store.failCommit = true;
+                  return new Response(null, { status: ending === "refused" ? 403 : 201 });
+                }
+                if (url === "https://api.github.com/user") return Response.json({ login: "owner" });
+                if (url === `${root}/actions/runs?head_sha=${head}&per_page=100`)
+                  return Response.json({ total_count: 1, workflow_runs: [run] });
+                return new Response(null, { status: 404 });
+              },
+            });
+          const input = { ...f.request("merge"), dispatchAttemptId: request.dispatchAttemptId };
+          const github = open();
+          f.host.rerunFailed = github.rerunFailed;
+          try {
+            const ask = brokerActivities(f.deps)["effect.dispatch.v1"];
+            if ((ending === "crash" || ending === "red") && f.store.op.rerun?.state === "due") {
+              // The POST succeeded, but its result was lost and GitHub still shows attempt one.
+              await expect(ask(input)).rejects.toThrow("commit_failed");
+              expect(f.store.op.failedChecks).toMatchObject([{ name: "test" }]);
+              if (ending === "red") run.status = "queued";
+            }
+            const answer = await ask(input);
+            expect(await ask(input)).toStrictEqual(answer);
+            if (answer.receiptState === "observed") return dispatch(request);
+            return { ...answer, operationId: request.operationId };
+          } finally {
+            await github.dispose();
+          }
+        },
+        "gate.returnCi.v1": async () => {
+          host.head++;
+          return { variant: "returned", ref: "finding", number: 1 };
+        },
+      };
+      await lab.item({ workDefinition: entry.definition, stagePlans }, activities, async (item) => {
+        const first = await approvePending(lab, item);
+        await item.called("effect.dispatch.v1", 3);
+        expect(posts).toHaveLength(0);
+        await item.sleep("1 minute");
+        if (ending === "green" || ending === "red") {
+          const { ciWaitUntil } = Object(item.inputs("pipeline.recordTransition.v1").at(-1));
+          const { wait } = readChange(f.store.op);
+          if (!wait || !ciWaitUntil) expect.unreachable();
+          const facts = statusFacts({
+            status: "running",
+            stage: "ship",
+            waitsFor: wait,
+            waitUntil: ciWaitUntil,
+            openApprovals: 0,
+          });
+          const status = summary({ ...facts, openApprovals: null, openQuestion: false }, await lab.env.currentTimeMs());
+          expect(status.action).toBeUndefined();
+          expect(status.now).toBe("A check on the pull request failed: test.");
+          expect(status.next).toBe(
+            `the factory tries to run the failed check once more and waits until ${minute(ciWaitUntil)} for the result.`,
+          );
+          await item.sleep("1 minute");
+          expect(item.inputs("gate.returnCi.v1")).toHaveLength(0);
+          run.status = "completed";
+          run.run_attempt = 2;
+          if (ending === "green") {
+            run.conclusion = "success";
+            f.remote.facts.checks_on_head = {
+              status: "known",
+              checks: {
+                headSha: head,
+                overall: "green",
+                entries: [{ ...failed, checkRunId: 11, conclusion: "success" }],
+              },
+            };
+          }
+          await item.sleep("1 minute");
+        } else if (ending === "crash") await item.sleep("1 minute");
+        expect(posts).toStrictEqual([`${run.url}/rerun-failed-jobs`]);
+        if (ending === "green") {
+          expect(item.inputs("gate.returnCi.v1")).toHaveLength(0);
+          expect(item.inputs("approval.request.v1")).toHaveLength(1);
+          expect(f.sends).toHaveLength(3);
+          expect((await item.result()).edgeCounters).toStrictEqual({
+            impl_passed: 1,
+            review_passed: 1,
+            ship_passed: 1,
+          });
+        } else {
+          await item.called("gate.returnCi.v1");
+          const beforeReturn = item.calls.slice(
+            0,
+            item.calls.findIndex(({ name }) => name === "gate.returnCi.v1"),
+          );
+          expect(beforeReturn.findLast(({ name }) => name === "pipeline.recordTransition.v1")?.input).toHaveProperty(
+            "ciWaitUntil",
+          );
+          expect(f.sends).toHaveLength(2);
+          await approvePending(lab, item, first);
+          expect((await item.result()).edgeCounters.ship_sent_back).toBe(1);
+        }
+      });
+    });
+  }
 
   for (const moment of moments) {
     it(moment === "after the push" ? title : `${title} (${moment})`, async () => {

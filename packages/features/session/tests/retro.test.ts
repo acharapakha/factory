@@ -417,6 +417,7 @@ describe("retro", () => {
             rows: [
               {
                 item_id: secondTry,
+                last_run_change_at: null,
                 taken_at: takenAt,
                 status: "failed",
                 depth: 0,
@@ -433,6 +434,7 @@ describe("retro", () => {
               },
               {
                 item_id: firstTry,
+                last_run_change_at: null,
                 taken_at: takenAt,
                 status: takenAt ? "cancelled" : "failed",
                 depth: 0,

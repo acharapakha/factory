@@ -172,30 +172,39 @@ export async function workOf(tx: Tx, itemId: string) {
 }
 /** The same for many items, whose intakes are read already. The number of queries doesn't grow with them. */
 export async function worksOf(tx: Tx, intakes: ReadonlyMap<string, Intake>) {
-  const items = new Map((await tx.query(sql.itemsOf, [...intakes.keys()])).map(({ itemId, item }) => [itemId, item]));
-  const current = [...items].flatMap(([itemId, { route }]) => {
-    const traversal = route.at(-1);
-    return traversal ? [[itemId, traversal] as const] : [];
-  });
+  const items = new Map((await tx.query(sql.itemsOf, [...intakes.keys()])).map((row) => [row.itemId, row]));
+  const current = [...items].flatMap(
+    ([
+      itemId,
+      {
+        item: { route },
+      },
+    ]) => {
+      const traversal = route.at(-1);
+      return traversal ? [[itemId, traversal] as const] : [];
+    },
+  );
   const traversals = new Map(current);
   const ids = current.map(([, { traversalId }]) => traversalId);
   const runs = Map.groupBy(
     current.length ? await tx.query(sql.traversalRuns, [...traversals.keys()], ids) : [],
     ({ itemId }) => itemId,
   );
-  const facts = [...items.values()].map(({ factRef }) => factRef);
+  const facts = [...items.values()].map(({ item }) => item.factRef);
   const times = new Map(
     (facts.length ? await tx.query(sql.factTimes, facts) : []).map(({ factRef, at }) => [factRef, at]),
   );
   return new Map(
     [...intakes].map(([itemId, intake]) => {
-      const [item, traversal] = [items.get(itemId), traversals.get(itemId)];
+      const { item, lastRunChangeAt } = items.get(itemId) ?? {};
+      const traversal = traversals.get(itemId);
       const movedAt = item && times.get(item.factRef);
       return [
         itemId,
         {
           ...(item && { item }),
           ...(movedAt && { movedAt }),
+          ...(lastRunChangeAt && { lastRunChangeAt }),
           ...(intake && { intake }),
           ...(traversal && { traversal }),
           runs: runs.get(itemId) ?? [],

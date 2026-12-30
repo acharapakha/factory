@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CheckLogHost, checkLogs, readCheckLog, readMainEvidence } from "../apps/worker/src/bindings/check-log.ts";
 import { githubCodeHost } from "../packages/connectors/github/src/index.ts";
+import { shipActivities } from "../packages/features/ship/src/activities/index.ts";
+import { Store, stage } from "../packages/features/ship/tests/fixture.ts";
 import type { Scanner } from "../packages/platform/scan/src/index.ts";
 
 const testCleanups: (() => unknown)[] = [];
@@ -29,7 +31,7 @@ const withheld = { kind: "unavailable", reason: "log_withheld" };
 const accounts = "claude: primary@example.org\ncodex: second@example.org\n";
 
 // One failed job on the head and the same job passing on the base. No real login or network.
-function fixture(scan: Scanner["scan"] = async () => ({ ok: true, value: [] })) {
+function fixture(scan: Scanner["scan"] = async () => ({ ok: true, value: [] }), repeated = false) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "check-log-")));
   registerTestCleanup(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "account");
@@ -59,7 +61,8 @@ function fixture(scan: Scanner["scan"] = async () => ({ ok: true, value: [] })) 
       id,
       url: `${root}/actions/runs/${id}`,
       repository: { url: root },
-      run_attempt: 1,
+      event: id === 1 ? "pull_request" : "push",
+      run_attempt: repeated && id === 1 ? 2 : 1,
       check_suite_id: id + 10,
       workflow_id: 3,
     };
@@ -78,12 +81,20 @@ function fixture(scan: Scanner["scan"] = async () => ({ ok: true, value: [] })) 
       name: entry.name,
       run_id: id,
       run_url: run.url,
-      run_attempt: 1,
+      run_attempt: run.run_attempt,
       check_run_url: check.url,
       steps: [{ ...status, name: "Build", number: 2 }],
     };
     answers.set(`${root}/actions/runs?head_sha=${sha}&per_page=100`, { total_count: 1, workflow_runs: [run] });
-    answers.set(`${run.url}/attempts/1/jobs?per_page=100`, { total_count: 1, jobs: [job] });
+    answers.set(`${run.url}/attempts/${run.run_attempt}/jobs?per_page=100`, { total_count: 1, jobs: [job] });
+    if (run.run_attempt === 2) {
+      const first = { ...check, id: 20, url: `${root}/check-runs/20` };
+      answers.set(first.url, first);
+      answers.set(`${run.url}/attempts/1/jobs?per_page=100`, {
+        total_count: 1,
+        jobs: [{ ...job, id: 30, url: `${root}/actions/jobs/30`, run_attempt: 1, check_run_url: first.url }],
+      });
+    }
     answers.set(check.url, check);
   }
   let log = "";
@@ -106,6 +117,35 @@ function fixture(scan: Scanner["scan"] = async () => ({ ok: true, value: [] })) 
 }
 
 describe("worker check log", () => {
+  it("returns the second red GitHub attempt to the writer as a repeated failure", async () => {
+    const { read } = fixture(undefined, true);
+    const gate = shipActivities(
+      new Store(),
+      { liveFacts: async () => expect.unreachable() },
+      {
+        prior: async () => null,
+        decline: async (_, reason) => ({ variant: "ineligible", reason }),
+        prepare: async () => ({
+          checks,
+          readLog: () => read("failed again"),
+          async record(log, classification) {
+            expect(classification).toBe("repeated_failure");
+            expect(log.failed).toMatchObject({ attempt: 2, checkRunId: 21, jobId: 31 });
+            expect(log.head.map((job) => job.attempt)).toStrictEqual([2, 1]);
+            expect(JSON.parse(log.extract).log).toBe("failed again");
+            return { variant: "returned", ref: provenanceId, number: 1 };
+          },
+        }),
+      },
+    );
+    const request = { ...stage, approvalId: "approval", operationId: "operation", dispatchAttemptId: "attempt" };
+    expect(await gate["gate.returnCi.v1"](request)).toStrictEqual({
+      variant: "returned",
+      ref: provenanceId,
+      number: 1,
+    });
+  });
+
   // Failures inherited from the target branch should not be blamed on the merge.
   it("merge evidence prefers new failures against the first parent and leaves the extract behind", async () => {
     const failed = { ...entry, workflowId: 3, runId: 1, attempt: 1, jobId: 31 };

@@ -18,6 +18,7 @@ import {
   ApplicationFailure,
   CancellationScope,
   ParentClosePolicy,
+  patched,
   sleep,
   uuid4,
   workflowInfo,
@@ -114,9 +115,25 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
     try {
       // After a revocation: its runs have to be gone, and what they left unfinished starts again.
       await run.joinRuns();
-      const { runtime, tag, helpersOn, bigChange } = await selectRuntime(run, scope, trigger);
+      const { runtime, tag, helpersOn, bigChange, reviewTask } = await selectRuntime(run, scope, trigger);
       const reviewer: TaskPlan | undefined = plan.tasks[0];
-      if (stageId === "review" && !earlierReview && bigChange && reviewer && plan.tasks.length === 1) {
+      if (
+        stageId === "review" &&
+        !earlierReview &&
+        reviewer &&
+        plan.tasks.length === 1 &&
+        reviewTask &&
+        patched("review-judgement")
+      ) {
+        const second = secondReviewer(reviewer.taskId) as AssignmentId;
+        if (reviewTask === "mechanical") {
+          plan = { ...plan, tasks: [] };
+          state.tasks = {};
+        } else if (reviewTask === "design") {
+          plan = { ...plan, tasks: [{ ...reviewer, taskId: second }] };
+          state.tasks = { [second]: { tag: "pending", assignmentId: second } };
+        }
+      } else if (stageId === "review" && !earlierReview && bigChange && reviewer && plan.tasks.length === 1) {
         const second = secondReviewer(reviewer.taskId) as AssignmentId;
         plan = { ...plan, tasks: [reviewer, { ...reviewer, taskId: second }] };
         state.tasks[second] = { tag: "pending", assignmentId: second };
@@ -146,7 +163,10 @@ export async function traverse(run: ItemRun, def: ValidWorkType): Promise<NextSt
         if (tag === "cancelled" || (stageId === "review" && (tag === "done" || tag === "failed")))
           state.tasks[assignmentId] = { tag: "pending", assignmentId };
       }
-      exit = await passThrough(run, def, plan, scope, runtime, limit, place);
+      if (stageId === "review" && reviewTask === "mechanical" && !plan.tasks.length) {
+        await run.stage({ type: "all_tasks_done" });
+        exit = { result: "clean" };
+      } else exit = await passThrough(run, def, plan, scope, runtime, limit, place);
     } catch (error) {
       state.awaitedEvidence = null;
       if (!(error instanceof RuntimeRevoked)) throw error;
@@ -423,6 +443,7 @@ async function selectRuntime(
   readonly tag: StageState["tag"];
   readonly helpersOn: boolean;
   readonly bigChange: boolean;
+  readonly reviewTask?: "design" | "correctness" | "mechanical";
 }> {
   const { state } = run;
   const { itemManifestRef } = state;
@@ -485,7 +506,15 @@ async function selectRuntime(
       settingsSnapshotRef: settings.snapshotRef.id,
       compatibilityEvidenceRef,
     };
-    return { runtime, tag, helpersOn: selected.helpers === true, bigChange: selected.bigChange === true };
+    const plan = selected.planOfReview;
+    const reviewTask = plan?.kind === "mechanical" ? "mechanical" : plan?.only;
+    return {
+      runtime,
+      tag,
+      helpersOn: selected.helpers === true,
+      bigChange: selected.bigChange === true,
+      ...(reviewTask && { reviewTask }),
+    };
   }
 }
 

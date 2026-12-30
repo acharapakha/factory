@@ -266,6 +266,10 @@ export function client(transport: HttpTransport, timeoutMs: number, now: () => n
       const { status } = response;
       if (method !== "POST" && status !== (method === "DELETE" ? 204 : 200))
         return unavailable("Unexpected GitHub status", status);
+      if (method === "POST" && status === 201 && url.endsWith("/rerun-failed-jobs")) {
+        void response.body?.cancel().catch(() => undefined);
+        return ok({ status, body: null, link: null, oauthScopes: null });
+      }
       const text = status === 204 ? "null" : await jsonText(response);
       const payload: unknown = JSON.parse(text);
       if (JSON.stringify(payload).includes(bearer)) return unavailable("Invalid GitHub response");

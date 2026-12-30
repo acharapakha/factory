@@ -42,6 +42,7 @@ The broker renders and dispatches steps and checks their conditions again before
 
 For a route with review, the gate requires a completed answer for the current review traversal.
 The answer binds the full diff and head even when the reviewer compared against a previous round.
+For an identical patch on the same or a proved new base, storage verifies the earlier approval and names the exact head it also covers.
 A review follows a join only through stored proof from the reviewed head to the current head.
 The gate checks the original diff digest and records the review and the proof with the new diff.
 The approval names protected paths in a joined summary even when a path has no net diff and was touched only in the history that goes out with the push.

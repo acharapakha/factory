@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { ScanReason } from "../scan.ts";
-import { type Command, type CommandEnd, commandRunner, type Output, type Sandbox } from "./container.ts";
+import { type Command, type CommandEnd, commandRunner, keepAll, type Output, type Sandbox } from "./container.ts";
 import { type FileInput, type FileProblem, type FileReply, type FileRequest, fileTool } from "./file-tool.ts";
 
 const fileTimeLimitMs = 30_000;
@@ -193,7 +193,7 @@ export interface ToolOptions extends Sandbox {
   /** What the container's network allows, for the agent to know. The proxy decides. */
   readonly hosts?: readonly string[];
   readonly research?: boolean;
-  /** The pinned review range and, for a possible rewrite, the base of the whole change. */
+  /** The pinned review range and original base for generated file attributes. */
   readonly review?: {
     readonly baseRevision: string;
     readonly headRevision: string;
@@ -263,18 +263,11 @@ function reviewDiff({ baseRevision, headRevision, fullBaseRevision }: NonNullabl
         return {
           // Keep long names and both sides of a rename usable as literal paths.
           argv: [...flags, "--stat", `--stat-width=${shownBytes}`, "--stat-graph-width=12", "--no-renames", ...pins],
-          onCut:
-            " Ask for the diff file by file. If you can't account for every path, use ask_owner with reason unsure.",
+          onCut: "",
         };
       if (!command.startsWith(prefix) || command.length === prefix.length) return undefined;
       const path = command.slice(prefix.length);
-      return {
-        argv: [...patch, path],
-        path,
-        onEmpty: "no changed file has this path. If you can't find it, use ask_owner with reason unsure",
-        onCut:
-          " For a new file, use read_file in parts to see the whole file. For other files, or if you still can't read it all, use ask_owner with reason unsure and name the file.",
-      };
+      return { argv: [...patch, path], path, onCut: "" };
     },
   };
 }
@@ -284,23 +277,22 @@ const writerShell = `exec 2>&1; mkdir -p "$HOME/tmp" 2>/dev/null && export TMPDI
 
 export function workspaceTools({ scan, review, research, hosts, ...sandbox }: ToolOptions) {
   const runner = commandRunner(sandbox);
-  const primary = review && reviewDiff(review);
-  const whole = review?.fullBaseRevision
-    ? reviewDiff({ baseRevision: review.fullBaseRevision, headRevision: review.headRevision })
-    : undefined;
+  const diff = review && reviewDiff(review);
   const readers = definitions.filter(({ name }) => name === "read_file" || name === "search");
   const allowed = research
     ? readers
-    : primary
+    : diff
       ? [
           ...readers,
           define(
             "run",
-            "Show the change as text, even for binary files. If a change outside the generated files identified by this tool is unreadable, use ask_owner with reason unsure and say which file you couldn't read.",
+            "Show the change as text, even for binary files. For a cut file diff or --stat, follow each start_byte until the output ends. If a non-generated change remains unreadable, use ask_owner with reason unsure and name the file.",
             {
-              command: {
-                type: "string",
-                description: [primary.description, whole?.description].filter(Boolean).join(" "),
+              command: { type: "string", description: diff.description },
+              start_byte: {
+                type: "integer",
+                minimum: 0,
+                description: "For --stat or one path, repeat the same command with the byte offset given at the cut.",
               },
             },
             ["command"],
@@ -419,14 +411,12 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
     return answer(`${state}. CUT: the middle of the output is not shown.${onCut}`, parts, shown, isError);
   }
 
-  async function run(command: string, seconds: number, cancel: AbortSignal): Promise<ToolAnswer> {
+  async function run(values: Arguments, cancel: AbortSignal): Promise<ToolAnswer> {
+    const command = text(values, "command");
     if (command.includes("\0")) return refusal("command must not contain a zero byte");
-    const limitMs = seconds * 1000;
+    const limitMs = Number(values.timeout_seconds ?? defaultRunSeconds) * 1000;
     // A review never passes model text to a shell. For a writer, one pipe keeps the streams in order.
-    const full = whole?.parse(command);
-    const diff = full ? whole : primary;
-    const request =
-      full ?? (primary ? primary.parse(command) : { argv: ["bash", "-c", writerShell, "bash", command], onCut: "" });
+    const request = diff ? diff.parse(command) : { argv: ["bash", "-c", writerShell, "bash", command], onCut: "" };
     if (!request) return refusal("only the git diff commands in the review instructions are allowed");
     let { argv, onCut } = request;
     const keep = { head: shownHead + scanMargin, tail: shownBytes - shownHead + scanMargin };
@@ -435,6 +425,7 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
     let omitted = "";
     let rawNames = "";
     if (diff && request.full) {
+      if (values.start_byte !== undefined) return refusal("start_byte needs --stat or one literal path");
       const paths = await diff.changedPaths(git);
       if (paths?.generated.length) {
         const notice =
@@ -449,23 +440,43 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
           argv = [...argv, ...paths.remaining];
         }
       }
+    } else if (diff) {
+      // Wrapped values can span more than the scan margin. Check the whole command on every page.
+      const end = await runner.run({ argv, workdir: "/workspace", limitMs, keep: keepAll }, cancel);
+      if (end.kind !== "exited") return refusal(early(end, limitMs));
+      const bytes = end.output.head;
+      const scanned = [bytes.toString()];
+      if (bytes.length > keep.head + keep.tail)
+        scanned.push(bytes.toString("utf8", 0, keep.head), bytes.subarray(-keep.tail).toString());
+      const page = (note: string, shown: string, isError: boolean) => answer(note, [...scanned, shown], shown, isError);
+      const from = Number(values.start_byte ?? 0);
+      if (end.exitCode !== 0 || end.outOfMemory) {
+        const error = end.outOfMemory ? "Memory limit reached" : `Exit code ${end.exitCode}`;
+        return page(`${error}.`, firstBytes(bytes.subarray(from), shownBytes), true);
+      }
+      if (from && from >= bytes.length)
+        return answer("Error: start_byte is past the output, use the offset from the cut.", scanned, "", true);
+      if (request.path && !bytes.length)
+        return refusal("no changed file has this path. Check the literal path with --stat");
+      let to = from + shownBytes;
+      let note = "Exit code 0.";
+      if (to < bytes.length) {
+        const lineEnd = bytes.lastIndexOf("\n", to - 1);
+        if (lineEnd >= from) to = lineEnd + 1;
+        // For a longer line, back up over at most three UTF-8 continuation bytes, even for binary input.
+        else while (to > from + shownBytes - 3 && ((bytes[to] ?? 0) & 0xc0) === 0x80) to--;
+        note += ` CUT: repeat the same command with start_byte ${to}.`;
+        const paths = request.path && !from ? await diff.changedPaths(git, request.path) : undefined;
+        if (paths && paths.generated[0] === request.path && paths.generated.length === 1 && !paths.remaining.length)
+          note += " This file is generated and CI checks it.";
+      }
+      return page(note, bytes.toString("utf8", from, to), false);
     }
     const end = await git(argv);
     if (end.kind === "container_lost") return refusal(early(end, limitMs));
-    if (
-      diff &&
-      request.path !== undefined &&
-      end.output.head.length + end.output.tail.length + end.output.dropped > shownBytes
-    ) {
-      const paths = await diff.changedPaths(git, request.path);
-      if (paths?.generated[0] === request.path && paths.generated.length === 1 && !paths.remaining.length) {
-        onCut = " This file is generated and CI checks it.";
-      }
-    }
     if (end.kind !== "exited")
       return showOutput(`Error: the command was ${early(end, limitMs)}`, end.output, true, onCut, omitted, rawNames);
     const { exitCode, outOfMemory, output } = end;
-    if (request.onEmpty && exitCode === 0 && !outOfMemory && output.head.length === 0) return refusal(request.onEmpty);
     const memory = outOfMemory ? ". A process was ended because the memory limit was reached" : "";
     return showOutput(`Exit code ${exitCode}${memory}`, output, exitCode !== 0, onCut, omitted, rawNames);
   }
@@ -504,7 +515,7 @@ export function workspaceTools({ scan, review, research, hosts, ...sandbox }: To
           );
         }
         case "run":
-          return run(text(values, "command"), Number(values.timeout_seconds ?? defaultRunSeconds), cancel);
+          return run(values, cancel);
         default:
           return undefined;
       }

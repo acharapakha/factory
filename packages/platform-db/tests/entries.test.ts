@@ -162,6 +162,7 @@ describe("entries", () => {
       "replayCommand",
       "reserveTurn",
       "resolveOwnerWait",
+      "reviewDigest",
       "revokeRuntimeRelease",
       "scanMailbox",
       "settleTrackerUpdates",
