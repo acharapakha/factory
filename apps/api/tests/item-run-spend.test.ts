@@ -53,6 +53,7 @@ function review(run_id: string, answer: "ask_owner" | "approve") {
   return {
     item_id: item,
     run_id,
+    traversal_id: run_id,
     head_revision: headRevision,
     diff_digest: diffDigest,
     answer: {

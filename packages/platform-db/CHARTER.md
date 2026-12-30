@@ -66,7 +66,17 @@ No entry exports these, and `tests/entries.test.ts` fails when one does. The liv
 
 No installation holds data yet, so an expansion may still be edited and local databases are made again. From the first real start on, expansions are only appended.
 
-Add an area's expansion to `src/migrations/index.ts` and its table owners and readers to the registry. Declare column rights in the expansion. A later expansion can add a scoped index, column grant, deferred insert trigger or routine and replace a routine by schema, name and argument types. Include its SQL and catalog facts. Under `src/statements/`, only core, delivery, evidence, settings, items, citations, ledger, releases, capacity, quota, run-evidence, intakes, projects and archive may call `declare`. Declare one reviewed SQL command per top-level constant with parameter types and a row decoder. `declareForLiveProofOnly` is for `tests/postgres.ts`, and no other file may use it. Export the repository's functions, never the transaction. Review that each text is one command, does not control the transaction and does not write the directory, a grant or the audit. Statements that do are declared `private` there. Only the check at the start of a transaction and the operator audit run them, and a callback cannot.
+Add an area's expansion to `src/migrations/index.ts` and its table owners and readers to the registry.
+Declare column rights in the expansion.
+A later expansion can add a scoped index, column grant, deferred insert trigger or routine and replace a routine by schema, name and argument types.
+Include its SQL and catalog facts.
+Under `src/statements/`, only ticket-chat, core, delivery, evidence, settings, items, citations, ledger, releases, capacity, quota, run-evidence, intakes, projects and archive may call `declare`.
+Declare one reviewed SQL command per top-level constant with parameter types and a row decoder.
+`declareForLiveProofOnly` is for `tests/postgres.ts`, and no other file may use it.
+Export the repository's functions, never the transaction.
+Review that each text is one command, does not control the transaction and does not write the directory, a grant or the audit.
+Statements that do are declared `private` there.
+Only the check at the start of a transaction and the operator audit run them, and a callback cannot.
 
 Inside `src/repositories/`, bind an area's operations once with `recordActivityWith((tx, projectId) => operations)` from `activity.ts`. Export the returned function. Its arguments are `(context, request, write)`, as for `recordActivity`. The callback receives the frozen operations under `ops.area`, alongside `consume`, `labelCursor`, `raiseContextLabels` and `readLedger(after, limit)`. Only the binder receives the transaction. For example, `export const recordItem = recordActivityWith((tx, projectId) => ({ save: (item: Item) => saveItem(tx, projectId, item) }))`. The area write and its returned facts commit or roll back together. The binder and callback run only for a new activity.
 
@@ -414,6 +424,14 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 These take the fence, then the turn, then the project label lock. Tool calls use the supplied `check` under the label lock before selection, counting mail or looking up a receipt. A new recording checks again in its write transaction.
 
 `recordRunOutline(context, request, servingBuild, describe)` claims `summary/<runId>` at sequence zero with the entire request. A new recording checks the stored end under a shared fence lock. It gives the feature the confirmed outcome and, for a linked run, the role identified by the launch, head under review, committed turn count and last committed turn's workspace head. For a completed run only the stored head revision counts. The `run.outline` fact names the run as subject and belongs to the item with only the item's context and labels. Before a link exists it belongs only to the run. The receipt and fact commit together. An identical retry returns the saved fact ID and a changed request conflicts.
+
+### Ticket questions
+
+`ticketChatStore` opens only for a direct owner and a linked item.
+The receipt and question commit under a ticket lock.
+Reads treat overdue questions as failed, and completion requires the original unanswered command before its deadline.
+Only the server receives the saved continuation.
+`readTicketReturns` gives the direct owner each numbered return of one item, with its visible note or the digest of its non-sensitive failed check extract when available.
 
 ### Provider quota
 

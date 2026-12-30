@@ -1,5 +1,9 @@
 # Client contract changes
 
+## 1.4.0
+
+- Owners can ask about a ticket with `askTicket(id, body)` and follow the question with `getTicketChat(id)`. All starts of the ticket share the same history, sources and costs. Poll while the state is `answering`.
+
 ## 1.2.0
 
 - Owners can use the drafts `listOwn()`, `addOwn(body)` and `undoOwn(body)` for the instructions, skills, kinds of work, tools and connectors that they keep for the whole factory. An answer with the variant `refused` gives the reason as a sentence to show unchanged.

@@ -30,6 +30,7 @@ import { readApprovalCode } from "./step-up.ts";
 import { stepBindings } from "./steps.ts";
 import { readRetroOwn, readSuggestions, suggestionBindings } from "./suggestions.ts";
 import { talkBindings } from "./talk.ts";
+import { chatChoices, ticketChatBindings } from "./ticket-chat.ts";
 import { ticketBindings } from "./tickets.ts";
 import { timingBindings } from "./timing.ts";
 import { trackerDelivery } from "./tracker-updates.ts";
@@ -174,6 +175,9 @@ export async function openItems(
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
     ...workBindings(db, servingBuild, runner),
     ...talkBindings(db, servingBuild),
+    ...ticketChatBindings(db, servingBuild, chatChoices(env), files, runner, (id) =>
+      id === passthrough && !approvalCode && ready(id) ? criticalPaths : undefined,
+    ),
     ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
     ...(data ? runActionBindings(db, ownsInstance, workspaceEditor(data), !!runner) : []),
     ...spendBindings(db),

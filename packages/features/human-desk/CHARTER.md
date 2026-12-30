@@ -12,6 +12,7 @@ tables:
       step_notices,
       step_reports,
       citations,
+      ticket_chat_turns,
       approvals,
       step_up_challenges,
       release_receipts,
@@ -48,7 +49,18 @@ activities:
     - humanDesk.withdrawWaiter.v1
 api:
   imports:
-    [contracts, domain-ledger, domain-policy, domain-runs, kernel, platform-db, ports/artifact-store, ports/step-up]
+    [
+      contracts,
+      domain-ledger,
+      domain-policy,
+      domain-runs,
+      domain-usage,
+      kernel,
+      platform-db,
+      ports/worker-runtime,
+      ports/artifact-store,
+      ports/step-up,
+    ]
 workflow:
   imports: [kernel, contracts, domain-handover]
   types: [HumanStepWorkflow]
@@ -93,6 +105,11 @@ delivery and the closing transaction, including late reports and waiter notifica
 - **Left out:** an approval inside a run (`invalid_request`), a step added to an open approval (`invalid_request`), taking an approval back once a step was sent, and a notice after five wrong codes.
 
 ### Desk conversations
+
+Ticket questions use the provider’s closed chat call and evidence from the ticket’s own starts.
+The desk keeps the continuation private.
+For each question the desk assigns fresh lookup IDs and accepts up to three in each of two requests under the same deadline.
+It checks quotes against the scanned text sent to the model and prices every call as part of the question.
 
 - **Owns:** conversation transitions, clock arithmetic, the stored summary projection and validation of proposed claims and drafts.
 - **Uses:** work status, ledger briefings, messages and the verbatim citation rules.

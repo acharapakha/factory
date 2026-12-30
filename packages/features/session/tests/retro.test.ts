@@ -127,6 +127,22 @@ describe("retro", () => {
     };
     expect<unknown>(await shipped("write-1", "ship-1")).toBe("joined-again");
     expect<unknown>(await shipped("write-2", "ship-2")).toBe("written");
+    expect<unknown>(await shipped("write-1", "polish-1", "review-1")).toBe("written");
+  });
+
+  it("does not substitute the first writer's change while the second stage waits for a run", async () => {
+    const read = {
+      traversalRuns: async (_: string, pass: string) =>
+        pass === "first" ? [{ runId: "writer", phase: "completed", headRevision: "draft" }] : [],
+      stageFinal: async () => null,
+      delegation: async () => null,
+      changeSummary: async (_: string, head: string) => head,
+    } as unknown as Parameters<typeof shippedSummary>[0];
+    const route = [
+      { stageId: "implement", traversalId: "first" },
+      { stageId: "polish", traversalId: "second" },
+    ];
+    expect(await shippedSummary(read, "one", route, [])).toBeNull();
   });
 
   it("without a join, the pass's final commit counts, and else its one writer that wasn't replaced", async () => {
@@ -486,28 +502,29 @@ describe("retro", () => {
           };
         if (sql.includes("visible_launch_content") && sql.includes("checkpoint->'review'")) {
           const itemId = params[0];
+          const reviewer = (n: number) => ({ run_id: run(n), traversal_id: `visit-${n}` });
           if (itemId === firstTry)
             return {
-              rows: [{ run_id: run(1), head_revision: head1, diff_digest: diff, answer: reviewAnswer(head1, [r3]) }],
+              rows: [{ ...reviewer(1), head_revision: head1, diff_digest: diff, answer: reviewAnswer(head1, [r3]) }],
             };
           return {
             rows: [
-              { run_id: run(2), head_revision: head1, diff_digest: diff, answer: reviewAnswer(head1, [r1]) },
-              { run_id: run(3), head_revision: head2, diff_digest: diff, answer: reviewAnswer(head2, [r2]) },
+              { ...reviewer(2), head_revision: head1, diff_digest: diff, answer: reviewAnswer(head1, [r1]) },
+              { ...reviewer(3), head_revision: head2, diff_digest: diff, answer: reviewAnswer(head2, [r2]) },
               // A mismatched commit answer and a run without verified turn labels are omitted.
               {
-                run_id: run(5),
+                ...reviewer(5),
                 head_revision: head2,
                 diff_digest: diff,
                 answer: reviewAnswer(head1, [reason("unsure", "Wrong commit")]),
               },
               {
-                run_id: run(6),
+                ...reviewer(6),
                 head_revision: head2,
                 diff_digest: diff,
                 answer: reviewAnswer(head2, [reason("unsure", "Unverified labels")]),
               },
-              { run_id: run(4), head_revision: head3, diff_digest: diff, answer: reviewAnswer(head3, []) },
+              { ...reviewer(4), head_revision: head3, diff_digest: diff, answer: reviewAnswer(head3, []) },
             ],
           };
         }

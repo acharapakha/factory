@@ -1,3 +1,4 @@
+import { ApiError } from "@acharapakha/factory-contracts/sdk";
 import { PROGRAM } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import type { Verb } from "./index.ts";
@@ -52,6 +53,18 @@ export function spendVerb(commands: ReturnType<typeof createCommands>): Verb {
       return commands.read(project, [], async ({ client, operations }, call) => {
         if (item !== undefined) {
           const data = await client.getItemRunSpend(item, call);
+          if (operations.includes("GetTicketChat")) {
+            const chat = await client.getTicketChat(item, call).catch((error: unknown) => {
+              if (error instanceof ApiError && error.problem.code === "access_denied") return;
+              throw error;
+            });
+            if (chat?.turns.length)
+              return {
+                status: "ok",
+                data: { ...data, chatUsd: chat.pricedUsd },
+                text: itemSpendText(data, chat),
+              };
+          }
           return { status: "ok", data, text: itemSpendText(data) };
         }
         if (!operations.includes("GetProjectSpend")) return { status: "refused", code: "spend_unavailable" };

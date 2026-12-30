@@ -1,0 +1,48 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:human-desk:TicketChat:1
+title: TicketChat
+description: Ordered questions and untrusted answers shared by every start of a ticket. Prices are estimated at list rates.
+type: object
+additionalProperties: false
+required: [projectId, itemId, state, turns, pricedUsd]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  state: { enum: [idle, answering, failed] }
+  pricedUsd: { type: [number, "null"], minimum: 0 }
+  turns:
+    type: array
+    items:
+      type: object
+      additionalProperties: false
+      required: [id, at, question, answer, sources, failure, usage]
+      properties:
+        id: { $ref: "urn:factory:common:Id:1" }
+        at: { $ref: "urn:factory:common:Instant:1" }
+        question: { type: string }
+        answer: { type: [string, "null"] }
+        failure: { type: [string, "null"] }
+        sources:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, label, quote]
+            properties:
+              id: { type: string }
+              label: { type: string }
+              quote: { type: string }
+        usage:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [provider, model, input, cached, output, pricedUsd, atMost]
+            properties:
+              provider: { type: string }
+              model: { type: string }
+              input: { type: [integer, "null"], minimum: 0, maximum: 9007199254740991 }
+              cached: { type: [integer, "null"], minimum: 0, maximum: 9007199254740991 }
+              output: { type: [integer, "null"], minimum: 0, maximum: 9007199254740991 }
+              pricedUsd: { type: [number, "null"], minimum: 0 }
+              atMost: { type: boolean }

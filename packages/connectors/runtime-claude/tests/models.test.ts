@@ -29,16 +29,19 @@ function install() {
   model("haiku", "Haiku 5.5");
   says("answer", "answer");
   writeFileSync(join(root, "claude"), "stand-in", { mode: 0o700 });
+  const launches: (readonly string[])[] = [];
   const connector = createClaudeProvider({
     launch: async () => expect.unreachable("no session starts"),
     runBriefly: async ({ args }) => answers.get(args[1]?.slice(1) ?? ""),
     runBounded: async ({ args }) => {
+      launches.push(args);
       const stdout = answers.get(args[0] === "auth" ? "login" : "answer");
       return { code: stdout === undefined ? 1 : 0, stdout: stdout ?? "" };
     },
   });
   return {
     connector,
+    launches,
     env: { PATH: root },
     model,
     says,
@@ -52,6 +55,33 @@ function install() {
 
 describe("models", () => {
   providerConformance("claude", install);
+  it("resumes a closed question and reports only this turn's usage", async () => {
+    const { connector, env, says, launches } = install();
+    says("", "1.0.0 (Claude Code)\n");
+    says(
+      "answer",
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        result: "answer",
+        session_id: "00000000-0000-4000-8000-000000000001",
+        usage: { output_tokens: 3 },
+      }),
+    );
+    const signal = new AbortController().signal;
+    const path = connector.find(env) ?? "";
+    const model = (await connector.models(path, signal)).find((m) => m.tier === "fast");
+    if (!model || !connector.chat) expect.unreachable();
+    const question = { rules: "Private rules", text: "A question", model: model.model };
+    const first = await connector.chat(path, question, 10000, signal);
+    if (!first?.continuation) expect.unreachable();
+    const next = await connector.chat(path, { ...question, continuation: first.continuation }, 10000, signal);
+    expect(next?.text).toBe("answer");
+    expect(next?.usage.outputTokens).toBe(3);
+    expect(launches.at(-1)).toContain("--resume");
+    expect(launches.at(-1)).toContain("--strict-mcp-config");
+  });
 
   // Why: usage credits cost money beyond the plan, and nobody agreed to that.
   it("a model is named by the version that the program tells, and marked when the plan doesn't cover it", async () => {

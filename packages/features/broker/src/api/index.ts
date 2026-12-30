@@ -82,3 +82,23 @@ export function readChange(body: unknown): { readonly pullRequest: StoredPullReq
   const wait = waitOf(body);
   return { pullRequest: pullRequestOf(body), ...(wait && { wait }) };
 }
+
+export function readChecks(body: unknown) {
+  if (!isOperation(body)) return;
+  for (const attempt of body.attempts.toReversed()) {
+    const live = (attempt.refusal ?? attempt).snapshot?.live;
+    const fact = live?.checks_on_head;
+    // A rerun may still show the original failure, and a pending poll leaves no snapshot.
+    if (body.rerun && (!attempt.answer || attempt.answer.receiptState === "proposed")) return;
+    if (live && fact?.status === "known") {
+      const { overall, headSha, entries, awaited } = fact.checks;
+      return {
+        at: new Date(live.checkedAtMs).toISOString(),
+        overall,
+        headSha,
+        awaited,
+        entries: entries.map(({ name, status, conclusion }) => ({ name, status, conclusion })),
+      };
+    }
+  }
+}

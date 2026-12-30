@@ -70,7 +70,9 @@ export function commandRequest(
 }
 
 /** Runs what stores a command. Other input under a used command ID becomes the HTTP conflict. */
-export async function storeCommand<T extends CommandReceipt | null>(work: Promise<T>): Promise<T> {
+export async function storeCommand<T extends CommandReceipt | null | { receipt: CommandReceipt }>(
+  work: Promise<T>,
+): Promise<T> {
   try {
     return await work;
   } catch (error) {

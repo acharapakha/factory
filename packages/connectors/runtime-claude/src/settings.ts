@@ -83,16 +83,19 @@ function sessionArguments(profile: Profile, files: Files, session: NativeSession
 }
 
 /** The arguments of one short question to a small model. What is switched off for a session is off here, too. */
-export const questionArguments = (rules: string): readonly string[] => [
+export const questionArguments = (
+  rules: string,
+  chat?: { model: string; id: string | undefined },
+): readonly string[] => [
   "--print",
-  ...["--model", "haiku"],
+  ...["--model", chat?.model ?? "haiku"],
   ...["--effort", "low"],
   ...["--tools", ""],
   "--strict-mcp-config",
   ...["--setting-sources", ""],
   "--disable-slash-commands",
   "--no-chrome",
-  "--no-session-persistence",
+  ...(chat ? ["--output-format", "json", ...(chat.id ? ["--resume", chat.id] : [])] : ["--no-session-persistence"]),
   ...["--permission-mode", "dontAsk"],
   ...["--system-prompt", rules],
 ];

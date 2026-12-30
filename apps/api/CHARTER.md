@@ -21,6 +21,7 @@ imports:
   - feature-human-desk
   - feature-intake
   - feature-projects
+  - feature-scheduling
   - feature-session
   - platform-db
   - platform-own
@@ -81,6 +82,9 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   A running ticket keeps its place through all rounds.
   The same minute timer reads open tickets even when automatic starts are off and logs each ticket that has not moved for 30 minutes without an active agent, at most once per hour.
 - `GetDeliveryOrder` tells the project's readers, chat logins included, which item holds the delivery turn, its stage and since when, and which items follow, or that the order is undecided. It grants nothing.
+- `AskTicket` and `GetTicketChat` give only the owner in person a conversation shared by all starts of the ticket.
+  The API runs a closed question after the receipt commits and scans both model input and output.
+  It supplies a short record and reads only the indexed review, single file diff, live output or failed check log of that ticket.
 - `GetTicket` asks the tracker for the current text and revision of one ticket, or the reason intake cannot read it. Only the owner in person can ask. The answer must never be cached.
 - `SubmitIntake` checks an optional `expectedRevision` against the same read it stores.
   An invalid digest gets `invalid_request` without a receipt.

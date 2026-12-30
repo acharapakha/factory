@@ -61,6 +61,9 @@ A token is never read from the command line. The registry escapes control codes 
   Use `"The folder of tickets: Notes"` for a folder named `Notes` in the factory’s tickets directory.
   Repeat `--provider` to restrict the new project to the named installed providers.
   In `project change`, `--team` accepts a key or full name on the project's current tracker.
+- `factory ask <ticket> "<question>"` asks the owner’s question and shows the answer, verified sources and cost.
+  Claude and Codex support ticket chat.
+  The ticket’s spend report lists chat separately.
 - `factory ticket <ticket>` shows a ticket as a start would use it, with the digest for `start --seen`.
 - `factory list`, `factory status` and `factory waiting` mark open tickets with no active agent and no stored move for 30 minutes, with the time and the visible wait.
 - `factory list`, `factory status` and `factory waiting` show the next try time and reason as soon as a round retry is scheduled.

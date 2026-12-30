@@ -11,7 +11,7 @@ import {
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { closeForJoin, readFailedMerge, readShipment, recoverShipment } from "../src/activities/index.ts";
-import { readChange } from "../src/api/index.ts";
+import { readChange, readChecks } from "../src/api/index.ts";
 import { base, fixture, head, merged, old } from "./fakes.ts";
 
 const passedCheck = (name: string) =>
@@ -585,8 +585,10 @@ describe("broker", () => {
     expect(f.store.op.rerun?.state).toBe("due");
     expect(await ask(3, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
     expect(f.store.op.rerun?.state).toBe("sent");
+    expect(readChecks(f.store.op)).toBeUndefined();
     expect(await ask(4, "failed")).toStrictEqual(["proposed", "ci_failed:test"]);
     expect(await ask(5, "pending")).toStrictEqual(["proposed", "ci_failed:test"]);
+    expect(readChecks(f.store.op)).toBeUndefined();
     expect(calls).toStrictEqual([
       [f.store.source.repo, head, false, f.store.source.branch, 7],
       [f.store.source.repo, head, true, f.store.source.branch, 7],
@@ -598,6 +600,7 @@ describe("broker", () => {
     }
     delete f.remote.facts.checks_on_head;
     await f.send("merge");
+    expect(readChecks(f.store.op)?.overall).toBe("green");
   });
 
   it("an old wait for a manual rerun still gets one real rerun", async () => {

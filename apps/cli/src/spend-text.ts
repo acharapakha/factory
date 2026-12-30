@@ -1,3 +1,4 @@
+import { chatCost } from "./ask.ts";
 import type { Client } from "./commands.ts";
 import type { MonthlyReport, Report } from "./spend-verb.ts";
 
@@ -56,7 +57,7 @@ function runPrice(run: Run): string {
   return [price, gap].filter(Boolean).join(" + ") || "not recorded";
 }
 
-export function itemSpendText(report: RunReport): string {
+export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Client["getTicketChat"]>>): string {
   const rows = [
     ["Try", "Start (UTC)", "Duration", "Role", "Purpose", "Program", "Model", "Result", "New", "Cached", "Out", "USD"],
     ...report.runs.map((run) => [
@@ -85,7 +86,8 @@ export function itemSpendText(report: RunReport): string {
         .join(" | ")
         .trimEnd(),
     ),
-    `Total: ${subtotal(report.total)}`,
+    `${chat ? "Work" : "Total"}: ${subtotal(report.total)}`,
+    ...(chat ? [chatCost(chat.turns)] : []),
   ].join("\n");
 }
 
