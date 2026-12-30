@@ -8,7 +8,7 @@ export interface Run {
   readonly tokenSha256: Buffer;
   /** This proxy's own address on the run's network. A connection that arrived elsewhere isn't the run's. */
   readonly proxyAddress: string;
-  readonly hosts: ReadonlySet<string>;
+  readonly hosts: ReadonlySet<string> | "any";
 }
 
 /** A full lower-case DNS name with a letter in its last label, so never an address and never a pattern. */
@@ -25,12 +25,14 @@ function readRun(value: unknown, file: string): Run {
   const { tokenSha256, proxyAddress, hosts } = value;
   if (typeof tokenSha256 !== "string" || !/^[a-f0-9]{64}$/.test(tokenSha256)) throw new Error("tokenSha256");
   if (typeof proxyAddress !== "string" || !isIPv4(proxyAddress)) throw new Error("proxyAddress");
+  const run = { file, tokenSha256: Buffer.from(tokenSha256, "hex"), proxyAddress };
+  if (hosts === "any") return { ...run, hosts };
   if (!Array.isArray(hosts)) throw new Error("hosts");
   const names = hosts.map((host: unknown) => {
     if (typeof host !== "string" || !isHostName(host)) throw new Error("hosts");
     return host;
   });
-  return { file, tokenSha256: Buffer.from(tokenSha256, "hex"), proxyAddress, hosts: new Set(names) };
+  return { ...run, hosts: new Set(names) };
 }
 
 /** Throws on anything it doesn't know, so a mistake in the settings never opens a way out. */
