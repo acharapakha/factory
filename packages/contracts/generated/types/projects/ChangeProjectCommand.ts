@@ -15,4 +15,8 @@ export interface ChangeProjectCommand {
   model?: Id;
   effort?: Id;
   workType?: Id;
+  /**
+   * Replace the project environment with a JSON mapping (image, dockerfile or devcontainer plus optional instructions and commands with install, build and test). Send the JSON text null to remove it. Applies after the project restarts.
+   */
+  environment?: string;
 }

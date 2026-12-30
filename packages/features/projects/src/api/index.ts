@@ -28,6 +28,19 @@ import { criticalPathsOf, helpersOf, internetOf, isAllowedHost, passthroughOf, r
 import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
+export { type ProjectEnvironment, projectEnvironment } from "../environment.ts";
+
+/** Read only the owner's switch and the branch where a proposal could come from. */
+export function environmentOfFile(text: string, projectId: string) {
+  const parsed = readProjectYaml(text);
+  if (!parsed.ok) return;
+  const input: unknown = parsed.value.doc.toJSON();
+  if (!mapping(input) || input.projectId !== projectId || !validateProjectConfiguration(input.configuration)) return;
+  const environment = projectEnvironment(input.environment);
+  if (typeof environment === "string") return;
+  return { environment, repository: input.configuration.repos[0] };
+}
+
 export type { MergeWay } from "../merge-way.ts";
 export { choosesModels, modelProfiles, parseWorkerProfiles, profilesForProviders, withModels } from "../models.ts";
 export {

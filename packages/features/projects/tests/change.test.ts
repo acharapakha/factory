@@ -289,3 +289,26 @@ describe("change", () => {
     expect(generatedModel(read(text.replace("distinct_provider_from: lead", "")).project)).toBe(undefined);
   });
 });
+
+// Why: A replacement must drop the old source, preserve unrelated settings and allow a return to the factory default.
+it("changes only the environment and preserves the owner's comments", () => {
+  const before = `${file}environment:\n  image: old\n  instructions: before # build steps\n`;
+  const environment = {
+    run: "container",
+    dockerfile: "build/Dockerfile",
+    instructions: "RUN make",
+    commands: { test: "make test" },
+  } as const;
+  const next = changed(before, { environment }).text;
+  expect(read(next).launch.environment).toEqual(environment);
+  expect(next).toContain("# build steps");
+  expect(next).toContain("# for the build");
+  expect(changed(next, { environment }).text).toBe(next);
+  const removed = changed(next, { environment: null }).text;
+  expect(read(removed)).toEqual(read(file));
+  expect(removed).not.toContain("environment:");
+  expect(changeProjectFile(file, { environment: { ...environment, image: "extra" } }, [], defaults)).toMatchObject({
+    ok: false,
+    error: { message: "Choose at most one image, dockerfile or devcontainer." },
+  });
+});

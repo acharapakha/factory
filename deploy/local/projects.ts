@@ -8,6 +8,7 @@ import {
   codeHosts,
   noCodeHost,
 } from "../../apps/api/src/bindings/code-hosts.ts";
+import { isNamedProjectFile, legacyProjectMode } from "../../apps/api/src/bindings/project-requests.ts";
 import { validateProjectName } from "../../packages/contracts/src/index.ts";
 import { claimsOf, parseProjectFileWithLaunch } from "../../packages/features/projects/src/api/index.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
@@ -42,7 +43,7 @@ function readProjectFile(file: string, legacy: boolean, notices?: string[]): str
     const mode = info.mode & 0o7777;
     if (!info.isFile() || info.uid !== process.getuid?.()) throw new Error(problem);
     if (mode !== 0o600) {
-      if (!legacy || (mode & ~0o044) !== 0o600) throw new Error(problem);
+      if (!legacy || !legacyProjectMode(mode)) throw new Error(problem);
       notices?.push(`Warning: Others may read ${file}. Run: chmod 600 '${file}'`);
     }
     if (info.size > MAX_FILE) throw new Error(`${file} is larger than 64 KiB.`);
@@ -128,8 +129,7 @@ export function readProjects(
   const files = lstatSync(legacy, { throwIfNoEntry: false }) ? [{ file: legacy, label: "factory" }] : [];
   if (privateFolder(folder, true)) {
     for (const name of readdirSync(folder).sort()) {
-      if (!name.startsWith(".") && name.endsWith(".yaml"))
-        files.push({ file: join(folder, name), label: name.slice(0, -5) });
+      if (isNamedProjectFile(name)) files.push({ file: join(folder, name), label: name.slice(0, -5) });
     }
   }
 

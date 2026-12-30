@@ -3250,6 +3250,8 @@ const GROWING_ANSWERS = {
       changeOf: true,
       repository: true,
       linearTeam: true,
+      environment: true,
+      proposedDevcontainer: true,
       state: true,
       since: true,
       found: {

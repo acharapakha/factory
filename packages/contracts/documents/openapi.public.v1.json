@@ -13140,7 +13140,11 @@
           },
           "model": { "$ref": "#/components/schemas/Id_v1" },
           "effort": { "$ref": "#/components/schemas/Id_v1" },
-          "workType": { "$ref": "#/components/schemas/Id_v1" }
+          "workType": { "$ref": "#/components/schemas/Id_v1" },
+          "environment": {
+            "description": "Replace the project environment with a JSON mapping (image, dockerfile or devcontainer plus optional instructions and commands with install, build and test). Send the JSON text null to remove it. Applies after the project restarts.",
+            "type": "string"
+          }
         }
       },
       "NonProjectOperationId_v1": {

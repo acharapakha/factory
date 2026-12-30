@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   type ClientPrincipal,
@@ -112,6 +112,11 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
     },
     instanceProjects({
       owner: async () => person.actor,
+      data: root,
+      tree: async (_program, args) => {
+        if (!args.includes("refs/heads/trunk")) throw new Error("Wrong branch");
+        return { stdout: `100644 blob ${"a".repeat(40)}\t.devcontainer.json\0` };
+      },
       readiness: { ...readiness, launcherGone: () => gone },
       folder: settings.FACTORY_PROJECT_REQUESTS,
       ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === person.actor.actorId,
@@ -176,6 +181,85 @@ function changes(folder: string) {
 }
 
 describe("instance projects", () => {
+  const base = `projectId: ${first}
+configuration:
+  configId: config
+  repos: [{ repoId: main, codeHostInstanceId: host, externalRepoId: remote, baseRef: trunk }]
+  connectors: []
+  profileImports: []
+`;
+
+  it("proposes a devcontainer while the added project is still linked to its draft", async () => {
+    const { as, folder, publish } = await setup();
+    publish({ open: true }, { names: { [first]: "docs" } });
+    const projects = join(dirname(folder), "projects");
+    mkdirSync(projects, { mode: 0o700 });
+    const draft = join(folder, `${"a".repeat(64)}.draft.yaml`);
+    writeFileSync(draft, base, { mode: 0o600 });
+    linkSync(draft, join(projects, "docs.yaml"));
+    expect((await as("owner").listInstanceProjects()).projects[0]?.proposedDevcontainer).toBe(".devcontainer.json");
+  });
+
+  it("withholds a named project's environment with an unrelated link, even alongside its draft", async () => {
+    const { as, folder, publish } = await setup();
+    publish({ open: true }, { names: { [first]: "docs" } });
+    const projects = join(dirname(folder), "projects");
+    mkdirSync(projects, { mode: 0o700 });
+    const file = join(projects, "docs.yaml");
+    writeFileSync(file, base, { mode: 0o600 });
+    linkSync(file, join(folder, "other"));
+    writeFileSync(join(folder, `${"a".repeat(64)}.draft.yaml`), base, { mode: 0o600 });
+    const list = async () => (await as("owner").listInstanceProjects()).projects[0];
+    expect(await list()).not.toHaveProperty("environment");
+    linkSync(file, join(folder, `${"b".repeat(64)}.draft.yaml`));
+    expect(await list()).not.toHaveProperty("environment");
+  });
+
+  it("shows a readable legacy environment only while project.yaml is the sole project file", async () => {
+    const { as, folder } = await setup();
+    const file = join(dirname(folder), "project.yaml");
+    writeFileSync(file, `${base}environment: { commands: { build: make } }`);
+    chmodSync(file, 0o644);
+    const list = async () => (await as("owner").listInstanceProjects()).projects[0];
+    expect((await list())?.environment).toBe('{"run":"container","commands":{"build":"make"}}');
+    const projects = join(dirname(folder), "projects");
+    mkdirSync(projects, { mode: 0o700 });
+    writeFileSync(join(projects, "docs.yaml"), base.replace(first, second), { mode: 0o600 });
+    expect(await list()).not.toHaveProperty("environment");
+  });
+
+  // Why: Listing a repository may suggest a file, but must never override a choice or disclose private setup text.
+  it("proposes only for an unset environment and shows the owner the checked file value", async () => {
+    const { as, folder } = await setup();
+    const file = join(dirname(folder), "project.yaml");
+    const list = async (who = "owner") => (await as(who).listInstanceProjects()).projects[0];
+    writeFileSync(file, base, { mode: 0o600 });
+    expect(await list()).toMatchObject({ environment: "null", proposedDevcontainer: ".devcontainer.json" });
+    expect(readFileSync(file, "utf8")).toBe(base);
+    writeFileSync(file, `${base}environment: { commands: { build: make } }`);
+    const current = await list();
+    expect(current).not.toHaveProperty("proposedDevcontainer");
+    expect(current?.environment).toBe('{"run":"container","commands":{"build":"make"}}');
+    expect(await list("chat")).not.toHaveProperty("environment");
+  });
+
+  it("explains a failed scan without disclosing the environment in the list or log", async () => {
+    const { as, folder } = await setup();
+    const file = join(dirname(folder), "project.yaml");
+    writeFileSync(file, `${base}environment: { instructions: synthetic-secret }`, { mode: 0o600 });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const list = await as("owner").listInstanceProjects();
+      expect(list.projects[0]).not.toHaveProperty("environment");
+      expect(JSON.stringify([list, log.mock.calls])).not.toContain("synthetic-secret");
+      expect(log.mock.calls).toEqual([
+        [`Withheld the environment of project ${first} because it did not pass the scan.`],
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   afterEach(() => closeFixtures());
   // Why: whoever may ask can bring the factory to a repository. The answer must also be true after a crash.
   it("the owner and their chat ask for a project, and nobody else can", async () => {

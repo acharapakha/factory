@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:90a4e69da985c28cc142cd2d5f03e28f296287fbfe2e1373a86443203488be0a",
-    "http/v1/openapi.instance.v1.json": "sha256:212c81b0dc7a55287d87b5ffd556ec9c93304e98d4591ddb668c22ec7a1139a1",
-    "compat/v1/openapi.compat.v1.json": "sha256:93d67309d331a93bb36687e00e57e5b0ce8989006ac6b238abff96345dd8a8c4"
+    "http/v1/openapi.instance.v1.json": "sha256:e75bacdac2a70b46d414840bbbcf2e5776cda5a995ace853cd7313b72c77fac8",
+    "compat/v1/openapi.compat.v1.json": "sha256:1a312829602856cf986035f72bcf8d2d1e4a7e2f2988ea9a6bb1ee4017299587"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:87d31df459e8fe3efecb6984ba77af30b063a79642d9201f7dca4cf7fa7b1cbb",
+          "digest": "sha256:c0d0b94f4a97696a22a0bc5dbeebd24de7ae0887118c153108c48a6d2c56b0c4",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9345,6 +9345,16 @@
                         "matches": { "type": "array", "items": { "$ref": "urn:factory:projects:ProjectTeamMatch:1" } },
                         "missingHosts": { "$ref": "urn:factory:projects:ProjectNetworkHosts:1" }
                       }
+                    },
+                    "environment": {
+                      "description": "The owner's environment as JSON text, null when unset. Absent when unavailable.",
+                      "type": "string"
+                    },
+                    "proposedDevcontainer": {
+                      "description": "A file on the target branch that the owner can select explicitly.",
+                      "type": "string",
+                      "x-factory-open": true,
+                      "x-extensible-enum": [".devcontainer/devcontainer.json", ".devcontainer.json"]
                     }
                   }
                 }
