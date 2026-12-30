@@ -1174,6 +1174,7 @@ describe("plan tickets", () => {
     }
   });
 
+  // Two full service runs with synced files normally take 0.8 s but can exceed 5 s on a slow shared runner.
   it("creates only the corrected plan's approved tickets and moves them to Todo after linking", async () => {
     const rejected = await runScenario("rejected", { checkHttp: true });
     expect(rejected.events).toContain("readable item-good report");
@@ -1195,7 +1196,7 @@ describe("plan tickets", () => {
       ready: true,
       review: { state: "passed" },
     });
-  });
+  }, 30_000);
 
   it("replaces a refused list with the newly approved report", async () => {
     const invalid = await runScenario("invalid-approved");

@@ -148,7 +148,7 @@ describe("earlier try", () => {
   });
 
   it("only verified review words about this commit accompany the change", async () => {
-    const reason = { code: "not_the_ticket" as const, text: "Misses an edge case.", paths: ["a.ts"] };
+    const reason = { code: "unsure" as const, text: "Does this cover the edge case?", paths: ["a.ts"] };
     const answer: ReviewAnswer = {
       schemaVersion: 1,
       headRevision: joined,
@@ -183,7 +183,6 @@ describe("earlier try", () => {
       ["unfinished", { review: { ...review, phase: "running" } }],
       ["writer commit", { review: { ...review, headRevision, answer: { ...answer, headRevision, diffDigest: diff } } }],
       ["other commit", { review: { ...review, answer: { ...answer, headRevision } } }],
-      ["unsure", { review: { ...review, answer: { ...answer, reasons: [{ ...reason, code: "unsure" }] } } }],
       [
         "private_text",
         { review: { ...review, answer: { ...answer, reasons: [{ ...reason, code: "private_text" }] } } },
@@ -209,9 +208,13 @@ describe("earlier try", () => {
 
   it("a later writer and review use the round base and compare with the previous head", async () => {
     const round = { traversalId: "writer", baseRevision: moved, headRevision: joined, reason: "workflow_failed" };
+    type Row = Awaited<ReturnType<Reads["reviewRuns"]>>[number];
     const approved = {
       runId: reviewer,
-      traversalId: "review",
+      traversalId: "previous",
+      launched: true,
+      revoked: false,
+      focus: null,
       phase: "completed",
       headRevision: joined,
       answer: {
@@ -223,15 +226,16 @@ describe("earlier try", () => {
         reasons: [],
         lookedAt: [],
       },
-    } satisfies NonNullable<Review>;
-    let previous: Review = approved;
+    } satisfies Row;
+    let previous: Row[] = [approved];
     const db: Reads = {
       ...reads({ baseRevision: moved, files: [] }),
       item: async () => ({
         ...item,
         route: [{ stageId: "writer", traversalId: "writer", round }, ...item.route.slice(1)],
       }),
-      review: async () => previous,
+      reviewRuns: async () => previous,
+      selectedRun: async () => reviewer,
       itemAttemptUsage: async () => [],
       changeJournal: async (_, revision) => (revision === joined ? "previous" : undefined),
     };
@@ -244,23 +248,76 @@ describe("earlier try", () => {
     expect(review?.review.baseRevision).toBe(joined);
     expect(review?.review.previousMirror).toBe("previous");
     expect(review?.review.diffDigest).toBe(diff);
-    for (const prior of [
-      null,
-      { ...approved, answer: null },
-      { ...approved, phase: "running" },
-      {
-        ...approved,
-        answer: {
-          ...approved.answer,
-          answer: "ask_owner",
-          reasons: [{ code: "not_the_ticket", text: "Missing a case", paths: ["a.ts"] }],
-        },
+    const objection = {
+      ...approved,
+      answer: {
+        ...approved.answer,
+        answer: "ask_owner",
+        reasons: [{ code: "not_the_ticket", text: "Missing a case", paths: ["a.ts"] }],
       },
-    ] satisfies Review[]) {
+    } satisfies Row;
+    for (const prior of [
+      [],
+      [{ ...approved, answer: null }],
+      [{ ...approved, phase: "running" }],
+      [{ ...approved, refusal: { decision: "spend_limit", diffDigest: joinedDiff } }],
+      [{ ...objection, revoked: true }],
+      [{ ...objection, focus: "design" }],
+      [
+        { ...objection, focus: "design" },
+        { ...approved, runId: other, focus: "correctness", answer: null },
+      ],
+      [{ ...objection, answer: { ...objection.answer, diffDigest: diff } }],
+      [
+        {
+          ...objection,
+          answer: { ...objection.answer, reasons: [{ code: "outside_ticket", text: "SECRET_KEY", paths: [] }] },
+        },
+      ],
+    ] satisfies Row[][]) {
       previous = prior;
       const full = await reviewed(first, "review", db);
       expect(full?.review.baseRevision).toBe(moved);
       expect(full?.review.previousMirror).toBeUndefined();
+      expect(full?.objections?.text ?? "").not.toContain("SECRET_KEY");
+    }
+    previous = [objection];
+    const withheld = await reviewed(first, "review", { ...db, reviewLabels: async () => null });
+    expect(withheld?.review.baseRevision).toBe(moved);
+    expect(withheld?.objections).toBeUndefined();
+
+    // A restart may pick up the target of an earlier join. Only its proof can exclude the target's edits.
+    const corrected = "e".repeat(40);
+    previous = [{ ...objection, headRevision, answer: { ...objection.answer, headRevision, diffDigest: diff } }];
+    const before = reads();
+    for (const approved of [headRevision, baseRevision, undefined]) {
+      const proof = approved && { approved, target: moved, joined };
+      const result = await reviewed(first, "review", {
+        ...db,
+        traversalRuns: async () => [{ ...run, headRevision: corrected }],
+        changeSummary: async (id, revision) =>
+          revision === corrected
+            ? { ...change, headRevision: corrected, baseRevision: moved, diffDigest: digest(corrected) }
+            : before.changeSummary(id, revision),
+        shipRecords: async () => [
+          {
+            ...join,
+            writerTraversalId: "previous-writer",
+            result: { ...join.result, headRevision: joined, baseRevision: moved },
+            joined: { ...join.joined, proof },
+          },
+        ],
+      });
+      expect(result?.workspace.baseRevision).toBe(corrected);
+      expect(result?.review.diffDigest).toBe(digest(corrected));
+      expect(JSON.parse(result?.objections?.text ?? "")).toEqual(objection.answer.reasons);
+      if (approved === headRevision)
+        expect(result?.review).toMatchObject({
+          baseRevision: joined,
+          fullBaseRevision: moved,
+          previousMirror: "mirror",
+        });
+      else expect(result?.review.baseRevision).toBe(moved);
     }
     round.baseRevision = baseRevision;
     expect(await writer(finish, db)).toBeNull();
