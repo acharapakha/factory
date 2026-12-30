@@ -9,6 +9,7 @@ import { join, relative } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { fileSecretStore } from "../../packages/connectors/secrets-file/src/index.ts";
+import { connectorCheckNotes } from "../../packages/contracts/src/words/index.ts";
 import { acceptOwn, findOwnConnector, findOwnTool } from "../../packages/platform/own/src/index.ts";
 import { SECRET_NAME } from "../../packages/ports/src/secret-store/index.ts";
 
@@ -51,8 +52,8 @@ const visible = (text: string) =>
 
 const plain = (text: string) => visible(text.trim().replace(/\s*\n\s*/g, " "));
 
-/** Runs the suite of the connector's interface. Returns the failed cases, or why there is no result. */
-async function failedCases(kind: string, folder: string): Promise<string[]> {
+/** Runs the suite of the connector's interface and returns its failures or passing report. */
+async function failedCases(kind: string, folder: string): Promise<{ failed: string[]; report?: string }> {
   const script = join(import.meta.dirname, "../../packages/ports/scripts/check-connector.ts");
   const child = spawn(process.execPath, [script, kind, folder], {
     detached: true,
@@ -81,17 +82,18 @@ async function failedCases(kind: string, folder: string): Promise<string[]> {
   }, 120_000);
   try {
     const [exit] = await once(child, "close");
-    if (late) return ["It took more than 2 minutes and was stopped."];
-    if (exit === 0) return [];
+    if (late) return { failed: ["It took more than 2 minutes and was stopped."] };
+    // The locked checker discards both connector streams and writes its diagnostics to stderr.
+    if (exit === 0) return { failed: [], report: stderr };
   } catch (error) {
-    return [plain(String(error))];
+    return { failed: [plain(String(error))] };
   } finally {
     clearTimeout(timer);
     for (const signal of signals) process.off(signal, stop);
   }
   const [, report = ""] = stdout.split("✖ failing tests:");
   const cases = Array.from(report.matchAll(/^✖ (.*?)(?: \([\d.]+ms\))?$/gm), ([, name = ""]) => name);
-  return (cases.length ? cases : [stderr || "It ended without a result."]).map(plain);
+  return { failed: (cases.length ? cases : [stderr || "It ended without a result."]).map(plain) };
 }
 
 type RunGit = Parameters<typeof findOwnConnector>[3];
@@ -115,9 +117,10 @@ async function acceptConnector(
     const { connectorKind: kind, digest, why } = found;
     const folder = join(root, "connectors", name);
     if (!kind) throw new Error(`${folder}/connector.yaml needs the line kind: work-source or kind: worker-runtime.`);
-    const failed = await check(kind, copy);
+    const { failed, report = "" } = await check(kind, copy);
     if (failed.length)
       throw new Error([`The check of ${name} failed, so it can't be accepted:`, ...failed].join("\n  "));
+    const { gaps, skipped } = connectorCheckNotes(kind, report);
     const files = readdirSync(copy, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile())
       .map((entry) => relative(copy, join(entry.parentPath, entry.name)))
@@ -130,6 +133,8 @@ async function acceptConnector(
       ...files.map((file) => `  ${visible(file.trim() === file ? file : JSON.stringify(file))}`),
       ...(why ? [`Last change: ${plain(why)}`] : []),
       "It passed its check. Once accepted, it runs with your logins.",
+      ...(gaps ? [plain(`This tool can't tell: ${gaps}.`)] : []),
+      ...(skipped ? [plain(skipped)] : []),
       kind === "work-source"
         ? "A new tracker is available while the factory runs. A new version of a loaded tracker takes effect at the next start."
         : "This connector takes effect at the next start.",

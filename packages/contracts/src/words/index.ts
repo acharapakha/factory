@@ -3,6 +3,7 @@ export { AGENT_REPORTS_HEADER, type AgentReport, progressLine } from "./agent-re
 export { FAILURES, failureText, looks, type State } from "./board.ts";
 export { CRITICAL, FILES, fileCountPoint, filesNamed, HARMLESS, warningsIn } from "./card-lines.ts";
 export { type ChangeText, changeText, quoted } from "./change-text.ts";
+export { connectorCheckNotes } from "./connector-check.ts";
 export { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 export {
   OLDER_FACTORY,

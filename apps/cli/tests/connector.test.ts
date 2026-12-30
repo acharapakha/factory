@@ -30,8 +30,11 @@ const runSuite: NonNullable<Parameters<typeof toolClient>[1]> = async (kind, fol
     );
     return { late: false, passed: false };
   }
-  collect("Not checked: an unknown kind of status.\n");
-  collect("Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates.\n");
+  if (!folder.endsWith("/connector-complete")) {
+    collect("Not checked: earlier case.\nDeclared tracker gaps: revisionAuthor.\n");
+    collect("Not checked: an unknown kind of status.\n");
+    collect("Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates.\n");
+  }
   return { late: false, passed: true };
 };
 
@@ -94,7 +97,17 @@ describe("connector", () => {
     expect(json).toStrictEqual({
       passed: true,
       message:
-        "Checked cases passed: connector-example (work-source). Declared tracker gaps: audience, queueLabelNames, revisionAuthor, teamVisibility, workflowStates. Not checked: an unknown kind of status.",
+        "Checked cases passed: connector-example (work-source). Declared tracker gaps: who takes part, labels, who wrote a change, who can see a project, other kinds of status than its own. Not checked: an unknown kind of status.",
+    });
+  });
+
+  it("a fully checked tracker adds no gaps or unchecked cases to the result", async () => {
+    connector("connector-complete");
+    const { isError, json } = await agent.call("connector_check", { id: "connector-complete" });
+    expect(isError, JSON.stringify(json)).toBe(false);
+    expect(json).toStrictEqual({
+      passed: true,
+      message: "All cases passed: connector-complete (work-source).",
     });
   });
 
