@@ -148,6 +148,17 @@ describe("own", () => {
     expect(readdirSync(secrets)).toStrictEqual([]);
   });
 
+  // Why: authors can check a code-host connector before its kind is available for acceptance.
+  it("refuses a code host before running its check or asking for approval", async () => {
+    const { at } = home();
+    writeFileSync(join(at, "own/connectors/tracker/connector.yaml"), "kind: code-host\n");
+    const refused = await typing(at, "yes\r", ACCEPT, undefined, async () => {
+      throw new Error("The refusal must happen before the check");
+    });
+    expect(refused).toBe("You can check a code-host connector, but the factory cannot accept it yet.");
+    expect(existsSync(join(at, "own/accepted.yaml"))).toBe(false);
+  });
+
   it("without a terminal the command refuses and prints no value", async () => {
     const { at, secrets } = home();
     const input = new PassThrough();
@@ -293,7 +304,7 @@ describe("own", () => {
     const { at } = home();
     expect(await typing(at, "yes\r", ACCEPT)).toMatch(/^There is no own connector /);
     const file = join(at, "own/connectors/tracker/connector.yaml");
-    writeFileSync(file, "kind: code-host\n");
+    writeFileSync(file, "kind: calendar\n");
     expect(await typing(at, "yes\r", ACCEPT)).toMatch(/connector\.yaml needs the line kind: /);
     writeFileSync(file, "kind: work-source\n");
     expect(await typing(at, "yes\r", ACCEPT)).toMatch(/\n {2}There is no conformance\.ts in /);

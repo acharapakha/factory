@@ -1,35 +1,59 @@
 ---
 name: build-connector
-description: Build a connector for a tool that the factory doesn't know yet, and check it. Use when the user wants the factory to work with their own tracker or agent program.
+description: Build a connector for a tool that the factory doesn't know yet, and check it. Use when the user wants the factory to work with their own tracker, agent program or code host.
 ---
 
 # Build a connector
 
-A connector is the code between the factory and one tool. Its kind is `work-source` (a tracker) or `worker-runtime` (an agent program).
+A connector is the code between the factory and one tool. Its kind is `work-source` (a tracker), `worker-runtime` (an agent program) or `code-host` (a Git host with pull requests or merge requests).
 
 1. **Read the description of the tool**: an OpenAPI file, a schema, or a command line program with its help. Ask the user where it is if you can't find it. Don't guess what it doesn't say.
-2. **Read the guide of the kind**: `connector guide <kind>`, in MCP `factory_connector_guide`. It has the interface types and either a passing tracker example or both worker-runtime suites with their stand-in types.
+2. **Read the guide of the kind**: `connector guide <kind>`, in MCP `factory_connector_guide`. It has the interface types and a passing example for trackers and code hosts, or both worker-runtime suites with their stand-in types.
 3. **Write three files** in `own/connectors/<id>/` in the factory's folder, the own layer. That folder is `FACTORY_HOME`, or `~/.factory` if it isn't set:
    - `connector.yaml` with the lines `id: <id>` and `kind: <kind>`.
    - `index.ts`, the connector. For a tracker, export a plain object named `connector` of type `WorkSourceConnector` with `id`, `title` and `open({ connectorInstanceId, allowedTeamIds, secret })`. Return the work source from `open`, using the instance ID and limiting access to the allowed teams. Keep the tool's server address as a constant in this file and keep its calls behind one small interface.
+     For a code host, export a plain object named `connector` of type `CodeHostConnector` with `id`, `title` and `open({ secret })`. Return the code host with its merge-target reads. Use the same connector code for real transport and the in-memory stand-in.
      For a worker runtime, export a plain object named `connector` of type `ProviderConnector`.
      Implement `find`, `models` and `quota` without a model turn. `find` gets only `PATH` and `HOME` in the factory.
      `open` constructs a host runtime for one profile. Project setup calls it with only `ProviderProgramOptions` and reads `pins()`, so construction and pins must work with those inputs alone.
      Have `pins()` read the executable and effective start settings afresh. Return the connector ID and exact configured tool list with their versions and SHA-256 digests. For resume support, return the original `Resume` from `sessionRef(id)` and compare every field on resume.
      Call `const release = await runToken(spec.fence, signal)` and then `await release()` at turn launch. Give the token only to the program for the two loopback tool URLs in the session spec.
    - `conformance.ts`, which exports `open` for the suite, with a stand-in for the tool made from its description. The stand-in keeps everything in memory and fails the way the tool does. It never reaches the real tool. If a tracker gives out the IDs of labels and accounts itself, add `idFor(name)`: the tool's ID for a name that the suite uses, the same one each time. If one change of a ticket takes several requests, `setFault("post_commit_ambiguous", writes)` says after how many of them the reply is lost.
+     For a code host, export an async `open` of type `OpenCodeHost` from the code host’s conformance entry. Give it a fresh remote and pass the supplied canary to the same connector through `secret`. The stand-in controls remote refs, pull requests, checks and lost replies, and counts actual pushes and merges.
      For a worker runtime, export an async, zero-argument `open` of type `OpenRuntime<YourValues>` and a synchronous `provider(): ConformanceProvider`.
      Use a fresh instance of the same connector code for each, with in-memory program I/O. For `open`, supply a valid spec and turn input and, with resume support, a reference the runtime already knows without a launch, and have `play` arm the next launch with the program frames for that scenario, including the exact `DECEPTIVE_TEXT` where called for. Set `resumes: false` for a runtime that refuses resume.
      Set `distinguishesDenied: false` if the program reports only success or failure for tool calls. For `mixed_tools`, the stand-in then emits the same failure for both unsuccessful calls, and the runtime reports both as `error`.
      For `provider`, supply the connector and an explicit fixture environment where `find` finds the absolute program path. Supply `signOut` and, if you implement `ask`, `failQuestion`. The stand-in's short question answers `"answer"` before that failure.
-4. **Check it**: `connector check <id>`, in MCP `factory_connector_check`. The check verifies the named export and its ID before running the suite. For trackers it reports all declared gaps, even on a pass. For worker runtimes it reports models, signed out and quota as unchecked.
+4. **Check it**: `connector check <id>`, in MCP `factory_connector_check`. The check verifies the named export and its ID before running the suite. For trackers and code hosts it reports all declared gaps, even on a pass. For worker runtimes it reports models, signed out and quota as unchecked.
 5. **Correct it until it passes.** A connector has no option or switch used only by its stand-in. Fix the connector or bring the stand-in into line with the tool, then check again until every case passes. Stop only if the tool itself makes a case impossible to pass, and tell the user which case and why.
-6. **Tell the user** that it passed, what the tool can't do, and that their yes is needed before the factory uses it.
+6. **Tell the user** that it passed and what the tool can't do. For trackers and worker runtimes, their yes is needed before the factory uses it.
+   Code hosts can be built and checked now. Accepting and using them in a project comes later.
    For a worker runtime, ask the user to install the program, sign in with it, say yes with `node deploy/local/factory.ts own accept <id>`, and start the factory again. The connector's eligible models join the pool automatically.
 
 ## Names
 
 Use the same name for the folder, the exported `connector.id` and the `id` in `connector.yaml`. Use lowercase letters, digits and hyphens, beginning with a letter for worker runtimes.
+
+## Code host check
+
+The host must have pull requests or merge requests. Plain Git servers without them are unsupported.
+Mirror the requested branch and report the commit just fetched. Use a compare-and-swap lease for pushes and pin every merge to the head that the owner approved.
+Simulate a lost reply after the host commits a write. Reconcile through an independent read and count the writes at the remote, including repeated writes of the same commit.
+
+Declare a gap only when the host lacks that capability or fact. Every fixture must declare the same gaps.
+
+| In `gaps`                | Required answer                                                                                                                                                                                                                                                                                              |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mergeQueue: true`       | `readQueue` still reports the live pull request and base tip. Return `enabled: false`, with `not_queued` for an open request, `merged` for a merged request or `closed` for one closed without merging. Both `enqueuePr` and `dequeuePr` return an `unsupported` error.                                      |
+| `hostChecks: true`       | For any valid head, `getChecks` returns `{ headSha, overall: "none", entries: [], awaited: "ci_never_started" }`, even when asked for required checks. `liveFacts.checks_on_head` is `known` with that same summary for the requested head. The factory's current merge gate waits when there are no checks. |
+| `branchProtection: true` | Return `{ status: "unknown", reason: "missing_permission" }` for `liveFacts.branch_protection`.                                                                                                                                                                                                              |
+| `repoVisibility: true`   | Return `{ status: "unknown", reason: "missing_permission" }` for `liveFacts.repo_visibility`. Unknown visibility keeps check logs private.                                                                                                                                                                   |
+
+### Give Git its login
+
+When code-host loading is available, the host-side connector will get a scoped `secret(name)` callback. Use it to read the login the owner stores with `node deploy/local/factory.ts own secret <id> <name>`. Git fetches and pushes run on the factory host. Keep mirror URLs and configuration free of credentials. For those calls, use `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and an empty `credential.helper`.
+
+For HTTPS, pass the authorization header only in the Git child's environment, using `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=http.<origin>/.extraHeader` and `GIT_CONFIG_VALUE_0`. For SSH, give the Git child a private temporary key file through `GIT_SSH_COMMAND`, with the key file readable only by the owner, and delete it in `finally`. Keep the secret value out of arguments, config, logs, receipts and errors. The runner, ticket agents and their workspaces receive no host login. During the check, use only the synthetic login and in-memory transport.
 
 ## Tracker admission
 

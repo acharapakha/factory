@@ -673,3 +673,21 @@ export interface CodeHost {
     branch?: string,
   ): Promise<CodeHostResult<ChecksSummary>>;
 }
+
+/** The plain `connector` export from an own code host's index.ts. */
+export interface CodeHostConnector {
+  readonly id: string;
+  readonly title: string;
+  open(input: {
+    /** Read a login stored by the user for this connector. */
+    readonly secret: (name: string) => Promise<string>;
+  }): CodeHost & MergeQueue;
+}
+
+/** Facts and operations the host cannot provide. Declare the same gaps for every conformance fixture. */
+export interface CodeHostGaps {
+  readonly mergeQueue?: true;
+  readonly hostChecks?: true;
+  readonly branchProtection?: true;
+  readonly repoVisibility?: true;
+}

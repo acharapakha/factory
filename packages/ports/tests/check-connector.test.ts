@@ -592,9 +592,9 @@ describe("check connector", () => {
   });
 
   it("an unknown kind is refused with the known ones", async () => {
-    const run = await check("code-host", join(FIXTURES, "connector-passing"), () => expect.unreachable());
+    const run = await check("calendar", join(FIXTURES, "connector-passing"), () => expect.unreachable());
     expect(run.status).toBe(1);
-    expect(run.output).toMatch(/known kinds are: work-source, worker-runtime\./);
+    expect(run.output).toMatch(/known kinds are: work-source, worker-runtime, code-host\./);
   });
 
   it("a missing or unloadable conformance.ts is one sentence", async () => {

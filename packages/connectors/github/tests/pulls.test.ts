@@ -84,6 +84,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
   }
   let fault: ConformanceProbeFaultKind | undefined, timeout: ConformanceWriteTimeoutTarget | undefined;
   let mutations = 0;
+  let pushes = 0;
 
   const protection = { requiredCheckOnDefaultBranch: null as string | null, integration: 15368 };
   const calls: string[] = [];
@@ -170,6 +171,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
       }
       if (!sha || !args.includes(`--force-with-lease=${ref}:${current ?? ""}`))
         return { code: 1, stdout: `!\t${spec}\t[rejected] (stale info)` };
+      pushes++;
       push(branch, sha);
       lose("push_branch");
       return { code: 0, stdout: `${current ? " " : "*"}\t${spec}\tupdated` };
@@ -374,6 +376,7 @@ function open(gh?: typeof login & { exec?: GhExec }) {
       timeout = target;
     },
     getMergeMutationCount: async () => mutations,
+    getPushMutationCount: async () => pushes,
     serveRepository: async () => expect.unreachable(),
     dispose: host.dispose,
   };
