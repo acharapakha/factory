@@ -2201,13 +2201,13 @@ export async function factoryCommand(
 }
 
 // Replace the process before taking locks. Deleting variables in place can leave the original environment visible.
-/** Says that the launcher has restarted itself already. */
+/** Says that this process has restarted itself already: it holds its ID, which a restart keeps and no parent shares. */
 export const FILTERED = "FACTORY_ENV_FILTERED";
 
 export async function restartEnvironment(command: string | undefined, env: NodeJS.ProcessEnv, run = ask) {
   // Once only, and by the mark alone: a system adds variables of its own to every new process, so comparing what is
   // there with what was kept would restart it forever.
-  if ((command !== "up" && command !== "resume") || env[FILTERED] !== undefined) return;
+  if ((command !== "up" && command !== "resume") || env[FILTERED] === String(process.pid)) return;
   const stack = forStack(env);
   const clean: Record<string, string> = {
     ...stack,
@@ -2236,7 +2236,7 @@ export async function restartEnvironment(command: string | undefined, env: NodeJ
   };
   // Keep the startup refusal for test switches without carrying their values.
   for (const name of TEST_VARIABLES) if (env[name] !== undefined) clean[name] = "";
-  clean[FILTERED] = "1";
+  clean[FILTERED] = String(process.pid);
   if (env.COMPOSE_PROJECT_NAME === undefined) {
     const config = await stackCommand(run, env, "config", "--format", "json");
     const name = config && JSON.parse(config).name;
