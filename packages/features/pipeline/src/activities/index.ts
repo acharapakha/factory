@@ -43,7 +43,7 @@ export interface PipelineOptions {
   readonly producer: ActorRef;
   readonly servingBuild: string;
   /**
-   * Closes any approvals left open at the end of the item or before entering another round.
+   * Closes any approvals left open at the end of the item or before waiting for or entering another round.
    */
   readonly closeApprovals: (itemId: ItemId) => Promise<void>;
   /** Whether this revision is stored as accepted for the traversal. Without it no shipped stage passes. */
@@ -237,7 +237,7 @@ export function pipelineActivities({
       },
     );
     // Not in one transaction: a failure here fails the activity, and its repeat finds the stored transition.
-    if (OVER.includes(request.toState)) await closeApprovals(itemId);
+    if (request.roundRetry || OVER.includes(request.toState)) await closeApprovals(itemId);
     return receipt;
   }
 

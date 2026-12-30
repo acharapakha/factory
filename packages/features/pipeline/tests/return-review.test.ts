@@ -92,6 +92,7 @@ describe("a review before approval", () => {
     if (!assess) expect.unreachable();
     const gate: Fakes = {
       ...fakes,
+      ...finishedCommit(() => host.head - 1),
       "gate.assess.v1": async (request) => {
         const verdict = await assess(request);
         if (verdict.variant !== "owner_required") expect.unreachable();
@@ -129,6 +130,7 @@ describe("a review before approval", () => {
     const { host, fakes } = codeHost(["green"]);
     const gate: Fakes = {
       ...fakes,
+      ...finishedCommit(() => host.head - 1),
       "releases.resolveRuntime.v1": async () => ({ ...resolved("rt-1"), ...(host.head === 1 && { bigChange: true }) }),
       "gate.returnReview.v1": async () => {
         if (host.head === 2) return { variant: "not_needed" };
@@ -241,7 +243,7 @@ describe("a review before approval", () => {
       const { roundRetry } = await item.until("repeated review return", (state) => !!state.roundRetry);
       expect(roundRetry).toEqual({
         at: new Date((await lab.env.currentTimeMs()) + 60_000).toISOString(),
-        reason: "review_objected",
+        reason: "sent_back",
       });
       expect(item.inputs("gate.returnReview.v1")).toHaveLength(2);
       expect(item.inputs("approval.request.v1")).toHaveLength(0);
@@ -254,6 +256,7 @@ describe("a review before approval", () => {
     const { host, fakes } = codeHost(["red", "green"]);
     const gate: Fakes = {
       ...fakes,
+      ...finishedCommit(() => host.head - 1),
       "gate.returnCi.v1": async () => {
         host.head++;
         return returned;
@@ -309,6 +312,7 @@ describe("a review before approval", () => {
       const slow: Fakes = {
         ...fakes,
         ...ANOTHER_RUNTIME,
+        ...finishedCommit(() => host.head - 1),
         "gate.returnReview.v1": async ({ approvalId }) =>
           approvalId === "appr-1" ? gate.promise : { variant: "not_needed" },
       };
@@ -348,6 +352,7 @@ describe("a review before approval", () => {
     const { host, fakes } = codeHost(["green"]);
     const gate: Fakes = {
       ...fakes,
+      ...finishedCommit(() => host.head - 1),
       "gate.returnReview.v1": async () => {
         if (host.head === 2) return { variant: "not_needed" };
         host.head++;

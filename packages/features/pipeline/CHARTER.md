@@ -353,13 +353,14 @@ with fixed kinds and carry no turn content or decision evidence.
   The workflow closes outstanding work, reads storage and continues as new on the same item.
   The next stage is `implement` once reached and the initial stage otherwise.
   Entry refreshes the target and pins the last finished change, base and reason together.
-  The next round starts immediately after a different finished writer commit or a different reason.
-  A repeated reason with the same writer commit or no finished commit waits one minute, doubling up to ten minutes on consecutive repeats.
-  The workflow records the reason and next try time during that wait.
+  The next round starts immediately after a new finished writer commit.
+  Without a new finished writer commit, the wait starts at one minute and doubles up to ten minutes across consecutive rounds, regardless of their reasons.
+  The workflow records the reason and next try time, and the transition activity closes open approvals before the timer starts.
+  The retry appears in status once the item has entered its first stage.
   The owner can resume or cancel during the wait.
   A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total and latest ten ends into its next run.
   Every third return supplies the history to the incoming writer.
-  Routed returns to a writer use the same comparison, including the distinction between review, checks and owner returns.
+  Routed returns to a writer use the same comparison.
   The `round-progress-backoff` patch preserves the timers already scheduled under the earlier backoff rules.
   The `unlimited-ticket-returns` patch applies the current return and second-look routes even when a ticket's stored definition has caps on those edges or a smaller transition budget.
   A workflow exception takes the same path.

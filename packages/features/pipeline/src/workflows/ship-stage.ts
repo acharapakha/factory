@@ -55,7 +55,7 @@ import {
 import { type ItemRun, RuntimeRevoked } from "./item-run.ts";
 import { beginRepair, waitForRepair } from "./main-repair.ts";
 import { type EndReason, reported } from "./reasons.ts";
-import { progressBackoffEnabled, roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
+import { roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import type { Approval, ShipPhase } from "./types.ts";
 
 /** A void sends the operation back to the gate with fresh facts; at this many the owner has to look. */
@@ -268,8 +268,7 @@ export async function ship(
         const { revoked } = run.reviewReturn;
         run.reviewReturn = null;
         const exit = decide(answer);
-        if (exit)
-          return leave(run, "sent_back", progressBackoffEnabled() ? { ...exit, reason: "review_objected" } : exit);
+        if (exit) return leave(run, "sent_back", exit);
         const denied = await recordedNo(run, scope);
         if (denied) return leave(run, ...saidNo(denied));
         // A stored return ends this pass. Only an approval still needs a live runtime.
@@ -977,12 +976,7 @@ async function failedCheck(
   // compares it in the same step, so a late first attempt is refused once the retry has landed, unless somebody
   // sets the branch back.
   state.pushProved = true;
-  return leave(run, "sent_back", {
-    result: "finding",
-    findingId: answer.ref,
-    kind: "sent_back",
-    ...(progressBackoffEnabled() && { reason: reported(failed) }),
-  });
+  return leave(run, "sent_back", { result: "finding", findingId: answer.ref, kind: "sent_back" });
 }
 
 /**

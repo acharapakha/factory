@@ -525,7 +525,7 @@ export function reviewReturn(def: ValidWorkType, stageId: string, counters: Edge
     back.value.edge.to.variant !== "stage"
   )
     return null;
-  return (answer: ReviewReturn | null): Extract<GateExit, { result: "finding" }> | null =>
+  return (answer: ReviewReturn | null): GateExit | null =>
     answer?.variant === "returned" ? { result: "finding", findingId: answer.ref, kind: "sent_back" } : null;
 }
 
@@ -657,9 +657,10 @@ export function nextStage(
   }
 }
 
-export function nextRound(previous: WorkItemState["round"], reason: EndReason, headRevision?: string) {
-  const repeated = previous?.reason === reason && (!headRevision || previous.headRevision === headRevision);
-  const delayMs = repeated ? retryDelay(previous.delayMs) : 0;
+export function nextRound(previous: WorkItemState["round"], reason: EndReason, finishedRevision?: string) {
+  const headRevision = finishedRevision ?? previous?.headRevision;
+  const progressed = finishedRevision !== undefined && finishedRevision !== previous?.headRevision;
+  const delayMs = progressed ? 0 : retryDelay(previous?.delayMs ?? 0);
   return { reason, delayMs, ...(headRevision && { headRevision }) };
 }
 

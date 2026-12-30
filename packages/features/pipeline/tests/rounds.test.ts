@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type {
-  ChangeSummary,
-  ItemId,
-  RoundState,
-  StepDispatchRequest,
-  TransitionRecordRequest,
+import {
+  type ChangeSummary,
+  type ItemId,
+  type RoundState,
+  type StepDispatchRequest,
+  type TransitionRecordRequest,
+  validateItemId,
+  validateProjectId,
 } from "@acharapakha/factory-contracts";
+import { ItemStartStore } from "@acharapakha/factory-platform-db/started-service-store";
 import { ApplicationFailure } from "@temporalio/workflow";
-import { assessChangeCheck } from "../src/activities/index.ts";
+import { assessChangeCheck, pipelineActivities } from "../src/activities/index.ts";
 import { decisions, END_REASONS } from "../src/workflows/index.ts";
 
 import { approvalPending, approve, codeHost, restless } from "./code-host.ts";
@@ -32,9 +35,14 @@ describe("ticket rounds", () => {
   it("every stop starts the same item again with its reason", async () => {
     let index = 0;
     const times: number[] = [];
+    const fakes = healthy();
+    const read = fakes["pipeline.readRound.v1"];
+    if (!read) expect.unreachable();
     await lab.item(
       { stagePlans: { implement: writer } },
       {
+        ...fakes,
+        "pipeline.readRound.v1": async (request) => ({ ...(await read(request)), finishedRevision: `commit-${index}` }),
         "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
           times.push(await lab.env.currentTimeMs());
           const reasonRef = END_REASONS[index++];
@@ -308,7 +316,7 @@ describe("ticket rounds", () => {
               const stored = await read(input);
               if (!lost?.scope.traversalId) return stored;
               if (proved) {
-                if (absent) return stored;
+                if (absent) return { ...stored, finishedRevision: "head-1" };
                 if (!lost.approval) expect.unreachable();
                 return {
                   ...stored,
@@ -493,14 +501,59 @@ describe("ticket rounds", () => {
     );
   });
 
-  it("the same reason and head double the delay up to ten minutes", () => {
-    let round = nextRound(undefined, "host_unreadable", "one");
-    for (const minutes of [0, 1, 2, 4, 8, 10, 10, 10, 10]) {
-      expect(round.delayMs).toBe(minutes * 60_000);
-      round = nextRound(round, "host_unreadable", "one");
+  it("alternating reasons without a new finished commit double the delay up to ten minutes", () => {
+    for (const head of ["one", undefined]) {
+      let round = head ? nextRound(undefined, "host_unreadable", head) : undefined;
+      if (round) expect(round.delayMs).toBe(0);
+      for (const [index, minutes] of [1, 2, 4, 8, 10, 10, 10, 10].entries()) {
+        round = nextRound(round, index % 2 ? "host_unreadable" : "workflow_failed", head);
+        expect(round.delayMs).toBe(minutes * 60_000);
+      }
+      expect(nextRound(round, "host_unreadable", "two").delayMs).toBe(0);
     }
-    expect(nextRound(round, "host_unreadable", "two").delayMs).toBe(0);
-    expect(nextRound(round, "workflow_failed", "one").delayMs).toBe(0);
+    const finished = nextRound(undefined, "host_unreadable", "one");
+    const unread = nextRound(finished, "host_unreadable");
+    expect(nextRound(unread, "workflow_failed", "one").delayMs).toBe(120_000);
+  });
+
+  it("closes approvals before acknowledging the scheduled retry", async () => {
+    const projectId = "11111111-aaaa-4111-8111-000000000001";
+    const itemId = "item-1";
+    if (!validateProjectId(projectId) || !validateItemId(itemId)) expect.unreachable();
+    const { context, actor } = await new ItemStartStore(projectId).open();
+    let openApproval = false;
+    const record = pipelineActivities({
+      context,
+      producer: actor,
+      servingBuild: "test",
+      closeApprovals: async (target) => {
+        expect(target).toBe(itemId);
+        openApproval = false;
+      },
+    })["pipeline.recordTransition.v1"];
+    const start = {
+      projectId,
+      itemId,
+      workflowId: "wi/item-1",
+      causation: { variant: "root", correlationId: "corr-1" },
+      toState: "running",
+    } as const;
+    await record({
+      ...start,
+      fromState: "received",
+      expectedRevision: 0,
+      effectSeq: 1,
+      enteredStage: { stageId: "ship", traversalId: "trv-1" },
+    });
+    openApproval = true;
+    await record({
+      ...start,
+      fromState: "running",
+      expectedRevision: 1,
+      effectSeq: 2,
+      roundRetry: { at: "2099-01-02T05:04:05.000Z", reason: "host_unreadable" },
+    });
+    expect(openApproval).toBe(false);
   });
 
   function changingHeads(returns: number, times: number[] = [], repeated = false): Fakes {
@@ -514,7 +567,12 @@ describe("ticket rounds", () => {
       "pipeline.assessStage.v1": async (input) => {
         times.push(await lab.env.currentTimeMs());
         return ++pass <= returns
-          ? { variant: "finding", kind: "rejected", reasonRef: "change_checks_failed", findingId: input.requestId }
+          ? {
+              variant: "finding",
+              kind: "rejected",
+              reasonRef: repeated && pass % 2 ? "host_unreadable" : "change_checks_failed",
+              findingId: input.requestId,
+            }
           : assess(input);
       },
       "pipeline.readRound.v1": async (input) => ({
@@ -673,6 +731,8 @@ describe("ticket rounds", () => {
         },
       },
       async (item) => {
+        await item.until("scheduled review return", (state) => !!state.roundRetry);
+        await item.sleep("1 minute");
         const { roundHistory } = await item.until("approval after review return", approvalPending);
         expect(roundHistory).toEqual({ count: 1, ends: [{ reason: "local_fix" }] });
         expect(item.inputs("pipeline.readRound.v1")).toHaveLength(1);
@@ -760,8 +820,10 @@ describe("ticket rounds", () => {
         }),
       },
       async (item) => {
+        await item.until("first backoff", (state) => state.round?.delayMs === 60_000);
+        await item.sleep("1 minute");
         await item.called("pipeline.readRound.v1", 2);
-        await item.until("backoff", (state) => state.round?.delayMs === 60_000);
+        await item.until("second backoff", (state) => state.round?.delayMs === 120_000);
         await item.command({ variant: "cancel" });
         expect((await item.result()).item.tag).toBe("cancelled");
         expect(item.inputs("pipeline.assessStage.v1").length).toBe(2);
@@ -776,6 +838,8 @@ describe("ticket rounds", () => {
       return { variant: "refused", reason: "base_clash:src_a.ts" };
     });
     await lab.item({ stagePlans, workDefinition: entry.definition }, fakes, async (item) => {
+      await item.until("scheduled retry after conflict", (state) => !!state.roundRetry);
+      await item.sleep("1 minute");
       await approve(item, "appr-2");
       expect((await item.result()).item.tag).toBe("closed");
       const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
@@ -921,6 +985,8 @@ describe("ticket rounds", () => {
       },
       async (item) => {
         await approve(item, "appr-1");
+        await item.until("scheduled retry after the push", (state) => !!state.roundRetry);
+        await item.sleep("1 minute");
         await approve(item, "appr-1-next");
         expect((await item.result()).item.tag).toBe("closed");
         expect(
