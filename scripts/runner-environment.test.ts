@@ -87,7 +87,6 @@ async function buildFixture(cleanup: AsyncDisposableStack, action: "build" | "pu
   const log: string[] = [];
   let output: string | undefined;
   options.proxy = { containerId: "proxy", settingsFile: join(root, "proxy.json") };
-  options.repository = async () => ({ path: workspace, hosts: ["open.example"] });
   options.progress = (line) => log.push(line);
   const images = projectImages(
     { image, dockerSocket: "/unused", environment: { run: "container", image: "debian" } },
@@ -130,7 +129,8 @@ async function buildFixture(cleanup: AsyncDisposableStack, action: "build" | "pu
     "runner-key",
     cleanup,
   );
-  async function start(failure?: string) {
+  async function start(failure?: string, hosts: readonly string[] | "any" = ["open.example"]) {
+    options.repository = async () => ({ path: workspace, hosts });
     output = failure;
     mkdirSync(workspace, { recursive: true });
     return requestEnvironment(root, target);
@@ -170,8 +170,9 @@ it("keeps only checked build output for the refused item", async () => {
     ...tail,
     "\u001b[31mfailed\r\u202e https://open.example/pkg https://closed.example/pkg",
   ].join("\n");
-  expect(await start(output)).toBe(false);
+  expect(await start(output, "any")).toBe(false);
   const report = await environmentFailure(root, target.itemId);
+  expect(report).not.toContain("is not allowed");
   expect(report).toContain(step);
   expect(report).toContain(tail.join("\n"));
   expect(report).toContain("failed https://open.example/pkg");
