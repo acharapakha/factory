@@ -41,6 +41,7 @@ import {
   repairWaits,
   startedItems,
   triesOfItems,
+  waitingForStep,
 } from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import { missingWorkflows } from "../statements/lost-items.ts";
@@ -497,6 +498,7 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
       new Map((await tx.query(ship.lastReturns, itemIds.map(known))).map((row) => [row.itemId, row])),
     automaticPlaces: () => automaticPlaces(tx, updateWaiting),
     openIntakes: () => activeTries(tx.query),
+    waitingForStep: async () => new Set(await tx.query(waitingForStep)),
     /** The keys of the tracker's tickets whose item can still do something. */
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
     /** The state of the last try of each named source ID. One that was never tried is missing. */

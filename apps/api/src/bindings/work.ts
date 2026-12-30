@@ -668,12 +668,17 @@ export function ticketsBeforeRestart(context: ProjectContext) {
     const staysOpen: NewVersion["staysOpen"] = [];
     const intakes = await read.openIntakes();
     if (!intakes.length) return { waitingFor, staysOpen };
+    const waitingForStep = await read.waitingForStep();
     const outside = await outsideOf(read, intakes.map((row) => row.itemId).filter(validateItemId));
     for (const { itemId, ticket } of intakes) {
       if (!validateItemId(itemId)) throw new Error("Cannot identify an open ticket.");
       const row = { projectId: context.projectId, itemId, ticket: ticket.identifier };
       if (!active) {
         staysOpen.push({ ...row, why: "Stays open, its project is stopped." });
+        continue;
+      }
+      if (waitingForStep.has(itemId)) {
+        staysOpen.push({ ...row, why: "Waits for a person to finish a step." });
         continue;
       }
       const work = await read.work(itemId);

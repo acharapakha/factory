@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "bun:test";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateItemId, validateProjectId, validateWorkStatus } from "@acharapakha/factory-contracts";
 import { createClient } from "@acharapakha/factory-contracts/sdk";
@@ -28,6 +28,7 @@ it("keeps the choice only until installation, cancellation or rollback", () => {
   expect(() => transition(transition(due, { type: "now" }), { type: "resumed" })).toThrow(/due.*resumed/);
   const updating = transition(due, { type: "began" });
   expect(() => transition(updating, { type: "now" })).toThrow(/updating.*now/);
+  expect(() => transition(updating, { type: "once_idle" })).toThrow(/updating.*once_idle/);
   for (const state of [available, waiting, due, updating])
     expect(transition(state, installed)).toEqual({ state: "updated" });
   expect(transition(updating, old)).toEqual({
@@ -41,9 +42,9 @@ const running = "a".repeat(40);
 const green = { branch: { name: "main" }, workflowRun: { event: "push" }, status: "COMPLETED", conclusion: "SUCCESS" };
 function checkout() {
   const env = { FACTORY_DATA_ROOT: privateRoot(), FACTORY_CHECKOUT: "checkout", FACTORY_RUNNING_COMMIT: running };
-  const origin = { head: first.available, suites: [green], offline: false };
+  const origin = { head: first.available, suites: [green], fail: "" };
   const run = async (program: string, args: string[]) => {
-    if (origin.offline) throw new Error("offline");
+    if (args[0] === origin.fail) throw new Error("offline");
     if (program === "gh")
       return JSON.stringify({
         data: { repository: { object: { checkSuites: { nodes: origin.suites, pageInfo: { hasNextPage: false } } } } },
@@ -98,7 +99,7 @@ it("offers only successful pushes and keeps a known version on a failed look", a
   origin.suites = [{ ...green, conclusion: "FAILURE" }];
   await versions.look();
   expect((await read()).available).toBe(first.available);
-  origin.offline = true;
+  origin.fail = "fetch";
   await versions.look();
   expect(await read()).toMatchObject({
     available: first.available,
@@ -117,12 +118,15 @@ it("accepts only a verified installation owner and releases the pause on now or 
   await versions.look();
   for (const who of ["program", "unverified", "chat", "member"])
     await expect(choose("now", who)).rejects.toMatchObject({ problem: { code: "access_denied" } });
-  expect((await choose("once-idle")).answer).toMatchObject({
+  const due = (await choose("once-idle")).answer;
+  expect(due).toMatchObject({
     state: "due",
     sentence: expect.stringContaining(
       "Every ticket has ended. Update by hand: stop the factory with Ctrl-C, then run git merge --ff-only 012345678901, pnpm install --frozen-lockfile and pnpm factory:up.",
     ),
   });
+  expect(due.sentence).toMatch(/take the choice back with: factory new-version cancel\.$/);
+  expect((await choose("once-idle")).answer).toEqual(due);
   expect(versions.paused()).toBe(true);
   origin.head = later.available;
   await versions.look();
@@ -130,15 +134,15 @@ it("accepts only a verified installation owner and releases the pause on now or 
     available: later.available,
     choice: "now",
     sentence:
-      "Open tickets go on after the restart. Update by hand: stop the factory with Ctrl-C, then run git merge --ff-only cccccccccccc, pnpm install --frozen-lockfile and pnpm factory:up.",
+      "Open tickets go on after the restart. Update by hand: stop the factory with Ctrl-C, then run git merge --ff-only cccccccccccc, pnpm install --frozen-lockfile and pnpm factory:up. If the new version does not start, go back to the earlier one and take the choice back with: factory new-version cancel.",
   });
   expect(versions.paused()).toBe(false);
   expect((await choose("cancel")).answer.state).toBe("available");
 });
 
 // Why: A crash must preserve the pause, even with one person still to answer after all other work ends.
-it("counts only work that can continue and resets on the target", async () => {
-  const { env, run } = checkout();
+it("counts only work that can continue and retries verification on restart", async () => {
+  const { env, origin, run } = checkout();
   const projectId = "one",
     itemId = "item";
   if (!validateProjectId(projectId) || !validateItemId(itemId)) expect.unreachable();
@@ -148,6 +152,8 @@ it("counts only work that can continue and resets on the target", async () => {
   const versions = await open();
   serve(versions);
   await versions.look();
+  await choose("now");
+  expect((await choose("once-idle")).answer.state).toBe("waiting");
   expect((await choose("once-idle")).answer).toMatchObject({ state: "waiting", waitingFor, staysOpen });
   expect(statSync(join(env.FACTORY_DATA_ROOT, "new-version.json")).mode & 0o777).toBe(0o600);
   const again = await open();
@@ -161,10 +167,66 @@ it("counts only work that can continue and resets on the target", async () => {
   waitingFor.push({ projectId, itemId, ticket: "EX-2" });
   expect((await client().getNewVersion()).state).toBe("waiting");
   env.FACTORY_RUNNING_COMMIT = later.available;
+  origin.head = later.available;
+  origin.fail = "merge-base";
   const upgraded = await open();
   serve(upgraded);
+  await upgraded.look();
+  expect((await client().getNewVersion()).sentence).toContain("Could not verify");
+  origin.fail = "";
+  await upgraded.look();
   expect(upgraded.paused()).toBe(false);
-  expect((await client().getNewVersion()).state).toBe("updated");
+  expect(await client().getNewVersion()).toMatchObject({ state: "updated", sentence: "The factory has been updated." });
+});
+
+it("withdraws the due notice when it cannot read open tickets", async () => {
+  const { env, run } = checkout();
+  let offline = false;
+  const versions = await openVersions(env, owns, () => (offline ? Promise.reject(new Error("offline")) : empty()), run);
+  serve(versions);
+  await versions.look();
+  expect((await choose("once-idle")).answer.state).toBe("due");
+  offline = true;
+  expect(await client().getNewVersion()).toMatchObject({
+    state: "waiting",
+    sentence: expect.stringContaining("Could not read the open tickets"),
+  });
+});
+
+it("clears a stale pause for both the API and the worker", async () => {
+  const { env, run } = checkout();
+  const file = join(env.FACTORY_DATA_ROOT, "new-version.json");
+  writeFileSync(file, '{"state":"updated","choice":"once-idle"}');
+  await openVersions(env, owns, empty, run);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ state: "updated" });
+  writeFileSync(
+    file,
+    JSON.stringify({ state: "waiting", choice: "once-idle", available: first.available, changes: [] }),
+  );
+  const release = await openVersions({ FACTORY_DATA_ROOT: env.FACTORY_DATA_ROOT }, owns, empty);
+  serve(release);
+  expect(release.paused()).toBe(false);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ state: "current" });
+  expect(await client().getNewVersion()).toMatchObject({
+    state: "current",
+    sentence: "This installation cannot look for newer releases yet.",
+  });
+});
+
+it("keeps the startup result when it cannot save it", async () => {
+  const { env, run } = checkout();
+  const file = join(env.FACTORY_DATA_ROOT, "new-version.json");
+  writeFileSync(file, JSON.stringify({ state: "waiting", choice: "once-idle", available: running, changes: [] }));
+  chmodSync(env.FACTORY_DATA_ROOT, 0o500);
+  try {
+    serve(await openVersions(env, owns, empty, run));
+    expect(await client().getNewVersion()).toMatchObject({
+      state: "updated",
+      sentence: expect.stringContaining("Could not save"),
+    });
+  } finally {
+    chmodSync(env.FACTORY_DATA_ROOT, 0o700);
+  }
 });
 
 // Why: An unreadable choice must explain why waiting was lost.

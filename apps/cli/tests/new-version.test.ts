@@ -50,7 +50,7 @@ it("shows the choice and the manual step across the terminal, never offering an 
           sentence: waiting
             ? "New starts are paused for the update. Tickets still open: 1."
             : choice
-              ? "Update by hand: stop the factory."
+              ? "Update by hand: stop the factory. Take the choice back with: factory new-version cancel."
               : "New version available.",
         };
         return input ? send({ requestId: input.requestId, answer }, 202) : send(answer);
@@ -71,7 +71,9 @@ it("shows the choice and the manual step across the terminal, never offering an 
   for (const args of [["queue"], ["admission", "status"]])
     expect(await run(...args)).toMatch(/paused for the update.*still open: 1.*new-version cancel\s*$/);
   busy = false;
-  expect(await run("waiting")).toMatch(/Update by hand:.*new-version cancel/);
+  const due = await run("waiting");
+  expect(due).toMatch(/Update by hand:.*new-version cancel/);
+  expect(due.match(/new-version cancel/g)).toHaveLength(1);
   expect(await run("new-version", "now")).toContain("Update by hand");
   expect(await run("new-version", "cancel")).toContain("New version available");
   const client = await connectTools(env);

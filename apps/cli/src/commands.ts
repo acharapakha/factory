@@ -29,7 +29,7 @@ export function versionLine(version: Version) {
   const options =
     version.state === "available"
       ? ` ${command} now or ${command} once-idle.`
-      : version.choice && version.state !== "updating"
+      : version.state === "waiting"
         ? ` ${command} cancel`
         : "";
   return version.sentence + options;

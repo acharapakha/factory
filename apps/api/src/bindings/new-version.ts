@@ -44,8 +44,8 @@ export function transition(state: State, event: Event): State {
     if (event.type === "now" && state.state !== "updating") return { ...state, state: "due", choice: "now" };
     if (event.type === "cancel" && (state.state === "waiting" || state.state === "due"))
       return { state: "available", available: state.available, changes: state.changes };
-    if (event.type === "once_idle" && state.state === "available")
-      return { ...state, state: "waiting", choice: "once-idle" };
+    if (event.type === "once_idle" && state.state !== "updating")
+      return onceIdle(state) ? state : { ...state, state: "waiting", choice: "once-idle" };
     if (event.type === "idle" && state.state === "waiting") return { ...state, state: "due" };
     if (event.type === "resumed" && state.state === "due" && onceIdle(state))
       return { ...state, state: "waiting", choice: "once-idle" };
@@ -55,8 +55,8 @@ export function transition(state: State, event: Event): State {
 }
 
 type Tickets = Pick<NewVersion, "waitingFor" | "staysOpen">;
-const unreadable = { state: "failed", reason: "The stored choice cannot be read. Please choose again." } as const;
-function load(file: string): State {
+const cannotSave = " Could not save the version. Check the data folder.";
+function load(file: string): State | undefined {
   try {
     const stored: unknown = JSON.parse(readFileSync(file, "utf8"));
     if (stored && typeof stored === "object") {
@@ -65,7 +65,7 @@ function load(file: string): State {
       const value = { ...stored, running: "", sentence: "", waitingFor: [], staysOpen: [] };
       if (validateNewVersion(value)) {
         const { state, choice, available, changes } = value;
-        if (state === "updated") return { state };
+        if (state === "current" || state === "updated") return { state };
         if (available && isGitObjectId(available) && changes) {
           if (state === "available") return { state, available, changes };
           if (state === "waiting" && choice === "once-idle") return { state, choice, available, changes };
@@ -74,9 +74,9 @@ function load(file: string): State {
       }
     }
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return { state: "current" };
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
   }
-  return unreadable;
+  return { state: "failed", reason: "The stored choice cannot be read. Please choose again." };
 }
 
 function sentence(state: State, { waitingFor, staysOpen }: Tickets) {
@@ -89,11 +89,13 @@ function sentence(state: State, { waitingFor, staysOpen }: Tickets) {
       return `New starts are paused for the update until idle. Tickets still open: ${waitingFor.length}.`;
     case "due": {
       const manual = `Update by hand: stop the factory with Ctrl-C, then run git merge --ff-only ${state.available.slice(0, 12)}, pnpm install --frozen-lockfile and pnpm factory:up.`;
-      if (state.choice === "now") return `Open tickets go on after the restart. ${manual}`;
+      const recovery =
+        "If the new version does not start, go back to the earlier one and take the choice back with: factory new-version cancel.";
+      if (state.choice === "now") return `Open tickets go on after the restart. ${manual} ${recovery}`;
       const ended = staysOpen.length
         ? "The remaining tickets stay open and go on after the restart."
         : "Every ticket has ended.";
-      return `${ended} ${manual} New starts are paused for the update. Tickets still to finish: 0.`;
+      return `${ended} ${manual} New starts are paused for the update. Tickets still to finish: 0. ${recovery}`;
     }
     case "updating":
       return "The factory is updating.";
@@ -113,7 +115,8 @@ export async function openVersions(
   const checkout = env.FACTORY_CHECKOUT && checkoutVersions(env.FACTORY_CHECKOUT, run);
   const running = env.FACTORY_RUNNING_COMMIT ?? "unknown";
   const file = env.FACTORY_DATA_ROOT && join(env.FACTORY_DATA_ROOT, "new-version.json");
-  let state: State = file ? load(file) : { state: "current" };
+  const stored = file ? load(file) : undefined;
+  let state: State = checkout && stored ? stored : { state: "current" };
   let warning = "";
   const paused = () => onceIdle(state);
   function save(next: State) {
@@ -126,40 +129,48 @@ export async function openVersions(
       throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     }
     state = next;
+    if (warning === cannotSave) warning = "";
   }
   function apply(event: Event) {
     const next = transition(state, event);
     if (next !== state) save(next);
+    if (next.state === "failed") failure = next.reason;
   }
-  if (state === unreadable) {
-    // Discard a partial choice for the repair worker too.
+  async function installed(target: string) {
+    try {
+      return running === target || (!!checkout && (await checkout.includes(target, running)));
+    } catch {
+      warning = " Could not verify the running version.";
+    }
+  }
+  if (stored) {
+    if ("available" in state) {
+      const found = await installed(state.available);
+      if (found !== undefined) state = transition(state, { type: "startup", installed: found });
+    }
+    // The repair worker reads the choice from the same file.
     try {
       save(state);
     } catch {
-      warning = " Could not save the version. Check the data folder.";
+      warning = cannotSave;
     }
-  }
-  if ("available" in state) {
-    const target = state.available;
-    let installed = running === target;
-    if (checkout && !installed)
-      installed = await checkout.includes(target, running).catch(() => {
-        warning = " Could not verify the running version.";
-        return false;
-      });
-    apply({ type: "startup", installed });
   }
   let failure = state.state === "failed" ? state.reason : undefined;
   async function look() {
-    if (!checkout || state.state === "updating") return;
+    if (!checkout) return;
     try {
+      if ("available" in state) {
+        const found = await installed(state.available);
+        if (found === undefined) return;
+        apply({ type: "startup", installed: found });
+      }
       const target = await checkout.newer(running, "available" in state ? state.available : running);
       if (target) apply({ type: "found", ...target });
-      warning = "";
+      if (warning !== cannotSave) warning = "";
     } catch (error) {
       warning =
         error instanceof OperationProblem
-          ? " Could not save the version. Check the data folder."
+          ? cannotSave
           : " Could not check for a newer version. Check Git and gh access.";
     }
   }
@@ -176,7 +187,7 @@ export async function openVersions(
       }
       if (before !== state) return read();
       if (!problem && state.state === "waiting" && !open.waitingFor.length) apply({ type: "idle" });
-      if (state.state === "due" && open.waitingFor.length) apply({ type: "resumed" });
+      if (state.state === "due" && (problem || open.waitingFor.length)) apply({ type: "resumed" });
     }
     const message = checkout
       ? (problem ?? sentence(state, open))

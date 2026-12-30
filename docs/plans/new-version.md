@@ -11,6 +11,8 @@
 The transition tests cover decisions and recovery. The API tests exercise authorization and real private files with stand-ins for Git and GitHub.
 Terminal tests check the commands and tool boundary. Only database isolation tests can establish lock behavior.
 Every missing table entry is a rejection. Startup is sent only with a target, idle only while waiting and began only by a future command.
+Repeating `once-idle` keeps the wait or the due notice. Switching from `now` to `once-idle` pauses starts and checks the tickets again.
+If the ticket list cannot be read, a `once-idle` update returns from `due` to `waiting`.
 
 Run statechart simulate with these sequences and the indicated installed guard.
 
@@ -21,6 +23,9 @@ found now startup --guard installed=true --expect updated
 found now began startup --guard installed=true --expect updated
 found now began startup found --guard installed=true --expect available
 found once_idle idle resumed --guard onceIdle=true --expect waiting
+found once_idle once_idle idle once_idle --guard onceIdle=true --expect due
+found now once_idle --guard onceIdle=false --expect waiting
+found now began once_idle (rejected in updating)
 found startup --guard installed=false --expect available
 found once_idle startup --guard installed=false --expect waiting
 found now startup --guard installed=false --expect due
@@ -41,11 +46,14 @@ stateDiagram-v2
   available --> due: now
   available --> waiting: once_idle
   waiting --> waiting: found
+  waiting --> waiting: once_idle
   waiting --> due: now
   waiting --> available: cancel
   waiting --> due: idle
   due --> due: found
   due --> due: now
+  due --> due: once_idle [onceIdle]
+  due --> waiting: once_idle [choice is now]
   due --> available: cancel
   due --> waiting: resumed [onceIdle]
   due --> updating: began

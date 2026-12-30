@@ -278,6 +278,7 @@ Use `new-version cancel` to withdraw the choice or `new-version now` to skip the
 
 When ready, `waiting` and `new-version` show the manual steps. Stop the factory with Ctrl-C, then run `git merge --ff-only <commit>` with the first 12 characters of the green commit shown, followed by `pnpm install --frozen-lockfile` and `pnpm factory:up`.
 The pause survives a restart on the old commit. Starting on the chosen commit or a newer one clears it and preserves any drain you set by hand.
+If the new version does not start, go back to the earlier one and take the choice back with `factory new-version cancel`.
 
 ## Check an update before stopping the factory
 
