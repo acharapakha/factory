@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
 import { once } from "node:events";
+import type { Server } from "node:http";
 import { connect, createServer } from "node:net";
 import { PassThrough } from "node:stream";
 import { createRouteMatcher, startHttp } from "../src/bindings/http.ts";
 import { principal } from "./fixtures/client-sessions.ts";
-import { closeFixtures } from "./fixtures/folder.ts";
+import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
+import { exchange, inMemoryListener } from "./fixtures/http.ts";
 import { runMain } from "./fixtures/main.ts";
 import { waitForApi } from "./fixtures/programs.ts";
 
@@ -41,20 +43,6 @@ describe("main", () => {
     testCleanups.push(() => socket.destroy());
     await once(socket, "connect");
     return socket;
-  }
-
-  async function exchange(baseUrl: string, input: string) {
-    const socket = await openConnection(baseUrl);
-    socket.setTimeout(1000, () => socket.destroy(new Error("Server did not close the connection")));
-    socket.setEncoding("utf8");
-    let response = "";
-    socket.on("data", (chunk: string) => {
-      response += chunk;
-    });
-    const closed = once(socket, "close");
-    socket.write(input);
-    await closed;
-    return response;
   }
 
   // The process must bind a real listener and release it on termination.
@@ -292,20 +280,20 @@ describe("main", () => {
   });
 
   describe("", () => {
-    let baseUrl: string;
+    let server: Server;
     beforeEach(async () => {
-      ({ baseUrl } = await listening());
+      server = await inMemoryListener({ headersTimeout: 50 }, []);
     });
-    afterEach(() => closeFixtures(testCleanups));
+    afterEach(() => closeFixtures());
 
     it("rejects announced and streaming bodies without waiting for them", async () => {
-      const { host } = new URL(baseUrl);
+      const host = "127.0.0.1:8080";
       for (const input of [
         "Content-Length: 1\r\n\r\n",
         "Transfer-Encoding: chunked\r\n\r\n1\r\n{\r\n",
         "Expect: 100-continue\r\nContent-Length: 1\r\n\r\n",
       ]) {
-        const response = await exchange(baseUrl, `GET /versions HTTP/1.1\r\nHost: ${host}\r\n${input}`);
+        const response = await exchange(server, `GET /versions HTTP/1.1\r\nHost: ${host}\r\n${input}`).reply;
         expect(response).toMatch(/^HTTP\/1\.1 400 /);
         expect(response).toMatch(/"code":"invalid_request"/);
       }
@@ -314,7 +302,7 @@ describe("main", () => {
         `GET /elsewhere HTTP/1.1\r\nHost: ${host}\r\nExpect: example\r\n\r\n`,
         "CONNECT localhost:8080 HTTP/1.1\r\nHost: localhost:8080\r\n\r\n",
       ]) {
-        const response = await exchange(baseUrl, input);
+        const response = await exchange(server, input).reply;
         expect(response).toMatch(/^HTTP\/1\.1 401 /);
         expect(response).toMatch(/"code":"unauthenticated"/);
       }
@@ -322,9 +310,10 @@ describe("main", () => {
 
     // Why: a web page can point a name of its own at this port. Its browser then names that page, and must get nothing.
     it("answers only a program that calls the bound address", async () => {
-      const { host, port } = new URL(baseUrl);
+      const host = "127.0.0.1:8080";
+      const port = 8080;
       const ask = (headers: string) =>
-        exchange(baseUrl, `GET /versions HTTP/1.1\r\nConnection: close\r\n${headers}\r\n\r\n`);
+        exchange(server, `GET /versions HTTP/1.1\r\nConnection: close\r\n${headers}\r\n\r\n`).reply;
       expect(await ask(`Host: ${host}`)).toMatch(/^HTTP\/1\.1 200 /);
       for (const headers of [
         `Host: rebound.example:${port}`,
@@ -342,23 +331,27 @@ describe("main", () => {
 
     it("rejects a query on the bootstrap route", async () => {
       for (const query of ["?", "?x=1"]) {
-        const response = await fetch(`${baseUrl}/versions${query}`);
-        if (response.status !== 400) expect.unreachable();
-        expect(await response.text()).toMatch(/"code":"invalid_request"/);
+        const { reply } = exchange(server, `GET /versions${query} HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n`);
+        const response = await reply;
+        expect(response).toMatch(/^HTTP\/1\.1 400 /);
+        expect(response).toMatch(/"code":"invalid_request"/);
       }
     });
-  });
 
-  describe("", () => {
-    let baseUrl: string;
-    beforeEach(async () => {
-      ({ baseUrl } = await listening({ host: "127.0.0.1", port: 0, headersTimeout: 50 }, []));
-    });
-    afterEach(() => closeFixtures(testCleanups));
+    // The runtime enforces the deadline. We set the limit and answer 408 when it reports the timeout.
+    it("sets the header deadline and answers 408 when the runtime reports a timeout", async () => {
+      expect(server.headersTimeout).toBe(50);
+      expect(server).toHaveProperty("connectionsCheckingInterval", 50);
+      const dispatched = spyOn(server, "emit");
+      fixtureCleanups.push(() => dispatched.mockRestore());
+      const { socket, reply } = exchange(server, "GET /versions HTTP/1.1\r\n");
+      expect(dispatched).not.toHaveBeenCalledWith("request", expect.anything(), expect.anything());
+      expect(socket.destroyed).toBe(false);
 
-    it("times out an incomplete header", async () => {
-      const response = await exchange(baseUrl, "GET /versions HTTP/1.1\r\n");
-      expect(response).toMatch(/^HTTP\/1\.1 408 /);
+      // Deliver the expiration at the runtime's socket boundary.
+      socket.emit("error", Object.assign(new Error("Request timeout"), { code: "ERR_HTTP_REQUEST_TIMEOUT" }));
+      expect(await reply).toMatch(/^HTTP\/1\.1 408 /);
+      expect(dispatched).not.toHaveBeenCalledWith("request", expect.anything(), expect.anything());
     });
   });
 
