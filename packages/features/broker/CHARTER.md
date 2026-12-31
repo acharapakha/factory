@@ -55,7 +55,7 @@ A dispatch gives `resolve` the text its operation was approved with, to keep it.
 A failed queue group keeps its own tested commit and checks beside the approved head.
 The `publicVisibility` of the proof is true only if the merge read of that attempt said that the repository is public.
 A merge that runs out of attempts ends with `ci_dispatch_exhausted` and gives no such proof.
-`readChange(body)` from `./api` gives a reader the operation's pull request, its merge commit and what its last answer waits for.
+`readChange(body)` from `./api` gives a reader the operation's branch, pull request, merge commit and what its last answer waits for.
 It reads the broker's own calls and probes, never the title or text of the change.
 A denial for failed checks names them while the item is returning the change to the writer.
 `readFailedCheck` names the checks that denied one attempt of the merge and says whether the merge queue tested them.

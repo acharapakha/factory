@@ -39,7 +39,8 @@ export class LoginError extends Error {
     | "via"
     | "channel"
     | "changed"
-    | "chats";
+    | "chats"
+    | "takeover";
 
   constructor(code: LoginError["code"]) {
     super(code);
@@ -106,7 +107,7 @@ function issuePrincipal(
   instanceId: string,
   via?: string,
   channel: ClientPrincipal["channel"] = "api",
-  origin: "connector" | "chat" = "connector",
+  origin: "connector" | "chat" | "takeover" = "connector",
 ): ClientPrincipal {
   const session = { kind: "client", accountId: "owner", clientId: randomUUID(), sessionId: randomUUID() } as const;
   if (via !== undefined) {
@@ -183,7 +184,7 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
   return {
     clientAuth: bindClientAuth(load, now),
     /** With `chats` the login is for the owner's chats. Its records name `device` as the one that acted. */
-    async create(device: string, via?: string, channel?: string, chats = false) {
+    async create(device: string, via?: string, channel?: string, chats = false, takeover = false) {
       if (!NAME.test(device) || (via !== undefined && !NAME.test(via))) return fail("name");
       if (
         channel !== undefined &&
@@ -191,9 +192,12 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
       )
         return fail("channel");
       if (chats && (via !== undefined || channel !== undefined)) return fail("chats");
+      if (takeover && (chats || via !== undefined || channel !== undefined)) return fail("takeover");
       return update((devices) => {
+        if (takeover && !devices.length) return fail("none");
         const index = devices.findIndex((d) => d.device === device);
         const prior = devices[index]?.principal;
+        if (prior && (prior.origin === "takeover") !== takeover) return fail("takeover");
         // Neither way: a chat's credential must never come to stand for more, nor another login's for a chat.
         if (prior && (chats || via !== undefined || channel !== undefined) && (prior.origin === "chat") !== chats)
           return fail("chats");
@@ -211,9 +215,9 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
           ? { ...prior, sessionId: randomUUID() }
           : issuePrincipal(
               devices[0]?.principal.actor.instanceId ?? randomUUID(),
-              chats ? device : via,
+              takeover || chats ? device : via,
               channel,
-              chats ? "chat" : "connector",
+              takeover ? "takeover" : chats ? "chat" : "connector",
             );
         let credential = randomBytes(32).toString("base64url");
         const digest = hash(credential).toString("hex");
@@ -248,15 +252,17 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
         ...(principal.verifiedOwnerChannel && { channel: principal.channel }),
         ...(principal.actor.via && { via: principal.actor.via }),
         ...(principal.origin === "chat" && { chats: true }),
+        ...(principal.origin === "takeover" && { takeover: true }),
       }));
     },
-    async revoke(device: string) {
+    async revoke(device: string, takeover = false) {
       if (!NAME.test(device)) return fail("name");
       await update((devices) => {
         if (!devices.length) return fail("none");
         const index = devices.findIndex((d) => d.device === device);
         const current = devices[index];
         if (!current) return fail("unknown");
+        if ((current.principal.origin === "takeover") !== takeover) return fail("takeover");
         devices[index] = { ...current, revoked: true };
       });
     },

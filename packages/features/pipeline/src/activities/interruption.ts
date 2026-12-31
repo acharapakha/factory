@@ -37,7 +37,7 @@ export async function readInterruption(
     const { operationName } = command.receipt;
     if (operationName === "StopWork") return { type: "stop_authorized" };
     if (operationName === "ResumeWork") return { type: "resume_explicit" };
-    return operationName === "CancelWork" ? { type: "run_cancelled" } : undefined;
+    return operationName === "CancelWork" || operationName === "TakeOverWork" ? { type: "run_cancelled" } : undefined;
   }
   if (causeRef === undefined) return undefined;
   if (ITEM_REASONS.includes(causeRef)) return { type: "run_cancelled" };

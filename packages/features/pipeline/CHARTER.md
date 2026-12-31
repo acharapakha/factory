@@ -191,6 +191,7 @@ with fixed kinds and carry no turn content or decision evidence.
     Without that function, or without the acceptance, it goes to a person.
 - Update `pipeline.ownerCommand.v1` accepts pause, resume, stop, cancel and request_migration.
   Stop, cancel and resume may name one run.
+  A delegated takeover delivers a whole-item cancellation under its own command key, which can authorize interrupting the item's runs.
   A resume of a run that the owner has not stopped is refused, and so is one for an item that is being cancelled.
   An item resume during a scheduled round retry records the command and releases the timer.
   A stop or resume of one run raises the item's revision before the run hears of it, so a resume decided before the stop and a cancel decided before the resume are stale.

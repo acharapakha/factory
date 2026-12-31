@@ -11,14 +11,15 @@ describe("change", () => {
   it("the pull request is known from its opening on, and its commit from the merge on", async () => {
     const f = fixture();
     await f.ready();
-    expect(seen(f)).toStrictEqual({ pullRequest: { variant: "none" } });
+    const branch = f.store.op.source.branch;
+    expect(seen(f)).toStrictEqual({ branch, pullRequest: { variant: "none" } });
     await f.send("push");
-    expect(seen(f)).toStrictEqual({ pullRequest: { variant: "none" } });
+    expect(seen(f)).toStrictEqual({ branch, pullRequest: { variant: "none" } });
     // Known from the host's answer on, before a probe has confirmed it.
     if ((await f.dispatch(f.request("pr"))).receiptState !== "observed") expect.unreachable();
-    expect<unknown>(seen(f)).toStrictEqual({ pullRequest: opened });
+    expect<unknown>(seen(f)).toStrictEqual({ branch, pullRequest: opened });
     await f.probe("pr");
-    expect<unknown>(seen(f)).toStrictEqual({ pullRequest: opened });
+    expect<unknown>(seen(f)).toStrictEqual({ branch, pullRequest: opened });
     const proof = await f.send("merge");
     const { pullRequest } = seen(f);
     const mergeRevision = f.store.op.observations.at(-1)?.observation?.evidence.mergeCommitSha;
@@ -106,6 +107,7 @@ describe("change", () => {
     const attempts = [{ request: f.request("merge"), answer: { receiptState: "proposed", recoveryRef: reason } }];
     const legacy = { ...f.store.op, attempts, redSince: "2026-01-01T00:00:00.000Z" };
     expect<unknown>(readChange(legacy)).toStrictEqual({
+      branch: legacy.source.branch,
       pullRequest: opened,
       wait: { step: "proposed", kind: "checks", reason },
     });

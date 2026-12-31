@@ -108,13 +108,17 @@ On a refused environment build, status quotes the untrusted build output and inc
   It takes no `--json`.
   The CLI sends the client binding and whether the project offers `GetRunCommand` over private IPC.
   The viewer draws the activity and command, and the registry prints the outcome.
-- `factory take-over <item>` records that the owner took over a cancelled or failed item.
-  Before cancelling open work at the revision it read, it asks for a typed yes at a terminal.
+- `factory take-over <item>` records who took over a cancelled or failed item.
+  An agent with a takeover login can use the command without a terminal, and its `--json` answer includes the handoff.
+  A takeover login can take over running work through the same command, which first ends the item.
+  Before cancelling open work at the revision it read, the owner path asks for a typed yes at a terminal.
   If cancellation is applied, pending or already underway (`stopping`), it waits up to a minute for the item to end without cancelling again.
   If it cannot confirm the end, it says the takeover was not recorded and prints the command to repeat.
-  Only after the item ends does it send the takeover, repeating the same command ID up to three times if the folder has yet to arrive.
+  For an owner it sends the takeover after the item ends, and for an agent it waits up to a minute for the takeover receipt to settle.
+  It repeats the same command ID to retrieve the handoff after receipt polling or while waiting for the folder.
+  If the agent's receipt is still pending, text and JSON give the exact takeover command to repeat to retrieve the handoff.
   It shows each kept folder and how long it stays, with a command to continue the writer's conversation only in its matching folder.
-  Status and list show when the owner took over and the reported tracker state with its read time, or that it is unknown.
+  Status and list show who took over and when, and the reported tracker state with its read time, or that it is unknown.
   The queue marks a taken-over last try as “Taken over”.
   If the local API is unreachable, the same command asks for a typed yes and calls the local launcher with the owner's terminal login.
   The launcher checks the stopped installation and returns the locations of private copies of saved work and the available resume commands.

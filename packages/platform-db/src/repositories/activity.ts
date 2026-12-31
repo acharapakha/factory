@@ -33,6 +33,7 @@ interface Repository {
   updateWaiting: () => boolean;
   client: ClientPrincipal | undefined;
   ownerChannel: string | undefined;
+  takeoverGrant: boolean;
   actor: ActorRef;
   principalScopeId: string | undefined;
   owner: boolean;
@@ -60,7 +61,7 @@ export const readsAsOwner = (ctx: ProjectContext): boolean =>
 
 /** Whether the login store issued this login to a program or a chat on behalf of `sponsor`. */
 const actsFor = ({ actor, origin }: ClientPrincipal, sponsor: ActorRef): boolean =>
-  (origin === "connector" || origin === "chat") &&
+  (origin === "connector" || origin === "chat" || origin === "takeover") &&
   actor.kind === "client" &&
   actor.via !== undefined &&
   actor.onBehalfOf === sponsor.actorId &&
@@ -102,6 +103,7 @@ export function openRepositoriesFor(
       const actor = "actor" in identity ? identity.actor : identity;
       const own = isProject(ref) && ref !== instanceProject;
       const grantee = own && sponsor && client && actsFor(client, sponsor) ? sponsor : actor;
+      if (client?.origin === "takeover" && grantee === actor) return err("not_found" as const);
       const scope = await store.resolveScope(grantee, ref);
       // Being a member is not enough to let a program in.
       if (scope.ok && grantee !== actor && !store.isOwner(scope.value)) return err("not_found" as const);
@@ -111,6 +113,7 @@ export function openRepositoriesFor(
           updateWaiting,
           client,
           ownerChannel: client?.verifiedOwnerChannel ? client.channel : undefined,
+          takeoverGrant: client?.origin === "takeover" && grantee !== actor,
           actor,
           principalScopeId: client?.principalScopeId,
           owner: grantee === actor && store.isOwner(context),

@@ -82,6 +82,8 @@ Inside `src/repositories/`, bind an area's operations once with `recordActivityW
 
 - `openStore({ host, port, database, password, max, ready })` opens a pool for `factory_app`. `ready` is the service's admission gate, checked after a connection is borrowed and again before the callback runs. `close()` ends the pool.
   - `resolveScope(principal, ref)` takes the authenticated `ActorRef` and a project ID, or `_instance` for the reserved project. It returns a `ProjectContext` or `not_found`, the same answer for a missing project and a forbidden one. A delegated actor (`onBehalfOf` or `via`) gets `not_found`.
+  - A takeover login uses the same sponsor check as a chat and can open only that owner's projects.
+    Storage permits it to record a takeover with a live login check and records its own actor in the receipt.
   - With a third argument, `sponsor`, the login of a program (`client`, origin `connector`, with `via`) that acts on behalf of that person opens a project that this person owns, never `_instance`, as a member and not as an owner. What it stores names the program. The caller decides which operations and which project pass a sponsor. The login of a chat (origin `chat`) opens a project the same way. It also reads the human step and the conversation that are addressed to that person. Storage refuses its remarks, reports, directions, admission changes and every write on an approval.
   - `withProjectTx(context, fn)` checks the caller's access again and holds it until the end, so revocation and archive wait. Only the store that issued a context accepts it, and only while the grant or binding is unchanged. An archived project is read-only.
   - `withMachineTx(fn)` runs with an empty scope, so every project table looks empty.
@@ -177,7 +179,9 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `noteStandstills(context, found)` keeps these answers as a code on the item's delivered start, or clears them, and never overwrites `workflow_missing`.
   `readTogether` offers them as `standstills(itemIds)`.
 
-- `takeOverWork` records a verified owner's first takeover of a failed or cancelled item with the command key and time.
+- `takeOverWork` records the first verified owner or delegated agent takeover of a failed or cancelled item with the command key and time.
+  On an active item a valid delegated takeover queues whole-item cancellation at the observed revision in the same transaction that accepts its receipt.
+  The cancellation's terminal transition records the takeover and settles that receipt together.
   It refuses takeover while a shipment is unsettled.
   An already ended item keeps its state and transition time.
   The stopped local installation may supply a verified lost-item cancellation plan and close the checked executions before the transaction commits the cancellation and takeover together.

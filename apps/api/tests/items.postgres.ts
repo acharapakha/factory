@@ -697,15 +697,110 @@ describe("items", () => {
     expect(await readFile(join(kept.path, "uncommitted"), "utf8")).toBe("unfinished work");
   });
 
+  it("takes over running work through its cancellation and replays the handoff", async () => {
+    const { projectId, context, actor, owner, member, client, start, asOwner } = await setup({ scan: true });
+    const id = (await start("first")).resultingRef?.id;
+    const commandId = "take-active";
+    if (!validateItemId(id) || !validateCommandId(commandId)) expect.unreachable();
+    expect((await relayOnce(context, accepting, undefined, "dispatch"))?.state).toBe("delivered");
+    await asOwner(
+      `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin',null)`,
+      [projectId, id],
+    );
+    const agent = client("takeover");
+    const command = { commandId, schemaId: "urn:factory:work:TakeOverWork:1" as const, payload: {} };
+    await expect(member.takeOverWork(id, command)).rejects.toMatchObject(problem("access_denied"));
+    expect(await relayOnce(context, accepting, undefined, "dispatch")).toBeNull();
+
+    const started = await agent.takeOverWork(id, command);
+    expect(started.disposition).toBe("accepted");
+    expect(await agent.takeOverWork(id, command)).toEqual(started);
+    expect((await owner.getWorkStatus(id)).status).toBe("running");
+
+    let key: string | undefined;
+    expect(
+      (
+        await relayOnce(
+          context,
+          {
+            ...accepting,
+            dispatch: async ({ dedupeKey, payload }) => {
+              expect(payload).toMatchObject({
+                variant: "cancel",
+                commandKey: dedupeKey,
+                itemId: id,
+                expectedRevision: "1",
+              });
+              key = dedupeKey;
+              return { variant: "applied", operationRef: dedupeKey };
+            },
+          },
+          undefined,
+          "dispatch",
+        )
+      )?.state,
+    ).toBe("delivered");
+    expect(await agent.getCommand(commandId)).toEqual(started);
+    const commandKey = key;
+    if (!commandKey) expect.unreachable("The cancellation must have a delivery key");
+    const move = (fromState: "running" | "stopping", toState: "stopping" | "cancelled", effectSeq: number) => {
+      const eventId = `takeover-${toState}`;
+      const causation = { variant: "command" as const, correlationId: commandId, commandId };
+      return recordItemTransition(
+        context,
+        {
+          projectId,
+          itemId: id,
+          workflowId: `wi/${id}`,
+          effectSeq,
+          fromState,
+          toState,
+          commandKey,
+        },
+        {},
+        {
+          eventId,
+          contexts: [{ kind: "item", id }],
+          labels: clean,
+          servingBuild: "test",
+          causation,
+          provenance: {
+            provenanceId: eventId,
+            sourceKind: "factory_control",
+            producer: actor,
+            parentRefs: [],
+            observedAt: now,
+            labels: clean,
+          },
+        },
+      );
+    };
+    await move("running", "stopping", 1);
+    expect((await owner.getWorkStatus(id)).status).toBe("stopping");
+    await move("stopping", "cancelled", 2);
+
+    const receipt = await agent.getCommand(commandId);
+    expect(receipt.disposition).toBe("applied");
+    const handoffs: unknown[] = [];
+    expect(await agent.takeOverWork(id, command, { onTakeoverDetails: (handoff) => handoffs.push(handoff) })).toEqual(
+      receipt,
+    );
+    const status = await owner.getWorkStatus(id);
+    expect(status.status).toBe("taken_over");
+    expect(handoffs).toMatchObject([{ actor: { kind: "agent", name: "outside-agent" }, at: status.lastTransitionAt }]);
+  });
+
   for (const end of ["cancelled", "failed"]) {
-    it(`only the verified owner can take over a ${end} item and keep its publication`, async () => {
-      const { projectId, context, owner, member, stranger, unverified, client, start, asOwner } = await setup();
+    it(`an authorized caller can take over a ${end} item and keep its publication`, async () => {
+      const { projectId, context, owner, member, stranger, unverified, client, start, asOwner } = await setup({
+        scan: true,
+      });
       const ref = (await start("first")).resultingRef;
       const id = ref?.id;
       if (!validateItemId(id) || !ref?.provenanceRef) expect.unreachable();
-      const take = (who: typeof owner, commandId: string) => {
+      const take = (who: typeof owner, commandId: string, call?: Parameters<typeof owner.takeOverWork>[2]) => {
         if (!validateCommandId(commandId)) expect.unreachable();
-        return who.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} });
+        return who.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} }, call);
       };
       expect((await take(owner, "early")).decline?.recovery).toEqual({
         variant: "ref",
@@ -773,12 +868,22 @@ describe("items", () => {
           [id],
         );
       }
-      const receipt = await take(owner, "take");
+      const caller = end === "cancelled" ? client("takeover") : owner;
+      const details: unknown[] = [];
+      const actors: unknown[] = [];
+      const receipt = await take(caller, "take", { onTakeoverDetails: (detail) => details.push(detail) });
       expect(receipt.disposition).toBe("applied");
-      const status = await member.getWorkStatus(id);
+      const status = await member.getWorkStatus(id, { onTakeoverActors: (rows) => actors.push(...rows) });
+      if (end === "cancelled") {
+        expect(receipt.actor).toMatchObject({ kind: "client", via: "outside-agent" });
+        expect(details).toMatchObject([
+          { actor: { kind: "agent", name: "outside-agent" }, at: status.lastTransitionAt },
+        ]);
+        expect(actors).toEqual([{ kind: "agent", name: "outside-agent" }]);
+      } else expect(actors).toEqual([{ kind: "owner" }]);
       expect(status.status).toBe("taken_over");
       expect(status.lastTransitionAt).toBeDefined();
-      expect(await take(owner, "take")).toEqual(receipt);
+      expect(await take(caller, "take")).toEqual(receipt);
       expect((await take(owner, "repeat")).disposition).toBe("applied");
       expect(await owner.getWorkStatus(id)).toEqual(status);
       expect(await owner.getWorkReason(id)).toEqual({ projectId, itemId: id });

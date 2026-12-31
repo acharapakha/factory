@@ -49,6 +49,25 @@ function serve(env: { FACTORY_LOGIN_ROOT: string }) {
 
 describe("logins", () => {
   afterEach(() => closeFixtures());
+  it("only an owner login can grant or revoke takeover access", async () => {
+    const { env, as, create } = setup();
+    const owner = await create("desk");
+    const grant = (token?: string) => as(token, "login", "create", "delegate", "--takeover");
+    expect((await grant()).status).toBe(1);
+    const issued = await grant(owner);
+    expect(issued.status, issued.stderr).toBe(0);
+    const token = issued.stdout.trim();
+    const check = serve(env);
+    expect(await check(token)).toBe("unsupported_version");
+    expect((await as(owner, "login", "list", "--takeover")).status).toBe(1);
+    expect((await grant(token)).status).toBe(1);
+    const revoke = (login: string) => as(login, "login", "revoke", "delegate", "--takeover");
+    expect((await revoke(token)).status).toBe(1);
+    expect((await revoke(owner)).status).toBe(0);
+    expect(await check(token)).toBe("unauthenticated");
+    expect(await check(owner)).toBe("unsupported_version");
+  });
+
   // The real shell has no protected handlers. Only authenticated callers reach version negotiation.
   it("operator rotation and revocation take effect on the next request, per device", async () => {
     const { env, create, run, file } = setup();

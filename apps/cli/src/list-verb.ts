@@ -3,6 +3,7 @@ import {
   notMoving,
   PROGRAM,
   reasonText,
+  type TakeoverActor,
   type TrackerStatus,
   WORK_LIST_PAGE_SIZE,
 } from "@acharapakha/factory-contracts/words";
@@ -10,7 +11,7 @@ import type { Client, createCommands } from "./commands.ts";
 import { READ_CHANGE } from "./diff-verb.ts";
 import type { Verb } from "./index.ts";
 import { openApprovals } from "./open-approvals.ts";
-import { age, endWord, summary, trackerLine, withTrackerStatus, workText } from "./status-text.ts";
+import { age, endWord, summary, takeoverBy, trackerLine, withTrackerStatus, workText } from "./status-text.ts";
 
 type Row = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 
@@ -24,9 +25,9 @@ function heading({ ticket: { key, title } }: Row): string {
 }
 
 /** The ticket's line, and below it why it ended without a delivery, if the server says so. */
-function endedLines(row: Row, end: string, observation?: TrackerStatus): string[] {
+function endedLines(row: Row, end: string, observation?: TrackerStatus, actor?: TakeoverActor): string[] {
   const { itemId, status, lastTransitionAt: at } = row.status;
-  const line = `${heading(row)}: ${end}${at === undefined ? "" : ` ${age(at)} ago`}. Item: ${itemId}`;
+  const line = `${heading(row)}: ${end}${status === "taken_over" ? takeoverBy(actor) : ""}${at === undefined ? "" : ` ${age(at)} ago`}. Item: ${itemId}`;
   const { endReason } = row.reason;
   const undelivered = status === "failed" || status === "cancelled";
   const tracker = trackerLine(withTrackerStatus(row.status, observation));
@@ -50,6 +51,7 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
         let openCount: number | undefined;
         let openShown = 0;
         let observations: readonly (TrackerStatus | undefined)[] = [];
+        let actors: readonly (TakeoverActor | undefined)[] = [];
         const page = await scope.client.listWork(after === undefined ? {} : { cursor: after }, {
           ...call,
           onWorkListOpenCount: (shown, total) => {
@@ -59,8 +61,12 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
           onTrackerStatuses: (rows) => {
             observations = rows;
           },
+          onTakeoverActors: (rows) => {
+            actors = rows;
+          },
         });
         if (observations.length !== page.items.length) observations = [];
+        if (actors.length !== page.items.length) actors = [];
         // Only an open ticket shows approvals, and a failed read of the inbox would lose the whole list.
         const anyOpen = page.items.some((row) => endWord(row.status) === undefined);
         const approvalsOf = anyOpen ? await openApprovals(scope, call) : () => null;
@@ -70,7 +76,7 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
         for (const [index, row] of page.items.entries()) {
           const end = endWord(row.status);
           if (end !== undefined) {
-            const lines = endedLines(row, end, observations[index]);
+            const lines = endedLines(row, end, observations[index], actors[index]);
             // Delivery or cleanup can still keep an item open for admission after its work ends.
             if (index < openShown) open.push(lines.join("\n"));
             else ended.push(...lines);
@@ -104,7 +110,7 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
           const stalled = notMoving(facts, clock);
           return {
             ...row,
-            status: withTrackerStatus(work, observations[index]),
+            status: withTrackerStatus(work, observations[index], actors[index]),
             now,
             next,
             ...(stalled && { notMoving: stalled }),

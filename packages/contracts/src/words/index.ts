@@ -1,4 +1,7 @@
 // After changing shared words, run node scripts/apple-generate.ts <folder of the apps' checkout>.
+import type { WorkProgress } from "../../generated/types/work/WorkProgress.ts";
+import type { WorkReview } from "../../generated/types/work/WorkReview.ts";
+
 export {
   AGENT_REPORTS_HEADER,
   type AgentReport,
@@ -55,6 +58,34 @@ export const TICKET_ENDED_TRIES_HEADER = "Factory-Ticket-Ended-Tries";
 export const SUGGESTION_OWN_COMMITS_HEADER = "Factory-Suggestion-Own-Commits";
 
 export const WORK_FOLDER_HEADER = "Factory-Work-Folder";
+export const TAKEOVER_ACTORS_HEADER = "Factory-Takeover-Actors";
+
+export type TakeoverActor = { readonly kind: "owner" } | { readonly kind: "agent"; readonly name: string };
+export interface TakeoverDetails {
+  readonly actor: TakeoverActor;
+  readonly at: string;
+  readonly branch: string | null;
+  readonly pullRequest: WorkProgress["pullRequest"];
+  readonly review: WorkReview | null;
+  readonly folders: readonly {
+    readonly path: string;
+    readonly until: string;
+    readonly conversation?: { readonly program: "claude" | "codex"; readonly id: string };
+    readonly resumeCommand?: string;
+  }[];
+}
+export const TAKEOVER_DETAILS_UNAVAILABLE =
+  "Taken over, but the handoff could not be returned. Ask the owner to inspect the item.";
+
+export const TAKEOVER_GRANT = "Ask the owner to run login create <agent> --takeover and use that login.";
+
+export function resumeTakenOverConversation(path: string, program: "claude" | "codex", id: string) {
+  const resume = program === "claude" ? "claude --resume" : "codex resume";
+  const folder = `'${path.replaceAll("'", "'\\''")}'`;
+  const note =
+    "You now run in my own terminal, not in the factory. The work is in this folder. The earlier rules of the run and the factory tools no longer apply.";
+  return `cd ${folder} && ${resume} ${id} "${note}"`;
+}
 
 export const OPEN_INTERNET_NOTICE =
   'The sandbox can reach any public internet address, so code can be sent out, but "internet: listed" limits access to named hosts.';

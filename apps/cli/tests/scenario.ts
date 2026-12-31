@@ -70,6 +70,7 @@ function nameChange(approval: Approval, change: Uint8Array) {
 
 /** Wire responses based on the terminal scenarios. Only the generated client crosses this boundary. */
 function replies(scenario: string) {
+  let takeoverReadyAt = 0;
   const fixtures = readFixture<Approval>("human-desk/ApprovalView/replacement");
   const approval = fixtures.value;
   const { scope } = approval;
@@ -274,7 +275,7 @@ function replies(scenario: string) {
                   resultingRef: {
                     projectId: "proj-1",
                     kind: intake ? (scenario === "running" ? "running_item" : "item") : "approval",
-                    id: intake ? "item-1" : "appr-1",
+                    id: intake || operationName === "TakeOverWork" ? "item-1" : "appr-1",
                     schemaId:
                       operationName === "TakeOverWork"
                         ? "urn:factory:work:WorkStatus:1"
@@ -752,7 +753,16 @@ function replies(scenario: string) {
       (_input, params) => {
         if (["lost-start", "lost-cancel", "intake-pending", "taking-over"].includes(scenario))
           throw new Error("Lost lookup");
-        return receipts.get(params.commandId ?? "");
+        const receipt = receipts.get(params.commandId ?? "");
+        if (scenario === "delegated-takeover" && receipt && "resultingRef" in receipt) {
+          // A real cancellation can outlast the ordinary command receipt wait.
+          takeoverReadyAt ||= Date.now() + 2_200;
+          if (Date.now() < takeoverReadyAt) {
+            const { resultingRef: _, ...pending } = receipt;
+            return { ...pending, disposition: "accepted" };
+          }
+        }
+        return receipt;
       },
     ],
     write("SubmitIntake"),
@@ -952,6 +962,7 @@ export function terminalServer(
   queue?: { body: object; refusalCodes: string },
 ) {
   const talk = scenario.startsWith("talk-");
+  const delegated = scenario.startsWith("delegated-takeover");
   const { bindings, observed } = replies(talk ? "agent-at-work" : scenario);
   const handlers = new Map(bindings);
   const requests: string[] = [];
@@ -1008,7 +1019,11 @@ export function terminalServer(
         operations: [],
       });
     if (pathname.endsWith("/capabilities")) {
-      const allowed = routes.filter((op) => !chat || op.method === "GET" || op.operationId === "SubmitIntake");
+      const allowed = routes.filter((op) =>
+        delegated
+          ? ["GetCommand", "TakeOverWork"].includes(op.operationId)
+          : !chat || op.method === "GET" || op.operationId === "SubmitIntake",
+      );
       return send({
         versions,
         projectId: "proj-1",
@@ -1046,6 +1061,44 @@ export function terminalServer(
     const value = handlers.get(name)?.(input, route.pattern.exec(pathname)?.groups ?? {}, proof);
     if (name === "TakeOverWork" && scenario === "taking-over" && observed().takeovers.length > 1)
       res.setHeader("Factory-Work-Folder", "2027-01-02T03:04:05.000Z,%2Fkept");
+    if (name === "GetCommand" && scenario === "delegated-takeover-lost-poll") return res.destroy();
+    if (name === "TakeOverWork" && delegated) {
+      if (observed().takeovers.length === 1 && value && typeof value === "object" && "resultingRef" in value) {
+        const { resultingRef: _, ...receipt } = value;
+        return send({ ...receipt, disposition: "accepted" }, route.status);
+      }
+      const at = "2026-01-02T03:04:05.000Z";
+      const handoff = {
+        at,
+        actor: { kind: "agent", name: "outside-agent" },
+        branch: "work/branch",
+        pullRequest: { variant: "known", repository: "team/project", number: 42 },
+        review: {
+          projectId: "proj-1",
+          itemId: "item-1",
+          review: {
+            variant: "answered",
+            runId: "run-2",
+            headRevision: "5".repeat(40),
+            diffDigest: `sha256:${"6".repeat(64)}`,
+            answer: "changes_requested",
+            summary: "Review ".repeat(200),
+            reasons: Array.from({ length: 3 }, () => ({ code: "incorrect", text: "Reason ".repeat(200), paths: [] })),
+            lookedAt: Array.from({ length: 25 }, () => "Checked behavior ".repeat(15)),
+          },
+        },
+        folders: [
+          {
+            until: at,
+            path: "/kept",
+            conversation: { program: "codex", id: "9a7a5d19-69c3-4788-a197-70b895dec048" },
+            resumeCommand: "ignored",
+          },
+        ],
+      };
+      res.setHeader("cache-control", "no-store");
+      return send({ receipt: value, handoff }, route.status);
+    }
     if (name === "TakeOverWork" && scenario === "cancelled") {
       const id = "9a7a5d19-69c3-4788-a197-70b895dec048";
       res.setHeader(

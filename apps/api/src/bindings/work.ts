@@ -1,3 +1,5 @@
+import { constants } from "node:fs";
+import { lstat, open as openFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type ClientPrincipal,
@@ -25,9 +27,14 @@ import {
   ENVIRONMENT_FAILURE_HEADER,
   notMoving,
   readRoundRetry,
+  resumeTakenOverConversation,
   returnReason,
   roundRetryReason,
   statusSentence,
+  TAKEOVER_ACTORS_HEADER,
+  TAKEOVER_DETAILS_UNAVAILABLE,
+  type TakeoverActor,
+  type TakeoverDetails,
   TRACKER_STATUS_HEADER,
   type TrackerStatus,
   WORK_FOLDER_HEADER,
@@ -328,6 +335,11 @@ export function workNotMoving(context: ProjectContext, now: number) {
   });
 }
 
+function takeoverActor(item?: Work["item"] | null): TakeoverActor | undefined {
+  if (!item?.takenOverAt) return undefined;
+  return item.takeoverAgent ? { kind: "agent", name: item.takeoverAgent } : { kind: "owner" };
+}
+
 function takeoverSource(work: Work) {
   return work.item?.takenOverAt && !work.item.takeoverResolution ? work.intake?.record.sourceObject : undefined;
 }
@@ -346,7 +358,7 @@ async function listOf(
   includeTicketUrls: boolean,
   named: ReturnType<typeof checkNaming>,
 ) {
-  const { page, outside, sources, openCount, openShown } = await readTogether(context, async (read) => {
+  const { page, outside, sources, openCount, openShown, actors } = await readTogether(context, async (read) => {
     const after = cursor === undefined ? null : Buffer.from(cursor, "base64url").toString();
     // Decoding skips what is no Base64, so only the exact text of a cursor counts.
     if (after !== null && !(cursorOf(after) === cursor && validateItemId(after) && (await read.intake(after))))
@@ -380,12 +392,19 @@ async function listOf(
       items,
       ...(found.length > endedLimit && last !== undefined && { next: cursorOf(last) }),
     };
-    return { page, outside, openCount, openShown: open.length, sources: rows.map(({ work }) => takeoverSource(work)) };
+    return {
+      page,
+      outside,
+      openCount,
+      openShown: open.length,
+      sources: rows.map(({ work }) => takeoverSource(work)),
+      actors: rows.map(({ work }) => takeoverActor(work.item)),
+    };
   });
   const items: WorkListWithTicketUrls["items"][number][] = [];
   for (const row of page.items) items.push({ ...row, reason: await named(row.reason, outside(row.status.itemId)) });
   const openCounts = openShown < openCount ? `${openShown}/${openCount}` : String(openCount);
-  return { body: { ...page, items }, sources, openCounts };
+  return { body: { ...page, items }, sources, openCounts, actors };
 }
 
 /** The latest review counts after its run completes and the item proceeds or delivers its research report. */
@@ -462,7 +481,64 @@ function shown({
   };
 }
 
-/** Read items, control active work and record an owner's takeover after work ends. */
+async function takeoverFolders(
+  data: string,
+  projectId: string,
+  runs: Awaited<ReturnType<Reads["workRuns"]>>,
+  until: string,
+): Promise<TakeoverDetails["folders"]> {
+  const kept = await parkedFolders(join(data, "projects", projectId, "runs"));
+  const root = join(data, projectId, "host");
+  const folders: TakeoverDetails["folders"][number][] = [];
+  for (const { runId, program, part } of runs) {
+    for (const path of kept.get(runId) ?? []) {
+      if (part === "worked" && (program === "claude" || program === "codex")) {
+        const id = await savedConversationId(root, runId, path);
+        if (id && formats.uuid(id)) {
+          folders.push({
+            path,
+            until,
+            conversation: { program, id },
+            resumeCommand: resumeTakenOverConversation(path, program, id),
+          });
+          continue;
+        }
+      }
+      folders.push({ path, until });
+    }
+  }
+  return folders;
+}
+
+async function keptBranch(folders: TakeoverDetails["folders"]) {
+  const branches = new Set<string>();
+  for (const { path } of folders) {
+    const git = join(path, ".git");
+    if (!(await lstat(git).catch(() => undefined))?.isDirectory()) continue;
+    const head = await openFile(
+      join(git, "HEAD"),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    ).catch(() => undefined);
+    if (!head) continue;
+    try {
+      const stat = await head.stat();
+      if (!stat.isFile() || stat.size > 1024) continue;
+      const bytes = Buffer.alloc(1025);
+      const { bytesRead } = await head.read(bytes);
+      if (bytesRead !== stat.size) continue;
+      const contents = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead));
+      const branch = /^ref: refs\/heads\/([^\s\p{Cc}\p{Cf}]+)\n$/u.exec(contents)?.[1];
+      if (branch) branches.add(branch);
+    } catch {
+      // An unreadable HEAD cannot identify the branch.
+    } finally {
+      await head.close();
+    }
+  }
+  return branches.size === 1 ? ([...branches][0] ?? null) : null;
+}
+
+/** Read items, control active work and record takeover after work ends. */
 export function workBindings(
   db: Repositories,
   servingBuild: string,
@@ -501,11 +577,13 @@ export function workBindings(
     clean: Parameters<Handler>[5],
     trackerStatus?: string,
     openCounts?: string,
+    actors?: readonly (TakeoverActor | undefined)[],
   ) {
     const headers =
-      trackerStatus || openCounts !== undefined
+      trackerStatus || openCounts !== undefined || actors?.some(Boolean)
         ? {
             ...(trackerStatus && { [TRACKER_STATUS_HEADER]: trackerStatus }),
+            ...(actors?.some(Boolean) && { [TAKEOVER_ACTORS_HEADER]: JSON.stringify(actors) }),
             ...(openCounts !== undefined && { [WORK_LIST_OPEN_COUNT_HEADER]: openCounts }),
             "cache-control": "no-store",
           }
@@ -581,11 +659,17 @@ export function workBindings(
         const work = await reads.work(id);
         if (!work) return undefined;
         const outside = (await outsideOf(reads, [id]))(id);
-        return { body: answer(context, id, work, outside), outside, source: takeoverSource(work) };
+        return {
+          body: answer(context, id, work, outside),
+          outside,
+          source: takeoverSource(work),
+          actor: takeoverActor(work.item),
+        };
       });
       if (!found) return undefined;
-      const { body, outside, source } = found;
-      if ("tasks" in body) return withReports(caller, context, body, clean, await trackerHeader(context, [source]));
+      const { body, outside, source, actor } = found;
+      if ("tasks" in body)
+        return withReports(caller, context, body, clean, await trackerHeader(context, [source]), undefined, [actor]);
       if ("endReason" in body) {
         if (body.endReason === "environment_refused" && host && canReadReports(caller, context)) {
           const root = join(host.data, context.projectId, "host");
@@ -653,7 +737,7 @@ export function workBindings(
       const context = await open(db, caller, projectId);
       if (!context) return undefined;
       const named = checkNaming(caller, context, clean);
-      const { body, sources, openCounts } = await listOf(
+      const { body, sources, openCounts, actors } = await listOf(
         context,
         input.cursor,
         input.limit ?? WORK_LIST_PAGE_SIZE,
@@ -663,7 +747,15 @@ export function workBindings(
       const items = await Promise.all(
         body.items.map(async (row) => ({ ...row, progress: await publicationWait(row.progress) })),
       );
-      return withReports(caller, context, { ...body, items }, clean, await trackerHeader(context, sources), openCounts);
+      return withReports(
+        caller,
+        context,
+        { ...body, items },
+        clean,
+        await trackerHeader(context, sources),
+        openCounts,
+        actors,
+      );
     };
 
   return [
@@ -718,35 +810,59 @@ export function workBindings(
     ["CancelWork", control("CancelWork", "cancel")],
     [
       "TakeOverWork",
-      async (caller, input, { projectId, id }, _stepUp, check, clean) => {
-        const context = await openForOwner(db, caller, projectId);
+      async (caller, input, { projectId, id }, _stepUp, check, clean, checkLogin) => {
+        const delegated = caller.origin === "takeover";
+        const context = await (delegated ? open : openForOwner)(db, caller, projectId);
         if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
         const command = readCommand(input);
         if (command.expectedRevision !== undefined || !validateTakeOverWork(command.payload))
           throw new OperationProblem("invalid_request");
         await check?.();
+        const checkGrant = delegated ? checkLogin : undefined;
+        await checkGrant?.();
         const receipt = await storeCommand(
-          takeOverWork(context, commandRequest("TakeOverWork", id, command, {}, servingBuild)),
+          takeOverWork(context, commandRequest("TakeOverWork", id, command, {}, servingBuild), undefined, checkGrant),
         );
-        if (!host || receipt.disposition !== "applied" || !(await host.ownsInstance(caller))) return receipt;
-        const [item, runs] = await readTogether(context, (read) => Promise.all([read.item(id), read.workRuns(id)]));
-        if (item?.status !== "cancelled" || !item.takenOverAt) return receipt;
-        const until = Date.parse(item.takenOverAt) + CANCELLED_WORK_MS;
-        if (until <= Date.now()) return receipt;
-        const kept = await parkedFolders(join(host.data, "projects", context.projectId, "runs"));
-        const root = join(host.data, context.projectId, "host");
-        const entries: string[] = [];
-        for (const { runId, program, part } of runs) {
-          for (const path of kept.get(runId) ?? []) {
-            entries.push(path);
-            if (part !== "worked" || (program !== "claude" && program !== "codex")) continue;
-            const session = await savedConversationId(root, runId, path);
-            if (session && formats.uuid(session)) entries.push(`${program}:${session}`);
-          }
+        if (receipt.disposition !== "applied" || (!delegated && (!host || !(await host.ownsInstance(caller)))))
+          return receipt;
+        const [item, runs, changes] = await readTogether(context, (read) =>
+          Promise.all([read.item(id), read.workRuns(id), delegated ? read.itemEffects([id]) : undefined]),
+        );
+        const actor = takeoverActor(item);
+        if (!item?.takenOverAt || !actor) return receipt;
+        const until = new Date(Date.parse(item.takenOverAt) + CANCELLED_WORK_MS).toISOString();
+        const folders =
+          host && item.status === "cancelled" && Date.parse(until) > Date.now()
+            ? await takeoverFolders(host.data, context.projectId, runs, until)
+            : [];
+        if (delegated) {
+          const change = changes?.has(id) ? readChange(changes.get(id)) : undefined;
+          const pull = change?.pullRequest;
+          const details: TakeoverDetails = {
+            actor,
+            at: item.takenOverAt,
+            branch: change?.branch ?? (await keptBranch(folders)),
+            pullRequest: pull?.variant === "known" ? shown(pull) : { variant: pull?.variant ?? "none" },
+            review:
+              (await reviewOf(
+                context,
+                id,
+                clean,
+                host ? (await planProgress(host.data, context.projectId, id))?.reviewDigest : undefined,
+              )) ?? null,
+            folders,
+          };
+          if (folders.some(({ path }) => /[\p{Cc}\p{Cf}]/u.test(path)) || !(await clean?.(details)))
+            throw new OperationProblem("POLICY_STORE_UNAVAILABLE", TAKEOVER_DETAILS_UNAVAILABLE);
+          await checkGrant?.();
+          return new JsonWithHeaders({ receipt, handoff: details }, { "cache-control": "no-store" });
         }
-        if (!entries.length) return receipt;
+        if (!folders.length) return receipt;
+        const entries = folders.flatMap(({ path, conversation }) =>
+          conversation ? [path, `${conversation.program}:${conversation.id}`] : [path],
+        );
         const header = [
-          new Date(until).toISOString(),
+          until,
           ...entries.map((entry) => (entry.startsWith("/") ? encodeURIComponent(entry) : entry)),
         ].join(",");
         if (header.length > MAX_REPORTS_BYTES || !(await clean?.(entries)))
