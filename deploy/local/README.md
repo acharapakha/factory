@@ -26,6 +26,10 @@ Shell settings from `deploy/local/.env.example` still override the stack default
 
 For board downloads, the launcher keeps `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, plus `NODE_USE_ENV_PROXY`, `NODE_EXTRA_CA_CERTS` and `NODE_USE_SYSTEM_CA`. The worker and runner receive none of these variables.
 
+Project files still refuse `environment.run: machine`.
+For a machine project the launcher checks its loopback proxy before writing the system-assigned port to `~/.factory/runner/proxy-<project-id>.port`.
+Only that project's runner receives the path in `FACTORY_PROXY_PORT_FILE`.
+
 ## 1. Sign in
 
 You need Node 26, pnpm, Docker with Compose (on a Mac: OrbStack), `gh`, and at least one program that does the work: Claude Code, Codex or Antigravity. Tickets come from Linear, if Claude Code has a plugin that brings Linear's server, or from a folder of Markdown files.

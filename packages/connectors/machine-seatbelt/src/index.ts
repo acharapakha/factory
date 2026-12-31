@@ -134,6 +134,19 @@ ${action === "usage" ? measure : "for pid in members: print(pid)"}
   return deps.run(python, ["-I", "-c", script, marker, action]);
 }
 
+/** After a restart, kill processes identified by this marker and confirm none remain. */
+export async function endMarked(marker: string, deps: MachineDeps = local): Promise<boolean> {
+  try {
+    for (let i = 0; i < 10; i++) {
+      if (!(await find(deps, marker, "end"))) return true;
+      await pause(25);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export async function checkMachine(deps: MachineDeps = local): Promise<string | null> {
   if (deps.platform !== "darwin") return "Machine commands require macOS.";
   if (!deps.exists(sandbox)) return "This Mac is missing sandbox-exec.";
@@ -219,14 +232,10 @@ export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): C
       for (const child of active) child.kill();
       const exited = Promise.all([...active].map((child) => child.exited));
       if (!(await Promise.race([exited, pause(5000, false, { ref: false })]))) return false;
-      for (let i = 0; i < 10; i++) {
-        if (!(await find(deps, marker, "end"))) return true;
-        await pause(25);
-      }
+      return endMarked(marker, deps);
     } catch {
       return false;
     }
-    return false;
   }
   const unconfirmed = (id: string) =>
     fail({ kind: "termination_unconfirmed", id, reason: "Could not confirm cleanup" });

@@ -1,7 +1,7 @@
 import { expect, expectTypeOf, mock, test } from "bun:test";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { checkMachine, type MachineDeps, machineCommands, machineProfile } from "../src/index.ts";
+import { checkMachine, endMarked, type MachineDeps, machineCommands, machineProfile } from "../src/index.ts";
 
 const paths = { workspace: "/work", home: "/home", cache: "/cache", temp: "/tmp", marker: "/run/marker" };
 const spec = { ...paths, toolchains: ["/tools"], apple: false, localPorts: [8000, 9000], env: { PATH: "/tools" } };
@@ -21,17 +21,28 @@ test("only the named local ports open, and shared folders and services are opt-i
   expect(apple).not.toMatch(/file-write\*.*tools/);
 });
 
-test("only readers deny process arguments and restrict process info to the same sandbox", () => {
+test("only writers can use pnpm's fixed lock folders", () => {
+  expect(machineProfile(spec)).toContain(
+    '(allow file-read* file-write* (regex #"^/private/tmp/pnpm-(dir-locks|modules-swaps|store-operation-locks|verify-deps-install-locks)-[0-9]+(/|$)"))',
+  );
+  expect(machineProfile({ ...spec, localPorts: [], reader: {} })).not.toContain("pnpm-");
+  const locks = "/private/tmp/pnpm-dir-locks-501";
+  expect(() => machineProfile({ ...spec, marker: `${locks}/marker` })).toThrow("Marker");
+  expect(() => machineProfile({ ...spec, skills: `${locks}/skills` })).toThrow("Skills");
+});
+
+test("both profiles deny process arguments and restrict process info to the same sandbox", () => {
   const rules = (profile: string) => profile.split("\n").filter((line) => /sysctl-read|process-info/.test(line));
   const allow = "(allow process-exec process-fork sysctl-read user-preference-read)";
   const sameSandbox = "(allow process-info* (target same-sandbox))";
-  expect(rules(machineProfile(spec))).toEqual([allow, sameSandbox]);
-  expect(rules(machineProfile({ ...spec, localPorts: [], reader: {} }))).toEqual([
+  const expected = [
     allow,
     '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     "(deny process-info*)",
     sameSandbox,
-  ]);
+  ];
+  expect(rules(machineProfile(spec))).toEqual(expected);
+  expect(rules(machineProfile({ ...spec, localPorts: [], reader: {} }))).toEqual(expected);
 });
 
 test("only readers limit system reads under /usr to the directories needed by tools", () => {
@@ -152,6 +163,16 @@ test("the probe retries empty discovery while the child starts", async () => {
   expect(await checkMachine({ ...deps, spawn: () => probe, run })).toBeNull();
   expect(probe.kill).toHaveBeenCalledTimes(1);
   expect(run).toHaveBeenCalledTimes(3);
+});
+
+test("after restart the marker alone identifies survivors and a failed search cannot confirm cleanup", async () => {
+  const answers = ["8", "9", ""];
+  const run = mock(async () => answers.shift() ?? "unexpected");
+  expect(await endMarked(spec.marker, { ...deps, run })).toBe(true);
+  expect(run).toHaveBeenCalledTimes(3);
+  expect(run).toHaveBeenCalledWith("/usr/bin/python3", ["-I", "-c", expect.any(String), spec.marker, "end"]);
+  expect(await endMarked(spec.marker, { ...deps, run: async () => "8" })).toBe(false);
+  expect(await endMarked(spec.marker, { ...deps, run: () => Promise.reject(new Error("failed")) })).toBe(false);
 });
 
 test("cleanup kills the direct child and repeats the search until no descendants remain", async () => {

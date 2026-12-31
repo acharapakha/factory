@@ -277,7 +277,7 @@ describe("host", () => {
         skills: join(f.root, "skills"),
         scratch: firstScratch(f.root),
         proxyPort: 8081,
-        env: expect.objectContaining({ HTTPS_PROXY: expect.stringMatching(/^http:\/\/[a-f0-9]+@127\.0\.0\.1:8081$/) }),
+        env: expect.objectContaining({ HTTPS_PROXY: expect.stringMatching(/^http:\/\/[a-f0-9]+:@127\.0\.0\.1:8081$/) }),
       });
       expect(runtime.exec).toHaveBeenCalledWith(
         "local",

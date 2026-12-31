@@ -117,7 +117,9 @@ export async function attach(
       : { proxyAddress: "127.0.0.1", port: proxy.port };
   const tokenSha256 = hash(token).slice(7);
   await publish(host, tokenSha256, { tokenSha256, proxyAddress, hosts });
-  const url = `http://${token}@${proxyAddress}:${port}`;
+  // On this machine tools need the empty password spelled out: without it git asks for one and pip is refused.
+  const user = "containerId" in proxy ? token : `${token}:`;
+  const url = `http://${user}@${proxyAddress}:${port}`;
   return {
     HTTPS_PROXY: url,
     HTTP_PROXY: url,

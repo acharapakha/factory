@@ -30,12 +30,12 @@ Readers cannot use `fcntl` commands 80 and 110 to change files through read-only
 Reader paths supplied by the host must be outside `/dev`.
 Under `/dev`, readers can read `null`, `zero`, `random`, `urandom` and the `fd` tree and write only to `null`, `tty` and the `fd` tree.
 The reader profile grants no device ioctls, POSIX shared memory or semaphores, or Mach service lookups.
-Readers cannot use `KERN_PROCARGS2` to read the arguments or environment of processes outside their sandbox.
 Readers require an empty `localPorts` list and cannot connect, bind or listen over TCP.
 `checkMachine` returns a reason for unavailability or null after testing process discovery and termination.
 `machineCommands` exposes a subset of the container-runtime port for one run per instance.
 The first call to `exec` or `stop` binds the instance to a container ID and scope, and both operations refuse any other ID or scope.
 The caller runs one command at a time and calls `endAll` to kill survivors before the next command.
+After a restart, `endMarked(marker)` ends processes identified by that marker and returns true only after confirming that none remain.
 `cancel`, abort and `stop` permanently close the run and request immediate termination without a grace period.
 `wait` waits for the child to exit and both output streams to end, and reports a failed input source as `exec_failed`.
 A command that needs an output scanner is refused.
@@ -49,7 +49,9 @@ It skips processes that disappear before the read and returns `undefined` if non
 
 ## Threat model
 
-Outside reader mode, commands can read the arguments and environment variables of other processes owned by the same user.
+In both modes, commands cannot use `KERN_PROCARGS2` to read the arguments or environment of processes outside their sandbox.
+Writers can read and write pnpm's fixed folders under `/private/tmp` because pnpm ignores `TMPDIR` for its locks.
+These folders hold lock files and are shared with the user's own pnpm.
 In both modes, commands can see that files exist through metadata.
 Outside reader mode, outgoing connections go only to the named local TCP ports, so the internet is reached through a proxy on one of them.
 A test server on any other port can listen but not be reached.

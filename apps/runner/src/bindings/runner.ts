@@ -52,6 +52,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_PROJECT_FILE",
   "FACTORY_PROJECTS",
   "FACTORY_PROXY_ID_FILE",
+  "FACTORY_PROXY_PORT_FILE",
   "FACTORY_PROXY_SETTINGS",
   "FACTORY_RUNNER_KEY_FILE",
   "FACTORY_RUNNER_URL",
@@ -114,6 +115,7 @@ export interface HostSettings {
   readonly proxy?: {
     readonly hosts: readonly string[];
     readonly idFile: string;
+    readonly portFile?: string;
     readonly settingsFile: string;
     readonly projectFile?: string;
   };
@@ -191,6 +193,9 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   const environment = projectEnvironment(raw);
   if (typeof environment === "string") throw new Error(environment);
   const hosts = allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "");
+  const portFile = env.FACTORY_PROXY_PORT_FILE === undefined ? undefined : path("FACTORY_PROXY_PORT_FILE");
+  const proxy =
+    hosts.length > 0 || portFile || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS || env.FACTORY_PROJECT_FILE;
   const build = env.FACTORY_WORKFLOW_BUILD;
   const url = env.FACTORY_OTLP_TRACES_URL;
   const port = url && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/v1\/traces$/.exec(url)?.[1];
@@ -214,10 +219,11 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     toolsUrl: setting("FACTORY_MCP_URL"),
     live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
     accountFile: path("FACTORY_ACCOUNT_FILE"),
-    ...((hosts.length > 0 || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS || env.FACTORY_PROJECT_FILE) && {
+    ...(proxy && {
       proxy: {
         hosts,
         idFile: path("FACTORY_PROXY_ID_FILE"),
+        ...(portFile && { portFile }),
         settingsFile: path("FACTORY_PROXY_SETTINGS"),
         ...(env.FACTORY_PROJECT_FILE && { projectFile: path("FACTORY_PROJECT_FILE") }),
       },

@@ -261,6 +261,7 @@ export function programs(
   const { logins, proxy, runner, data } = at;
   // The host serializes proxy settings updates within one process. Give each additional runner its own file.
   const settings = (id: string) => (id === projects[0]?.projectId ? "settings.json" : `${id}.json`);
+  const portFile = (id: string) => join(runner, `proxy-${id}.port`);
   const cwd = REPOSITORY;
   const plain = forProgram(env);
   const node = process.execPath;
@@ -477,8 +478,8 @@ export function programs(
       withinMs: 300_000,
     } satisfies Program,
     /** Each project has its own, so it starts and ends with the project's worker and runner. */
-    machineProxy: ({ environment }: Project): Program[] =>
-      environment?.run === "machine" ? [machineProxy(cwd, proxy, plain)] : [],
+    machineProxy: ({ environment, projectId }: Project): Program[] =>
+      environment?.run === "machine" ? [machineProxy(cwd, proxy, plain, portFile(projectId))] : [],
     worker: (project: Project): Program => ({
       name: "worker",
       command: [node, "apps/worker/src/main.ts"],
@@ -532,6 +533,7 @@ export function programs(
         FACTORY_MCP_URL: `http://${LOOPBACK}:${own.tools}/mcp/v1`,
         FACTORY_OWN_ROOT: join(at.home, "own"),
         FACTORY_PROXY_ID_FILE: proxyIdFile(at),
+        ...(project.environment?.run === "machine" && { FACTORY_PROXY_PORT_FILE: portFile(project.projectId) }),
         FACTORY_PROXY_SETTINGS: join(proxy, settings(project.projectId)),
         FACTORY_RUNNER_KEY_FILE: join(runner, "key"),
         FACTORY_RUNNER_URL: `http://${LOOPBACK}:${own.runner}`,

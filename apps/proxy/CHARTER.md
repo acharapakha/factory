@@ -85,6 +85,7 @@ Removing a run or moving it to another settings file discards its refusals.
   It closes a connection within a second if its original file stops allowing it, even if another file allows it.
 - The run gets `HTTP_PROXY` and `HTTPS_PROXY` set to `http://<token>@<proxyAddress>:<port>`.
   The token is the user name and the password is empty.
+  Without a container the URL is `http://<token>:@<proxyAddress>:<port>`, because some tools otherwise ask for a password.
   Only open runs also get `http_proxy` and `https_proxy` set to the same URL.
 - Each finished or refused connection is one JSON line on standard output with `host`, `sent`, `received` and `answer`. No header, content or token is logged. Any client chooses the host name in a refused line, so treat that name as untrusted text.
 - `{"settings":"applied","runs":1,"closed":2}` follows changed settings, once every connection that they no longer allow is closed. `refused` in place of `applied` means some settings could not be used. Only a successful initial load after the listener binds includes `"ready":true`, with the listener's `port`.
