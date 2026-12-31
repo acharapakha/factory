@@ -45,9 +45,10 @@ Each proxy address admits up to 256 connections across both protocols and refuse
 ## Interface
 
 `pnpm start` listens on port 8080 of every address by default.
-To run directly on the host, set `FACTORY_PROXY_PORT` to a decimal integer from 1 through 65535.
+To run directly on the host, set `FACTORY_PROXY_PORT` to a decimal integer from 0 through 65535.
+With 0 the system chooses a free port.
 The proxy then listens only on `127.0.0.1` at that port and each run uses `127.0.0.1` as its `proxyAddress`.
-An invalid port stops startup.
+An invalid port, or one that can't be used, stops startup.
 
 `FACTORY_PROXY_SETTINGS` gives the absolute path of a settings folder or a single JSON file.
 
@@ -86,7 +87,7 @@ Removing a run or moving it to another settings file discards its refusals.
   The token is the user name and the password is empty.
   Only open runs also get `http_proxy` and `https_proxy` set to the same URL.
 - Each finished or refused connection is one JSON line on standard output with `host`, `sent`, `received` and `answer`. No header, content or token is logged. Any client chooses the host name in a refused line, so treat that name as untrusted text.
-- `{"settings":"applied","runs":1,"closed":2}` follows changed settings, once every connection that they no longer allow is closed. `refused` in place of `applied` means some settings could not be used. Only a successful initial load after the listener binds includes `"ready":true`.
+- `{"settings":"applied","runs":1,"closed":2}` follows changed settings, once every connection that they no longer allow is closed. `refused` in place of `applied` means some settings could not be used. Only a successful initial load after the listener binds includes `"ready":true`, with the listener's `port`.
 - Refusal responses carry `X-Proxy-Answer` with `no_run` (407), `host_not_listed` or `private_address` (403), `not_connect` (405), `name_not_found` (502) or `too_many` (503).
   The status line explains the refusal and includes the validated host and refused IP address when available.
   Plain HTTP repeats the message in the body.
