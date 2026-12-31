@@ -304,6 +304,7 @@ describe("host", () => {
     const runtime: Awaited<ReturnType<NonNullable<typeof f.options.machine>["open"]>>["runtime"] = {
       stop,
       endAll: async () => true,
+      usage: async () => undefined,
       async exec(id, target, spec) {
         const { argv, stdin } = spec;
         const started = await exec(id, target, spec);
