@@ -122,6 +122,16 @@ export const earlierChange = declare<[string], C.EarlierChangeResult | null>(
     return outcome;
   },
 );
+/** Why the latest writer that was chosen for its role got the work. A choice is numbered by its time. */
+export const providerReason = declare<[string], string>(
+  "callback",
+  `select result->>'providerReason' as reason from public.activity_results
+ where workflow_id='writer-choice/'||$1 and result is not null order by effect_seq desc limit 1`,
+  ({ reason }) => {
+    if (typeof reason !== "string") throw new Error("Invalid stored provider reason");
+    return reason;
+  },
+);
 /** The earlier-pass start commit pinned on a run's launch, if any. */
 export const runStart = declare<[string], { headRevision: string; journalId: string; adoptable?: true } | null>(
   "callback",
@@ -370,12 +380,14 @@ export const result = declare<Execution, { request: C.AssemblyRequest; result: C
   "callback",
   "select request,result from public.assembly_results where run_id=$1 and generation=$2 and attempt_id=$3",
   (r) => {
+    // An earlier build stored the reason for the writer here. Its runs must still be able to commit.
+    const { providerReason: _, ...request } = Object(r.request);
     if (
-      !C.validateAssemblyRequest(r.request) ||
+      !C.validateAssemblyRequest(request) ||
       (!C.validateAssemblyReceipt(r.result) && !C.validateAssemblyRefusal(r.result))
     )
       throw new Error("Invalid stored assembly result");
-    return { request: r.request, result: r.result };
+    return { request, result: r.result };
   },
 );
 export const saveEarlierChange = declare<[string, ...Execution, string], true>(

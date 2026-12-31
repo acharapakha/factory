@@ -18,6 +18,10 @@ export interface WorkPath {
    */
   earlierChange?: true;
   earlierChangeResult?: EarlierChangeResult;
+  /**
+   * Why the latest writer that was chosen for its role gets the work, or why none can start yet, and what each provider had left then.
+   */
+  providerReason?: string;
   failedCheck?: {
     command: string;
     /**

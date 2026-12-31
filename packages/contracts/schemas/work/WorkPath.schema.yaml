@@ -20,6 +20,13 @@ properties:
       objection to the joined commit. If the change could not be applied, the try began from the target branch alone.
     const: true
   earlierChangeResult: { $ref: "urn:factory:session:EarlierChangeResult:1" }
+  providerReason:
+    description: >-
+      Why the latest writer that was chosen for its role gets the work, or why none can start yet, and what each
+      provider had left then.
+    type: string
+    minLength: 1
+    maxLength: 1000
   failedCheck:
     type: object
     additionalProperties: false

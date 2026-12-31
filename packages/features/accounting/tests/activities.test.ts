@@ -35,11 +35,45 @@ describe("activities", () => {
     expect(validateContract("urn:factory:usage:QuotaState:1", answer).ok).toBeTruthy();
   });
 
+  // Why: after each turn Claude's stream can name a window without its share or its reset. Taken as fresh, it hid what /usage tells.
+  it("a recent window without its share or its reset is asked for again", async () => {
+    const reading = (window: object) => ({
+      observedAt: AT,
+      window: { kind: "seven_day", limitReached: false, ...window },
+      measurementQuality: "reported" as const,
+      evidenceRef: "turn",
+    });
+    const answer = (window: object) =>
+      createQuotaStateActivity(
+        async () =>
+          ({
+            ...query,
+            revision: 1,
+            readings: [reading(window)],
+            unavailableAt: null,
+            limit: null,
+            outage: null,
+          }) as QuotaAccount,
+        () => AT,
+      ).run(query);
+    expect((await answer({ unit: "unknown" })).freshness).toBe("stale");
+    expect((await answer({ unit: "percent", remaining: 82 })).freshness).toBe("stale");
+    const resetsAt = "2026-12-27T12:00:00.000Z";
+    expect((await answer({ unit: "percent", remaining: 82, resetsAt })).freshness).toBe("fresh");
+    expect((await answer({ unit: "unknown", limitReached: true })).availability).toBe("limited");
+  });
+
   // A fresh partial poll cannot renew the balance of a window it missed.
   it("the oldest window bounds freshness and a missed poll invalidates even a recent balance", async () => {
     const first = {
       observedAt: AT,
-      window: { kind: "5h", unit: "percent", remaining: 30, limitReached: false },
+      window: {
+        kind: "5h",
+        unit: "percent",
+        remaining: 30,
+        limitReached: false,
+        resetsAt: "2026-12-22T15:00:00.000Z",
+      },
       measurementQuality: "measured",
       evidenceRef: "first",
     } as const;

@@ -188,6 +188,7 @@ describe("run workflow", () => {
         readyProfile("second", "other"),
         readyProfile("fresh", "fresh"),
         readyProfile("stream", "stream", false),
+        // It may not write here, but the status says what it has left.
         readyProfile("outside", "outside"),
         { variant: "refused", profileId: "failed", reason: "check_missing" },
       ],
@@ -232,8 +233,8 @@ describe("run workflow", () => {
     if ((await lab.run(run)).result.variant !== "completed") expect.unreachable();
     const elapsed = Number(choices[1]) - Number(choices[0]);
     if (!(elapsed >= 90_000 && elapsed < 120_000)) expect.unreachable();
-    expect(reads.sort()).toStrictEqual(["account", "account", "other", "other"]);
-    const both = ["account/observed", "other/unavailable"];
+    expect(reads.sort()).toStrictEqual(["account", "account", "other", "other", "outside", "outside"]);
+    const both = ["account/observed", "other/unavailable", "outside/observed"];
     expect(writes).toStrictEqual([both, both]);
   });
 

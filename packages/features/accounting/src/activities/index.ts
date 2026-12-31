@@ -57,7 +57,10 @@ function state(query: QuotaQuery, account: QuotaAccount | undefined, now: Instan
     const exhausted = window.limitReached || window.remaining === 0;
     const reset = usableReset(observedAt, window.resetsAt);
     const expired = exhausted && !reset ? age >= FIRST_RETRY_MS : window.resetsAt && window.resetsAt <= now;
-    if (expired || age < 0 || age > FRESH_MS || (unavailableAt && unavailableAt >= observedAt)) fresh = false;
+    // A turn can report a window without its share or its reset. The provider may tell both, so it is asked again.
+    const partial = !exhausted && (window.remaining === undefined || !window.resetsAt);
+    if (expired || partial || age < 0 || age > FRESH_MS || (unavailableAt && unavailableAt >= observedAt))
+      fresh = false;
     if (expired) continue;
     if (exhausted) limited = true;
     const { resetsAt, ...balance } = window;

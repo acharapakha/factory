@@ -8,7 +8,7 @@ import {
 } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
-import { earlierChange, lastChecks, launchOf } from "../statements/assemblies.ts";
+import { earlierChange, lastChecks, launchOf, providerReason } from "../statements/assemblies.ts";
 import { binding, labelSources, mail } from "../statements/channel.ts";
 import { appendCheckpoint, checkpoints, visits } from "../statements/checkpoints.ts";
 import { byItem } from "../statements/citations.ts";
@@ -21,7 +21,7 @@ import { shareFence } from "../statements/runs.ts";
 import * as ship from "../statements/ship.ts";
 import { fallback } from "../statements/talk.ts";
 import type { Tx } from "../transaction.ts";
-import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
+import { priorAnswer, recordActivity, recordActivityWith, repository } from "./activity.ts";
 import {
   bindWithin,
   checkObjectiveReceipt,
@@ -417,6 +417,22 @@ export function recordCheckpoint(
   });
 }
 
+/**
+ * Stores why this writer was chosen, for `readWorkPath`. The run may still wait for a slot then, so it has no assembly.
+ * The latest `chosenAt`, in milliseconds, counts.
+ */
+export const recordWriterChoice = (ctx: ProjectContext, itemId: C.ItemId, providerReason: string, chosenAt: number) =>
+  recordActivity(
+    ctx,
+    {
+      workflowId: `writer-choice/${itemId}`,
+      effectSeq: chosenAt,
+      operation: "scheduling.chooseProfile.v1",
+      input: { itemId },
+    },
+    async () => ({ result: { providerReason } }),
+  );
+
 /** A return trims the active route. The entry facts still name those earlier visits. */
 export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.WorkPath | undefined> {
   const { owner, ownerChannel, snapshot } = repository(ctx);
@@ -452,6 +468,7 @@ export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.W
       byVisit.get(traversalId)?.checkpoints.push(checkpoint);
     const [result] = await tx.query(earlierChange, itemId);
     const [checks] = await tx.query(lastChecks, itemId);
+    const [reason] = await tx.query(providerReason, itemId);
     const failed = checks?.find(
       ({ command, end }) => command === "pnpm run check:changed" && end.variant === "exited" && end.exitCode !== 0,
     );
@@ -460,6 +477,7 @@ export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.W
       itemId,
       ...(result !== undefined && { earlierChange: true }),
       ...(result && { earlierChangeResult: result }),
+      ...(reason !== undefined && { providerReason: reason }),
       ...(failed && {
         failedCheck: { command: failed.command, ...(failed.output !== undefined && { output: failed.output }) },
       }),

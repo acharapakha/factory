@@ -32,6 +32,7 @@ import {
   recordSettingsLayer,
   recordSnapshot,
   recordStageRuntime,
+  recordWriterChoice,
   reserveTurn,
   revokeRuntimeRelease,
   stageDelegation,
@@ -410,12 +411,16 @@ describe("assembly", () => {
     const earlier = { diffDigest: digest("diff"), labels: { ...labels, untrusted: true, uSources: ["website"] } };
     const { attempt, assemble, files, context, project } = await setup({ earlier });
     const request = await attempt("session");
+    const owner = await openOwner(project);
+    // The run has no assembly while it waits for a slot. The status must say then already why its writer was chosen.
+    await recordWriterChoice(context, request.itemId, "codex, because a draw decided.", 2);
+    await recordWriterChoice(context, request.itemId, "an older line", 1);
+    expect((await readWorkPath(owner.context, request.itemId))?.providerReason).toBe("codex, because a draw decided.");
     const receipt = assembled(await assemble(request));
     const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
     expect(content?.workspace).toStrictEqual({ ...workspace, earlier });
     const taken = await readRunEvidence(context, request.fence, ({ labels }) => ({ value: labels, labels }));
     if (!(taken.untrusted && taken.uSources.includes("website"))) expect.unreachable();
-    const owner = await openOwner(project);
     const before = await readWorkPath(owner.context, request.itemId);
     if (before?.earlierChange !== true) expect.unreachable();
     if (before?.earlierChangeResult !== undefined) expect.unreachable();

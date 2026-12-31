@@ -11,7 +11,6 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
-  chooseWorker,
   isCurrent,
   nextProfile,
   type ProfileCandidateFacts,
@@ -29,11 +28,12 @@ import {
   readRuntimeRelease,
   readStageRuntime,
   readTogether,
+  recordWriterChoice,
   releaseCapacitySlot,
   StorageError,
 } from "@acharapakha/factory-platform-db";
 import { ApplicationFailure } from "@temporalio/activity";
-import { allowance } from "./quota.ts";
+import { allowance, leftText } from "./quota.ts";
 
 export interface SchedulingHost {
   readonly packs: {
@@ -131,6 +131,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
       }),
     writers: () => host.writers(itemId, traversalId),
     quota: (query) => readQuotaAccount(context, query),
+    explain: (reason) => recordWriterChoice(context, itemId, reason, Date.now()),
   });
 }
 
@@ -150,6 +151,8 @@ interface Selection {
   earlier(): Promise<string | null | undefined>;
   writers(): ReturnType<SchedulingHost["writers"]>;
   quota(query: Parameters<typeof readQuotaAccount>[1]): ReturnType<typeof readQuotaAccount>;
+  /** Takes one line for the status whenever a writer is chosen for its role, or none can start yet. */
+  explain(providerReason: string): Promise<unknown>;
 }
 export async function selectProfile(request: ProfileChoiceRequest, selection: Selection): Promise<ProfileChoice> {
   const { values, manifest, role, attempts } = selection;
@@ -188,12 +191,18 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
   }
   if (exact && pools.size !== 1) refuse("Expected one matching profile and pool on this host");
   let chain = exact ? [...pools.keys()] : [...(configured?.chain ?? [])];
+  const all = [...chain];
+  let because: string | undefined;
   if (role.roleId === "lead" && chain.length > 1) {
     // A correction waits for its writer. Keep the only other reviewer free on the second stage too.
     const wrote = await stored(selection.earlier());
-    if (wrote) chain = chain.filter((id) => profiles[id]?.provider === wrote);
-    else if (writingProviders && reviewers.size < 2)
+    if (wrote) {
+      chain = chain.filter((id) => profiles[id]?.provider === wrote);
+      because = "it wrote the change before, so another provider can review it";
+    } else if (writingProviders && reviewers.size < 2) {
       chain = chain.filter((id) => writingProviders.has(profiles[id]?.provider ?? ""));
+      because = "it has already worked on this change, so another provider can review it";
+    }
   }
   // The draw is the same at every step of an item. The order of one provider's own models stays in the draw.
   const drawn = (id: string) => digest([itemId, profiles[id]?.provider ?? ""]);
@@ -217,38 +226,45 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
   const instant = parseWireInstant(now);
   if (instant === null) refuse("Invalid clock");
   const candidates: Record<string, ProfileCandidateFacts> = Object.create(null);
-  const remaining: Record<string, number> = Object.create(null);
-  const accounts = new Map<string, ReturnType<typeof allowance>>();
-  for (const profileId of chain) {
+  const pace: Record<string, number> = Object.create(null);
+  const accounts = new Map<string, ReturnType<typeof allowance> & { text: string }>();
+  const told = new Map<string, string>();
+  const canWrite = new Set<string>();
+  const accountOf = async ({ provider, providerAccountRef }: Pick<Pool, "provider" | "providerAccountRef">) => {
+    const key = `${provider}:${providerAccountRef}`;
+    let account = accounts.get(key);
+    if (!account) {
+      const reading = await stored(selection.quota({ provider, providerAccountRef }));
+      account = { ...allowance(reading, now), text: leftText(reading, now) };
+      accounts.set(key, account);
+    }
+    return account;
+  };
+  for (const profileId of all) {
     const profile = profiles[profileId];
     const pin = pins.get(profileId);
     if (!pin || !profile) continue;
     const pool = pools.get(profileId);
     const { provider } = profile;
-    const account = pool && `${pool.provider}:${pool.providerAccountRef}`;
-    if (pool && account && !accounts.has(account)) {
-      const reading = await stored(
-        selection.quota({ provider: pool.provider, providerAccountRef: pool.providerAccountRef }),
-      );
-      accounts.set(account, allowance(reading, now));
-    }
-    const { block, remaining: left } = (account && accounts.get(account)) || {};
-    if (left !== undefined) remaining[profileId] = left;
+    const { block, pace: left, text } = (pool && (await accountOf(pool))) ?? {};
+    if (left !== undefined) pace[profileId] = left;
+    const ready =
+      provider === pin.provider &&
+      (exact || !!(workerStatus && pool && checked(workerStatus, pin, pool.providerAccountRef)));
+    if (enabled(provider) && (ready || !told.has(provider))) told.set(provider, (ready && text) || "not ready");
+    if (ready) canWrite.add(provider);
     candidates[profileId] = {
       providerAccountRef: pool?.providerAccountRef ?? profileId,
       // A provider without a switch in the settings is on.
       policyAllowed: enabled(provider),
       maxConcurrency: pool?.totalSlots ?? 0,
-      evidenceEligible:
-        provider === pin.provider &&
-        (exact || !!(workerStatus && pool && checked(workerStatus, pin, pool.providerAccountRef))),
+      evidenceEligible: ready,
       health: "healthy",
       ...(block && { accountBlock: block }),
     };
   }
-  if (reviews && !exact) {
-    chain.sort((a, b) => Number(wrote(a)) - Number(wrote(b)) || (remaining[b] ?? -1) - (remaining[a] ?? -1));
-  }
+  // Equal and unknown ones keep the drawn order.
+  if (!exact) chain.sort((a, b) => Number(wrote(a)) - Number(wrote(b)) || (pace[b] ?? -1) - (pace[a] ?? -1));
   const input = {
     binding: { ...configured, chain },
     roleProviders: providers[0] ? { lead: providers[0] } : {},
@@ -261,9 +277,7 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
     clock: { now: () => instant },
   };
   const preferIndependent = reviews && !exact && !unproven && !independent && !sole;
-  let result = reviews
-    ? nextProfile({ ...input, excludedProviders: preferIndependent ? providers : excludedProviders })
-    : chooseWorker(input, remaining);
+  let result = nextProfile({ ...input, excludedProviders: preferIndependent ? providers : excludedProviders });
   // A quota wait keeps the independent review pending. With no eligible alternative, a permissive review can still run.
   if (preferIndependent && !result.ok && result.error.code === "no_eligible_profile") result = nextProfile(input);
   if (!result.ok) {
@@ -274,7 +288,45 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
   }
   const { choice } = result.value;
   const skipped = [...result.value.skipped];
-  if (choice.variant === "selected") return { ...choice, skipped };
+  const explain = async (cause: string) => {
+    // The project's file or a failed check can keep a signed-in provider from writing. The status still says what that
+    // one has left, as another of its profiles can tell it.
+    const unready = new Set(told.keys());
+    for (const check of workerStatus?.profiles ?? []) {
+      // The runner can have given the profile to another provider since the stage pinned it. A reading belongs to the
+      // provider that the check names.
+      const provider = check.variant === "ready" ? check.provider : profiles[check.profileId]?.provider;
+      if (!provider || !enabled(provider) || canWrite.has(provider)) continue;
+      if (check.variant === "ready")
+        told.set(provider, `${unready.has(provider) ? "not ready to write, " : ""}${(await accountOf(check)).text}`);
+      else if (!told.has(provider)) told.set(provider, "not ready");
+    }
+    const list = [...told].map(([provider, left]) => `${provider} ${left}`).join("; ");
+    await stored(selection.explain(`${cause}. ${list}.`.slice(0, 1000)));
+  };
+  if (choice.variant === "selected") {
+    if (exact || role.roleId !== "lead") return { ...choice, skipped };
+    if (told.size < 2) because = "it is the only provider that may write here";
+    if (!because) {
+      const others = nextProfile({ ...input, excludedProviders: [...excludedProviders, choice.provider] });
+      const next = others.ok && others.value.choice.variant === "selected" ? others.value.choice : undefined;
+      const left = pace[choice.profileId];
+      if (!next) because = "it is the only one that can write now";
+      else if (left !== pace[next.profileId])
+        because = "of those that can write now it has the most left for the time until its reset";
+      else if (left === undefined)
+        because = "a draw decided: no provider that can write now has told all that it has left";
+      else because = `a draw decided: ${next.provider} has as much left for the time until its reset`;
+    }
+    await explain(`${choice.provider}, because ${because}`);
+    return { ...choice, skipped };
+  }
+  if (!exact && role.roleId === "lead")
+    await explain(
+      because
+        ? "none yet, because the work stays with a provider that can't start now"
+        : "none yet, because no provider that may write can start now",
+    );
   const retryAt = choice.resetsAt;
   if (!retryAt) refuse("Missing account retry time");
   return { variant: "binding_exhausted", retryAt, skipped };

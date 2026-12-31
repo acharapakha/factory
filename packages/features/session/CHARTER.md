@@ -442,7 +442,13 @@ The read-only researcher can also return a triage finding or a single test for t
   A higher generation, a change to the checked program or settings, or a call to `onHostTool` withdraws its pass and calls `onInvalidated(profileId)` if supplied.
   The request ID identifies that evidence.
   Quota polling requires an available runtime for the configured provider and account.
-- `session.workerStatus.v1` answers on the snapshot machine before profile selection. It reads the installed program, verifies the isolation pass where required and gives scheduling its versions, digests, account reference and polling capability or a fixed refusal. Before choice the workflow refreshes stale or missing readings once per pollable account in the binding. An exact start checks only its named profile for polling and still asks scheduling for that exact pair. A refusal prompts a new poll of the affected account when possible. A run keeps its chosen profile through recovery and resume.
+- `session.workerStatus.v1` answers on the snapshot machine before profile selection.
+  It reads the installed program, verifies the isolation pass where required and gives scheduling its versions, digests, account reference and polling capability or a fixed refusal.
+  Before choice the workflow refreshes stale or missing readings once per pollable account in the binding.
+  Before the choice of a writer it does so for every ready profile, because the status names them all.
+  An exact start checks only its named profile for polling and still asks scheduling for that exact pair.
+  A refusal prompts a new poll of the affected account when possible.
+  A run keeps its chosen profile through recovery and resume.
 - `readLaunch(receipt)` returns the authenticated receipt, profile ID, program and adapter versions and digests, and stored launch content.
   The host uses only the named profile and requires its current pins to match the release.
   With `review` in it, the host clones its own sealed copy of the change, or the checked copy of its join that `joinedMirror` names, read-only, without a network, and starts the session with the workspace tools alone.

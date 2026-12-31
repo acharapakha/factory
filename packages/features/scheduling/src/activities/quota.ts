@@ -2,6 +2,52 @@ import { MAX_REPORTED_QUOTA_WAIT_MS } from "@acharapakha/factory-contracts/tempo
 import { parseWireInstant, profileRetryDelayMs } from "@acharapakha/factory-domain/runs";
 import type { QuotaAccount } from "@acharapakha/factory-platform-db";
 
+const WEEK_MS = 604_800_000;
+/** A run asks for a reading older than two minutes just before the choice, so one this old was not given again. */
+const KNOWN_MS = 300_000;
+
+/**
+ * The windows that say what is left. One that was reset since its reading says nothing. An old share, or one from before
+ * the provider gave no answer, is not known any more: others may have used the account since.
+ */
+const current = (account: QuotaAccount | undefined, now: string) =>
+  (account?.readings ?? []).flatMap(({ observedAt, window: { kind, unit, remaining, resetsAt } }) => {
+    if (unit !== "percent" || remaining === undefined || (resetsAt && resetsAt <= now)) return [];
+    const { unavailableAt } = account ?? {};
+    const known =
+      !(unavailableAt && unavailableAt >= observedAt) && Date.parse(now) - Date.parse(observedAt) <= KNOWN_MS;
+    return [{ kind, remaining, resetsAt, observedAt, known }];
+  });
+
+/** What is left for the time until the reset, in the window with the least. An unknown reset counts as a week away. */
+function paceOf(account: QuotaAccount | undefined, now: string): number | undefined {
+  const windows = current(account, now);
+  // The one that isn't known could be the one with the least.
+  if (windows.some(({ known }) => !known)) return;
+  const paces = windows.map(
+    ({ remaining, resetsAt }) => remaining / (resetsAt ? Date.parse(resetsAt) - Date.parse(now) : WEEK_MS),
+  );
+  return paces.length ? Math.min(...paces) : undefined;
+}
+
+const minute = (instant: string) => `${instant.slice(0, 16).replace("T", " ")} UTC`;
+
+/** What one provider has left, in words for the status. */
+export function leftText(account: QuotaAccount | undefined, now: string): string {
+  const { block } = allowance(account, now);
+  if (block) return `not usable until ${minute(block.retryAt)}`;
+  const { unavailableAt, readings = [] } = account ?? {};
+  if (unavailableAt && readings.every((r) => r.observedAt <= unavailableAt))
+    return `unknown, no answer at ${minute(unavailableAt)}`;
+  const left = current(account, now).map(({ kind, remaining, resetsAt, observedAt, known }) =>
+    known
+      ? `${Math.floor(remaining)}% of ${kind} left, reset ${resetsAt ? minute(resetsAt) : "unknown"}`
+      : `${kind} unknown, last told at ${minute(observedAt)}`,
+  );
+  if (left.length) return left.join(" and ");
+  return `unknown, ${readings.length ? "its last answer gave no current share" : "it has not told yet"}`;
+}
+
 /**
  * Every block on this account must clear. After a refusal, an outage or a used-up window one run tries first. An old or
  * missing reading alone holds nobody back: some providers report their limits only during a turn.
@@ -35,13 +81,5 @@ export function allowance(account: QuotaAccount | undefined, now: string) {
       reason = "quota_exhausted";
     }
   }
-  // The tightest window decides. One that was reset since its reading says nothing.
-  const left = readings.flatMap(({ window: { unit, remaining, resetsAt } }) =>
-    unit === "percent" && remaining !== undefined && !(resetsAt && resetsAt <= now) ? [remaining] : [],
-  );
-  return {
-    block: retryAt ? { retryAt, reason } : undefined,
-    trial,
-    ...(left.length && { remaining: Math.min(...left) }),
-  };
+  return { block: retryAt ? { retryAt, reason } : undefined, trial, pace: paceOf(account, now) };
 }

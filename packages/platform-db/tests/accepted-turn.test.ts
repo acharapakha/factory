@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { validateAssemblyRequest } from "@acharapakha/factory-contracts";
+import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
 import { Pool } from "pg";
-import { keepShipRecord, openRepositories } from "../src/index.ts";
+import { keepShipRecord, openRepositories, recordAssembly } from "../src/index.ts";
 
 const testCleanups: (() => unknown)[] = [];
 function registerTestCleanup(cleanup: () => unknown): void {
@@ -92,6 +94,47 @@ describe("accepted turn", () => {
       expect(released).toBe(scenario === "settled");
     });
   }
+
+  // Why: the commit of a finished turn reads this row too. A refused row would lose the writer's change.
+  it("a stored assembly request that names the reason for its writer can still be read", async () => {
+    const fence = aFence();
+    const request = {
+      projectId,
+      itemId: "item",
+      traversalId: "pass",
+      assignmentId: aLogicalTurn().assignmentId,
+      fence,
+      runtimeManifestRef: "runtime",
+      selectionRevision: 0,
+      sessionId: "session",
+      provider: "claude",
+      profileId: "claude",
+      roleMode: "code",
+      purpose: "standard",
+    };
+    if (!validateAssemblyRequest(request)) expect.unreachable();
+    const refusal: Parameters<typeof recordAssembly>[2] = { refused: true, errors: [{ variant: "invalid_input" }] };
+    let extra: object = { providerReason: "claude, because a draw decided." };
+    const ctx = await session((sql) => {
+      if (sql.includes("public.run_fences"))
+        return [
+          {
+            run_id: fence.runId,
+            generation: String(fence.generation),
+            attempt_id: fence.attemptId,
+            prior_attempt_id: fence.attemptId,
+            reason: "new_attempt",
+            terminal: false,
+            run_state: { runId: fence.runId, tag: "provisioning" },
+          },
+        ];
+      expect(sql).toMatch(/^select request,result from public.assembly_results/);
+      return [{ request: { ...request, ...extra }, result: refusal }];
+    });
+    expect(await recordAssembly(ctx, request, refusal)).toStrictEqual(refusal);
+    extra = { other: "field" };
+    await expect(recordAssembly(ctx, request, refusal)).rejects.toThrow();
+  });
 });
 
 afterEach(async () => {

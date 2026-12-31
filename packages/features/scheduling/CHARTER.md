@@ -40,13 +40,20 @@ The database counts the held slots of a capacity pool under a lock and remembers
   Scheduling uses the stored work type when present, or the installed work type otherwise.
   A role request draws the order of the binding's providers from the item's ID and uses the host's checked pins.
   It matches the checked CLI to the pinned release and accepts a checked configuration from a different shipped adapter version.
-  Of the first two that can write, the one with more quota left does the writing.
+  Of all that can write, the one with the most quota left for the time until its reset does the writing.
+  The window with the least for that time decides, and an unknown reset counts as a week away.
   When comparing quota, an unknown remaining quota ranks last and equal quota keeps the drawn order.
+  A share is unknown once it is over five minutes old or the provider gave no answer since.
+  The choice of a writer stores one line for the status before the run waits for a slot.
+  It says the cause, also a draw, and what each enabled provider has left, or why that is unknown.
+  A provider that the binding keeps from writing is named too, and so is a wait of all that may write.
+  When no writer profile of a provider is ready, the line says so and takes what is left from another ready profile of it.
+  What is left stands under the provider that the runner's check names, also when the stage pinned that profile to another one.
   A correction goes to the provider that last wrote for that assignment so another provider can still review it.
   When fewer than two independent providers can review, the second writer chooses among providers that have already written for the item, including interrupted attempts.
   The worker identifies the providers that wrote the change, including earlier passes of both writers when two stages write.
   A review role request prefers providers that did no writing and waits if they are eligible but out of quota.
-  Each review role request ranks candidates within that preference by remaining quota.
+  Each review role request ranks candidates within that preference by the same measure.
   A permissive review can use a writer's provider if no eligible alternative exists.
   Exact and role requests enforce explicit separation and the independent review requirement for two-stage writing, plan reviews, and delegated work.
   Delegated work and changes written in two stages can share its writers' provider when it is the sole enabled provider in the pinned release and the role and binding permit it.

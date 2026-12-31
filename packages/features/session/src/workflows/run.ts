@@ -566,7 +566,11 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     } else {
       requireValid(start.role && status && settings);
       binding = { role: start.role, workerStatus: status };
-      chain = settings.values["project.bindings.{role}"][start.role]?.chain ?? [];
+      // The status of a writer's choice says what every provider has left, also one that may not write here.
+      chain =
+        start.role === "lead" && patched("ask-every-provider")
+          ? status.profiles.map((p) => p.profileId)
+          : (settings.values["project.bindings.{role}"][start.role]?.chain ?? []);
     }
     const polled = wait?.blocked;
     const refreshed = status

@@ -535,6 +535,7 @@ function readStatus(
         earlier = "Its finished change could not be merged. This one goes on with it if that can be applied.";
       const failedCheck = path?.failedCheck;
       return {
+        providerReason: path?.providerReason,
         result,
         earlier,
         failedCheck,
@@ -598,6 +599,7 @@ function readStatus(
       data: {
         ...data,
         ...(extras?.result && { earlierChangeResult: extras.result }),
+        ...(extras?.providerReason && { providerReason: extras.providerReason }),
         ...(extras?.failedCheck && { failedCheck: extras.failedCheck }),
       },
       text: [
@@ -608,6 +610,7 @@ function readStatus(
             ? ["Build output unavailable. Check the runner log."]
             : []),
         ...(deliveryOrder ? [deliveryLine(deliveryOrder)] : []),
+        ...(extras?.providerReason ? [`Writer: ${extras.providerReason}`] : []),
         ...(extras?.earlier ? [`Earlier try: ${extras.earlier}`] : []),
         ...(extras?.failedCheck ? [failedCheckText(extras.failedCheck)] : []),
         ...(extras?.costs ?? []),
