@@ -2989,7 +2989,9 @@ describe("approvals", () => {
     );
     const returned = await terminal(["send-back", nearly.approvalId, "Keep the old name"]);
     expect(returned.status, returned.text).toBe(0);
-    expect(returned.text).toMatch(/Sent back\..*the factory asks you again\./);
+    expect(returned.text).toMatch(
+      /Sent back\..*the factory asks you again unless a review may approve and finds your words followed\./,
+    );
     expect(await state(nearly)).toBe("denied");
     const again = await terminal(["send-back", nearly.approvalId, "Keep the old name"]);
     if (again.status !== 1) expect.unreachable();
