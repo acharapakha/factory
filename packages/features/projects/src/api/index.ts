@@ -343,7 +343,7 @@ export function parseProjectFileWithLaunch(
   const node = doc.getIn(["settings", "policy.hard_deny", questionIndex], true);
   return ok({
     project: {
-      // Stored with the setup, so that the factory lets one ticket at a time onto this machine.
+      // Stored with the setup, so that admission gives such a project one open ticket at a time.
       ...(environment?.run === "machine" && { run: environment.run }),
       ...(questionIndex >= 0 && {
         questionLine:

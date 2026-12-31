@@ -176,14 +176,17 @@ async function agentPlaces(tx: Tx, active: Active, maxOpen: number) {
 }
 
 /**
- * May this project open another ticket now? The one place that says it: ask it from every way that opens one.
- * A machine project takes another only when no other is open, also none that waits for delivery or cleanup.
+ * May this project open another ticket now? Start, the automatic starter, status and a return ask here.
+ * A machine project takes another only when no ticket is open, also none in delivery or verification. That is a
+ * default for calm, not a safety rule: two at once could find a fixed port in use, and as far as the code shows damage
+ * nothing. The repair of a failed main branch is the exception: it opens beside the ticket, as it exceeds any limit.
  */
 async function ticketRoom(tx: Tx, active: Active) {
   const machine = (await tx.query(readSetup))[0]?.setup.run === "machine";
   const maxOpen = machine ? 1 : (await policy(tx)).maxOpen;
   const { working, count } = await takenPlaces(tx, active);
-  return { machine, maxOpen, working, free: Math.max(0, maxOpen - count) };
+  // Delivery and verification free a place, but not the machine's one.
+  return { machine, maxOpen, working, free: Math.max(0, maxOpen - (machine ? active.length : count)) };
 }
 
 /** A hint before asking the tracker. Zero machine places means an open ticket, so the queue can identify who is waiting. */

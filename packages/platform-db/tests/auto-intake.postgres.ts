@@ -367,7 +367,18 @@ describe("auto intake", () => {
     });
   }
 
-  // Why: two tickets at once on one machine would share its ports, tools and caches.
+  // Why: merged and still being verified, a ticket takes no place, but it is still the machine's one open ticket.
+  it("starts nothing beside a machine ticket in verification", async () => {
+    const { context, auto, manual, asOwner } = await inDelivery(project, 2);
+    await asOwner("update public.project_setups set setup=setup || jsonb_build_object('run','machine'::text)");
+    await asOwner(`update public.items_projection set route='[{"stageId":"ship","traversalId":"stage"}]'`);
+    await asOwner("update public.stage_turns set active=false,released_at=now()");
+    expect(await readTogether(context, (read) => read.automaticPlaces())).toEqual({ machinePlaces: 0 });
+    expect<unknown>(await auto("two")).toStrictEqual(refused("machine_ticket_open"));
+    expect((await manual("two")).disposition).toBe("declined");
+  });
+
+  // Why: a return is a way to open a ticket too.
   it("takes a returned change onto the machine only once no other ticket is open", async () => {
     const { context } = project;
     const { close, giveBack } = await takenOverWhileAnotherRuns(project);
@@ -377,8 +388,8 @@ describe("auto intake", () => {
     expect((await readAdmission(context)).activeItemIds).toHaveLength(1);
   });
 
-  // Why: every way to open a ticket asks the same rule. One that answers for itself would let a second one in.
-  it("opens no second ticket on a machine by any way", async () => {
+  // Why: every way to open a ticket asks the same rule. One that answers for itself would answer differently.
+  it("gives a machine project the same answer by every way", async () => {
     const { context, auto, manual } = project;
     const { giveBack } = await takenOverWhileAnotherRuns(project);
     expect(await readTogether(context, (read) => read.automaticPlaces())).toEqual({ machinePlaces: 0 });

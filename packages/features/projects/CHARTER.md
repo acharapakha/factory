@@ -42,7 +42,10 @@ After approval the first digest in the header identifies the description, so the
 The runner imports the validator and `setupProposal` through `./activities/host`, which imports no project provisioning or storage code.
 The runner supplies the model question, scans, build and private proposal storage for [sandbox setup](setup.md).
 The switch stays out of stored setup.
-Only `run: machine` is stored with it, so that one ticket at a time runs on the machine.
+Only `run: machine` is stored with it, so that admission gives the project one open ticket at a time.
+That is a default for calm, not a safety rule.
+Two tickets at once could find a fixed port in use, and as far as the code shows damage nothing.
+The repair of a failed main branch is the exception and opens beside the ticket.
 
 Both parsers treat an absent `internet` as `listed` and validate `allowedHosts` against the runner's hostname grammar in that mode.
 With `internet: open` they ignore the list.

@@ -655,7 +655,7 @@ environment:
 - Commands have none of your logins. A tool or a private registry that needs one fails, and `npmRegistry` is refused.
 - An agent that writes code can't call a server it starts itself.
 - A test run that reproduces a bug can, and it then reaches every program on this Mac that listens on a port from 49152 up. So the factory's own ports must lie below that.
-- Such a project has one open ticket at a time.
+- Such a project has one ticket open at a time, also while that one is being delivered and verified. This keeps things calm; it is not a safety rule. A repair of a failed `main` branch can run beside the ticket. Two at once could find a fixed port in use; as far as the code shows, nothing is damaged.
 - `image`, `dockerfile`, `devcontainer`, `tools` and `instructions` are refused: they only shape a container.
 - A tool that starts a sandbox of its own, as SwiftPM does, needs it turned off. SwiftPM also needs its native build system here, as above.
 
