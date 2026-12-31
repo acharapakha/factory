@@ -1,5 +1,5 @@
 import { emptyRegistry, type Registry as VerbRegistry } from "./registry.ts";
-import type { toolServer } from "./tool-server.ts";
+import type { LocalTickets, toolServer } from "./tool-server.ts";
 import { type FactoryOptions, factoryRegistry } from "./verbs.ts";
 
 export { agentBinding, commandVerb, createCommands, environmentBinding } from "./commands.ts";
@@ -22,4 +22,13 @@ export function createRegistry(
       await toolServer(env, options?.runSuite, options?.clock).connect(transport);
     },
   };
+}
+
+export async function createTicketToolServer(
+  env: NodeJS.ProcessEnv,
+  local: LocalTickets,
+  clock?: FactoryOptions["clock"],
+) {
+  const { toolServer } = await import("./tool-server.ts");
+  return toolServer(env, undefined, clock, local);
 }

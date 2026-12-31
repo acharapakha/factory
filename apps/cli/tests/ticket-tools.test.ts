@@ -3,15 +3,16 @@ import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { toolServer } from "../src/tool-server.ts";
+import { createTicketToolServer } from "../src/index.ts";
 import { api, clock, closeCliFixtures, factoryEnvironment, registerCliCleanup } from "./cli-fixture.ts";
 
 afterEach(closeCliFixtures);
 
-async function connect(env: NodeJS.ProcessEnv, local: NonNullable<Parameters<typeof toolServer>[3]>) {
+async function connect(env: NodeJS.ProcessEnv, local: Parameters<typeof createTicketToolServer>[1]) {
   const client = new Client({ name: "test", version: "1.0.0" });
   const [transport, remote] = InMemoryTransport.createLinkedPair();
-  await toolServer(env, undefined, clock(), local).connect(remote);
+  const server = await createTicketToolServer(env, local, clock());
+  await server.connect(remote);
   await client.connect(transport);
   registerCliCleanup(() => client.close());
   return client;

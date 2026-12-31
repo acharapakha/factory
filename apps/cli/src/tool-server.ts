@@ -247,7 +247,7 @@ async function run(
   );
 }
 
-type LocalTickets = {
+export type LocalTickets = {
   returnWork(input: { itemId: string; folder: string; project?: string }, token: string): Promise<Json>;
 };
 
