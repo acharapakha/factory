@@ -326,6 +326,7 @@ function openTickets() {
   const run = { runId: "run-1", assignmentId: "assignment-1", phase: "in_turn", reserved: true };
   const works = new Map<string, object>();
   const slots = new Set<string>();
+  const granted = new Set<string>();
   type Stored = { status?: string; runs?: object[]; stageId?: string; roundRetry?: object; until?: string };
   const put = (key: string, { status = "running", runs = [], until, ...traversal }: Stored = {}) =>
     works.set(key, {
@@ -345,6 +346,7 @@ function openTickets() {
         work: async (itemId: string) => works.get(itemId.slice("item-".length)),
         waitingForStep: async () => new Set(),
         waitingForSlot: async () => slots,
+        holdingSlot: async () => granted,
         openQuestions: async () => [],
         itemEffects: async (ids: string[]) => new Map(ids.map((id) => [id, {}])),
         missingWorkflows: async () => new Set(),
@@ -356,16 +358,16 @@ function openTickets() {
       async () => false,
     ),
   );
-  const tickets = async () => {
+  const tickets = async (begun = false) => {
     const open = await Promise.all(
-      ["ONE", "TWO"].map((projectId) => ticketsBeforeRestart({ projectId } as unknown as db.ProjectContext)),
+      ["ONE", "TWO"].map((projectId) => ticketsBeforeRestart({ projectId } as unknown as db.ProjectContext, begun)),
     );
     return {
       waitingFor: open.flatMap((group) => group.waitingFor),
       staysOpen: open.flatMap((group) => group.staysOpen),
     };
   };
-  return { put, slots, run, tickets };
+  return { put, slots, granted, run, tickets };
 }
 const roundRetry = { at: "2099-01-02T05:04:05.000Z", reason: "task_text_unsafe" };
 
@@ -417,6 +419,56 @@ it("updates while a ticket waits for its next try, and the ticket goes on afterw
   origin.head = later.available;
   await updated.look();
   expect((await choose("once-idle")).answer).toMatchObject({ state: "waiting", waitingFor: [{ ticket: "ONE-1" }] });
+});
+
+/** An update that is due, and its command, which looks again before it stops the factory. */
+async function dueUpdate(put: (open: ReturnType<typeof openTickets>) => void) {
+  const { env, run } = checkout();
+  const file = join(env.FACTORY_DATA_ROOT, "new-version.json");
+  const open = openTickets();
+  put(open);
+  const versions = await openVersions(env, owns, open.tickets, run);
+  serve(versions);
+  await versions.look();
+  expect((await choose("once-idle")).answer.state).toBe("due");
+  const take = (type: "began" | "prepared") => {
+    const stored = readVersion(file) ?? expect.unreachable();
+    expect(replaceVersion(file, stored, transition(stored, { type }))).toBe(true);
+  };
+  /** The command stops the factory only if the answer is still due. */
+  const lastLook = async () => {
+    take("began");
+    take("prepared");
+    return (await client().getNewVersion()).state;
+  };
+  return { open, lastLook };
+}
+
+// Why: a slot is granted before anything of the run is stored, and the stop would interrupt the turn that follows.
+it("doesn't stop for an update while a slot granted before it became due leads to a turn", async () => {
+  const { open, lastLook } = await dueUpdate(({ put }) => put("ONE-1", { roundRetry }));
+  open.granted.add("item-ONE-1");
+  expect(await lastLook()).toBe("waiting");
+  open.put("ONE-1", { roundRetry, runs: [open.run] });
+  expect(await client().getNewVersion()).toMatchObject({ state: "waiting", waitingFor: [{ ticket: "ONE-1" }] });
+  open.granted.clear();
+  open.put("ONE-1", { roundRetry });
+  expect((await client().getNewVersion()).state).toBe("due");
+  expect(await lastLook()).toBe("due");
+});
+
+// Why: a merge held back by the update says that it waits for checks. The update would wait for it and never come.
+it("stops for an update after a poll of a merge that the update holds back", async () => {
+  const change = spyOn(broker, "readChange");
+  const wait = { step: "proposed", kind: "checks" } as const;
+  const until = "2099-01-02T05:04:05.000Z";
+  change.mockReturnValue({ pullRequest: { variant: "none" }, wait: { ...wait, reason: "ci_base_failed" } });
+  const { lastLook } = await dueUpdate(({ put }) => put("ONE-1", { stageId: "ship", until }));
+  change.mockReturnValue({ pullRequest: { variant: "none" }, wait });
+  expect(await lastLook()).toBe("due");
+  // One that was sent just before is still waited for.
+  change.mockReturnValue({ pullRequest: { variant: "none" }, wait: { step: "sent", kind: "code_host" } });
+  expect(await lastLook()).toBe("waiting");
 });
 
 // Why: a ticket that only waits must not hold back an update, however short ago it moved.

@@ -3,6 +3,7 @@ import * as C from "@acharapakha/factory-contracts";
 import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
+import { UpdateBegun } from "../errors.ts";
 import { releaseLostRun } from "../statements/capacity.ts";
 import { binding, labelSources } from "../statements/channel.ts";
 import { abandonReserved, heldForOwner } from "../statements/lost-items.ts";
@@ -485,6 +486,8 @@ export async function reserveTurn(
     await tx.query(sql.lockCreation, JSON.stringify([ctx.projectId, "reservation", request.requestId]));
     const prior = await priorReservation(tx, request);
     if (prior) return prior;
+    // A slot granted before the update began can come this far after it. A finished turn that is only adopted runs nothing.
+    if (!request.adoption && repository(ctx).updateBegun()) throw new UpdateBegun();
     const turn = await take(tx, request, runs, journal);
     if (!C.validateLogicalTurn(turn)) throw new Error("Invalid logical turn");
     await tx.query(sql.rememberReservation, ctx.projectId, request.requestId, ...key(turn), JSON.stringify(request));

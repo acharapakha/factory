@@ -432,7 +432,8 @@ describe("activity", () => {
     const { assignmentId } = aLogicalTurn();
     let tag = "stopped";
     let reserved = true;
-    const ctx = await session((sql, params) => {
+    let updating = false;
+    const respond = (sql: string, params: readonly unknown[]) => {
       if (sql.includes("from public.run_fences") && sql.endsWith("for share"))
         return [
           {
@@ -452,7 +453,8 @@ describe("activity", () => {
       }
       if (sql.includes("insert into public.turns")) return reserved ? [] : [{ logical_turn_seq: "2" }];
       return [];
-    });
+    };
+    const ctx = await session(respond, undefined, () => updating);
     const reserve = () =>
       reserveTurn(ctx, { projectId: ctx.projectId, assignmentId, fence, requestId: "next" }, testRunRules);
     await expect(reserve()).rejects.toThrow(/turn_already_reserved/);
@@ -462,6 +464,9 @@ describe("activity", () => {
         aLogicalTurn({ projectId: ctx.projectId, assignmentId, logicalTurnSeq: 2 }),
       );
     }
+    // The run may have been granted its slot before an update began. It asks again until the update is over.
+    updating = true;
+    await expect(reserve()).rejects.toMatchObject({ code: "update_begun", final: false });
   });
 
   it("a tracker queue conflict without a switch-off record fails reconciliation", async () => {

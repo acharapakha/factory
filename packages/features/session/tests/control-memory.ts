@@ -15,10 +15,10 @@ const clear = { untrusted: false, sensitive: false, uSources: [], sSources: [] }
 const json = (value: object): import("@acharapakha/factory-contracts/digest").JsonValue =>
   JSON.parse(JSON.stringify(value));
 
-export async function project(options: Partial<ControlOptions> = {}) {
+export async function project(options: Partial<ControlOptions> = {}, updateBegun?: () => boolean) {
   const f = fixture(crypto.randomUUID(), crypto.randomUUID());
   const memory = new ControlMemory(f.start);
-  const store = memory.repositories();
+  const store = memory.repositories(updateBegun);
   const scope = await store.resolveScope(service, f.start.projectId);
   if (!scope.ok) expect.unreachable();
   const context = scope.value;

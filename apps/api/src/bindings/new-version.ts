@@ -137,7 +137,7 @@ function sentence(state: State, { waitingFor, staysOpen }: Tickets) {
 export async function openVersions(
   env: NodeJS.ProcessEnv,
   owns: (caller: ClientPrincipal) => Promise<boolean>,
-  tickets: () => Promise<Tickets>,
+  tickets: (begun: boolean) => Promise<Tickets>,
   run?: Parameters<typeof checkoutVersions>[1],
 ) {
   const checkout = env.FACTORY_CHECKOUT && checkoutVersions(env.FACTORY_CHECKOUT, run);
@@ -211,7 +211,7 @@ export async function openVersions(
     let problem: string | undefined;
     if (onceIdle(before) && before.state !== "updating") {
       try {
-        open = await tickets();
+        open = await tickets(before.state === "due");
       } catch {
         problem = "New starts are paused for the update. Could not read the open tickets. Try again.";
       }

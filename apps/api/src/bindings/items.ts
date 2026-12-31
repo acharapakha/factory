@@ -161,7 +161,7 @@ export async function openItems(
     return instance.ok && isOwner(instance.value);
   };
   const principal = gateway(env);
-  const versions = await openVersions(env, ownsInstance, async () => {
+  const versions = await openVersions(env, ownsInstance, async (begun) => {
     const publication = readiness.publication();
     if (!publication) throw new Error("Cannot list served projects.");
     const open = await Promise.all(
@@ -170,7 +170,7 @@ export async function openItems(
         .map(async (id) => {
           const scope = await db.resolveScope(principal, id);
           if (!scope.ok) throw new Error("Cannot read open tickets.");
-          return ticketsBeforeRestart(scope.value);
+          return ticketsBeforeRestart(scope.value, begun);
         }),
     );
     return {

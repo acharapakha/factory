@@ -791,6 +791,20 @@ describe("broker", () => {
     expect([f.store.grant?.state.tag, f.sends.length]).toStrictEqual(["voided", 2]);
   });
 
+  // Why: an update of the factory holds merges back and waits for checks that run. A failed target has none, so the update
+  // would wait for ever.
+  it("a merge held back names the failed target, not a check that runs", async () => {
+    const f = await atMerge();
+    const ask = mergeAsker(f);
+    f.remote.baseChecks = redTarget;
+    f.store.otherWrite = true;
+    for (const minute of [0, 1]) {
+      expect(await ask(minute, "failed")).toStrictEqual(["proposed", "ci_base_failed"]);
+      expect(readChange(f.store.op).wait).toStrictEqual({ step: "proposed", kind: "checks", reason: "ci_base_failed" });
+    }
+    expect(f.sends).toHaveLength(2);
+  });
+
   // Why: a list without the failed check looks green. Only the same check's own success shows that the failure is gone.
   it("a failed check that is gone, skipped or replaced by another app's holds the merge back", async () => {
     const other = passedCheck("other");

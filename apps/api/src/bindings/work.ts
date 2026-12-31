@@ -907,14 +907,14 @@ export function personNeeded(facts: Parameters<typeof statusSentence>[0]) {
 const NO_CHECK_RUNS = ["ci_never_started", "ci_check_missing", "ci_only_skipped", "ci_base_failed"];
 
 /** Whether a change is on its way into the target branch. */
-function isMerging({ item, traversal }: Work, { change }: Outside, needsPerson: boolean) {
+function isMerging({ item, traversal }: Work, { change }: Outside, held: boolean) {
   // The ship stage stores a deadline before it asks for the merge, and clears it once the answer is known.
   if (traversal?.stageId !== "ship" || !change || !item?.ciWaitUntil) return false;
   const { pullRequest, wait, queued } = change;
   if (pullRequest.variant === "known" && pullRequest.mergeRevision !== undefined) return false;
   if (queued || !wait || wait.step === "sent") return true;
-  // Nothing was sent. The merge follows by itself only while its checks run and nobody holds the ticket.
-  if (needsPerson || wait.step === "denied" || wait.kind !== "checks") return false;
+  // Nothing was sent. The merge follows by itself only while its checks run and nothing holds it.
+  if (held || wait.step === "denied" || wait.kind !== "checks") return false;
   return !NO_CHECK_RUNS.includes(wait.reason?.split(":")[0] ?? "");
 }
 
@@ -929,30 +929,39 @@ function hasAgent({ runs }: Work, { waitsForSlot }: Outside, needsPerson: boolea
 }
 
 /** Why an open ticket doesn't delay an update. Undefined while an agent or a merge is at work. */
-function notAtWork(facts: Parameters<typeof personNeeded>[0], work: Work, outside: Outside) {
+function notAtWork(
+  facts: Parameters<typeof personNeeded>[0],
+  work: Work,
+  outside: Outside,
+  { holdsSlot = false, begun = false },
+) {
   const person = personNeeded(facts);
   // Nothing moves such a ticket any more, so what is stored of its runs and its merge can be out of date.
   if (person && (outside.workflowMissing || outside.standstill)) return person;
   // A pause or an open question doesn't end a turn or a merge that has begun. The next try can begin before its
-  // stored time is cleared.
-  if (hasAgent(work, outside, !!person)) return;
+  // stored time is cleared. Of a new run nothing but its slot is known at first.
+  if (holdsSlot || hasAgent(work, outside, !!person)) return;
   // A queue deadline can outlast the round.
   if (!person && readRoundRetry(facts.reason)) return "Waits for its next try.";
-  if (isMerging(work, outside, !!person)) return;
+  // An update that has begun holds back what isn't sent yet, as a person does.
+  if (isMerging(work, outside, !!person || begun)) return;
   if (person) return person;
   if (outside.waitsForSlot) return "Waits for a free run slot.";
   if (work.runs.some(({ phase }) => phase === "suspended")) return "Waits until its provider can be used again.";
   return "No agent is at work, and no change is being merged.";
 }
 
-export function ticketsBeforeRestart(context: ProjectContext) {
+/** `begun`: the update has begun, so the workers start no turn and no merge any more. */
+export function ticketsBeforeRestart(context: ProjectContext, begun: boolean) {
   return readAfterStarts(context, async (read, active, pendingApproval) => {
     const waitingFor: NewVersion["waitingFor"] = [];
     const staysOpen: NewVersion["staysOpen"] = [];
     const intakes = await read.openIntakes();
     if (!intakes.length) return { waitingFor, staysOpen };
     const waitingForStep = await read.waitingForStep();
-    const outside = await outsideOf(read, intakes.map((row) => row.itemId).filter(validateItemId));
+    const itemIds = intakes.map((row) => row.itemId).filter(validateItemId);
+    const outside = await outsideOf(read, itemIds);
+    const holdingSlot = await read.holdingSlot(itemIds);
     for (const { itemId, ticket } of intakes) {
       if (!validateItemId(itemId)) throw new Error("Cannot identify an open ticket.");
       const row = { projectId: context.projectId, itemId, ticket: ticket.identifier };
@@ -972,7 +981,7 @@ export function ticketsBeforeRestart(context: ProjectContext) {
         openApprovals: (await pendingApproval(itemId)) ? 1 : 0,
         openQuestion: (await read.openQuestions(itemId)).length > 0,
       };
-      const why = facts && notAtWork(facts, work, outside(itemId));
+      const why = facts && notAtWork(facts, work, outside(itemId), { holdsSlot: holdingSlot.has(itemId), begun });
       if (why) staysOpen.push({ ...row, why });
       else waitingFor.push(row);
     }
