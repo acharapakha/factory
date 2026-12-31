@@ -252,7 +252,12 @@ describe("host", () => {
     f.options.repository = async () => ({ path: f.workspace, hosts: ["packages.example.org"] });
     f.options.proxy = { port: 8081, settingsFile: join(f.root, "settings.json") };
     const { containers } = f.options;
-    const runtime = { exec: mock(containers.exec), stop: containers.stop, endAll: mock(async () => true) };
+    const runtime = {
+      exec: mock(containers.exec),
+      stop: containers.stop,
+      endAll: mock(async () => true),
+      usage: async () => undefined,
+    };
     f.options.machine = { open: async () => ({ runtime, containerId: "local" }) };
     const open = spyOn(f.options.machine, "open");
     const inspect = spyOn(containers, "inspectImage");

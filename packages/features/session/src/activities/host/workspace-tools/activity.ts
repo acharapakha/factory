@@ -46,22 +46,20 @@ export function watchActivity(
   }
   let timer = setTimeout(missed, maxGapMs);
 
-  function reading(line: string) {
+  function reading(sample: { ticks: number; writes: number } | undefined) {
     if (closed) return;
     clearTimeout(timer);
     timer = setTimeout(missed, maxGapMs);
     const at = performance.now();
-    const match = /^(\d{1,16}) (\d{1,16})$/.exec(line);
-    if (!match) return missed();
-    const ticks = Number(match[1]);
-    const writes = Number(match[2]);
-    if (!Number.isSafeInteger(ticks) || !Number.isSafeInteger(writes)) return missed();
+    if (!sample) return missed();
+    const { ticks, writes } = sample;
+    if (!Number.isSafeInteger(ticks) || !Number.isSafeInteger(writes) || ticks < 0 || writes < 0) return missed();
 
     if (!previous || at - previous.at >= maxGapMs || ticks < previous.ticks || writes < previous.writes) {
       output.idleMs = undefined;
       quietSince = at;
     } else if (output.size !== bytes || writes !== previous.writes || ticks - previous.ticks >= 30) {
-      // Linux reports hundredths of a CPU second. Allow for occasional wakeups.
+      // Allow for occasional wakeups.
       output.idleMs = 0;
       quietSince = at;
     } else {
@@ -78,7 +76,8 @@ export function watchActivity(
     for await (const chunk of stream) {
       for (const byte of chunk) {
         if (byte === 10) {
-          reading(line);
+          const match = /^(\d{1,16}) (\d{1,16})$/.exec(line);
+          reading(match ? { ticks: Number(match[1]), writes: Number(match[2]) } : undefined);
           line = "";
         } else if (line.length < 34) line += String.fromCharCode(byte);
       }
@@ -98,11 +97,35 @@ export function watchActivity(
     return end.ok;
   }
 
+  function closeWatch() {
+    closed = true;
+    clearTimeout(timer);
+  }
+
+  const usage = runtime.usage?.bind(runtime);
+  if (!usage) return { ended: follow().catch(() => false), close: closeWatch };
+
+  const ended = Promise.withResolvers<boolean>();
+  let pending = false;
+  const sample = async () => {
+    if (closed || pending) return;
+    pending = true;
+    try {
+      reading(await usage());
+    } catch {
+      reading(undefined);
+    } finally {
+      pending = false;
+    }
+  };
+  void sample();
+  const interval = setInterval(sample, 30_000);
   return {
-    ended: follow().catch(() => false),
+    ended: ended.promise,
     close() {
-      closed = true;
-      clearTimeout(timer);
+      closeWatch();
+      clearInterval(interval);
+      ended.resolve(true);
     },
   };
 }

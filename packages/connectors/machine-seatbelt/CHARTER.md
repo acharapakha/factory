@@ -29,6 +29,10 @@ The caller runs one command at a time and calls `endAll` to kill survivors befor
 `wait` waits for the child to exit and both output streams to end, and reports a failed input source as `exec_failed`.
 A command that needs an output scanner is refused.
 
+`usage` runs on the host and reads the processes found by the same marker check as cleanup.
+It sums user and system CPU time including reaped children, converts Mach time to hundredths of a second and reports the processes' disk bytes written.
+It skips processes that disappear before the read and returns `undefined` if none remain or the measurement fails.
+
 ## Threat model
 
 Commands can read the arguments and environment variables of other processes owned by the same user because Seatbelt does not gate that access.

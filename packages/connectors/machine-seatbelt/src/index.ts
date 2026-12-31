@@ -69,13 +69,46 @@ const local: MachineDeps = {
   },
 };
 
+// sys/resource.h, RUSAGE_INFO_V2. Sum Mach absolute times before rounding to hundredths of a second.
+const measure = `
+import errno
+class Usage(c.Structure):
+    _fields_ = [("uuid", c.c_uint8 * 16)] + [(name, c.c_uint64) for name in (
+        "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins",
+        "wired_size", "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime",
+        "child_user_time", "child_system_time", "child_pkg_idle_wkups", "child_interrupt_wkups",
+        "child_pageins", "child_elapsed_abstime", "diskio_bytesread", "diskio_byteswritten")]
+
+class Timebase(c.Structure):
+    _fields_ = [("numer", c.c_uint32), ("denom", c.c_uint32)]
+
+lib = c.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+lib.proc_pid_rusage.argtypes = [c.c_int, c.c_int, c.POINTER(Usage)]
+lib.mach_timebase_info.argtypes = [c.POINTER(Timebase)]
+base = Timebase()
+if lib.mach_timebase_info(c.byref(base)) != 0: raise RuntimeError("Missing timebase")
+time = writes = 0
+found = False
+for pid in members:
+    usage = Usage()
+    if lib.proc_pid_rusage(pid, 2, c.byref(usage)) != 0:
+        if c.get_errno() == errno.ESRCH: continue
+        raise OSError(c.get_errno(), "proc_pid_rusage")
+    found = True
+    time += usage.user_time + usage.system_time + usage.child_user_time + usage.child_system_time
+    writes += usage.diskio_byteswritten
+if found:
+    print(time * base.numer // (base.denom * 10_000_000), writes)
+`;
+
 // Keep the undocumented variadic call here. Check both files immediately before signalling a PID.
-function find(deps: MachineDeps, marker: string, end = false) {
+function find(deps: MachineDeps, marker: string, action: "list" | "end" | "usage" = "list") {
   const script = `
 import ctypes as c, os, signal, subprocess, sys, tempfile
 check = c.CDLL("/usr/lib/libsandbox.dylib").sandbox_check
 check.argtypes = [c.c_int, c.c_char_p, c.c_int]
 marker = sys.argv[1]
+members = []
 if not os.path.isfile(marker): raise RuntimeError("Missing marker")
 with tempfile.NamedTemporaryFile(dir=os.path.dirname(marker)) as other:
     def read(pid, path):
@@ -85,12 +118,13 @@ with tempfile.NamedTemporaryFile(dir=os.path.dirname(marker)) as other:
     for pid in map(int, pids):
         if pid <= 1 or pid == os.getpid(): continue
         if read(pid, marker) == 0 and read(pid, other.name) > 0:
-            print(pid)
+            members.append(pid)
             if sys.argv[2] == "end":
                 try: os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError: pass
+${action === "usage" ? measure : "for pid in members: print(pid)"}
 `;
-  return deps.run(python, ["-I", "-c", script, marker, end ? "end" : "list"]);
+  return deps.run(python, ["-I", "-c", script, marker, action]);
 }
 
 export async function checkMachine(deps: MachineDeps = local): Promise<string | null> {
@@ -143,6 +177,7 @@ interface Commands {
   ): Promise<ContainerRuntimeResult<MachineHandle>>;
   stop(id: string, scope: ContainerScope): ReturnType<ContainerRuntime["stop"]>;
   endAll(): Promise<boolean>;
+  usage(): Promise<{ ticks: number; writes: number } | undefined>;
 }
 
 export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): Commands {
@@ -175,7 +210,7 @@ export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): C
       const exited = Promise.all([...active].map((child) => child.exited));
       if (!(await Promise.race([exited, pause(5000, false, { ref: false })]))) return false;
       for (let i = 0; i < 10; i++) {
-        if (!(await find(deps, marker, true))) return true;
+        if (!(await find(deps, marker, "end"))) return true;
         await pause(25);
       }
     } catch {
@@ -187,6 +222,18 @@ export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): C
     fail({ kind: "termination_unconfirmed", id, reason: "Could not confirm cleanup" });
   return {
     endAll,
+    async usage() {
+      try {
+        const match = /^(\d+) (\d+)$/.exec(await find(deps, marker, "usage"));
+        if (!match) return undefined;
+        const ticks = Number(match[1]);
+        const writes = Number(match[2]);
+        if (Number.isSafeInteger(ticks) && Number.isSafeInteger(writes)) return { ticks, writes };
+      } catch {
+        // A failed measurement tells us nothing about activity.
+      }
+      return undefined;
+    },
     async stop(id, scope) {
       const denied = checkOwner(id, scope);
       if (denied) return denied;

@@ -5,6 +5,8 @@ export interface Sandbox {
   readonly runtime: Pick<ContainerRuntime, "exec" | "stop"> & {
     /** Required outside a container. Ends only this run's processes. */
     endAll?(): Promise<boolean>;
+    /** Run CPU in hundredths of a second including reaped children, and bytes written, if measurable. */
+    usage?(): Promise<{ ticks: number; writes: number } | undefined>;
   };
   /** Absolute path as seen by commands in this sandbox. */
   readonly workspaceRoot?: string;
@@ -133,13 +135,14 @@ export function commandRunner(box: Sandbox) {
   const { runtime, containerId, scope } = box;
   const endProcesses = runtime.endAll?.bind(runtime);
   // Outside a container the monitor must also start inside the run's workspace.
-  const monitorRuntime: Sandbox["runtime"] = endProcesses
-    ? {
-        exec: (id, target, spec) => runtime.exec(id, target, { ...spec, workdir: workspaceRoot(box) }),
-        stop: runtime.stop.bind(runtime),
-        endAll: endProcesses,
-      }
-    : runtime;
+  const monitorRuntime: Sandbox["runtime"] =
+    endProcesses && !runtime.usage
+      ? {
+          exec: (id, target, spec) => runtime.exec(id, target, { ...spec, workdir: workspaceRoot(box) }),
+          stop: runtime.stop.bind(runtime),
+          endAll: endProcesses,
+        }
+      : runtime;
   let last: Promise<unknown> = Promise.resolve();
   let lost = false;
   let stopped = true;
