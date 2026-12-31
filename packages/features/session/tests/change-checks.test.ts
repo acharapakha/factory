@@ -385,6 +385,91 @@ describe("repository change checks", () => {
     expect(w.used).toEqual([]);
   });
 
+  it.each([1, 2])("gives a writer its new files before checks can reset them (invocation %i)", async (fileGo) => {
+    const ticket = objective("Keep the API compatible.");
+    const w = writer(ticket);
+    w.f.launch.writer = true;
+    let goes = 0;
+    const exec = w.f.options.containers.exec;
+    w.f.options.containers.exec = async (id, scope, command) => {
+      const result = await exec(id, scope, command);
+      if (!result.ok || !command.argv.includes("--porcelain=v1")) return result;
+      return ok({
+        ...result.value,
+        stdout: (async function* () {
+          if (goes === fileGo) yield Buffer.from("?? remaining.mjs\0A  staged.mjs\0");
+        })(),
+      });
+    };
+    w.f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+      if (++goes === fileGo) {
+        w.write("remaining.mjs", "new file");
+        w.write("staged.mjs", "staged file");
+        git(w.f.workspace, "add", "staged.mjs");
+      } else if (goes === fileGo + 1) {
+        expect(w.ran).toHaveLength(fileGo - 1);
+        expect(readFileSync(join(w.f.workspace, "remaining.mjs"), "utf8")).toBe("new file");
+        expect(readFileSync(join(w.f.workspace, "staged.mjs"), "utf8")).toBe("staged file");
+        w.write("tests/missing.test.mjs", "");
+        w.f.state.head = w.commit();
+      }
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const host = await w.f.open();
+    await host.ready();
+    const content = { objective: ticket, messages: [] };
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 60 * 60_000 });
+    const result = await activity.run(host.run, { ...execution, turnContentDigest: digest(content) });
+    expect(w.f.inputs[fileGo]?.objective.text).toContain(
+      'New files are still uncommitted:\n"remaining.mjs"\n"staged.mjs"',
+    );
+    expect(w.ran).toHaveLength(fileGo);
+    expect(result.wipCommit).toBe(w.f.state.head);
+  });
+
+  it("offers a check correction after the writer commits the new files", async () => {
+    const w = writer(objective("Keep the API compatible."));
+    w.f.launch.writer = true;
+    const exec = w.f.options.containers.exec;
+    let goes = 0;
+    w.f.options.containers.exec = async (id, scope, command) => {
+      const result = await exec(id, scope, command);
+      if (!result.ok || !command.argv.includes("--porcelain=v1")) return result;
+      return ok({
+        ...result.value,
+        stdout: (async function* () {
+          if (goes === 1) yield Buffer.from("?? remaining.mjs\0");
+        })(),
+      });
+    };
+    w.f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+      switch (++goes) {
+        case 1:
+          w.write("remaining.mjs", "new file");
+          break;
+        case 2:
+          w.f.state.head = w.commit();
+          break;
+        case 3:
+          w.write("tests/missing.test.mjs", "");
+          w.f.state.head = w.commit();
+          break;
+      }
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const host = await w.f.open();
+    await host.ready();
+    const content = { objective: objective("Keep the API compatible."), messages: [] };
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 60 * 60_000 });
+    const result = await activity.run(host.run, { ...execution, turnContentDigest: digest(content) });
+    expect(w.f.inputs[1]?.objective.text).toContain('"remaining.mjs"');
+    expect(w.f.inputs[2]?.objective.text).toContain("ended with exit code 1");
+    expect(w.ran).toHaveLength(2);
+    expect(result.wipCommit).toBe(w.f.state.head);
+  });
+
   // Why: the factory must ask about staged and unstaged carried work before its check can reset either.
   it.each([false, true])(
     "gives a partial writer a correction before accepting its commit (finished %s)",
@@ -435,9 +520,9 @@ describe("repository change checks", () => {
       expect(note).toContain('"added.mjs"');
       expect(note).toContain('"tests/new.test.mjs"');
       expect(note).toContain("Commit the remaining work, or restore the files");
-      expect(note).not.toContain("unrelated");
+      expect(note).toContain('"unrelated"');
       expect(w.ran).toHaveLength(finished ? 1 : 0);
-      if (!finished) expect(w.f.errors).toContain("carried_work_uncommitted");
+      if (!finished) expect(w.f.errors).toContain("new_files_uncommitted");
       await host.end();
     },
   );
