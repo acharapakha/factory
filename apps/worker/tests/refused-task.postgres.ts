@@ -1,25 +1,71 @@
 import { afterEach, expect, it } from "bun:test";
-import type { ItemId, Labels } from "@acharapakha/factory-contracts";
+import type { ItemId, Labels, ProjectId, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { type IntakeOptions, intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { readTicket } from "@acharapakha/factory-features/intake/api";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
 import { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
-import { readRetroObjective, type retroObjective } from "@acharapakha/factory-features/session/api";
+import { hostStore, readRetroObjective, type retroObjective } from "@acharapakha/factory-features/session/api";
 import {
+  commitTurn,
+  keepShipRecord,
   RETRO_SOURCE,
   readItemIntake,
   readRunEvidence,
+  recordItemText,
   recordItemTransition,
   recordRuntimeRelease,
   submitIntake,
 } from "@acharapakha/factory-platform-db";
 import { clean, closeLiveProjects, openProject, startRun, untrusted } from "@acharapakha/factory-platform-db/live-run";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
-import { aRelease } from "@acharapakha/factory-testkit";
+import { aRelease, aTurnCommit, testChannelRules } from "@acharapakha/factory-testkit";
+import { readCheckLog } from "../src/bindings/check-log.ts";
 import { earlierRetroObjective } from "./stand-ins/earlier-retro.ts";
 
 afterEach(closeLiveProjects);
+
+/** The text and labels that intake makes of a ticket in the tracker. */
+async function readObjective(
+  projectId: ProjectId,
+  { id, identifier, description, revision }: Record<"id" | "identifier" | "description" | "revision", string>,
+) {
+  const authorship = {
+    connectorInstanceId: "tracker",
+    objectKind: "issue",
+    sourceObjectId: id,
+    sourceRevision: revision,
+    verdict: "unattributed",
+  } as const;
+  const ticket = await readTicket(
+    {
+      getIssue: async () => ({
+        ok: true,
+        value: {
+          id,
+          identifier,
+          teamId: "team-1",
+          title: "Title",
+          description,
+          state: { id: "todo", teamId: "team-1", name: "Todo", category: "unstarted" },
+          labelIds: [],
+          priority: 0,
+          archived: false,
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          sourceRevision: revision,
+          authorship,
+          comments: [],
+          relations: [],
+        },
+      }),
+    },
+    { projectId, connectorInstanceId: "tracker", allowedTeamIds: ["team-1"] },
+    identifier,
+  );
+  if (!ticket.ok) expect.unreachable(ticket.error);
+  return ticket.value.objective();
+}
 
 // Why: an owner who corrects a refused ticket in the tracker gets one new attempt. On the text of the start it would be
 // refused again, and the correction would be lost.
@@ -40,43 +86,7 @@ it("a refused task is put together anew with the ticket text that the tracker ha
   };
 
   const tracker = { description: "The words of the start", revision: "rev-1" };
-  const read = async () => {
-    const authorship = {
-      connectorInstanceId: "tracker",
-      objectKind: "issue",
-      sourceObjectId: "ticket-1",
-      sourceRevision: tracker.revision,
-      verdict: "unattributed",
-    } as const;
-    const ticket = await readTicket(
-      {
-        getIssue: async () => ({
-          ok: true,
-          value: {
-            id: "ticket-1",
-            identifier: "EX-1",
-            teamId: "team-1",
-            title: "Title",
-            description: tracker.description,
-            state: { id: "todo", teamId: "team-1", name: "Todo", category: "unstarted" },
-            labelIds: [],
-            priority: 0,
-            archived: false,
-            createdAtMs: 1,
-            updatedAtMs: 1,
-            sourceRevision: tracker.revision,
-            authorship,
-            comments: [],
-            relations: [],
-          },
-        }),
-      },
-      { projectId, connectorInstanceId: "tracker", allowedTeamIds: ["team-1"] },
-      "EX-1",
-    );
-    if (!ticket.ok) expect.unreachable(ticket.error);
-    return ticket.value.objective();
-  };
+  const read = () => readObjective(projectId, { id: "ticket-1", identifier: "EX-1", ...tracker });
 
   const objective = await read();
   const receipt = await submitIntake(
@@ -189,9 +199,10 @@ it("a refused task is put together anew with the ticket text that the tracker ha
   expect(await count()).toEqual(before);
 });
 
-// Why: one sensitive ticket used to mark the whole text of a retro, so its first turn was refused and it stood still.
-// Both retros below are read from the same stored tickets and are submitted as they were built. Only the builder differs.
-it("stored tickets with a sensitive one refuse the retro of the earlier builder, and the next retro begins", async () => {
+// Why: the log of a failed check is sensitive unless the repository is known to be public. The writer who corrects the
+// change receives it, and so the stored change carries its mark. One such ticket used to mark the whole text of a retro,
+// whose first turn was then refused. No label is set by hand here: each comes from the function that makes it in use.
+it("a change corrected after a private check refuses the retro of the earlier builder, and the next retro begins", async () => {
   const project = await openProject();
   const { projectId, context, actor, asOwner } = project;
   const stored = new Map<string, Uint8Array>();
@@ -260,7 +271,7 @@ it("stored tickets with a sensitive one refuse the retro of the earlier builder,
     if (result.variant !== "applied") expect.unreachable(result.reason);
     const intakeId = result.resultingRef.provenanceRef;
     expect(await intake["intake.prepareAdmission.v1"]({ projectId, intakeId })).toStrictEqual({ variant: "admit" });
-    const run = await startRun(project, name);
+    const run = await startRun(project, name, { assignment: `build-${name}` });
     const { artifacts } = await readRunEvidence(context, run.fence, (evidence) => ({
       value: evidence,
       labels: evidence.labels,
@@ -271,51 +282,170 @@ it("stored tickets with a sensitive one refuse the retro of the earlier builder,
       textLabels: artifacts.find(({ mediaKind }) => mediaKind === "ticket_objective")?.labels,
     };
   };
-  const end = (itemId: ItemId, reasonRef: string) => {
-    const eventId = `end-${itemId}`;
+  type Move = Omit<TransitionRecordRequest, "projectId" | "itemId" | "workflowId" | "causation" | "fromState"> &
+    Partial<Pick<TransitionRecordRequest, "fromState">>;
+  const move = (
+    itemId: ItemId,
+    request: Move,
+    change: Parameters<typeof recordItemTransition>[2] = {},
+    labels = clean,
+  ) => {
+    const eventId = `move-${itemId}-${request.effectSeq}`;
     const causation = { variant: "root", correlationId: itemId } as const;
     return recordItemTransition(
       context,
-      {
-        projectId,
-        itemId,
-        workflowId: `wi/${itemId}`,
-        effectSeq: 1,
-        causation,
-        fromState: "running",
-        toState: "failed",
-        reasonRef,
-      },
-      {},
+      { projectId, itemId, workflowId: `wi/${itemId}`, causation, fromState: "running", ...request },
+      change,
       {
         eventId,
         contexts: [{ kind: "item", id: itemId }],
-        labels: clean,
+        labels,
         servingBuild: "test",
         causation,
-        provenance: { ...project.provenance(eventId, clean), sourceKind: "factory_control" },
+        provenance: { ...project.provenance(eventId, labels), sourceKind: "factory_control" },
       },
     );
   };
-
-  const hidden: Labels = { ...untrusted("hidden-3"), sensitive: true, sSources: ["hidden-3"] };
-  for (const [key, labels] of [
-    ["EX-1", untrusted("source-1")],
-    ["EX-2", untrusted("source-2")],
-    ["hidden-3", hidden],
-  ] as const) {
-    const ticket = await begin(key, { text: `The words of ${key}`, labels }, "tracker");
-    expect([ticket.intakeLabels, ticket.textLabels]).toStrictEqual([labels, labels]);
-    await asOwner("insert into public.turn_usage values ($1,$2,$3,$4,1,0,1)", [
+  const fail = (itemId: ItemId, reasonRef: string) => move(itemId, { effectSeq: 1, toState: "failed", reasonRef });
+  const use = ({ fence, logicalTurn }: Pick<Awaited<ReturnType<typeof startRun>>, "fence" | "logicalTurn">) =>
+    asOwner("insert into public.turn_usage values ($1,$2,$3,$4,1,0,1)", [
       projectId,
-      ticket.fence.runId,
-      ticket.fence.generation,
-      ticket.logicalTurn.logicalTurnSeq,
+      fence.runId,
+      fence.generation,
+      logicalTurn.logicalTurnSeq,
     ]);
-    await end(ticket.itemId, "spend_limit");
-  }
+  const ticket = async (number: number) => {
+    const identifier = `EX-${number}`;
+    const issue = { id: `source-${number}`, identifier, description: `The words of ${identifier}`, revision: "rev-1" };
+    const objective = await readObjective(projectId, issue);
+    const labels = untrusted(issue.id);
+    const run = await begin(identifier, objective, "tracker");
+    expect([objective.labels, run.intakeLabels, run.textLabels]).toStrictEqual([labels, labels, labels]);
+    await use(run);
+    return run;
+  };
+  for (const number of [1, 2]) await fail((await ticket(number)).itemId, "spend_limit");
 
-  const readable: Labels = { untrusted: true, sensitive: false, uSources: ["source-1", "source-2"], sSources: [] };
+  // The third ticket's change fails a check. Nobody has proved that its repository is public.
+  const first = await ticket(3);
+  const { itemId, assignmentId } = first;
+  await asOwner("update public.turns set reserved=false where run_id=$1", [first.runId]);
+  const [headSha, baseSha] = ["b".repeat(40), "a".repeat(40)];
+  const failed = { workflowId: 1, runId: 1, jobId: 1, checkRunId: 1, suiteId: 1, appId: 1, attempt: 1 };
+  const log = await readCheckLog(
+    {
+      async readCheckEvidence(_, observe) {
+        observe?.([], []);
+        return { kind: "available", failed, stepNumber: 1, extract: "Lines of the private log" };
+      },
+    },
+    {
+      repo: { owner: "org", name: "repo" },
+      headSha,
+      baseSha,
+      checks: { headSha, overall: "failed", entries: [] },
+      provenanceId: "private-check",
+      publicVisibility: false,
+    },
+  );
+  if (log.kind !== "available") expect.unreachable();
+  expect(log.labels).toMatchObject({ sensitive: true, sSources: ["private-check"] });
+  const bytes = Buffer.from(log.extract);
+  const finding = { artifactId: "finding", digest: digestBytes(bytes) };
+  await files.put(projectId, bytes);
+  await recordItemText(
+    context,
+    { workflowId: "finding", effectSeq: 0 },
+    {
+      ...finding,
+      kind: "stage_finding",
+      itemId,
+      size: bytes.length,
+      provenance: { ...project.provenance("private-check", log.labels, assignmentId), sourceKind: "check" },
+    },
+  );
+  await keepShipRecord(context, "automatic_return", "return", async () => ({
+    subjectId: itemId,
+    body: { approvalId: "return", number: 1, itemId, assignmentId, ...finding },
+  }));
+
+  // Its writer may read the log and corrects the change, which is then delivered.
+  const writer = await startRun(project, "correction", { item: "EX-3", assignment: assignmentId, writing: baseSha });
+  const key = { logicalTurn: writer.logicalTurn, fence: writer.fence };
+  const bound = await messaging["messaging.bindBatch.v1"](key);
+  if (bound.variant !== "objective_only") expect.unreachable();
+  const { batchId } = bound;
+  const presented = await messaging["messaging.present.v1"]({ ...key, batchId });
+  if (presented.variant !== "objective_only") expect.unreachable();
+  const { turnContentDigest } = presented;
+  // The runner asks this for the labels of the change that it seals.
+  const { labels: written } = await hostStore({ db: project.db, principal: actor, projectId }).policy({
+    ...key,
+    batchId,
+    objectiveRef: bound.objectiveRef,
+    possiblySeen: bound.possiblySeen,
+    deliveryIds: [],
+    turnContentDigest,
+    abandonedStagedRequests: [],
+  });
+  const journalRef = `journal-${"1".repeat(64)}`;
+  await commitTurn(
+    context,
+    aTurnCommit({ ...key, batchId, checkpointId: "corrected", journalRef }),
+    {
+      labels: clean,
+      resultRef: journalRef,
+      summary: {
+        repository: "repo",
+        baseRevision: baseSha,
+        headRevision: headSha,
+        truncated: false,
+        files: [],
+        diffRef: "diff",
+        diffDigest: digest("diff"),
+        commitCount: 1,
+        labels: written,
+      },
+      completion: {
+        ...key,
+        variant: "completed",
+        journalRef,
+        journalDigest: digest("corrected"),
+        wipCommit: headSha,
+        consumedDeliveryIds: [],
+        stagedRequests: [],
+        failureObservations: [],
+        stopReason: "end",
+        turnOutcome: "result",
+        usageRef: journalRef,
+      },
+    },
+    testChannelRules,
+  );
+  await use(writer);
+  await asOwner(`update public.run_fences set run_state='{"tag":"completed"}' where run_id=$1`, [writer.runId]);
+  const ship = { stageId: "ship", traversalId: "traversal-ship" };
+  await move(itemId, { effectSeq: 1, toState: "running" }, { expectedRevision: 1, enter: ship });
+  await move(
+    itemId,
+    {
+      effectSeq: 2,
+      toState: "delivered",
+      stageEvidence: {
+        projectId,
+        itemId,
+        ...ship,
+        assessmentRef: "assessed",
+        acceptedRevisionRef: "accepted",
+        outputs: [{ outputId: "change", outputRef: "finding" }],
+        checkpoints: [],
+      },
+    },
+    { expectedRevision: 2, headRevision: headSha },
+    written,
+  );
+  await move(itemId, { effectSeq: 3, fromState: "delivered", toState: "closed" }, { expectedRevision: 3 }, written);
+
   /** Reads the stored tickets, checks the labels from the builder up to the first turn, and binds that turn. */
   const retro = async (id: string, expected: Labels, build?: typeof retroObjective) => {
     const objective = await readRetroObjective(context, id, Date.now() + 60_000, [], undefined, build);
@@ -327,21 +457,26 @@ it("stored tickets with a sensitive one refuse the retro of the earlier builder,
     return { ...run, bound: messaging["messaging.bindBatch.v1"]({ logicalTurn, fence }) };
   };
 
-  const all: Labels = { ...hidden, uSources: ["hidden-3", "source-1", "source-2"] };
-  const refused = await retro("retro-1", all, earlierRetroObjective);
+  const tickets: Labels = { ...clean, untrusted: true, uSources: ["source-1", "source-2", "source-3"] };
+  // Both retros are read from the same stored tickets and are submitted as they were built. Only the builder differs.
+  const refused = await retro(
+    "retro-1",
+    { ...tickets, sensitive: true, uSources: ["private-check", ...tickets.uSources], sSources: ["private-check"] },
+    earlierRetroObjective,
+  );
   await expect(refused.bound).rejects.toMatchObject({ nonRetryable: true, details: ["unsafe"] });
-  await end(refused.itemId, "task_text_unsafe");
+  await fail(refused.itemId, "task_text_unsafe");
 
   // No ticket has ended since, and the refused retro doesn't use up the tickets.
-  const { bound, logicalTurn, fence } = await retro("retro-2", readable);
-  const batch = await bound;
+  const next = await retro("retro-2", tickets);
+  const batch = await next.bound;
   if (batch.variant !== "objective_only") expect.unreachable();
+  const { logicalTurn, fence } = next;
   const turn = await messaging["messaging.present.v1"]({ logicalTurn, fence, batchId: batch.batchId });
   if (turn.variant !== "objective_only") expect.unreachable();
   const shown = new TextDecoder().decode(stored.get(turn.turnContentDigest));
-  expect(shown).toContain("EX-1");
-  expect(shown).toContain("EX-2");
-  expect(shown).toContain('omittedSensitive\\":{\\"items\\":1');
+  for (const name of ["EX-1", "EX-2", "EX-3"]) expect(shown).toContain(name);
+  expect(shown).toContain('omittedSensitive\\":{\\"items\\":0,\\"summaries\\":1');
   expect(shown).toContain('lastWeek\\":{\\"tickets\\":3');
-  expect(shown).not.toContain("hidden-3");
+  expect(shown).not.toMatch(/private/);
 });

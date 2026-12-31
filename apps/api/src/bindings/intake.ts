@@ -321,6 +321,8 @@ export async function admitWithoutTracker(
           tryNumber,
           ownWorkTypes?.has(workType),
         );
+        // Its admission ends it before any agent, so it needs no checked profile.
+        if (objective.nothingReadable) return start;
         return checkStart(
           start,
           choicesOf(project.choices, { role, profiles }),

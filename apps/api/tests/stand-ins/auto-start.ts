@@ -422,7 +422,10 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         // Without a runner in this stand-in, a valid retro plan stops only at checkStart's check or profile lookup.
         const start = build(1);
         const expected = mode === "retro" ? "profile_not_checked:machine-research" : "profile_missing:profile";
-        if (start.error !== expected) throw new Error(`Invalid retro start plan: ${String(start.error)}`);
+        // One that only has to end needs no profile. As in storage, a refused plan stores nothing.
+        if (onlySensitive && !start.ok) return { variant: "refused", reason: start.error };
+        if (!onlySensitive && start.error !== expected)
+          throw new Error(`Invalid retro start plan: ${String(start.error)}`);
         record(
           JSON.stringify({
             connector: source.connectorInstanceId,
