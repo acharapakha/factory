@@ -275,10 +275,7 @@ async function submitWith<T extends { variant: string; reason?: string }>(
 const startingRole = ({ definition, stageBindings }: WorkTypePackEntry) =>
   stageBindings.find(({ stageId }) => stageId === definition.initialStage)?.primaryRole;
 
-/**
- * Admits an internal source through the ordinary start checks, without tracker state. A retro without readable work ends
- * at its admission, before any agent, so it needs no account and no checked profile.
- */
+/** Admits an internal source through the ordinary start checks, without tracker state. */
 export async function admitWithoutTracker(
   context: ProjectContext,
   { project, setupDigest, profiles: configuredProfiles, ownWorkTypes }: IntakeSource,
@@ -297,8 +294,10 @@ export async function admitWithoutTracker(
   if (!release) return refused(WORK_TYPE_RELEASE_MISMATCH);
   const role = startingRole(chosen);
   if (!role) return refused("invalid_bindings");
+  const [first, ...next] = await roleAccounts(context, project, role);
+  if (!first) return refused("provider_unavailable");
   const scope = { ...project, workType, connectorInstanceId: source, allowedTeamIds: [source] };
-  const submit = (chosenAccount?: RoleAccount) =>
+  const submit = ({ account, profiles }: RoleAccount) =>
     submitIntake(context, {
       source: {
         connectorInstanceId: source,
@@ -322,10 +321,9 @@ export async function admitWithoutTracker(
           tryNumber,
           ownWorkTypes?.has(workType),
         );
-        if (!chosenAccount) return start;
         return checkStart(
           start,
-          choicesOf(project.choices, { role, profiles: chosenAccount.profiles }),
+          choicesOf(project.choices, { role, profiles }),
           chosen,
           release.manifest,
           passed(context.projectId),
@@ -334,12 +332,9 @@ export async function admitWithoutTracker(
       },
       ready: () => ready(context.projectId),
       blockerIds: [],
-      ...(chosenAccount && { account: chosenAccount.account }),
+      account,
       deadlines: trackerDeadlines,
     });
-  if (objective.nothingReadable) return submit();
-  const [first, ...next] = await roleAccounts(context, project, role);
-  if (!first) return refused("provider_unavailable");
   return submitWith(first, next, submit);
 }
 

@@ -285,8 +285,7 @@ interface AutomaticStart extends Automatic {
 }
 interface Automatic {
   readonly blockerIds: readonly string[];
-  /** Absent only for a retro without readable work, which ends at its admission before any agent needs an account. */
-  readonly account?: QuotaQuery;
+  readonly account: QuotaQuery;
   readonly deadlines: (account: QuotaAccount) => { limit: number; outage: number };
 }
 type Decision =
@@ -328,11 +327,7 @@ function admitAuto(
   const { sourceObjectId } = input;
   if (!input.setupDigest || !input.releaseId || !blockerIds.every(validateId) || blockerIds.includes(sourceObjectId))
     invalid("Invalid automatic start");
-  if (!account && !input.ticket.objective.nothingReadable) invalid("Invalid automatic start");
-  const decide = startIntake(ctx, input, build, ready, {
-    ...structuredClone({ blockerIds, ...(account && { account }) }),
-    deadlines,
-  });
+  const decide = startIntake(ctx, input, build, ready, { ...structuredClone({ blockerIds, account }), deadlines });
   return run((tx) => decide(tx));
 }
 
@@ -364,12 +359,13 @@ function startIntake(
     if (auto) {
       if (mode !== "auto") return refused("manual_mode");
       // Accounting locks its row before labels. Stage changes and host cleanup hold the label lock.
-      const account = auto.account && (await lockQuotaAccount(tx, projectId, auto.account));
+      const account = await lockQuotaAccount(tx, projectId, auto.account);
       await labelCursor(tx);
-      if (account) {
-        const [now] = await tx.query(clock);
-        if (now === undefined) throw new Error("Missing database time");
-        const { limit, outage } = auto.deadlines(account);
+      const [now] = await tx.query(clock);
+      if (now === undefined) throw new Error("Missing database time");
+      const { limit, outage } = auto.deadlines(account);
+      // A retro without readable work ends at its admission, before any agent needs the account.
+      if (!ticket.objective.nothingReadable) {
         if (limit > now) return refused("quota_limited");
         if (outage > now) return refused("provider_unavailable");
       }
