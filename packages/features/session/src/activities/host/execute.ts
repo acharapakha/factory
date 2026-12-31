@@ -18,7 +18,7 @@ import type { liveOutput } from "./live-output.ts";
 import type { observations } from "./observer.ts";
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
-import { Refusal, requireHost } from "./private.ts";
+import { interruption, Refusal, requireHost } from "./private.ts";
 import { watchProgress } from "./progress.ts";
 import { forgetConversation, reportWork, saveConversation } from "./unfinished.ts";
 import type { attemptUsage } from "./used.ts";
@@ -35,10 +35,6 @@ export class RuntimeLoss extends Error {
     super(detail !== "stopped" && REASON_CODE.test(detail) ? detail : "runtime_error");
     this.classification = kind;
   }
-}
-export function interruption(signal: AbortSignal) {
-  if (signal.reason instanceof Refusal) return signal.reason;
-  return new Refusal(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stopped");
 }
 export function interrupted(signal: AbortSignal) {
   if (signal.aborted) throw interruption(signal);

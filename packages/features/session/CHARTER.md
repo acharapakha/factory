@@ -174,8 +174,10 @@ The `slotHeldBy` query names the runs that hold the slot this one waits for.
 
 An agent turn interrupted by worker shutdown follows the same journal and fence recovery as a timed-out turn.
 Worker shutdown and a stop recorded by the host cost no recovery, but a heartbeat timeout alone still counts.
-On the runner's stop signal, `stopping()` marks prepared attempts so that a turn still on the queue can tell a stop from a crash.
+On the runner's stop signal, `stopping()` marks prepared attempts so recovery can identify a stop even when the journal is missing or says only that the turn started.
+A recorded loss still counts if the worker shuts down while saving the workspace.
 Other run activities that exhaust their retries with `WorkerShutdown` are scheduled again with the same input.
+An interrupted preparation gets up to five reschedules in all, including any that time out waiting for the host to return.
 When the host has already issued or closed the attempt and cannot repeat preparation, the workflow tries once with a fresh fence.
 A new turn that meets a stranded reservation waits up to sixty times for five seconds before returning the conflict.
 Patch markers preserve the previous behaviour when replaying earlier history.

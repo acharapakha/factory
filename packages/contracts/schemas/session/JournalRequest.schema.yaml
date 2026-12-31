@@ -13,4 +13,5 @@ properties:
   runId: { $ref: "urn:factory:common:RunId:1" }
   logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }
   originalAttemptId: { $ref: "urn:factory:common:AttemptId:1" }
+  originalGeneration: { type: integer, minimum: 0, maximum: 9007199254740991 }
   fence: { $ref: "urn:factory:common:Fence:1" }

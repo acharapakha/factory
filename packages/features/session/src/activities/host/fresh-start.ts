@@ -6,7 +6,7 @@ import type { SessionHostOptions } from "./bindings.ts";
 import type { Resources } from "./cleanup.ts";
 import type { OutputHost } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
-import { requireHost } from "./private.ts";
+import { interruption, requireHost } from "./private.ts";
 import { scan, withhold } from "./scan.ts";
 import { reportWork } from "./unfinished.ts";
 import { type CommandEnd, commandRunner, type Sandbox, workspaceRoot } from "./workspace-tools/container.ts";
@@ -33,6 +33,7 @@ export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal) {
     },
     signal,
   );
+  if (end.kind === "cancelled") throw interruption(signal);
   requireHost(
     end.kind === "exited" && end.exitCode === 0 && !end.outOfMemory && !end.output.dropped,
     "carried_work_unreadable",

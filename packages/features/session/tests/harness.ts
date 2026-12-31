@@ -337,6 +337,7 @@ export class Lab {
     return this.env.client.workflow.getHandle(`run/${f.start.runId}`);
   }
   stopHost!: () => void;
+  startHost!: () => void;
   async run(
     f: {
       start: wire.RunStart;
@@ -365,7 +366,11 @@ export class Lab {
       sinks: timingSink(f.intervals ?? []),
       ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
     });
-    const host = this.env.worker({ activities: fakes("host"), taskQueue: hostQueue("host") });
+    const startHost = () => this.env.worker({ activities: fakes("host"), taskQueue: hostQueue("host") });
+    let host = startHost();
+    this.startHost = () => {
+      host = startHost();
+    };
     const workflowId = `run/${f.start.runId}`;
     this.stopHost = () => host.shutdown();
     const poll = pollHost ? this.env.worker({ activities: fakes("host"), taskQueue: hostQueue(pollHost) }) : undefined;

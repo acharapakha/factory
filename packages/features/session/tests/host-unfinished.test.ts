@@ -9,6 +9,9 @@ import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
+import { CancelledFailure } from "@temporalio/activity";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { savedConversationId, type TurnObservation } from "../src/activities/host/index.ts";
 import { outputBuffer } from "../src/api/index.ts";
 import {
@@ -840,7 +843,7 @@ describe("unfinished writer work", () => {
   });
 
   // Why: the agent didn't make these edits, and the checks of its commit would erase them without a word.
-  it("asks about inherited edits that a commit leaves out, and keeps them", async () => {
+  it.each([false, true])("checks inherited edits left out of a commit (shutdown: %s)", async (shutdown) => {
     const f = writer();
     const host = await f.open();
     await host.ready();
@@ -853,10 +856,12 @@ describe("unfinished writer work", () => {
 
     const target = anotherRun("another-run");
     const next = writer(f.root, target);
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 600_000 }, { logger: temporalLog });
     const { exec } = next.options.containers;
     next.options.containers.exec = async (id, scope, command) => {
       const result = await exec(id, scope, command);
       if (!result.ok || !command.argv.includes("--porcelain=v1")) return result;
+      if (shutdown && next.inputs.length) activity.cancel("WORKER_SHUTDOWN");
       const stdout = (async function* () {
         yield Buffer.from("?? new\0");
       })();
@@ -869,6 +874,18 @@ describe("unfinished writer work", () => {
     };
     const second = await next.open();
     await second.ready();
+    if (shutdown) {
+      await expect(activity.run(second.run, target)).rejects.toBeInstanceOf(CancelledFailure);
+      const { runId, attemptId } = target.fence;
+      const journal = await second.calls["session.readJournal.v1"]({
+        ...lookup,
+        runId,
+        originalAttemptId: attemptId,
+        fence: { ...lookup.fence, runId },
+      });
+      expect(journal).toMatchObject({ phase: "lost", loss: { reason: "stopped" } });
+      return;
+    }
     const result = await second.run(target);
     expect(next.inputs.at(-1)?.objective.text).toContain('still uncommitted in these files:\n"new"');
     expect(result.wipCommit).toBeUndefined();

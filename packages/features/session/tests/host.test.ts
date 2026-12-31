@@ -1569,13 +1569,17 @@ describe("host", () => {
     expect(await host.read()).toMatchObject({ loss: { reason: "runtime_error" } });
   });
 
-  it("a turn queued at an owner stop finds the stopped attempt after restart", async () => {
+  it("journal recovery sees the original stop even if the queued turn never ran", async () => {
     const f = fixtureHost();
     const first = await f.open();
     await first.ready();
     await first.stopping();
     const next = await f.open();
-    await expect(next.run(execution)).rejects.toSatisfy(lost("stopped"));
+    const read = next.calls["session.readJournal.v1"];
+    expect(await read({ ...lookup, originalGeneration: execution.fence.generation })).toMatchObject({
+      variant: "missing",
+      stoppedByFactory: true,
+    });
     await first.end();
   });
 

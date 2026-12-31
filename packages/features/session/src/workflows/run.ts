@@ -1119,17 +1119,19 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const { hostId } = session;
     const current = await attempt();
     requireValid(fenceState);
+    const freeStops = excludeStops();
     const journal = await recoveryJournal(hostId, {
       ...base,
       logicalTurn,
       originalAttemptId: priorFence.attemptId,
+      ...(freeStops && { originalGeneration: priorFence.generation }),
       fence: current,
     });
     const lost = handed ?? { logicalTurn, attemptId: priorFence.attemptId, hostId, stopped: false };
     // A recorded cause wins over shutdown while the host was cleaning up. A timeout alone proves no stop.
     const reason = journal?.variant === "found" && journal.phase === "lost" ? journal.loss?.reason : undefined;
-    const stopped = reason === "stopped" || (!reason && turn.stoppedByFactory);
-    if (!stopped || !excludeStops()) recoveries++;
+    const stopped = reason === "stopped" || (!reason && (turn.stoppedByFactory || journal?.stoppedByFactory));
+    if (!stopped || !freeStops) recoveries++;
     const spent = recoveries > settings.values["run.max_recoveries"];
     judge(lost, journal);
     if (journal?.variant === "found") {

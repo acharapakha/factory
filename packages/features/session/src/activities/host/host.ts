@@ -20,7 +20,7 @@ import { agentFiles, type HostAgent, type HostContainer } from "./agent-comparis
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
 import { attemptPath, type Resources, recover, retryCleanup } from "./cleanup.ts";
-import { execute, interrupted, interruption, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
+import { execute, interrupted, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { freshStarts } from "./fresh-start.ts";
@@ -30,7 +30,7 @@ import { liveOutput } from "./live-output.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { observations } from "./observer.ts";
 import { type Checks, type Prepared, prepare } from "./prepare.ts";
-import { hash, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
+import { hash, interruption, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
 import { forgetConversation } from "./unfinished.ts";
 import { attemptUsage, recoverUsage } from "./used.ts";
@@ -230,7 +230,6 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (!p) {
         requireHost(logicalTurn.projectId === host.projectId, "receipt_mismatch");
         const result = await sealed();
-        if (!result && (await read(attemptPath(root, fence))) === "stopped") throw new Refusal("stopped");
         requireHost(result, "turn_lost");
         const authorized = await host.readTurn(structuredClone(request));
         requireHost(isDeepStrictEqual(authorized.execution, request), "attempt_superseded");
@@ -343,11 +342,13 @@ export async function createSessionHost(options: SessionHostOptions) {
           ? await fresh.captureWork(p, stall, stop)
           : undefined;
       // The owner or deadline can still interrupt while the program closes, a tool finishes or work is captured.
-      if (stall && stop.aborted) loss = lossOf(interruption(stop), started);
-      const stopped = loss.reason === "stopped";
-      // The SDK also cancels a late activity whose heartbeat expired. Only an explicit stop is free.
       const cancel = stop.reason;
-      if (stopped && cancel instanceof CancelledFailure && !["CANCELLED", "WORKER_SHUTDOWN"].includes(cancel.message))
+      const shutdown = cancel instanceof CancelledFailure && cancel.message === "WORKER_SHUTDOWN";
+      if (stall && stop.aborted && !shutdown) loss = lossOf(interruption(stop), started);
+      // Acknowledge shutdown even when the journal must keep the stall that preceded it.
+      const stopped = loss.reason === "stopped" || (stall !== undefined && shutdown);
+      // The SDK also cancels a late activity whose heartbeat expired. Only an explicit stop is free.
+      if (stopped && cancel instanceof CancelledFailure && !shutdown && cancel.message !== "CANCELLED")
         loss = lossOf(new Refusal(cancel.message === "TIMED_OUT" ? "deadline" : "turn_lost"), started);
       // Whatever else went wrong would let the run try again. After a stop, only the journal tells this.
       if (owned && p?.exposed.aborted) loss = lossOf(p.exposed.reason, started);
@@ -665,7 +666,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     activities,
     async stopping() {
       stopping = true;
-      // A turn still on the queue has no activity to cancel and no journal. Keep the stop with its issued token.
+      // Recovery can find this even if the turn never starts or the runner dies before its final write.
       await Promise.all(
         Array.from(runs.values(), async ({ active }) => {
           if (active) await replace(attemptPath(root, active.receipt), "stopped");

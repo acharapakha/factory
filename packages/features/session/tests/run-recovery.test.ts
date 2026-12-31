@@ -49,6 +49,21 @@ function holdSlot(f: ReturnType<typeof fixture>, ms: number, then?: () => Promis
   };
 }
 
+function downtime() {
+  const stopped = Promise.withResolvers<void>();
+  return {
+    stop() {
+      lab.stopHost();
+      stopped.resolve();
+    },
+    async restart() {
+      await lab.env.skipUntil(stopped.promise);
+      await lab.env.sleep("65s");
+      lab.startHost();
+    },
+  };
+}
+
 describe("run recovery", () => {
   afterEach(closeOwnLabs);
   beforeAll(() => lab.open());
@@ -82,22 +97,51 @@ describe("run recovery", () => {
     f.fakes["session.runTurn.v1"] = async (i) => {
       if (f.executions.push(i) === 1) throw ApplicationFailure.nonRetryable("shutdown", "WorkerShutdown");
       await lab.env.replay(lab.handle(f).workflowId);
-      if (f.executions.length === 2)
-        throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
-          kind: "runtime_error",
-          errorClass: "transient",
-          submissionPhase: "before_input",
-          reason: "stopped",
-        });
+      if (f.executions.length === 2) await lab.env.sleep("31s");
       return completion(i);
     };
-    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, originalGeneration }) => {
       // The first loss is already in history, but the recovery decision is still ahead.
       await lab.env.replay(lab.handle(f).workflowId);
-      return { variant: "missing", projectId, runId, logicalTurn };
+      const killed = f.executions[1];
+      if (!killed || originalGeneration !== 2) return { variant: "missing", projectId, runId, logicalTurn };
+      const { journalRef: journalId, journalDigest: digest } = completion(killed);
+      return {
+        variant: "found",
+        projectId,
+        runId,
+        logicalTurn,
+        journalId,
+        digest,
+        fence: killed.fence,
+        batchId: killed.batchId,
+        phase: "started",
+        stoppedByFactory: true,
+      };
     };
     expect((await lab.run(f)).result.variant).toBe("completed");
     expect(f.executions.map((i) => i.fence.generation)).toEqual([1, 2, 3]);
+  });
+
+  it("a queued turn that times out during shutdown costs no recovery", async () => {
+    const f = fixture();
+    f.snapshot.values["run.max_recoveries"] = 0;
+    const host = downtime();
+    const present = f.fakes["messaging.present.v1"];
+    if (!present) expect.unreachable();
+    f.fakes["messaging.present.v1"] = async (input) => {
+      if (input.fence.generation === 1) host.stop();
+      return present(input);
+    };
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn, originalGeneration }) => ({
+      variant: "missing",
+      projectId,
+      runId,
+      logicalTurn,
+      ...(originalGeneration === 1 && { stoppedByFactory: true }),
+    });
+    expect((await lab.run(f, host.restart)).result.variant).toBe("completed");
+    expect(f.executions.map((i) => i.fence.generation)).toEqual([2]);
   });
 
   for (const reason of ["stopped", "host_failure"]) {
@@ -113,6 +157,26 @@ describe("run recovery", () => {
       expect(result.variant).toBe(reason === "stopped" ? "completed" : "failed");
     });
   }
+
+  for (const recovering of [false, true])
+    it(`retries preparation after shutdown outlasts the queue timeout (recovering: ${recovering})`, async () => {
+      const f = fixture();
+      if (recovering) loseTurn(f, false);
+      const provision = f.fakes["session.provision.v1"];
+      if (!provision) expect.unreachable();
+      const host = downtime();
+      const generations: number[] = [];
+      f.fakes["session.provision.v1"] = async (i) => {
+        if (generations.push(i.generation) === (recovering ? 2 : 1)) {
+          host.stop();
+          throw ApplicationFailure.retryable("shutdown", "WorkerShutdown");
+        }
+        return provision(i);
+      };
+      const { result } = await lab.run(f, host.restart);
+      expect(result.variant).toBe("completed");
+      expect(generations).toEqual(recovering ? [1, 2, 2] : [1, 1]);
+    });
 
   for (const repeated of [false, true])
     it(`replaces an interrupted preparation under a new fence (repeated refusal: ${repeated})`, async () => {

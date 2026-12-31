@@ -53,7 +53,7 @@ export class Turn {
     )
       throw error;
     const loss = classifyRuntimeError(report ?? { kind: "timeout" });
-    this.stoppedByFactory = workerShutdown(error) || (report?.reason === "stopped" && !loss.inputPossiblySent);
+    this.stoppedByFactory = workerShutdown(error);
     this.notLaunched = !loss.inputPossiblySent;
     for (const type of loss.turnEvents) this.step({ type });
     return { ...loss, reason: report?.reason, scanDetail: report?.scanDetail };
