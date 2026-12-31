@@ -80,7 +80,11 @@ it("uses the factory base only for an absent pin and reports it once per item", 
   expect(log).toHaveLength(1);
 });
 
-async function buildFixture(cleanup: AsyncDisposableStack, action: "build" | "pull" = "build") {
+async function buildFixture(
+  cleanup: AsyncDisposableStack,
+  action: "build" | "pull" = "build",
+  setup?: { tools: string; instructions?: string; test?: string; answer: (text: string) => string },
+) {
   const { root, options, workspace } = fixtureHost(undefined, undefined, undefined, cleanup);
   const target = { itemId: "work", repository: "repo", baseRevision: "a".repeat(40) };
   const image = `sandbox-base@${hash("base")}`;
@@ -88,13 +92,28 @@ async function buildFixture(cleanup: AsyncDisposableStack, action: "build" | "pu
   let output: string | undefined;
   options.proxy = { containerId: "proxy", settingsFile: join(root, "proxy.json") };
   options.progress = (line) => log.push(line);
+  const files: string[] = [];
+  if (setup) options.ask = async ({ text }) => setup.answer(text);
   const images = projectImages(
-    { image, dockerSocket: "/unused", environment: { run: "container", image: "debian" } },
+    {
+      image,
+      dockerSocket: "/unused",
+      environment: {
+        run: "container",
+        image: "debian",
+        ...(setup && {
+          tools: setup.tools,
+          commands: { install: "npm ci", build: "make all", test: setup.test ?? "mvn test" },
+          ...(setup.instructions && { instructions: setup.instructions }),
+        }),
+      },
+    },
     root,
     { readLaunch: async () => expect.unreachable() },
     () => expect.unreachable(),
     (line) => log.push(line),
-    async ([command]) => {
+    async ([command], _env, _signal, file) => {
+      if (file) files.push(file);
       if (command === "network")
         return {
           code: 0,
@@ -109,7 +128,8 @@ async function buildFixture(cleanup: AsyncDisposableStack, action: "build" | "pu
           ]),
         };
       if (action === "pull" && command === "image") return { code: 1, output: "No such image: debian" };
-      if (command === action && output !== undefined) return { code: 1, output };
+      if (command === action && output !== undefined && (!setup || file?.includes("RUN broken")))
+        return { code: 1, output };
       return { code: 0, output: JSON.stringify([{ Id: hash("base"), Config: {}, RepoDigests: [image] }]) };
     },
   );
@@ -135,7 +155,7 @@ async function buildFixture(cleanup: AsyncDisposableStack, action: "build" | "pu
     mkdirSync(workspace, { recursive: true });
     return requestEnvironment(root, target);
   }
-  return { start, root, target, log };
+  return { start, root, target, log, files };
 }
 
 it("reports a failed Docker pull without suggesting a sandbox grant for the registry", async () => {
@@ -186,4 +206,128 @@ it("keeps only checked build output for the refused item", async () => {
   }
   expect(await start()).toBe(true);
   expect(await environmentFailure(root, target.itemId)).toBeUndefined();
+});
+
+// Why: the trial image must never admit a ticket, even on a repeated start. Only approved lines can.
+it("repairs from the build tail, offers the proposal once and uses the owner's edits", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const questions: string[] = [];
+  const tools = "Java 25 and Maven";
+  const fixture = await buildFixture(cleanup, "build", {
+    tools,
+    instructions: "ENV OWNER=yes",
+    answer(text) {
+      questions.push(text);
+      return JSON.stringify({
+        instructions: [questions.length === 1 ? "RUN broken" : "RUN install"],
+        programs: ["java", "mvn"],
+      });
+    },
+  });
+  expect(await fixture.start("Step 3/5 : RUN broken\nmissing package")).toBe(false);
+  const report = await environmentFailure(fixture.root, fixture.target.itemId);
+  if (!report) expect.unreachable();
+  const proposal = report.slice(report.indexOf("\n") + 1);
+  expect(proposal).toMatch(/^ENV OWNER=yes\n# factory setup /);
+  expect(proposal.split("\n")).toContain(
+    "# Found java, mvn, npm, make. Versions and completeness were not checked. Read the lines before approving.",
+  );
+  expect(report).toContain(`factory project change p-1 --approve-setup ${hash(proposal).slice(7, 23)}`);
+  const checked =
+    "RUN install\nUSER 10001:10001\nRUN command -v java\nRUN command -v mvn\nRUN command -v npm\nRUN command -v make";
+  expect(report).toContain(checked);
+  expect(fixture.files.some((file) => file.includes(checked))).toBe(true);
+  expect(await fixture.start()).toBe(false);
+  expect(questions).toHaveLength(2);
+  expect(questions[0]).toContain(tools);
+  expect(questions[0]).toContain("debian");
+  expect(questions[0]).toContain("mvn test");
+  expect(questions[1]).toContain("missing package");
+  const instructions = proposal.replace("RUN install", "RUN edited");
+  const approved = await buildFixture(cleanup, "build", { tools, instructions, answer: () => expect.unreachable() });
+  expect(await approved.start()).toBe(true);
+  expect(approved.files.some((file) => file.includes("RUN edited"))).toBe(true);
+  const stale = await buildFixture(cleanup, "build", {
+    tools: "gh",
+    instructions,
+    answer: () => JSON.stringify({ instructions: [], programs: ["gh"] }),
+  });
+  expect(await stale.start()).toBe(false);
+  expect(stale.files.join(" ")).toContain("ENV OWNER=yes");
+  expect(stale.files.join(" ")).not.toContain("RUN edited");
+});
+
+it("rejects model checks and shell expressions before building independent program checks", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const answers = [{ checks: ["true"] }, { programs: ["java || true"] }, { programs: ["java", "mvn"] }];
+  const { start, files } = await buildFixture(cleanup, "build", {
+    tools: "Java 25, Maven",
+    answer: () => JSON.stringify({ instructions: [], ...answers.shift() }),
+  });
+  await start();
+  expect(answers).toHaveLength(0);
+  expect(files.join("\n")).toContain("RUN command -v java\nRUN command -v mvn");
+});
+
+it("looks up model names and absolute project commands as the sandbox user", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { start, files } = await buildFixture(cleanup, "build", {
+    tools: "Rust",
+    test: "/opt/rust/bin/cargo test",
+    answer: () => JSON.stringify({ instructions: ["RUN install-rust"], programs: ["cargo"] }),
+  });
+  await start();
+  expect(files.join("\n")).toContain(
+    "USER 10001:10001\nRUN command -v cargo\nRUN command -v npm\nRUN command -v make\nRUN command -v /opt/rust/bin/cargo",
+  );
+});
+
+it("leaves a checkout-relative test command for the mounted repository", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { start, files } = await buildFixture(cleanup, "build", {
+    tools: "Java",
+    test: "./gradlew test",
+    answer: () => JSON.stringify({ instructions: [], programs: ["java"] }),
+  });
+  await start();
+  expect(files.join("\n")).toContain("RUN command -v make");
+  expect(files.join("\n")).not.toContain("gradlew");
+});
+
+// Why: a blocked package host must be actionable after bounded repairs, without widening the network.
+it("ends setup after three attempts with the blocked address and the last build lines", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const questions: string[] = [];
+  const { start, root, target } = await buildFixture(cleanup, "build", {
+    tools: "gh",
+    answer(text) {
+      questions.push(text);
+      return questions.length === 1 ? "bad answer" : JSON.stringify({ instructions: ["RUN broken"], programs: ["gh"] });
+    },
+  });
+  expect(await start("Step 3/7 : RUN broken\nhttps://blocked.example/package\ndownload failed")).toBe(false);
+  expect(questions).toHaveLength(3);
+  const failure = await environmentFailure(root, target.itemId);
+  expect(failure).toContain("3 attempts");
+  expect(failure).toContain("allowedHosts: [open.example, blocked.example]");
+  expect(failure).toContain("download failed");
+});
+
+// Why: neither a failed tool's output nor an encoded model answer may carry secrets across the next boundary.
+it("keeps unsafe diagnostics out of repairs and unsafe model text out of builds", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const questions: string[] = [];
+  const { start, root, target, files } = await buildFixture(cleanup, "build", {
+    tools: "gh",
+    answer(text) {
+      questions.push(text);
+      return questions.length === 1
+        ? JSON.stringify({ instructions: ["RUN broken"], programs: ["gh"] })
+        : '{"instructions":["RUN echo runner\\u002dkey"],"programs":["gh"]}';
+    },
+  });
+  expect(await start("Step 3/7 : RUN broken\nprivate pattern")).toBe(false);
+  expect(questions.join(" ")).not.toContain("private pattern");
+  expect(files.join(" ")).not.toContain("runner-key");
+  expect(await environmentFailure(root, target.itemId)).toContain("secret check");
 });
