@@ -236,6 +236,16 @@ test("an install with var opens only its own tool parts and public certificates,
   );
 });
 
+test("a part that holds the install's linked etc stays closed", async () => {
+  using f = fixture();
+  const bin = f.folder("brew/bin");
+  f.folder("brew/var");
+  symlinkSync(f.folder("brew/conf"), join(f.base, "brew/etc"));
+  f.settings.path = bin;
+  await machineHost(f.settings, f.deps).open(f.input);
+  expect(f.specs[0]?.toolchains.filter((path) => path.startsWith(f.base))).toEqual([bin]);
+});
+
 test("a fresh binding can end every marker, including readers, and unused folders need no cleanup", async () => {
   using f = fixture();
   const first = machineHost(f.settings, f.deps);
