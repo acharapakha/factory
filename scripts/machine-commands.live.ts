@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
@@ -45,7 +45,8 @@ writeFileSync(skill, "instructions", { mode: 0o444 });
 const workspace = folder("workspace");
 const paths = { workspace, cache: folder("cache"), home: folder("home"), temp: folder("tmp"), marker };
 const node = realpathSync(process.execPath);
-const tools = { toolchains: [dirname(dirname(node))], apple: false, env: { PATH: "/usr/bin:/bin" } };
+const nodeRoot = dirname(dirname(node));
+const tools = { toolchains: [nodeRoot], apple: false, env: { PATH: "/usr/bin:/bin" } };
 const commands = machineCommands({ ...paths, ...tools, skills, localPorts: [proxyPort] });
 const scope = { kind: "sandbox", projectId: "test", runId: "test", assignmentId: "test" } as const;
 
@@ -105,6 +106,8 @@ writeFileSync(join(kept, "notes"), "saved");
 const reader = machineCommands({
   ...paths,
   ...tools,
+  // A system-wide Node install must not grant the reader all of /usr/local through the toolchain.
+  toolchains: [nodeRoot === "/usr/local" || nodeRoot === "/usr" ? dirname(node) : nodeRoot],
   marker: readerMarker,
   temp,
   skills,
@@ -121,6 +124,8 @@ try {
     assert.equal(fs.readFileSync(notes, "utf8"), "saved");
     assert.equal(fs.readFileSync(skill, "utf8"), "instructions");
     assert.throws(() => fs.chmodSync(skill, 0o644), {code:"EPERM"});
+    if (${existsSync("/usr/local")})
+      assert.throws(() => fs.readdirSync("/usr/local"), {code:"EPERM"});
     if (fs.existsSync("/dev/ttys000"))
       assert.throws(() => fs.openSync("/dev/ttys000", "r"), {code:"EPERM"});
     for (const file of ["draft", notes, skill + ".new", join(process.env.HOME, "new")])

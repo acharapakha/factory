@@ -23,15 +23,34 @@ function port(n: number) {
 
 // git and the other developer tools of macOS are stubs that load from the installed Xcode and first read there that its
 // license was accepted, so both are always readable.
-const system =
-  "/usr /bin /sbin /System /Library/Developer /Library/Apple /private/etc /private/var/db /private/var/select /dev /Applications/Xcode.app /Library/Preferences/com.apple.dt.Xcode.plist";
+const system = [
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/System",
+  "/Library/Developer",
+  "/Library/Apple",
+  "/private/etc",
+  "/private/var/db",
+  "/private/var/select",
+  "/dev",
+  "/Applications/Xcode.app",
+  "/Library/Preferences/com.apple.dt.Xcode.plist",
+];
+const readerSystem = [
+  "/usr/bin",
+  "/usr/lib",
+  "/usr/libexec",
+  "/usr/share",
+  ...system.filter((p) => p !== "/usr" && p !== "/dev"),
+];
 const subpaths = (paths: readonly string[]) => paths.map((p) => `(subpath "${p}")`).join(" ");
 
 export function machineProfile(spec: MachineSpec, appleFolders?: readonly [string, string]): string {
   const { workspace, cache, home, temp, marker, skills, apple, reader } = spec;
   const folders = [workspace, cache, home];
   const writable = reader ? [temp] : [...folders, temp];
-  const readable = [...system.split(" ").filter((p) => !reader || p !== "/dev"), ...spec.toolchains];
+  const readable = [...(reader ? readerSystem : system), ...spec.toolchains];
   if (skills) readable.push(skills);
   if (reader) {
     if (spec.localPorts.length) throw new Error("A reader cannot have local ports");

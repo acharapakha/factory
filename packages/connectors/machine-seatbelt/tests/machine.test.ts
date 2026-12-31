@@ -34,6 +34,18 @@ test("only readers deny process arguments and restrict process info to the same 
   ]);
 });
 
+test("only readers limit system reads under /usr to the directories needed by tools", () => {
+  expect(machineProfile(spec)).toContain('(subpath "/usr")');
+  const profile = machineProfile({ ...spec, localPorts: [], reader: {} });
+  const reads = profile.split("\n").filter((line) => line.includes("file-read"));
+  expect(reads.join(" ").match(/\(subpath "\/usr[^"]*"\)/g)).toEqual([
+    '(subpath "/usr/bin")',
+    '(subpath "/usr/lib")',
+    '(subpath "/usr/libexec")',
+    '(subpath "/usr/share")',
+  ]);
+});
+
 test("a reader has limited device access and no network, POSIX IPC or Mach lookup rules", () => {
   const profile = machineProfile({ ...spec, apple: true, localPorts: [], reader: { kept: "/kept" } });
   expect(profile).toContain("(deny system-fcntl (fcntl-command 80 110))");
