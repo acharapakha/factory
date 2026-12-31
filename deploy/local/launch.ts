@@ -299,18 +299,23 @@ export function launch(
         ({ projectId }) => !waitingForDependencies.has(projectId),
       );
       if (role === "worker") hosts.forEach(reviewNotice);
-      return hosts.map((p): Program => {
+      return hosts.flatMap((p): Program[] => {
         const job = role === "runner" ? withPlaces(jobs.runner(p), states.get(p.projectId)?.places) : jobs.worker(p);
-        return rehearse({
-          ...job,
-          ...(trial && { env: { ...job.env, FACTORY_HAND_BACK_TRIAL: "1" } }),
-          name: name(role, p),
-          ...(role === "runner" && {
-            onLine: listen(p.projectId),
-            maySitOut: trial !== "candidate" && (several || restored ? "continue" : true),
+        return [
+          ...(role === "runner"
+            ? jobs.machineProxy(p).map((job) => rehearse({ ...job, name: name(job.name, p), project: p.projectId }))
+            : []),
+          rehearse({
+            ...job,
+            ...(trial && { env: { ...job.env, FACTORY_HAND_BACK_TRIAL: "1" } }),
+            name: name(role, p),
+            ...(role === "runner" && {
+              onLine: listen(p.projectId),
+              maySitOut: trial !== "candidate" && (several || restored ? "continue" : true),
+            }),
+            project: p.projectId,
           }),
-          project: p.projectId,
-        });
+        ];
       });
     };
   const workers = start("worker");
@@ -425,11 +430,12 @@ export function launch(
     pair(p: LocalProject, places: number | undefined): Program[] {
       reviewNotice(p);
       confirmed.delete(p.projectId);
-      return (["worker", "runner"] as const).map((role) => ({
-        ...rehearse(role === "runner" ? withPlaces(jobs.runner(p), places) : jobs.worker(p)),
-        name: `${role} ${p.projectId}`,
-        ...(role === "runner" && { onLine: listen(p.projectId) }),
-      }));
+      const named = (job: Program): Program => ({ ...rehearse(job), name: `${job.name} ${p.projectId}` });
+      return [
+        named(jobs.worker(p)),
+        ...jobs.machineProxy(p).map(named),
+        { ...named(withPlaces(jobs.runner(p), places)), onLine: listen(p.projectId) },
+      ];
     },
     /** Whether the API takes tickets for it. False if its runner has no checks, ends or says nothing in time. */
     async confirmed(id: string, signal: AbortSignal) {

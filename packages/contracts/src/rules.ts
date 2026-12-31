@@ -3277,6 +3277,7 @@ const GROWING_ANSWERS = {
     name: true,
     state: true,
     since: true,
+    internet: true,
   } satisfies Fields<RequestProjectResult>,
 } as const;
 

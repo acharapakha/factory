@@ -661,7 +661,7 @@ describe("ticket rounds", () => {
 
   it("cancels during the fourth-round pause on a repeated writer commit", async () => {
     await lab.item({ stagePlans: { implement: writer } }, changingHeads(3, [], true), async (item) => {
-      await item.until("round-four pause", (state) => state.roundHistory?.count === 3 && !!state.roundRetry);
+      await item.until("round-four pause", (state) => !!state.roundRetry);
       await item.command({ variant: "cancel" });
       expect((await item.result()).item.tag).toBe("cancelled");
       expect(item.inputs("pipeline.assessStage.v1")).toHaveLength(3);
@@ -883,6 +883,67 @@ describe("ticket rounds", () => {
       expect(records.find((t) => t.reasonRef)?.reasonRef).toBe("base_clash:src_a.ts");
       expect(host.sent).toStrictEqual(["op-key-2 push", "op-key-2 pr", "op-key-2 merge"]);
     });
+  });
+
+  it("clashes use up no try, however often the target branch moves", async () => {
+    const { entry, stagePlans } = shippedType("ticket-with-review");
+    const reviewed: number[] = [];
+    const { host, fakes } = restless(7, "gate", async () => {
+      host.head++;
+      return { variant: "refused", reason: "base_clash:src_a.ts" };
+    });
+    const factory = healthy();
+    const read = factory["pipeline.readRound.v1"];
+    if (!read) expect.unreachable();
+    await lab.item(
+      { stagePlans, workDefinition: entry.definition },
+      {
+        ...factory,
+        ...fakes,
+        "pipeline.readRound.v1": async (input) => {
+          reviewed.push(await lab.env.currentTimeMs());
+          return { ...(await read(input)), headRevision: `head-${host.head}`, finishedRevision: `head-${host.head}` };
+        },
+      },
+      async (item) => {
+        await approve(item, "appr-8");
+        expect((await item.result()).item.tag).toBe("closed");
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        const stages = records.flatMap(({ enteredStage }) => (enteredStage ? [enteredStage] : []));
+        expect(stages.filter(({ stageId }) => stageId === "implement")).toHaveLength(8);
+        expect(stages.some(({ roundHistory }) => roundHistory)).toBe(false);
+        expect(records.some(({ toState }) => toState === "failed")).toBe(false);
+        expect(reviewed).toEqual(Array(7).fill(reviewed[0]));
+      },
+    );
+  });
+
+  it("a clash after a third return doesn't ask the writer to rethink the change again", async () => {
+    const reasons = ["change_checks_failed", "change_checks_failed", "change_checks_failed", "base_clash:src_a.ts"];
+    let pass = 0;
+    const fakes = healthy();
+    const read = fakes["pipeline.readRound.v1"];
+    if (!read) expect.unreachable();
+    await lab.item(
+      { stagePlans: { implement: writer } },
+      {
+        ...fakes,
+        "pipeline.readRound.v1": async (input) => ({ ...(await read(input)), finishedRevision: `head-${pass}` }),
+        "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
+          const reasonRef = reasons[pass++];
+          return reasonRef
+            ? { variant: "finding", kind: "rejected", findingId: requestId, reasonRef }
+            : { variant: "passed", evidence: { ...scope, assessmentRef: requestId, outputs: [], checkpoints: [] } };
+        },
+      },
+      async (item) => {
+        expect((await item.result()).item.tag).toBe("closed");
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        expect(records.flatMap(({ enteredStage }) => (enteredStage ? [enteredStage.roundHistory?.count] : []))).toEqual(
+          [undefined, undefined, undefined, 3, undefined],
+        );
+      },
+    );
   });
 
   it("an interrupted admission resumes with the same intake signal", async () => {

@@ -56,6 +56,7 @@ const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, pre
 const example = readFileSync(new URL("../project.example.yaml", import.meta.url), "utf8");
 const file = (n: number) =>
   example
+    .replace(/^internet: open\n/m, "") // Model an existing file without the switch.
     .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
     .replace("<uuid>", `11111111-aaaa-4111-8111-11111111111${n}`)
     .replace(/<a model[^>]*>/, "claude-test")
@@ -445,9 +446,10 @@ describe("projects", () => {
   it("only open ignores the host list and the legacy fallback", () => {
     const { home, write } = installation();
     const settings = `${file(1)}\nallowedHosts: [docs.example.org]\n`;
-    write("project.yaml", settings);
+    const path = write("project.yaml", settings);
     const [listed] = readProjects(home, defaults).projects;
     if (!listed) expect.unreachable();
+    expect(readFileSync(path, "utf8")).toBe(settings);
     expect(listed.allowedHosts).toStrictEqual(["docs.example.org"]);
     write("project.yaml", `${settings}internet: open\n`);
     listed.checkFile(true);

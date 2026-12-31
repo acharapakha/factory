@@ -91,12 +91,13 @@ describe("setup", () => {
   it("with one of each nothing is asked, and the written file is one that a start takes", async () => {
     for (const name of ["Claude", "Codex", "Antigravity"]) {
       const { user, at } = home();
+      const said: string[] = [];
       expect(hasProject(at)).toBe(false);
       expect(
         await firstProject(at, { HOME: user }, user, [worker(name), code("octo/widget"), folder], {
           run: async () => undefined,
           terminal: false,
-          say: () => {},
+          say: (line) => said.push(line),
         }),
       ).toBe(undefined);
       expect(hasProject(at)).toBe(true);
@@ -105,6 +106,8 @@ describe("setup", () => {
       const { projects } = readProjects(at.home, machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks()));
       const [only] = projects;
       if (!only) expect.unreachable();
+      expect(only.internet).toBe("open");
+      expect(said.join("\n")).toMatch(/any public internet address.*code can be sent out.*internet: listed/);
       if (only.approvalCode !== false) expect.unreachable();
       if (only.project.workType !== "ticket_with_review") expect.unreachable();
       expect(only.project.configuration.repos).toStrictEqual([

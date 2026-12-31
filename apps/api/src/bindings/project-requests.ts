@@ -50,8 +50,19 @@ export type ProjectSettingsChange = {
   effort?: string;
   workType?: string;
 };
-export type ChangeRequest = RequestIdentity & { change: ProjectSettingsChange; name: string; since: string };
-export type AdditionRequest = RequestIdentity & Addition & { name: string; since: string };
+export type ChangeRequest = RequestIdentity & {
+  change: ProjectSettingsChange;
+  name: string;
+  since: string;
+  internet?: never;
+};
+export type AdditionRequest = RequestIdentity &
+  Addition & {
+    name: string;
+    since: string;
+    /** Decided at acceptance. Older requests without a decision are listed. */
+    internet?: "open" | "listed";
+  };
 export type ProjectRequest = AdditionRequest | ChangeRequest;
 export const isChange = (request: ProjectRequest): request is ChangeRequest => "change" in request;
 
@@ -224,13 +235,16 @@ function isSettingsChange(value: unknown): value is ProjectSettingsChange {
 
 function isRequest(value: unknown, size: number): value is ProjectRequest {
   const identity = ["instanceId", "principalScopeId", "requestId", "name", "since"];
-  if (!fields(value, identity, ["repository", "linearTeam", "providers", "allowedHosts", "change"])) return false;
+  if (!fields(value, identity, ["repository", "linearTeam", "providers", "allowedHosts", "internet", "change"]))
+    return false;
   if (size > ("change" in value ? changeLimit : requestLimit)) return false;
-  const { instanceId, principalScopeId, since, ...input } = value;
+  const { instanceId, principalScopeId, since, internet = "listed", ...input } = value;
   return (
     ("change" in value
       ? fields(value, [...identity, "change"]) && isSettingsChange(value.change)
-      : validateRequestProjectInput(input) && repositoryName(input.repository) !== undefined) &&
+      : validateRequestProjectInput(input) &&
+        repositoryName(input.repository) !== undefined &&
+        (internet === "listed" || (internet === "open" && input.allowedHosts === undefined))) &&
     validateId(instanceId) &&
     validateId(principalScopeId) &&
     uuid(value.requestId) &&
@@ -477,9 +491,10 @@ export async function store(folder: string, request: ProjectRequest) {
   return { status, request: current };
 }
 
-/** Whether both ask for the same. When it was asked doesn't count. */
-export function sameRequest({ since: _a, ...one }: ProjectRequest, { since: _b, ...other }: ProjectRequest) {
-  return isDeepStrictEqual(one, other);
+/** Compare only what was asked. The first acceptance fixes the time and internet access. */
+export function sameRequest(one: ProjectRequest, other: ProjectRequest) {
+  const content = ({ since: _since, internet: _internet, ...input }: ProjectRequest) => input;
+  return isDeepStrictEqual(content(one), content(other));
 }
 
 async function publish(file: string, text: string, key: string) {

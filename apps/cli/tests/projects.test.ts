@@ -40,6 +40,7 @@ async function api(
     lose = 0,
     listed = [],
     stored = "checking",
+    internet,
     silent = false,
     repeat,
     down,
@@ -49,6 +50,7 @@ async function api(
     listed?: readonly Partial<Row>[];
     /** The state in the answer to a request. */
     stored?: Row["state"];
+    internet?: "open" | "listed";
     /** After a request the list never answers. */
     silent?: boolean;
     /** The code that refuses every attempt after the lost ones. */
@@ -117,7 +119,7 @@ async function api(
       if (sent.length <= lose) return response.destroy();
       if (request.url === `/v1/projects/${projectId}/changes`) return answer(accepted(body), 202);
       if (repeat) return refuse(repeat);
-      return answer({ requestId: body.requestId, name: "docs", state: stored, since }, 202);
+      return answer({ requestId: body.requestId, name: "docs", state: stored, since, internet }, 202);
     }
     const last = sent.at(-1);
     if (last) polls += 1;
@@ -293,12 +295,14 @@ describe("projects", () => {
   // Why: a chat has to say what became of the user's wish without knowing how the factory works.
   it("a request is followed until the project is ready, by the command and by the tool", async () => {
     const steps = [{}, { state: "setting_up", projectId }, { state: "ready", projectId }] as const;
-    const shell = await api(steps);
+    const shell = await api(steps, { internet: "open" });
     const { status, stdout, stderr } = await shell.run(...add);
     expect(status, stderr).toBe(0);
-    if (stdout !== "docs: The project is ready. Its tickets can be started.\n") expect.unreachable();
+    expect(stdout).toMatch(/^docs: The project is ready\. Its tickets can be started\./);
+    expect(stdout).toContain("any public internet address, so code can be sent out");
+    expect(stdout).toContain('"internet: listed" limits access to named hosts');
 
-    const chat = await api(steps);
+    const chat = await api(steps, { internet: "listed" });
     const { isError, json } = await chat.call("project_add", {
       repository: asked.repository,
       team: "The folder of tickets: Notes",
@@ -308,6 +312,7 @@ describe("projects", () => {
     if (isError !== false) expect.unreachable();
     if (json.settled !== true) expect.unreachable();
     if (json.project.projectId !== projectId) expect.unreachable();
+    expect(json.project.now).not.toContain("any public internet address");
     expect(chat.sent).toMatchObject([
       {
         repository: "octo/docs",
@@ -318,18 +323,48 @@ describe("projects", () => {
     ]);
   });
 
+  it("warns when a retry creates an open project and only when the server confirms open access", async () => {
+    const ready = [{ state: "ready", projectId }] as const;
+    const open = await api(ready, { internet: "open" });
+    const retry = await open.run(...add, "--request-id", EARLIER);
+    expect(retry.stdout).toContain("any public internet address");
+    for (const server of [await api(ready, { internet: "listed" }), await api(ready)]) {
+      const { status, stdout } = await server.run(...add);
+      expect(status).toBe(0);
+      expect(stdout).not.toContain("any public internet address");
+    }
+  });
+
+  it("warns when an open project is down after its file was written", async () => {
+    const problem = { step: "repository_copy", code: "setup_failed" };
+    const { run } = await api([{ state: "down", projectId, problem }], { internet: "open" });
+    const { status, stderr } = await run(...add);
+    expect(status).toBe(1);
+    expect(stderr).toContain("Setup failed");
+    expect(stderr).toContain("any public internet address");
+  });
+
+  it("warns on a retry while an open project waits for the database", async () => {
+    const problem = { step: "checking", code: "database_unavailable" };
+    const { brief } = await api([{ state: "setting_up", projectId, problem }], { internet: "open" });
+    const { status, json } = await brief(EARLIER);
+    expect([status, json.status, json.requestId]).toStrictEqual([3, "pending", EARLIER]);
+    expect(json.message).toContain("database does not answer");
+    expect(json.message).toContain("any public internet address");
+  });
+
   // Why: A refused setup needs a reason the requester can act on.
   it("a refused request fails and says what to change", async () => {
     const matches = [
       { key: "DOC", name: "Docs" },
       { key: "DOCS", name: "Docs" },
     ];
-    const { run, call } = await api([
-      { state: "refused", problem: { step: "checking", code: "team_ambiguous", matches } },
-    ]);
+    const problem = { step: "checking", code: "team_ambiguous", matches };
+    const { run, call } = await api([{ state: "refused", problem }], { internet: "open" });
     const { status, stderr } = await run(...add);
     if (status !== 1) expect.unreachable();
     expect(stderr).toMatch(/Ask again with the key of the right one: DOC \("Docs"\), DOCS \("Docs"\)\./);
+    expect(stderr).not.toContain("any public internet address");
     const refused = await call("project_add", { repository: asked.repository, team: "Docs" });
     if (refused.isError !== true) expect.unreachable();
     if (refused.json.code !== "team_ambiguous") expect.unreachable();
@@ -416,10 +451,11 @@ describe("projects", () => {
   // Why: "done" would send the agent on to a project that isn't there.
   it("a request that isn't settled in time is pending, also when the list doesn't answer", async () => {
     for (const silent of [false, true]) {
-      const { brief, sent, polls } = await api([{ state: "setting_up", projectId }], { silent });
+      const { brief, sent, polls } = await api([{ state: "setting_up", projectId }], { silent, internet: "open" });
       const { status, json } = await brief();
       expect([status, json.status, json.requestId]).toStrictEqual([3, "pending", sent[0]?.requestId]);
       expect(json.message).toMatch(/^The factory has the request\./);
+      expect(json.message).toContain("any public internet address");
       if (!(polls() > 0)) expect.unreachable("the list was asked");
     }
   });

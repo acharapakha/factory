@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
+import * as files from "node:fs";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import { validateAssemblyReceipt, validateFence, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
@@ -23,6 +25,7 @@ import {
   ticketEnvironment,
 } from "../src/activities/host/index.ts";
 import {
+  askTools,
   callTool,
   closeHostFixtures,
   email,
@@ -243,6 +246,125 @@ describe("host", () => {
       mock.restore();
       jest.useRealTimers();
     }
+  });
+
+  it("prepares a writer on this machine and runs Git in the host workspace without a container", async () => {
+    const f = fixtureHost();
+    f.launch.writer = true;
+    f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+    f.options.repository = async () => ({ path: f.workspace, hosts: ["packages.example.org"] });
+    f.options.proxy = { port: 8081, settingsFile: join(f.root, "settings.json") };
+    const { containers } = f.options;
+    const runtime = { exec: mock(containers.exec), stop: containers.stop, endAll: mock(async () => true) };
+    f.options.machine = { open: async () => ({ runtime, containerId: "local" }) };
+    const open = spyOn(f.options.machine, "open");
+    const inspect = spyOn(containers, "inspectImage");
+    const network = spyOn(containers, "createNetwork");
+    const sandbox = spyOn(containers, "createSandbox");
+    const start = spyOn(containers, "start");
+    const host = await f.open();
+    await host.ready();
+    try {
+      expect(open).toHaveBeenCalledWith({
+        workspace: f.workspace,
+        skills: join(f.root, "skills"),
+        scratch: firstScratch(f.root),
+        proxyPort: 8081,
+        env: expect.objectContaining({ HTTPS_PROXY: expect.stringMatching(/^http:\/\/[a-f0-9]+@127\.0\.0\.1:8081$/) }),
+      });
+      expect(runtime.exec).toHaveBeenCalledWith(
+        "local",
+        { kind: "sandbox", ...scope },
+        { argv: ["sh", "-ec", expect.stringContaining("git config")], workdir: f.workspace },
+      );
+      expect(runtime.endAll).toHaveBeenCalled();
+      for (const call of [inspect, network, sandbox, start]) expect(call).not.toHaveBeenCalled();
+    } finally {
+      await host.end();
+    }
+  });
+
+  // Why: a folder that only exists in a container would leave the agent without its skills.
+  it("without a container a tool reads a skill where the prompt says and can't change it", async () => {
+    const f = fixtureHost();
+    const [skill] = aRelease({ skills: { sample: "How to work" } }).manifest.skills;
+    if (!skill) expect.unreachable();
+    f.launch.skills = [{ skillId: "sample", digest: skill.digest }];
+    f.options.skill = async () => [{ path: "SKILL.md", bytes: Buffer.from("How to work"), executable: false }];
+    f.launch.writer = true;
+    f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+    f.state.head = f.launch.workspace.baseRevision;
+    mkdirSync(f.workspace, { recursive: true });
+    const { exec, stop } = f.options.containers;
+    const runtime: Awaited<ReturnType<NonNullable<typeof f.options.machine>["open"]>>["runtime"] = {
+      stop,
+      endAll: async () => true,
+      async exec(id, target, spec) {
+        const { argv, stdin } = spec;
+        const started = await exec(id, target, spec);
+        if (!started.ok || argv[0] !== "node" || !(stdin instanceof Uint8Array)) return started;
+        // Run the file tool's real source here. Only its standard streams are stand-ins.
+        let reply = "";
+        const readFileSync = (fd: number) => (fd === 0 ? Buffer.from(stdin).toString() : files.readFileSync(fd));
+        // Reading and refusing a change start no process, so that module stays empty.
+        const modules = { "node:fs": { ...files, readFileSync }, "node:path": { posix }, "node:child_process": {} };
+        const load = async (name: keyof typeof modules) => modules[name];
+        const process = { stdout: { write: (text: string) => (reply = text) } };
+        const source = String(argv[2]).replaceAll("import(", "load(");
+        await runInNewContext(source, { process, Buffer, Error, TextDecoder, load });
+        async function* stdout() {
+          yield Buffer.from(reply);
+        }
+        return ok({ ...started.value, stdout: stdout() });
+      },
+    };
+    f.options.machine = { open: async () => ({ runtime, containerId: "local" }) };
+    const answers: string[] = [];
+    let told = "";
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      told =
+        /^Read the SKILL\.md in each of these folders before you start: (.*)\.$/m.exec(f.specs[0]?.prompt ?? "")?.[1] ??
+        "";
+      const path = join(told, "SKILL.md");
+      for (const [name, args] of [
+        ["read_file", { path }],
+        ["write_file", { path, content: "changed" }],
+        ["edit_file", { path, old_text: "How", new_text: "changed" }],
+      ] as const)
+        answers.push(await askTools(f, "tools/call", { name, arguments: args }));
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const host = await f.open();
+    await host.ready();
+    await host.run(execution);
+    expect(told).toBe(join(f.root, "skills/sample"));
+    expect(answers).toEqual([
+      expect.stringContaining("How to work"),
+      expect.stringMatching(/Error: .*outside/),
+      expect.stringMatching(/Error: .*outside/),
+    ]);
+    expect(readFileSync(join(told, "SKILL.md"), "utf8")).toBe("How to work");
+    await host.end();
+  });
+
+  it("refuses a review on this machine before preparing the workspace or opening a sandbox", async () => {
+    const f = fixtureHost();
+    f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+    f.launch.review = {
+      baseRevision: "b".repeat(40),
+      diffDigest: hash("diff"),
+      journalId: `journal-${"c".repeat(64)}`,
+    };
+    f.options.machine = { open: async () => expect.unreachable() };
+    const prepare = spyOn(f.options.workspace, "prepare");
+    const host = await f.open();
+    expect(await host.calls["session.provision.v1"](f.receipt)).toMatchObject({
+      variant: "provision_failed",
+      failingCheck: "machine_review_unsupported",
+    });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(existsSync(firstMarker(f.root))).toBe(false);
   });
 
   // Why: admission alone may choose the image, even for later sessions with a different checkout.

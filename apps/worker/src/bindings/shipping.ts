@@ -479,11 +479,12 @@ export function shipping(
         (delta?.unchanged || (proved && (start === headRevision || delta?.files?.length === 0)))
       )
         return { ...input, kind: "mechanical", joinedBase: baseRevision };
+      // The comparison starts at the clash of what was reviewed, so it shows every edit since, however large.
+      if (delta?.conflictTree) return { ...input, kind: "resolution", conflictTree: delta.conflictTree };
       const files = delta?.files;
       // A replacement counts once on each side. At half, keep the short review.
       if (files && !delta.whitespaceOnly && 2 * lines(files) > lines(before) + lines(summary.files))
         return { ...input, kind: "rewrite" };
-      if (delta?.conflictTree) return { ...input, kind: "resolution", conflictTree: delta.conflictTree };
       if (moved) return { ...input, kind: "join" };
       const open = rows.filter((r) => r.answer?.answer === "ask_owner");
       const focus = open.length === 1 && open[0]?.focus;
@@ -499,7 +500,7 @@ export function shipping(
       comparison: {
         ...comparison,
         baseRevision: planOfReview.conflictTree ?? start,
-        ...(planOfReview.conflictTree && { mergeHead: start }),
+        ...(planOfReview.conflictTree && { mergeHead: start, mergeBase: priorBase }),
         ...(previousMirror && { previousMirror }),
       },
     };
@@ -957,12 +958,13 @@ export function shipping(
       const earlier = await read.earlierLabels(itemId, joined?.from ?? headRevision);
       const labels = earlier.reduce(joinLabels, summary.labels);
       if (labels.sensitive) return undefined;
-      const { diffDigest } = summary;
-      const change = { diffDigest, labels };
+      const { diffDigest, baseRevision } = summary;
+      const mirror = joined?.mirror ?? (await read.changeJournal(itemId, headRevision));
+      const change = { diffDigest, labels, ...(mirror && { merge: { baseRevision, headRevision, mirror } }) };
       const review = await read.review(itemId, true);
       if (review?.phase !== "completed" || review.headRevision !== headRevision) return change;
       const open = await safeObjection(itemId, read, review, summary);
-      return open ? { diffDigest, labels: joinLabels(labels, open.labels), objection: open.objection } : change;
+      return open ? { ...change, labels: joinLabels(labels, open.labels), objection: open.objection } : change;
     },
     async openReview(itemId, read) {
       const review = await read.review(itemId, false, "answered");

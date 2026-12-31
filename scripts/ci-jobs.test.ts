@@ -210,6 +210,7 @@ describe("ci jobs", () => {
       "packages/features/session/src/activities/index.ts": ["isolation features", "isolation races"],
       "apps/migrate/src/main.ts": ["local-stack nats", "local-stack upgrade", "isolation setup", "isolation projects"],
       "apps/proxy/src/main.ts": ["images"],
+      "deploy/local/gate.ts": ["images"],
       "packages/connectors/container-docker/src/index.ts": ["images", "container-runtime"],
       "apps/api/tests/fixtures/items-service.ts": ["isolation items", "isolation approvals"],
       "scripts/git-hooks.ts": ["images"],
