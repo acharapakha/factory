@@ -393,7 +393,8 @@ export async function updateCommand(
   // The factory outlives this update, so it gets only the variables that a start keeps.
   const ask = (file: string, args: readonly string[], given: NodeJS.ProcessEnv) =>
     run(file, args, join(root, "deploy/local"), given);
-  const startEnv = (await restartEnvironment("up", env, ask)) ?? env;
+  const startEnv = (await restartEnvironment("up", env, ask)) ?? { ...env };
+  delete startEnv.FACTORY_HAND_BACK_TRIAL;
   const version = handBack
     ? join(selected(home, env, join(root, "deploy/local"), system.docker).at.data, "new-version.json")
     : undefined;

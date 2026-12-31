@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { runControl } from "../src/bindings/service.ts";
 import { startWorker } from "../src/bindings/start.ts";
 
 const P1 = "11111111-aaaa-4111-8111-111111111111";
@@ -67,6 +68,42 @@ describe("apps/worker process startup", () => {
     FACTORY_SCANNER: "/nowhere/scanner",
     FACTORY_ACCOUNT_FILE: "/nowhere/account",
   };
+
+  it("only a real start publishes its build and starts delivery and recovery", async () => {
+    for (const held of [true, false]) {
+      const events: string[] = [];
+      const status = await startWorker(
+        {
+          ...own,
+          PGHOST: "local",
+          PGDATABASE: "db",
+          FACTORY_SECRETS_ROOT: "/private",
+          ...(held && { FACTORY_HAND_BACK_TRIAL: "1" }),
+        },
+        expect.unreachable,
+        async (config) => {
+          await runControl(
+            config,
+            [],
+            async () => {
+              events.push("publish");
+            },
+            async () => {
+              events.push("serve");
+            },
+            async (_, options, ready) => {
+              events.push(options.held ? "held" : "poll");
+              await ready?.();
+            },
+            (line) => events.push(line),
+          );
+        },
+      );
+      expect(status).toBe(0);
+      const ready = `Worker ready for ${P1}`;
+      expect(events).toEqual(held ? ["held", ready] : ["poll", "publish", ready, "serve"]);
+    }
+  });
 
   it("requires an absolute account file before opening the database", async () => {
     for (const FACTORY_ACCOUNT_FILE of ["", "relative"]) {

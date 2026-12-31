@@ -61,6 +61,8 @@ export interface TurnFacts {
 }
 export type SandboxHosts = readonly string[] | "any";
 export interface SessionHostOptions {
+  /** Check profiles without recovering previous attempts or their usage. */
+  readonly held?: boolean;
   pause?: (ms: number) => Promise<void>;
   /** Resident sessions, including preparation and cleanup. Defaults to one. */
   maxSessions?: number;

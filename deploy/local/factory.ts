@@ -1569,7 +1569,10 @@ export async function up(
   newestBoard = false,
   system: StartSystem = {},
 ): Promise<number> {
-  const original = env;
+  // Only the updater's IPC child can be a trial. Never carry its mark into another launch.
+  const { FACTORY_HAND_BACK_TRIAL, ...original } = env;
+  const trial = kind === "start" && !!system.progress && FACTORY_HAND_BACK_TRIAL === "1";
+  env = original;
   const say = (line: string) => (system.output ?? console).log(line);
   const installed = await checkInstalledStart(system, env);
   const own = addresses(env);
@@ -1686,6 +1689,7 @@ export async function up(
     check,
     {
       room,
+      trial,
       managed: !!choice.pair,
       installed: installed !== undefined,
       refresh: (open) => (system.refreshModels ?? refreshModels)(at.home, open, { env, signal: stop.signal }, say),
@@ -1861,7 +1865,7 @@ export async function up(
     await supervise(
       {
         programs: boot.programs,
-        onProjectFailure: boot.onProjectFailure,
+        onProjectFailure: trial ? () => false : boot.onProjectFailure,
         signal: stop.signal,
         report: say,
         running: save,
@@ -1884,14 +1888,14 @@ export async function up(
             publish();
           }
           ready = true;
-          if (resume || boot.apiOnly()) refuseAdditions();
+          if (trial || resume || boot.apiOnly()) refuseAdditions();
           else
             adding = takeAdditions(programs).catch((error) => {
               say(`This start takes no new projects. ${error instanceof Error ? error.message : ""}`);
               if (!stop.signal.aborted) refuseAdditions();
             });
           tellClosed();
-          if (machine.checkout && env.FACTORY_HAND_BACK_TRIAL !== "1") {
+          if (machine.checkout && !trial) {
             const end = (system.watch ?? watchPath)(version, look);
             stop.signal.addEventListener("abort", end, { once: true });
             stop.signal.addEventListener("abort", () => retry?.(), { once: true });
@@ -1910,7 +1914,7 @@ export async function up(
               `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
               `${boardStatus(logins.board, own.board, off)}\n`,
           );
-          if (kind === "start") {
+          if (kind === "start" && !trial) {
             const canAsk = process.stdin.isTTY && process.stdout.isTTY && !boot.added.missing().length;
             const answer = canAsk ? (question: string) => askLine(question, stop.signal) : undefined;
             void (system.tickets ?? startTickets)(at, env, REPOSITORY, system.run, answer, say).then(

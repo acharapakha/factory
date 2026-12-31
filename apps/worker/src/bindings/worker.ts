@@ -24,6 +24,7 @@ import { programsMayApprove, reviewMayApprove } from "./critical.ts";
 import type { DatabasePlace } from "./database.ts";
 
 export interface WorkerConfig {
+  readonly held?: boolean;
   readonly temporalAddress: string;
   readonly namespaceMode: SupportedNamespaceMode;
   readonly projectId: ProjectId;
@@ -82,6 +83,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
   const port = Number(env.PGPORT?.trim() || 5432);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("PGPORT is not a port");
   return {
+    held: env.FACTORY_HAND_BACK_TRIAL === "1",
     temporalAddress: env.TEMPORAL_ADDRESS?.trim() || "127.0.0.1:7233",
     namespaceMode,
     projectId,

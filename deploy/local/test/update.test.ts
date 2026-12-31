@@ -340,8 +340,17 @@ describe("one command updates the factory", () => {
     );
   });
 
+  it("a manual update also drops a stale trial mark from an already filtered environment", async () => {
+    const { env, state, update } = installation();
+    env[FILTERED] = String(process.pid);
+    env.FACTORY_HAND_BACK_TRIAL = "1";
+    expect((await update()).status).toBe(0);
+    expect(state.startEnv).not.toHaveProperty("FACTORY_HAND_BACK_TRIAL");
+    expect(env.FACTORY_HAND_BACK_TRIAL).toBe("1");
+  });
+
   it("stops the full start before handing back, including after going back", async () => {
-    for (const broken of ["", "worker failed"]) {
+    for (const broken of ["", "worker failed", "runner failed"]) {
       const { state, at, requests, calls, update } = installation();
       state.broken = broken;
       mkdirSync(at.data);
@@ -593,7 +602,7 @@ describe("one command updates the factory", () => {
   it("the factory is started without the update's own variables", async () => {
     const { env, state, update } = installation();
     const kept = { ...env, COMPOSE_PROJECT_NAME: "test", FACTORY_PORT: "18090" };
-    Object.assign(env, kept, { GH_TOKEN: "private" });
+    Object.assign(env, kept, { GH_TOKEN: "private", FACTORY_HAND_BACK_TRIAL: "1" });
     expect((await update()).status).toBe(0);
     expect(state.startEnv).toStrictEqual({ ...kept, [FILTERED]: String(process.pid) });
   });
