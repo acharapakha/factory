@@ -1,5 +1,5 @@
 import type { ProjectId, QuotaObservation, QuotaQuery, QuotaTurn, WorkerStatus } from "@acharapakha/factory-contracts";
-import { condition, log } from "@temporalio/workflow";
+import { condition, log, patched } from "@temporalio/workflow";
 import { type declaredCalls, requireValid } from "./io.ts";
 
 type Calls = ReturnType<typeof declaredCalls>;
@@ -58,7 +58,10 @@ export function quotaActivities(io: Calls, projectId: ProjectId, interrupted: ()
   async function refresh(hostId: string, account: QuotaQuery) {
     const state = await io.quotaState(account);
     requireValid(sameAccount(account, state));
-    if (state.freshness !== "fresh") await schedule(() => poll(hostId, account));
+    // A turn can report a window without its share or its reset. The provider may tell both when it is asked.
+    const partial = state.windows.some((w) => !w.limitReached && (w.remaining === undefined || !w.resetsAt));
+    if (state.freshness !== "fresh" || (partial && patched("ask-partial-quota")))
+      await schedule(() => poll(hostId, account));
   }
 
   async function beforeChoice(status: WorkerStatus, chain: readonly string[], polled?: QuotaQuery) {

@@ -159,6 +159,7 @@ describe("entries", () => {
       "recordTurnTiming",
       "recordTurnUsage",
       "recordWorkInterval",
+      "recordWriterChoice",
       "recoverStageTurns",
       "redirectDelivery",
       "relayOnce",

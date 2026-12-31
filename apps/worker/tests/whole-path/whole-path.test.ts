@@ -494,6 +494,7 @@ describe("the whole path", () => {
             ],
             earlier: async () => undefined,
             writers: async () => seenReviewed?.writers,
+            explain: async () => {},
             quota: async (query) =>
               query.provider === "codex"
                 ? {
