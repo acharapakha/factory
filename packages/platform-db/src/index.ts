@@ -102,6 +102,7 @@ export {
 } from "./repositories/items.ts";
 export {
   confirmLost,
+  confirmRestart,
   noteStandstills,
   recoverStageTurns,
   type Standstill,

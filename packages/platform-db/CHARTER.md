@@ -175,7 +175,14 @@ The machine definitions live in `machines/` and their generated tables live in `
   It answers null for a pending approval, a human step without a report or an open question, for a run that is stopped, suspended or waits for permission, and until 30 seconds after the newest answer was delivered.
   When an answer is stored and no longer on its way, it queues that delivery once more under a key of its own and answers `answer`.
   A repeat is never repeated: when the item still waits after it, the answer is `unknown`.
+  It answers `restart` when the item waits for runs alone, all have closed without one and the sweep would restart the item once its workflow has closed.
+  The restarted workflow must also enter the very stage in which the item waits, so that it repeats no stage that is finished.
+  That excludes a bug after its triage and before its fix, a change in review or shipping, and an item whose current visit has a stored report, a bug result or a plan split among helpers.
+  It also excludes an item that the sweep holds for its owner, any undelivered message to it, an invalid stored start and an item that was restarted within the last hour.
   Otherwise it answers `lost` when the awaited runs or a step at the desk have closed without one, or `unknown` when storage can't tell.
+- `confirmRestart(context, itemId, waits, started, inspect)` is the last check before the workflow of such an item is ended.
+  It asks the server about the item's step and every run, as the sweep does later, and declines when one is open or its history is gone.
+  Then it repeats the check of storage.
 - `noteStandstills(context, found)` keeps these answers as a code on the item's delivered start, or clears them, and never overwrites `workflow_missing`.
   `readTogether` offers them as `standstills(itemIds)`.
 
@@ -381,6 +388,11 @@ It moves only the stored clock. Used codes stay used, a lock keeps its remaining
   Refusal declines a command with `invalid_request` and expiry with `unroutable`, retaining the specific outcome and any consumer recovery.
   Applied commands reference the content-free Update result by operation ID with delivery ID as provenance.
 - **A cancel ends an item whose workflow is gone.** Nobody else could store that end, and one open item keeps every other out. On `target_not_found` for a cancel of a whole item the relay asks `inspect` for the item and for each of its runs, also those that only the closed workflow names, and those that stored their end, because a run stores it before it has cleaned up. An open workflow, and a server that can't be asked, leave the cancel pending. A cancel that expects another revision is declined with `stale_revision`, as the workflow would do.
+- **A pause, stop or resume of a whole item whose workflow is gone is stored by the relay.**
+  It needs the same proof of closure as a cancel and moves the item from `running` to `paused` or back, together with the receipt and the delivery.
+  Missing history declines it with `unroutable`, and an item in another state or at another revision declines it, too.
+  The sweep doesn't restart a paused item, and it queues no restart while a cancel, pause or stop of the item is undelivered.
+  Once a restart of the closed execution is queued, the command stays pending until the new workflow takes it.
 - Missing history can mean a different server or namespace and never proves closure.
   Missing item, predecessor or run history declines cancellation with `workflow_missing`.
   `missingWorkflows(itemIds)` returns sweep warnings and refusals at the current revision, including revision zero.

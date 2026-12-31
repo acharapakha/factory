@@ -4,7 +4,7 @@ import * as sql from "../statements/intakes.ts";
 import { pendingShipment } from "../statements/items.ts";
 import { repository } from "./activity.ts";
 import { recordTakeover, takeoverShipmentPending } from "./items.ts";
-import { type confirmLost, endLost, holdLost } from "./lost-items.ts";
+import { type confirmLost, holdLost, moveLost } from "./lost-items.ts";
 import { enqueueIntent } from "./outbox.ts";
 import { type CommandRequest, disposeCommand } from "./receipts.ts";
 import { invalid } from "./refusal.ts";
@@ -66,7 +66,7 @@ export function takeOverWork(
       );
       return;
     }
-    if (offline && held) await endLost(tx, ctx, offline.item, held, receipt, key, "cancelled");
+    if (offline && held) await moveLost(tx, ctx, offline.item, held, receipt, key, "cancelled");
     const result = await recordTakeover(tx, ctx.projectId, target, key);
     await offline?.close();
     return result;

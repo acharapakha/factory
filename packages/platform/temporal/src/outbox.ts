@@ -12,7 +12,13 @@ import {
   WorkflowExecutionAlreadyStartedError,
   WorkflowUpdateFailedError,
 } from "@temporalio/client";
-import { type DeliveryLimit, missingTarget, type ProjectTemporalClient, type UpdateOutcome } from "./client.ts";
+import {
+  type DeliveryLimit,
+  missingTarget,
+  type ProjectTemporalClient,
+  type UpdateOutcome,
+  type WorkflowPosition,
+} from "./client.ts";
 import { checkIntake, DispatchContractError, type DispatchIntent, dispatchSink } from "./dispatch.ts";
 import { recoveryOf } from "./item-start.ts";
 import { contractPlaces, verifyContract } from "./places.ts";
@@ -114,6 +120,8 @@ type LostTarget =
   | { readonly kind: "human_step"; readonly stepId: string }
   | { readonly kind: "run"; readonly runId: string };
 const RUN = "run/";
+const runsOf = (started: readonly string[]) =>
+  started.filter((id) => id.startsWith(RUN)).map((id) => id.slice(RUN.length));
 
 const invalid = "invalid_dispatch_contract";
 function disposition(answer: UpdateOutcome) {
@@ -162,13 +170,35 @@ export function outboxSink(client: ProjectTemporalClient) {
       const found = await client.inspect(buildRoute({ ...target, projectId }), limit);
       if (found.state !== "closed") return { state: found.state };
       // A child without a database record is known only through its item's history.
-      const runs = found.started.filter((id) => id.startsWith(RUN)).map((id) => id.slice(RUN.length));
+      const runs = runsOf(found.started);
       if (target.kind === "work_item" && found.missingPredecessor) return { state: "incomplete" as const, runs };
       return { state: found.state, runs, ...(found.execution && { execution: found.execution }) };
     },
     /** What an open item's workflow answers to the query. Null when it isn't open. */
     ask: (itemId: string, query: string, limit?: DeliveryLimit) =>
       client.query(buildRoute({ kind: "work_item", projectId, itemId }), query, limit),
+    /** Where an open item's workflow stands. Null when it isn't open or has something under way. */
+    position: (itemId: string, limit?: DeliveryLimit) =>
+      client.position(buildRoute({ kind: "work_item", projectId, itemId }), limit),
+    /**
+     * Ends an item's workflow that waits in vain for `closedRuns`, unless it has moved since. Temporal may still list
+     * those runs as pending. `confirm` gets all the runs that it started.
+     */
+    endWait: (
+      itemId: string,
+      position: WorkflowPosition,
+      closedRuns: readonly string[],
+      confirm: (runIds: readonly string[]) => Promise<boolean>,
+      limit?: DeliveryLimit,
+    ) =>
+      client.endAt(
+        buildRoute({ kind: "work_item", projectId, itemId }),
+        position,
+        "Waits in vain",
+        closedRuns.map((runId) => `${RUN}${runId}`),
+        (started) => confirm(runsOf(started)),
+        limit,
+      ),
     async check(row: StoredDispatch, limit?: DeliveryLimit) {
       try {
         const intent = decode(client, row);

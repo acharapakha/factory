@@ -59,10 +59,8 @@ export const standstills = declare<[readonly string[]], { itemId: string; found:
   },
 );
 
-// Only the original start supplies input. Concurrent sweeps share the outbox key of the closed execution.
-export const restart = declare<[string, string], boolean>(
-  "callback",
-  `with source as (
+// Only the original start supplies input.
+const VALID_START = `source as (
     select o.*,o.preconditions->'start' as input,coalesce(p.status,'received') as status,
       coalesce(p.revision,0) as revision,p.route,p.manifest_id,p.route->-1 as visit,
       case when p.status='stopping' then (select e#>'{body,data,value}'
@@ -78,7 +76,40 @@ export const restart = declare<[string, string], boolean>(
       and (visit is null or (visit ? 'traversalSeq' and input->'stagePlans' ? (visit->>'stageId')))
       and (status not in ('running','paused') or manifest_id is not null)
       and (status<>'stopping' or cancel->>'toState'='stopping')
-  ), queued as (
+  )`;
+// Each of these keeps the item from starting paid work, so a restart waits until the relay has settled it.
+const HALT_QUEUED = `select from public.outbox where state=1 and target_ref=$1
+      and contract='urn:factory:pipeline:OwnerCommand:1' and payload->>'variant' in ('cancel','pause','stop') and not payload ? 'runId'`;
+
+/**
+ * Whether a restart could begin once the item's workflow has closed, and would do again only what the item waits for.
+ * A restarted workflow doesn't enter its last stage but the one that `resumeStored` in the pipeline chooses: `implement`
+ * once the item has been there, `investigate` once research has its brief, and otherwise the first. Only when that is the
+ * stage of the current visit is no finished stage paid for twice. A stored research or bug result of this visit would be,
+ * too, and so would a plan that its writer has split up, with the parts that its helpers have finished.
+ * Not within an hour of the last one: a ticket that comes to stand still again and again must not start paid runs without
+ * a pause. Nor while a message to it is undelivered: its workflow may already have it, and without a workflow it would be
+ * refused.
+ */
+export const restartable = declare<[string], boolean>(
+  "callback",
+  `with ${VALID_START} select true as yes from valid
+    where visit->>'stageId'=case when route @> '[{"stageId":"implement"}]' then 'implement'
+      when input#>>'{workDefinition,typeId}'='research' and exists(select from public.stage_outputs where item_id=$1
+        and output_id='brief' and traversal_id in (select step->>'traversalId' from jsonb_array_elements(route) step)) then 'investigate'
+      else input#>>'{workDefinition,initialStage}' end
+    and not exists(select from public.runs r join public.turns t using(project_id,run_id) where r.item_id=$1
+      and r.traversal_id=visit->>'traversalId' and (t.checkpoint->>'resultDigest' is not null or t.checkpoint->'delegationHead' is not null))
+    and not exists(select from public.outbox where kind=1 and state=1 and target_ref=$1)
+    and not exists(select from public.outbox where kind=1 and target_ref=$1 and dedupe_key like 'recover-%'
+      and contract='urn:factory:pipeline:BoundIntakeSignal:1' and created_at>statement_timestamp()-interval '1 hour')`,
+  () => true,
+);
+
+// Concurrent sweeps share the outbox key of the closed execution.
+export const restart = declare<[string, string], boolean>(
+  "callback",
+  `with ${VALID_START}, queued as (
     insert into public.outbox(project_id,id,kind,dedupe_key,target_ref,contract,payload,preconditions,state,created_at,next_try,attempt_count)
     select project_id,gen_random_uuid(),1,'recover-'||$2,target_ref,contract,payload,
       jsonb_set(preconditions,'{start,recovery}',jsonb_build_object(
@@ -94,11 +125,17 @@ export const restart = declare<[string, string], boolean>(
         'committedOutputs',array(select output_id from public.stage_outputs where item_id=$1
           and traversal_id in (select step->>'traversalId' from jsonb_array_elements(route) step)))),
       1,statement_timestamp(),statement_timestamp(),0 from valid
-    where not exists(select from public.outbox where state=1 and target_ref=$1
-      and contract='urn:factory:pipeline:OwnerCommand:1' and payload->>'variant'='cancel' and not payload ? 'runId')
+    where not exists(${HALT_QUEUED})
     on conflict (project_id,kind,target_ref,topic,dedupe_key) do nothing returning true
   ) select exists(select from queued) as queued from valid`,
   ({ queued }) => queued === true,
+);
+
+export const restartOf = declare<[string, string], boolean>(
+  "callback",
+  `select from public.outbox where kind=1 and state<>3 and target_ref=$1 and dedupe_key='recover-'||$2
+    and contract='urn:factory:pipeline:BoundIntakeSignal:1'`,
+  () => true,
 );
 
 // Recheck under the item and run locks before stopping anything.

@@ -1461,6 +1461,132 @@ describe("temporal", () => {
     }
   });
 
+  // Why: ending a workflow that has moved or still works would throw that work away.
+  it("only the exact workflow that has not moved since the look is ended", async () => {
+    const place = { execution: "last", historyLength: 2 };
+    const history = { history: { events: [startEvent(), {}] } };
+    const attempt = async (answers: readonly object[]) => {
+      const left = [...answers];
+      const { connection, calls } = recordingConnection(({ method }) => {
+        if (method === "describeWorkflowExecution") return left.length > 1 ? left.shift() : left[0];
+        return method === "terminateWorkflowExecution" ? {} : history;
+      });
+      const ended = await outboxSink(clientFor(connection, P1)).endWait("i1", place, ["closed"], async () => true);
+      return { ended, sent: calls.filter(({ method }) => method === "terminateWorkflowExecution") };
+    };
+    const still = described(1, 2);
+    // A closed run that the server still lists as pending is the wait itself.
+    for (const answer of [still, { ...still, pendingChildren: [{ workflowId: "run/closed" }] }]) {
+      const { ended, sent } = await attempt([answer]);
+      expect(ended).toBe(true);
+      expect(sent.map(({ request }) => request)).toMatchObject([
+        { workflowExecution: { workflowId: "wi/i1", runId: "last" }, reason: "Waits in vain" },
+      ]);
+    }
+    for (const answers of [
+      [still, described(1, 3)],
+      [still, described(5, 2)],
+      [still, { ...still, pendingActivities: [{}] }],
+      [still, { ...still, pendingWorkflowTask: {} }],
+      // The end of the run was told during the last check.
+      [
+        { ...still, pendingChildren: [{ workflowId: "run/closed" }] },
+        { ...described(1, 3), pendingChildren: [] },
+      ],
+      ...["run/other", "hs/step", undefined].map((workflowId) => [
+        { ...still, pendingChildren: [{ workflowId: "run/closed" }, { workflowId }] },
+      ]),
+      [
+        {
+          ...still,
+          workflowExecutionInfo: { ...still.workflowExecutionInfo, execution: { workflowId: "wi/i1", runId: "next" } },
+        },
+      ],
+    ])
+      expect(await attempt(answers)).toEqual({ ended: false, sent: [] });
+  });
+
+  // Why: the server would accept the termination after a pause has arrived, and the pause would be lost.
+  it("a message and the end of its workflow exclude each other", async () => {
+    const command = {
+      ...intake(P1),
+      contract: "urn:factory:pipeline:OwnerCommand:1",
+      dedupeKey: COMMAND.commandKey,
+      payload: COMMAND,
+    };
+    const { itemId } = COMMAND;
+    const place = { execution: "last", historyLength: 2 };
+    let duringUpdate = async () => {};
+    let beforeEnd = async () => {};
+    let looks = 0;
+    const { connection, calls } = recordingConnection(async ({ method }) => {
+      if (method === "describeWorkflowExecution") {
+        // The last look has its answer, and the termination hasn't left yet.
+        if (++looks % 2 === 0) await beforeEnd();
+        return described(1, 2);
+      }
+      if (method === "getWorkflowExecutionHistory") return { history: { events: [startEvent(), {}] } };
+      if (method !== "updateWorkflowExecution") return {};
+      await duringUpdate();
+      throw notFound();
+    });
+    const client = clientFor(connection, P1);
+    // The relay and the look have a sink each.
+    const [relay, look] = [outboxSink(client), outboxSink(client)];
+    const end = () => look.endWait(itemId, place, [], async () => true);
+    const sent = () => calls.map(({ method }) => method).filter((name) => /^(update|signal|terminate)/.test(name));
+
+    duringUpdate = async () => expect(await end()).toBe(false);
+    expect(await relay.dispatch(command)).toBe("target_not_found");
+    expect(sent()).toEqual(["updateWorkflowExecution"]);
+    calls.length = 0;
+
+    beforeEnd = async () => {
+      await expect(relay.dispatch(command)).rejects.toThrow(/is being ended. Send the message again/);
+      await expect(relay.dispatch(intake(P1))).rejects.toThrow(/is being ended/);
+    };
+    expect(await end()).toBe(true);
+    expect(sent()).toEqual(["terminateWorkflowExecution"]);
+    calls.length = 0;
+
+    // An end that is declined or fails lets messages through again.
+    duringUpdate = async () => {};
+    expect(await look.endWait(itemId, place, [], async () => false)).toBe(false);
+    await expect(look.endWait(itemId, place, [], () => Promise.reject(new Error("storage")))).rejects.toThrow(
+      "storage",
+    );
+    expect(await relay.dispatch(command)).toBe("target_not_found");
+    expect(sent()).toEqual(["updateWorkflowExecution"]);
+  });
+
+  it("a workflow whose earlier history is gone is not ended, because its end could not be confirmed", async () => {
+    const { connection, calls } = recordingConnection(({ method, request }) => {
+      if (method === "describeWorkflowExecution") return described(1, 2);
+      if (valueAt(request, "execution.runId") === "missing") throw notFound();
+      return { history: { events: [startEvent("missing"), {}] } };
+    });
+    const sink = outboxSink(clientFor(connection, P1));
+    const place = await sink.position("i1");
+    expect(place).toEqual({ execution: "last", historyLength: 2 });
+    if (place) expect(await sink.endWait("i1", place, [], async () => true)).toBe(false);
+    expect(calls.some(({ method }) => method === "terminateWorkflowExecution")).toBe(false);
+  });
+
+  it("a workflow is ended only once its caller has confirmed every run that it started", async () => {
+    for (const confirmed of [true, false]) {
+      const { connection, calls } = recordingConnection(({ method }) => {
+        if (method === "describeWorkflowExecution") return described(1, 2);
+        if (method === "terminateWorkflowExecution") return {};
+        return { history: { events: [startEvent(), startedChild("run/earlier")] } };
+      });
+      const confirm = mock(async (_: readonly string[]) => confirmed);
+      const place = { execution: "last", historyLength: 2 };
+      expect(await outboxSink(clientFor(connection, P1)).endWait("i1", place, [], confirm)).toBe(confirmed);
+      expect(confirm.mock.calls).toEqual([[["earlier"]]]);
+      expect(calls.some(({ method }) => method === "terminateWorkflowExecution")).toBe(confirmed);
+    }
+  });
+
   // Why: a run that was started a moment ago is in no table yet, and it goes on when its item's workflow is terminated.
   it("a closed item names every run that it started, also before it continued as new", async () => {
     const { connection } = recordingConnection(({ method, request }) => {

@@ -42,6 +42,13 @@ Owns per-project Temporal routing, namespace provisioning, scoped project client
 - `clientFor(connection, projectId, options?)`: a client that holds only its project's namespace. It copies every input first, then checks and sends that copy. Before every call it checks the route, that the contract is declared for that workflow, and the IDs at the contract's declared places. An Update uses the command's `commandKey` as its Update ID. When no result comes before the deadline (`updateTimeoutMs`) the outcome is `uncertain`, and sending the same command again returns the result without applying it twice.
 - The client's `query` asks the latest open execution, and answers null when none is open.
   `outboxSink(client).ask` does so for an item.
+- The client's `position` says where the latest open execution stands: its run ID and the length of its history.
+  It answers null while an activity or a workflow task is under way.
+  `endAt` terminates exactly that execution when its history still has that length, its earlier history is available, no child is pending but those that the caller names as closed and the caller confirms all that it ever started, and otherwise changes nothing.
+  Temporal can't tie a termination to the history, so the instant between the last check and the termination stays open.
+  A message and the end exclude each other within one client: `endAt` declines while a signal or an Update is on its way to that workflow, and a message that comes during the end is refused before it is sent, so its sender tries again.
+  All senders to a workflow that `endAt` may end must therefore share one client, as they do in the project's one worker.
+  `outboxSink(client).position` and `endWait` do so for an item.
 - `inspectTemporal(address, requests, options?)` checks each project's namespace, lists every page of running workflows and reads the histories of exact routes across continue-as-new runs. It validates copied routes before connecting. Only a failure naming the requested namespace establishes `missing_namespace`. An `incomplete` project names the failed read and keeps earlier observations, including children found before a missing predecessor. The pass never starts, signals or ends a workflow.
 - `connectProject(address, projectId, clock?)` gives that client a connection of its own and `serveBuild`, which makes new workflows start on this worker's build.
   It also moves running workflows pinned by older workers to automatic upgrades.
