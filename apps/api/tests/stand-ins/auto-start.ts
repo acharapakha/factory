@@ -27,22 +27,21 @@ const { shippedPacks } = await loadPacks();
 
 // The admission binding retains these functions when it loads.
 let currentMode: string;
-/** The project has profiles for its roles, and none has passed a check. */
-const unchecked = () => currentMode === "retro" || currentMode === "retro-sensitive";
 
 async function readRuntimeRelease() {
   const adapter = { version: "1", digest: `sha256:${"a".repeat(64)}` };
   return {
     releaseId: "release",
     manifest: {
-      profiles: unchecked()
-        ? ["machine-lead", "machine-review", "machine-research"].map((profileId) => ({
-            profileId,
-            provider: "codex",
-            adapter,
-            cli: adapter,
-          }))
-        : [],
+      profiles:
+        currentMode === "retro"
+          ? ["machine-lead", "machine-review", "machine-research"].map((profileId) => ({
+              profileId,
+              provider: "codex",
+              adapter,
+              cli: adapter,
+            }))
+          : [],
       components: shippedPacks.map(({ packId, digest }) => ({ kind: "work_type_pack", family: packId, digest })),
     },
   };
@@ -50,7 +49,7 @@ async function readRuntimeRelease() {
 
 async function readCapacityPools(_context: database.ProjectContext, id: string) {
   return [
-    unchecked()
+    currentMode === "retro"
       ? id === "main"
         ? { provider: "any", providerAccountRef: "any-host-login" }
         : { provider: "codex", providerAccountRef: "codex-host-login" }
@@ -362,7 +361,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
               ]),
       }),
     readProjectSetup: async () => {
-      const machine = unchecked();
+      const machine = mode === "retro";
       const profile = { provider: "codex", model: "model", effort: "high" };
       return {
         digest: "setup",
@@ -423,10 +422,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         // Without a runner in this stand-in, a valid retro plan stops only at checkStart's check or profile lookup.
         const start = build(1);
         const expected = mode === "retro" ? "profile_not_checked:machine-research" : "profile_missing:profile";
-        // One that only has to end needs no profile. As in storage, a refused plan stores nothing.
-        if (onlySensitive && !start.ok) return { variant: "refused", reason: start.error };
-        if (!onlySensitive && start.error !== expected)
-          throw new Error(`Invalid retro start plan: ${String(start.error)}`);
+        if (start.error !== expected) throw new Error(`Invalid retro start plan: ${String(start.error)}`);
         record(
           JSON.stringify({
             connector: source.connectorInstanceId,

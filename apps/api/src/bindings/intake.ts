@@ -275,10 +275,7 @@ async function submitWith<T extends { variant: string; reason?: string }>(
 const startingRole = ({ definition, stageBindings }: WorkTypePackEntry) =>
   stageBindings.find(({ stageId }) => stageId === definition.initialStage)?.primaryRole;
 
-/**
- * Admits an internal source through the ordinary start checks, without tracker state. A retro with nothing readable is
- * admitted without a usable profile, and `profileError` then says what the next start of an agent would be refused for.
- */
+/** Admits an internal source through the ordinary start checks, without tracker state. */
 export async function admitWithoutTracker(
   context: ProjectContext,
   { project, setupDigest, profiles: configuredProfiles, ownWorkTypes }: IntakeSource,
@@ -300,7 +297,6 @@ export async function admitWithoutTracker(
   const [first, ...next] = await roleAccounts(context, project, role);
   if (!first) return refused("provider_unavailable");
   const scope = { ...project, workType, connectorInstanceId: source, allowedTeamIds: [source] };
-  let profileError: string | undefined;
   const submit = ({ account, profiles }: RoleAccount) =>
     submitIntake(context, {
       source: {
@@ -325,27 +321,21 @@ export async function admitWithoutTracker(
           tryNumber,
           ownWorkTypes?.has(workType),
         );
-        const { nothingReadable } = objective;
-        const checked = checkStart(
+        return checkStart(
           start,
-          // No other account is tried for a retro that only has to end, so all its profiles are looked at here.
-          nothingReadable ? project.choices : choicesOf(project.choices, { role, profiles }),
+          choicesOf(project.choices, { role, profiles }),
           chosen,
           release.manifest,
           passed(context.projectId),
           configuredProfiles,
         );
-        if (!nothingReadable || !start.ok || checked.ok) return checked;
-        // Its admission ends it before any agent, so the error is only told.
-        profileError = checked.error;
-        return start;
       },
       ready: () => ready(context.projectId),
       blockerIds: [],
       account,
       deadlines: trackerDeadlines,
     });
-  return { ...(await submitWith(first, next, submit)), profileError };
+  return submitWith(first, next, submit);
 }
 
 interface AutomaticRequest {

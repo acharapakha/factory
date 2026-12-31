@@ -278,7 +278,7 @@ ${quoteRetroData({ title, change, expect })}`,
                 report(result.reason);
                 // This one only has to end, so it is offered again until it is taken.
                 if (objective.nothingReadable) delete known.retroDay;
-              } else if (result.profileError) report(result.profileError);
+              }
             }
           }
         } catch {
