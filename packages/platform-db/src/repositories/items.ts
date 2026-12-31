@@ -222,8 +222,19 @@ export function takeoverShipmentPending(): Disposed {
   };
 }
 
-export async function recordTakeover(tx: Tx, project: string, item: string, key: string): Promise<Disposed> {
+export async function recordTakeover(
+  tx: Tx,
+  project: string,
+  item: string,
+  key: string,
+  agentId?: string,
+): Promise<Disposed> {
   await tx.query(takeOver, project, item, key);
+  if (agentId && (await tx.query(sql.item, item))[0]?.takeoverActorId !== agentId)
+    return {
+      variant: "declined",
+      decline: { code: "access_denied", recovery: { variant: "none" } },
+    };
   await tx.query(supersedeTrackerUpdates, item, "pending", "unstarted");
   return { variant: "applied", resultingRef: itemRef(project, "item", item, key) };
 }
@@ -239,7 +250,7 @@ async function finishTakeoverCancellation(tx: Tx, project: string, item: string,
     return;
   const answer = (await tx.query(sql.pendingShipment, item)).length
     ? takeoverShipmentPending()
-    : await recordTakeover(tx, project, item, key);
+    : await recordTakeover(tx, project, item, key, command.receipt.actor.actorId);
   await settleReceipt(tx, project, key, answer);
 }
 

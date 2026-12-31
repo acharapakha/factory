@@ -25,6 +25,10 @@ interface Device {
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const FILE = "logins";
 const MAX_BYTES = 1024 * 1024;
+type McpOrigin = "mcp-read" | "mcp-takeover";
+const mcpOrigin = (origin: ClientPrincipal["origin"]) =>
+  origin === "mcp-read" || origin === "mcp-takeover" ? origin : undefined;
+
 const LIFETIME = 30 * 24 * 60 * 60 * 1000;
 
 export class LoginError extends Error {
@@ -40,7 +44,8 @@ export class LoginError extends Error {
     | "channel"
     | "changed"
     | "chats"
-    | "takeover";
+    | "takeover"
+    | "mcp";
 
   constructor(code: LoginError["code"]) {
     super(code);
@@ -107,7 +112,7 @@ function issuePrincipal(
   instanceId: string,
   via?: string,
   channel: ClientPrincipal["channel"] = "api",
-  origin: "connector" | "chat" | "takeover" = "connector",
+  origin: "connector" | "chat" | "takeover" | McpOrigin = "connector",
 ): ClientPrincipal {
   const session = { kind: "client", accountId: "owner", clientId: randomUUID(), sessionId: randomUUID() } as const;
   if (via !== undefined) {
@@ -184,7 +189,7 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
   return {
     clientAuth: bindClientAuth(load, now),
     /** With `chats` the login is for the owner's chats. Its records name `device` as the one that acted. */
-    async create(device: string, via?: string, channel?: string, chats = false, takeover = false) {
+    async create(device: string, via?: string, channel?: string, chats = false, takeover = false, mcp?: McpOrigin) {
       if (!NAME.test(device) || (via !== undefined && !NAME.test(via))) return fail("name");
       if (
         channel !== undefined &&
@@ -192,11 +197,13 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
       )
         return fail("channel");
       if (chats && (via !== undefined || channel !== undefined)) return fail("chats");
+      if (mcp && (takeover || chats || via !== undefined || channel !== undefined)) return fail("mcp");
       if (takeover && (chats || via !== undefined || channel !== undefined)) return fail("takeover");
       return update((devices) => {
-        if (takeover && !devices.length) return fail("none");
+        if ((takeover || mcp) && !devices.length) return fail("none");
         const index = devices.findIndex((d) => d.device === device);
         const prior = devices[index]?.principal;
+        if (prior && mcpOrigin(prior.origin) !== mcp) return fail("mcp");
         if (prior && (prior.origin === "takeover") !== takeover) return fail("takeover");
         // Neither way: a chat's credential must never come to stand for more, nor another login's for a chat.
         if (prior && (chats || via !== undefined || channel !== undefined) && (prior.origin === "chat") !== chats)
@@ -215,9 +222,9 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
           ? { ...prior, sessionId: randomUUID() }
           : issuePrincipal(
               devices[0]?.principal.actor.instanceId ?? randomUUID(),
-              takeover || chats ? device : via,
+              takeover || chats || mcp ? device : via,
               channel,
-              takeover ? "takeover" : chats ? "chat" : "connector",
+              mcp ?? (takeover ? "takeover" : chats ? "chat" : "connector"),
             );
         let credential = randomBytes(32).toString("base64url");
         const digest = hash(credential).toString("hex");
@@ -253,15 +260,17 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
         ...(principal.actor.via && { via: principal.actor.via }),
         ...(principal.origin === "chat" && { chats: true }),
         ...(principal.origin === "takeover" && { takeover: true }),
+        ...(mcpOrigin(principal.origin) && { mcp: principal.origin === "mcp-takeover" ? "takeover" : "read" }),
       }));
     },
-    async revoke(device: string, takeover = false) {
+    async revoke(device: string, takeover = false, mcp?: McpOrigin) {
       if (!NAME.test(device)) return fail("name");
       await update((devices) => {
         if (!devices.length) return fail("none");
         const index = devices.findIndex((d) => d.device === device);
         const current = devices[index];
         if (!current) return fail("unknown");
+        if (mcpOrigin(current.principal.origin) !== mcp) return fail("mcp");
         if ((current.principal.origin === "takeover") !== takeover) return fail("takeover");
         devices[index] = { ...current, revoked: true };
       });

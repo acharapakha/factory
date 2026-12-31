@@ -20,14 +20,14 @@ Owns issuance, rotation, revocation and verification behind client-auth. The ser
 
 - `bindClientAuth(read, now?)` binds a request to a fresh read of login records and an epoch millisecond clock. It preserves the stored principal, including delegation.
 - `deviceLogins(root, files, now?)` exposes that binding as `clientAuth` and local `create`, `list` and `revoke` operations.
-  `create(device, via?, channel?, chats?, takeover?)` reveals the credential once after commit.
+  `create(device, via?, channel?, chats?, takeover?, mcp?)` reveals the credential once after commit.
   A direct login uses `api` by default or an explicit `api`, `web`, `macos` or `ios`.
   A delegated program login takes only `via`.
-  A chat or takeover login uses its own scope and names the device as the intermediary for the installation owner.
+  A chat, takeover or local MCP login uses its own scope and names the device as the intermediary for the installation owner.
   Choose one login kind when creating a device.
   Reusing the device rotates its session and credential and preserves its channel or delegation.
-  Creating, renewing and revoking a takeover login requires its flag.
-  `list()` includes `channel` for direct logins, `via` for delegated ones, and the `chats` or `takeover` flag when applicable.
+  Creating, renewing and revoking a takeover or local MCP login requires its original grant.
+  `list()` includes `channel` for direct logins, `via` for delegated ones, and `chats`, `takeover` or the `mcp` grant when applicable.
 
 ## State
 

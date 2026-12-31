@@ -489,13 +489,15 @@ async function saveStart(
   };
 }
 
-/** Resolve an owner's takeover and, for a returned change, enqueue the continuation in one transaction. */
-export function resolveTakenOverWork(ctx: ProjectContext, request: CommandRequest) {
-  const { owner, ownerChannel } = repository(ctx);
-  if (!owner || !ownerChannel) invalid("Verified owner required");
+/** Resolve a takeover and, for a returned change, enqueue the continuation in one transaction. */
+export function resolveTakenOverWork(ctx: ProjectContext, request: CommandRequest, checkLogin?: () => Promise<void>) {
+  const { owner, ownerChannel, takeoverGrant, client, actor } = repository(ctx);
+  const delegated = takeoverGrant && client?.origin === "mcp-takeover" && checkLogin !== undefined;
+  if (!(owner && ownerChannel) && !delegated) invalid("Verified owner required");
   const { target, payload, operationName } = request;
   if (operationName !== "ReturnWork" || !validateItemId(target)) invalid("Invalid return");
   const change = payload === "done" ? undefined : payload;
+  if (delegated && change === undefined) invalid("An MCP return requires a working folder");
   if (change !== undefined && !sql.isReturnedChange(change)) invalid("Invalid returned change");
   const refused = (reason: string) => ({
     variant: "declined" as const,
@@ -505,6 +507,9 @@ export function resolveTakenOverWork(ctx: ProjectContext, request: CommandReques
   return disposeCommand(ctx, request, async (tx, key) => {
     await tx.query(sql.lockStarts, ctx.projectId);
     if (!(await tx.query(sql.unresolvedTakeover, target))[0]) return refused("return_requires_takeover");
+    if (delegated && (await tx.query(item, target))[0]?.takeoverActorId !== actor.actorId)
+      return refused("return_requires_takeover");
+    await checkLogin?.();
     if ((await tx.query(pendingShipment, target)).length) return refused("takeover_pending_shipment");
     const original = await intakeOf(tx, target);
     if (!original) return refused("return_missing_intake");

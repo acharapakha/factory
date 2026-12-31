@@ -403,6 +403,34 @@ An update keeps the stored mode and ticket limit. If you already use `auto` with
 
 ## Let an agent use the factory
 
+### Ticket tools for a local MCP client
+
+Give each program its own name and login file. From the repository root, with the owner's `FACTORY_TOKEN` set, create a read-only login like this:
+
+```sh
+(
+  umask 077
+  set -C
+  FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create desk-reader --mcp > "$HOME/.factory/desk-reader.login"
+)
+```
+
+Register the installed command with your MCP client. For Claude Code, run:
+
+```sh
+claude mcp add --transport stdio --env FACTORY_TOKEN_FILE="$HOME/.factory/desk-reader.login" factory -- factory mcp
+```
+
+Other MCP clients can run the same `factory mcp` command over stdio with the same environment variable. From a checkout, use `node /absolute/path/to/deploy/local/factory.ts mcp`. Set `FACTORY_HOME` or `FACTORY_PORT` in the client's environment if the installation uses a different home or API port.
+
+Use `factory_projects` to find project IDs, `factory_queue` to see tracker tickets and `factory_status` to list factory work. `factory_ticket` returns the ticket and the latest item's status and review, when present. Tool results put ticket and review text under `untrustedData`.
+
+For a program that should take over and return work, create a separate named login with `--mcp-takeover` in place of `--mcp` and register its file the same way. Call `factory_take_over` with the item ID. If the result is pending or unknown, repeat it with the returned command ID. After editing a local Git checkout, call `factory_return_work` with the same item ID and the checkout's absolute path. Use the same login for both calls. The factory copies the change and queues a continuation through its usual return checks. If the return could not be confirmed, check the old item's status and the latest item for its ticket before retrying.
+
+Logins expire after 30 days. Use `login revoke <name> --mcp` or `login revoke <name> --mcp-takeover` with the same login root and the owner's token to withdraw a grant.
+
+### Chat tools
+
 Make a separate chat login in the terminal that has your own `FACTORY_TOKEN`. Save it in a file that only you can read or write.
 
 ```sh

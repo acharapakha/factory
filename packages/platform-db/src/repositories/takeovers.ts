@@ -67,7 +67,13 @@ export function takeOverWork(
       return;
     }
     if (offline && held) await moveLost(tx, ctx, offline.item, held, receipt, key, "cancelled");
-    const result = await recordTakeover(tx, ctx.projectId, target, key);
+    const result = await recordTakeover(
+      tx,
+      ctx.projectId,
+      target,
+      key,
+      takeoverGrant ? receipt.actor.actorId : undefined,
+    );
     await offline?.close();
     return result;
   });

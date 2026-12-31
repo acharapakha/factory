@@ -19,6 +19,7 @@ const messages: Record<LoginError["code"], string> = {
   channel: "Invalid login channel.",
   changed: "Cannot change --channel on renewal.",
   chats: "Cannot change --chats on renewal.",
+  mcp: "Use the same MCP grant flag to renew or revoke this login. Choose an unused name for a new grant.",
   takeover: "Use --takeover only to create, renew or revoke a takeover login. Choose an unused name for a new grant.",
 };
 
@@ -77,6 +78,14 @@ export async function operator(
   const [command, verb, device, flag, value] = args;
   if (command === "login") {
     const takeover = flag === "--takeover" && args.length === 4;
+    const mcp =
+      args.length === 4
+        ? flag === "--mcp"
+          ? "mcp-read"
+          : flag === "--mcp-takeover"
+            ? "mcp-takeover"
+            : undefined
+        : undefined;
     if (verb === "list" && args.length === 2) {
       write(`${JSON.stringify(await devices.list())}\n`);
       return;
@@ -87,23 +96,25 @@ export async function operator(
         args.length !== 3 &&
         !chats &&
         !takeover &&
+        !mcp &&
         !(args.length === 5 && (flag === "--via" || flag === "--channel"))
       )
         throw new InvalidCommand();
-      await ownerAtTerminal(chats || takeover, devices, token);
+      await ownerAtTerminal(chats || takeover || mcp !== undefined, devices, token);
       const reveal = await devices.create(
         device,
         flag === "--via" ? value : undefined,
         flag === "--channel" ? value : undefined,
         chats,
         takeover,
+        mcp,
       );
       write(`${reveal()}\n`);
       return;
     }
-    if (verb === "revoke" && device !== undefined && (args.length === 3 || takeover)) {
-      await ownerAtTerminal(takeover, devices, token);
-      await devices.revoke(device, takeover);
+    if (verb === "revoke" && device !== undefined && (args.length === 3 || takeover || mcp)) {
+      await ownerAtTerminal(takeover || mcp !== undefined, devices, token);
+      await devices.revoke(device, takeover, mcp);
       return;
     }
   }

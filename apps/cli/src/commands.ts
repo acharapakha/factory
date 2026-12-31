@@ -176,12 +176,24 @@ export function agentBinding(env: NodeJS.ProcessEnv = process.env): Binding {
   return environmentBinding(env);
 }
 
+/** The local ticket bridge uses only a separate credential and a loopback API. */
+export function localAgentBinding(env: NodeJS.ProcessEnv): Binding {
+  const binding = agentBinding(env);
+  const url = new URL(binding.baseUrl);
+  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.href !== `${url.origin}/`)
+    throw new Refusal("client_unconfigured");
+  return binding;
+}
+
 function supportsPublicV1(versions: Versions): boolean {
   return versions.families.some(({ family, majors }) => family === "public" && majors.includes(1));
 }
 
 type ClientFor = (projectId?: string) => Client;
-type CheckLogin = (binding: Binding, client: ClientFor, call: CallOptions) => Promise<void>;
+type CheckLogin = {
+  verify(binding: Binding, client: ClientFor, call: CallOptions): Promise<void>;
+  allows(operationId: string): boolean;
+};
 const reads = new Set<string>(
   operations.filter(({ method }) => method === "GET").map(({ operationId }) => operationId),
 );
@@ -189,25 +201,29 @@ const reads = new Set<string>(
 const chatOperation = (id: string) => reads.has(id) || id === "SubmitIntake" || id === "RequestProject";
 
 /** Qualify each API and credential before the tool's first request outside capability discovery. */
-export function chatLoginCheck(): CheckLogin {
+export function chatLoginCheck(ticketTools = false): CheckLogin {
+  const allowed = ticketTools ? (id: string) => reads.has(id) || id === "TakeOverWork" : chatOperation;
   let checked: { binding: Binding; allowed: boolean } | undefined;
 
   async function inspect(client: ClientFor, call: CallOptions) {
     const { operations, authorizedChoices, versions } = await client().getCapabilities(call);
     if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
-    if (!operations.every(chatOperation)) return false;
+    if (!operations.every(allowed)) return false;
     // Only a project's operations tell an owner from a chat. The instance can give both the same answer.
     if (!authorizedChoices.length) throw new Refusal("agent_login_unproven");
     const projects = await Promise.all(authorizedChoices.map((id) => client(id).getProjectCapabilities(call)));
-    return projects.every(({ operations }) => operations.every(chatOperation));
+    return projects.every(({ operations }) => operations.every(allowed));
   }
 
-  return async (binding, client, call) => {
-    if (checked?.binding.baseUrl !== binding.baseUrl || checked.binding.token !== binding.token) {
-      checked = undefined;
-      checked = { binding, allowed: await inspect(client, call) };
-    }
-    if (!checked.allowed) throw new Refusal("agent_login_required");
+  return {
+    allows: allowed,
+    async verify(binding, client, call) {
+      if (checked?.binding.baseUrl !== binding.baseUrl || checked.binding.token !== binding.token) {
+        checked = undefined;
+        checked = { binding, allowed: await inspect(client, call) };
+      }
+      if (!checked.allowed) throw new Refusal("agent_login_required");
+    },
   };
 }
 
@@ -316,12 +332,12 @@ export function createCommands(
         ...(beforeSend === undefined ? {} : { beforeSend }),
         onDeprecation: () => {},
       });
-    await checkLogin?.(bound, client, request);
+    await checkLogin?.verify(bound, client, request);
     return { client, store: receiptStore(stateDir, base), binding: { baseUrl: base, token } };
   }
 
-  function requireChatOperations(operations: readonly string[]) {
-    if (checkLogin && !operations.every(chatOperation)) throw new Refusal("agent_login_required");
+  function requireAgentOperations(operations: readonly string[]) {
+    if (checkLogin && !operations.every(checkLogin.allows)) throw new Refusal("agent_login_required");
   }
 
   async function instance(client: ClientFor) {
@@ -329,13 +345,13 @@ export function createCommands(
     if (!supportsPublicV1(await discovery.getVersions(request))) throw new Refusal("unsupported_version");
     const { authorizedChoices, operations, versions } = await discovery.getCapabilities(request);
     if (!supportsPublicV1(versions)) throw new Refusal("unsupported_version");
-    requireChatOperations(operations);
+    requireAgentOperations(operations);
     return { authorizedChoices, operations };
   }
 
   async function projectCapabilities(client: Client) {
     const capabilities = await client.getProjectCapabilities(request);
-    requireChatOperations(capabilities.operations);
+    requireAgentOperations(capabilities.operations);
     return capabilities;
   }
 

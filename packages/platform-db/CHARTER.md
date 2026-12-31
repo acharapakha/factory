@@ -84,6 +84,8 @@ Inside `src/repositories/`, bind an area's operations once with `recordActivityW
   - `resolveScope(principal, ref)` takes the authenticated `ActorRef` and a project ID, or `_instance` for the reserved project. It returns a `ProjectContext` or `not_found`, the same answer for a missing project and a forbidden one. A delegated actor (`onBehalfOf` or `via`) gets `not_found`.
   - A takeover login uses the same sponsor check as a chat and can open only that owner's projects.
     Storage permits it to record a takeover with a live login check and records its own actor in the receipt.
+    Local MCP logins use the same sponsor check.
+    A local MCP takeover login can also return a Git change for its own takeover, with a live login check in the return transaction.
   - With a third argument, `sponsor`, the login of a program (`client`, origin `connector`, with `via`) that acts on behalf of that person opens a project that this person owns, never `_instance`, as a member and not as an owner. What it stores names the program. The caller decides which operations and which project pass a sponsor. The login of a chat (origin `chat`) opens a project the same way. It also reads the human step and the conversation that are addressed to that person. Storage refuses its remarks, reports, directions, admission changes and every write on an approval.
   - `withProjectTx(context, fn)` checks the caller's access again and holds it until the end, so revocation and archive wait. Only the store that issued a context accepts it, and only while the grant or binding is unchanged. An archived project is read-only.
   - `withMachineTx(fn)` runs with an empty scope, so every project table looks empty.

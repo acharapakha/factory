@@ -741,7 +741,7 @@ function onlineTakeOverVerb(commands: Commands): Verb {
       if (args.length !== 1 || !id || !ID.test(id) || typeof commandId !== "string" || !ID.test(commandId))
         return { status: "usage", message: `use ${PROGRAM} take-over <item> [--command-id <id>]` };
       const outcome = await commands.read(project, ["TakeOverWork", "GetCommand"], async (scope, request) => {
-        const delegated = !scope.operations.includes("GetWorkStatus");
+        const delegated = !scope.operations.includes("CancelWork");
         let work = delegated ? undefined : await scope.client.getWorkStatus(id, request);
         if (work && !endWord(work) && work.status !== "stopping") {
           if (!work.revision)

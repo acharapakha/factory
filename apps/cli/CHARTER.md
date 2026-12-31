@@ -164,6 +164,11 @@ On a refused environment build, status quotes the untrusted build output and inc
   Receipts default to the factory's folder.
   Set `FACTORY_STATE_DIR` to an owner-only directory for the login when using more than one principal at an API.
 - `FACTORY_TOKEN_FILE` names a file with a login, for an agent. It wins over `FACTORY_TOKEN`. The file must belong to the user and be closed to others. The receipts of such a login are kept beside it, in `<file>.state`, unless `FACTORY_STATE_DIR` is set.
+- The local launcher runs a ticket-only MCP server over standard input and output with `factory mcp`.
+  It uses the registry for project discovery, the queue, ticket and work reads, and takeovers.
+  The launcher supplies the local return operation.
+  The credential comes only from `FACTORY_TOKEN_FILE` and goes only to the loopback API configured by the launcher or to its local return operation.
+  Tool answers put ticket and review content in `untrustedData`.
 - `factory-mcp` (`src/mcp.ts`) offers the verbs as MCP tools over standard input and output, for an agent without a shell.
   Each tool runs a verb through the registry and shortens the answer.
   It takes its login only from `FACTORY_TOKEN_FILE`, since it inherits the owner's environment, and never reads `client.json`.

@@ -811,9 +811,12 @@ export function workBindings(
     [
       "TakeOverWork",
       async (caller, input, { projectId, id }, _stepUp, check, clean, checkLogin) => {
-        const delegated = caller.origin === "takeover";
+        const delegated = caller.origin === "takeover" || caller.origin === "mcp-takeover";
         const context = await (delegated ? open : openForOwner)(db, caller, projectId);
-        if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
+        if (!context || !validateItemId(id)) return undefined;
+        const work = await readWork(context, id);
+        if (!work || (delegated && work.item?.takenOverAt && work.item.takeoverActorId !== caller.actor.actorId))
+          return undefined;
         const command = readCommand(input);
         if (command.expectedRevision !== undefined || !validateTakeOverWork(command.payload))
           throw new OperationProblem("invalid_request");
@@ -830,6 +833,7 @@ export function workBindings(
         );
         const actor = takeoverActor(item);
         if (!item?.takenOverAt || !actor) return receipt;
+        if (delegated && item.takeoverActorId !== caller.actor.actorId) throw new OperationProblem("access_denied");
         const until = new Date(Date.parse(item.takenOverAt) + CANCELLED_WORK_MS).toISOString();
         const folders =
           host && item.status === "cancelled" && Date.parse(until) > Date.now()
