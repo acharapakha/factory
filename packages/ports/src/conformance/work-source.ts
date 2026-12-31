@@ -992,6 +992,50 @@ function cases(
 
     ...(!full ? [automatic()] : []),
 
+    ...(!full
+      ? [
+          define(
+            "listQueue observes requested tickets outside the open queue",
+            "taken-over tickets keep their own tracker state even when they block no other work",
+            async (harness) => {
+              const { source, inScopeTeamId: teamId, outOfScopeTeamId } = harness;
+              const inventory = harness.gaps?.workflowStates;
+              const expected = new Map<string, string>([[MISSING_ISSUE_ID, "unknown"]]);
+              const categories = [
+                ["completed", "done"],
+                ["canceled", "cancelled"],
+                ["backlog", "open"],
+              ] as const;
+              for (const [category, state] of categories) {
+                if (category !== "completed" && inventory && !inventory.some((entry) => entry.category === category))
+                  continue;
+                const ticket = await harness.seedIssue({
+                  teamId,
+                  title: category,
+                  description: "",
+                  stateId: workflowId(harness, category),
+                });
+                expected.set(ticket.id, state);
+              }
+              const foreign = await harness.seedIssue({ teamId: outOfScopeTeamId, title: "Foreign", description: "" });
+              expected.set(foreign.id, "unknown");
+              const ids = [...expected.keys()];
+              const before = harness.mutationDispatchCount();
+              // A connector may alternate the lookup with a backlog count to stay within its read budget.
+              let queue = succeeded(await source.listQueue(ids));
+              if (!queue.observations) queue = succeeded(await source.listQueue(ids));
+              compare(
+                queue.observations?.map(({ sourceId, state }) => [sourceId, state]).sort(),
+                "deep equal",
+                [...expected].sort(),
+                "independent ticket observations",
+              );
+              compare(harness.mutationDispatchCount(), "same", before, "observation writes");
+            },
+          ),
+        ]
+      : []),
+
     defineExtra(
       "effectDeclarations cover all five write classes with honest caller-controlled fields and safe floors",
       "policy reach evaluation and deterministic authorization rely on every write class declaring honest caller-controlled fields, safe floors and never authorizing absence retries before consistency and expiry are proven",

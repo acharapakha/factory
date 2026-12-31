@@ -6,7 +6,9 @@ import {
   missingWorkflowCommand,
   notMoving,
   PROGRAM,
+  quoted,
   readRoundRetry,
+  type TrackerStatus,
 } from "@acharapakha/factory-contracts/words";
 import { type Approval, approvalCard, mergeOnly } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
@@ -21,7 +23,7 @@ import { directionVerb, resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { statusCosts } from "./spend-text.ts";
-import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
+import { type Progress, type Reason, type Usage, withTrackerStatus, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
 import { suggestionsVerb } from "./suggestions.ts";
 import { answerVerb, steerVerb, talkVerb } from "./talk.ts";
@@ -412,8 +414,19 @@ function readStatus(
 ): Promise<Outcome> {
   return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
     const { client, operations } = scope;
-    let work = await client.getWorkStatus(id, call);
+    async function readWork() {
+      let observation: TrackerStatus | undefined;
+      const work = await client.getWorkStatus(id, {
+        ...call,
+        onTrackerStatuses: (rows) => {
+          if (rows.length === 1) observation = rows[0];
+        },
+      });
+      return withTrackerStatus(work, observation);
+    }
+    let work = await readWork();
     let reason: Partial<Reason> = {};
+    let untrustedBuildOutput: readonly string[] | undefined;
     let progress: Partial<Progress> = {};
     let review: Partial<Review> = {};
     // A server from before this read says nothing about reasons.
@@ -421,15 +434,23 @@ function readStatus(
       // The reason names no revision. It belongs to the status only when the item did not move around it.
       for (let tries = 1; ; tries += 1) {
         const before = work;
-        reason = await client.getWorkReason(id, call);
+        const report: { lines?: readonly string[] } = {};
+        reason = await client.getWorkReason(id, {
+          ...call,
+          onEnvironmentFailure(lines) {
+            report.lines = lines;
+          },
+        });
+        untrustedBuildOutput = report.lines;
         if (operations.includes("GetWorkProgress")) progress = await client.getWorkProgress(id, call);
         if (operations.includes("GetWorkReview")) review = await client.getWorkReview(id, call);
-        work = await client.getWorkStatus(id, call);
+        work = await readWork();
         // A start that is refused has no transition, so its revision stays and only the status changes.
         if (work.revision === before.revision && work.status === before.status) break;
         if (tries === 3) return { status: "refused", code: "request_failed" };
       }
     }
+    if (reason.endReason !== "environment_refused" || work.status !== "cancelled") untrustedBuildOutput = undefined;
     // A resumed writer may be idle while its question is still open. Members can read status alone.
     const talk =
       work.status !== "running" && work.status !== "paused"
@@ -525,6 +546,7 @@ function readStatus(
             : stalled,
       }),
       ...reason,
+      ...(untrustedBuildOutput && { untrustedBuildOutput }),
       ...progress,
       ...review,
       openQuestion,
@@ -558,6 +580,11 @@ function readStatus(
       data: { ...data, ...(extras?.result && { earlierChangeResult: extras.result }) },
       text: [
         told,
+        ...(untrustedBuildOutput
+          ? ["Untrusted build output", ...untrustedBuildOutput.map((line) => `  ${quoted(line)}`)]
+          : reason.endReason === "environment_refused"
+            ? ["Build output unavailable. Check the runner log."]
+            : []),
         ...(deliveryOrder ? [deliveryLine(deliveryOrder)] : []),
         ...(extras?.earlier ? [`Earlier try: ${extras.earlier}`] : []),
         ...(extras?.costs ?? []),
@@ -653,9 +680,43 @@ function cancelVerb(commands: Commands): Verb {
 }
 
 export function terminalVerbs(commands: Commands): readonly Verb[] {
+  async function showStatus(itemId: string, project: string | undefined, json: boolean, seconds?: number) {
+    const shown = { json, showCosts: !json };
+    if (seconds === undefined) return readStatus(commands, project, itemId, shown);
+    let last: Look | undefined;
+    const seen = (look: Look) => {
+      last = look;
+    };
+    const outcome = await lookUntil(
+      () => readStatus(commands, project, itemId, { ...shown, seen }),
+      seconds,
+      () => last?.goesOn === true,
+      commands.clock,
+    );
+    return outcome.status === "ok" && last ? last.complete() : outcome;
+  }
+  const start = startVerb(commands);
   return [
     ticketVerb(commands),
-    startVerb(commands),
+    {
+      ...start,
+      summary: `${start.summary} With --wait <seconds>, show the item's status after starting.`,
+      options: { ...start.options, wait: { type: "string" } },
+      async run(call) {
+        const seconds = waitSeconds(call.options.wait);
+        if (call.options.wait !== undefined && seconds === undefined)
+          return { status: "usage", message: `Use --wait with 1 to ${MAX_WAIT_SECONDS} seconds.` };
+        const outcome = await start.run(call);
+        if (outcome.status !== "applied") return outcome;
+        if (seconds === undefined) {
+          const status = commandLine(outcome.project, "ticket", "status", outcome.result.id);
+          if (!call.options.json) call.show([`The project may still be preparing. Check with ${status}`]);
+          return outcome;
+        }
+        call.show([`Applied: ${outcome.commandId} (${outcome.project}). Item: ${outcome.result.id}.`]);
+        return showStatus(outcome.result.id, outcome.project, call.options.json === true, seconds);
+      },
+    },
     listVerb(commands),
     stepsVerb(commands),
     {
@@ -679,20 +740,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           if (found.status !== "ok") return found;
           ({ itemId } = found.data as { itemId: string });
         }
-        const json = options.json === true;
-        const shown = { json, showCosts: !json };
-        if (seconds === undefined) return readStatus(commands, project, itemId, shown);
-        let last: Look | undefined;
-        const seen = (look: Look) => {
-          last = look;
-        };
-        const outcome = await lookUntil(
-          () => readStatus(commands, project, itemId, { ...shown, seen }),
-          seconds,
-          () => last?.goesOn === true,
-          commands.clock,
-        );
-        return outcome.status === "ok" && last ? last.complete() : outcome;
+        return showStatus(itemId, project, options.json === true, seconds);
       },
     },
     talkVerb(commands),

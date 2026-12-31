@@ -5,6 +5,7 @@ import type {
   IssueFacts,
   ObjectAuthorshipEvidence,
   QueueDependencyState,
+  QueueObservation,
   QueueReader,
   RenderedWorkSourcePayload,
   UnattributedAuthorshipReason,
@@ -469,8 +470,10 @@ export function connect(
         return ok({ issues, endCursor: String(end), hasNextPage: end < all.length });
       }),
 
-    listQueue: () =>
+    listQueue: (observeIds = []) =>
       attempt(async () => {
+        const wanted = new Set(observeIds);
+        const observed = new Map<string, QueueObservation["state"]>();
         const all = await api.tickets();
         const links = await api.links();
         const dependency = async (id: string) => {
@@ -492,6 +495,17 @@ export function connect(
           const category = (await stateOf(ticket))?.category;
           if (category === undefined || !CATEGORIES.includes(category))
             return fail({ kind: "malformed_payload", reason: "unknown queue state category" });
+          if (wanted.has(ticket.id)) {
+            const state =
+              category === "completed"
+                ? "done"
+                : category === "canceled"
+                  ? "cancelled"
+                  : category === "duplicate"
+                    ? "unknown"
+                    : "open";
+            observed.set(ticket.id, state);
+          }
           if (category === "triage" || category === "backlog") backlog += 1;
           if (category !== "unstarted" && category !== "started") continue;
           const blockers = links.filter((link) => link.type === "blocks" && link.to === ticket.id);
@@ -507,7 +521,14 @@ export function connect(
             dependsOn: await Promise.all(blockers.map((link) => dependency(link.from))),
           });
         }
-        return ok({ tickets, complete: true, backlog: { count: backlog, complete: true } });
+        return ok({
+          tickets,
+          complete: true,
+          backlog: { count: backlog, complete: true },
+          ...(wanted.size > 0 && {
+            observations: [...wanted].map((sourceId) => ({ sourceId, state: observed.get(sourceId) ?? "unknown" })),
+          }),
+        });
       }),
 
     listWorkflowStates: (teamId) =>

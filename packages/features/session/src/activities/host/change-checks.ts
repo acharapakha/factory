@@ -112,7 +112,7 @@ export async function runChangeChecks(
 
   const exec = (program: string[], limitMs: number, head = 0, tail = 0) => {
     const argv = ["bash", "-c", freshHome, "check", ...program];
-    return runner.run({ argv, workdir: "/workspace", limitMs, keep: { head, tail } }, signal);
+    return runner.run({ argv, limitMs, keep: { head, tail } }, signal);
   };
   const git = (...args: string[]) => exec([...prepareGit, ...args], GIT_LIMIT_MS, 1024 * 1024);
   const passed = (end: CommandEnd) => end.kind === "exited" && end.exitCode === 0;

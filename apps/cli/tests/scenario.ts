@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { canonicalJson, type createClient } from "@acharapakha/factory-contracts/sdk";
-import { roundRetryReason } from "@acharapakha/factory-contracts/words";
+import { roundRetryReason, TRACKER_STATUS_HEADER } from "@acharapakha/factory-contracts/words";
 import { api, cli, factoryEnvironment } from "./cli-fixture.ts";
 
 type Client = ReturnType<typeof createClient>;
@@ -324,6 +324,7 @@ function replies(scenario: string) {
           ended: "failed",
           "new-reason": "failed",
           cancelled: "cancelled",
+          "build-refused": "cancelled",
           takeover: "taken_over",
           closed: "closed",
           "closed-unproven": "closed",
@@ -399,6 +400,7 @@ function replies(scenario: string) {
         ...((scenario === "ended" || (scenario.endsWith("-meanwhile") && reads > 1)) && { endReason: "ci_failed" }),
         ...(scenario === "closed-unproven" && { endReason: "workflow_end_unproven:op-1" }),
         ...(scenario === "cancelled" && { endReason: "owner_cancelled" }),
+        ...(scenario === "build-refused" && { endReason: "environment_refused" }),
         ...(["ci-wait", "red-wait", "host-wait", "before-progress", "step-under-way"].includes(scenario) && {
           ciWaitUntil: "2099-01-02T05:04:05.000Z",
         }),
@@ -602,7 +604,11 @@ function replies(scenario: string) {
           return { projectId, items: [{ ...open, status: { ...open.status, stage, tasks } }] };
         }
         if (scenario === "takeover") {
-          const status = { ...failed.status, status: "taken_over", lastTransitionAt: "2026-01-02T03:04:05.000Z" };
+          const status = {
+            ...failed.status,
+            status: "taken_over",
+            lastTransitionAt: "2026-01-02T03:04:05.000Z",
+          };
           return { projectId, items: [{ ...failed, status, reason: { projectId, itemId: status.itemId } }] };
         }
         if (scenario === "nothing-started") return { projectId, items: [] };
@@ -999,6 +1005,8 @@ export function terminalServer(
     const route = routes.find((op) => op.method === req.method && op.pattern.test(pathname));
     if (!route || (scenario === "disconnect" && pathname.includes("item-1"))) return res.destroy();
     const { operationId: name } = route;
+    if (scenario === "takeover" && (name === "ListWork" || name === "GetWorkStatus"))
+      res.setHeader(TRACKER_STATUS_HEADER, JSON.stringify([["done", "2026-01-02T03:12:34.000Z"]]));
     if (name === "GetApprovalMark" && scenario === "mark-expired") return send(problem("unauthenticated", 401), 401);
     if (name === "GetWriterConversation" && scenario === "talk-lost") return res.destroy();
     if (name === "GetWriterConversation" && scenario === "talk-withheld")
@@ -1021,6 +1029,10 @@ export function terminalServer(
         ? Object.fromEntries(searchParams)
         : JSON.parse(Buffer.concat(await req.toArray()).toString());
     const value = handlers.get(name)?.(input, route.pattern.exec(pathname)?.groups ?? {}, proof);
+    if (name === "GetWorkReason" && scenario === "build-refused") {
+      const output = 'Step 2/3 : RUN install\nPackage "café" failed\nUse allowedHosts: [packages.example]';
+      res.setHeader("Factory-Environment-Failure", Buffer.from(output).toString("base64"));
+    }
     if (name === "ListSuggestionWork" && value && typeof value === "object" && "suggestions" in value) {
       const list = value.suggestions as { id?: string; state?: string }[];
       const commits = list.map((s) =>

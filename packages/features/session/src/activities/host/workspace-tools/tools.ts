@@ -7,10 +7,12 @@ import {
   type Command,
   type CommandEnd,
   commandRunner,
+  defaultWorkspaceRoot,
   keepAll,
   type Output,
   type Sandbox,
   type WatchCommand,
+  workspaceRoot,
 } from "./container.ts";
 import { type FileInput, type FileProblem, type FileReply, type FileRequest, fileTool } from "./file-tool.ts";
 
@@ -44,7 +46,10 @@ interface Definition {
   };
 }
 
-const path = (what: string): Property => ({ type: "string", description: `${what}, relative to /workspace.` });
+const path = (workspace: string, what: string): Property => ({
+  type: "string",
+  description: `${what}, relative to ${workspace}.`,
+});
 const define = (
   name: string,
   description: string,
@@ -63,10 +68,10 @@ const network = (hosts: SandboxHosts) =>
       ? `The network allows only HTTPS to ${hosts.join(", ")}.`
       : "There is no network.";
 
-const runTool = (hosts: SandboxHosts = []) =>
+const runTool = (workspace: string, hosts: SandboxHosts = []) =>
   define(
     "run",
-    `Run a Bash command in /workspace and return its output and exit code. When it ends, every process it started ends too, so start and use a server in the same command. ${network(hosts)}`,
+    `Run a Bash command in ${workspace} and return its output and exit code. When it ends, every process it started ends too, so start and use a server in the same command. ${network(hosts)}`,
     {
       command: { type: "string", maxLength: 65_536, description: "The Bash command." },
       timeout_seconds: {
@@ -79,13 +84,13 @@ const runTool = (hosts: SandboxHosts = []) =>
     ["command"],
   );
 
-/** The full list checked at startup. */
-export const definitions: readonly Definition[] = [
+const defaultSkills = "/etc/factory/skills";
+const fileTools = (workspace: string, skills: string): readonly Definition[] => [
   define(
     "read_file",
-    "Read a text file in the workspace, or one of the run's skills below /etc/factory/skills. A long file is cut, and the answer says where to go on.",
+    `Read a text file in the workspace, or one of the run's skills below ${skills}. A long file is cut, and the answer says where to go on.`,
     {
-      path: path("The file"),
+      path: path(workspace, "The file"),
       start_line: { type: "integer", minimum: 1, description: "The first line to show. Default 1." },
     },
     ["path"],
@@ -93,14 +98,14 @@ export const definitions: readonly Definition[] = [
   define(
     "write_file",
     "Create a file in the workspace or replace all of its content. Missing folders are created.",
-    { path: path("The file"), content: { type: "string", description: "The whole new content." } },
+    { path: path(workspace, "The file"), content: { type: "string", description: "The whole new content." } },
     ["path", "content"],
   ),
   define(
     "edit_file",
     "Replace one piece of text in a file. old_text must match exactly and occur once in the file.",
     {
-      path: path("The file"),
+      path: path(workspace, "The file"),
       old_text: { type: "string", description: "The text to replace, with enough around it to be unique." },
       new_text: { type: "string", description: "The text to put there. Empty removes old_text." },
     },
@@ -111,12 +116,17 @@ export const definitions: readonly Definition[] = [
     "Search the text files of a folder for lines that match an extended regular expression (grep -E). Skips .git and node_modules.",
     {
       pattern: { type: "string", maxLength: 4096, description: "The extended regular expression." },
-      path: path("The folder to search. Default: the whole workspace"),
+      path: path(workspace, "The folder to search. Default: the whole workspace"),
       files: { type: "string", maxLength: 256, description: "Only files whose name matches this, such as *.ts." },
     },
     ["pattern"],
   ),
-  runTool(),
+];
+
+/** The full list checked at startup. */
+export const definitions: readonly Definition[] = [
+  ...fileTools(defaultWorkspaceRoot, defaultSkills),
+  runTool(defaultWorkspaceRoot),
 ];
 
 type Arguments = Readonly<Record<string, string | number>>;
@@ -144,8 +154,8 @@ function checkArguments({ inputSchema }: Definition, input: unknown): Arguments 
 }
 const text = (values: Arguments, name: string) => String(values[name] ?? "");
 
-const problems: Readonly<Record<FileProblem, string>> = {
-  outside: "the path leads outside /workspace, or through a link that leads nowhere",
+const problems: Readonly<Record<FileProblem, string | ((workspace: string) => string)>> = {
+  outside: (workspace) => `the path leads outside ${workspace}, or through a link that leads nowhere`,
   missing: "there is no such file or folder",
   not_a_file: "this is not a regular file",
   not_a_folder: "this is not a folder, or a part of the path is a file",
@@ -208,8 +218,8 @@ export function framed(text: string) {
 
 export interface ToolOptions extends Sandbox {
   readonly watch?: WatchCommand;
-  /** Canonical absolute paths. Only set osSandboxed when the OS enforces the file access limits. */
-  readonly fileRoots?: FileInput["fileRoots"];
+  /** Canonical absolute paths. workspaceRoot takes precedence. Only set osSandboxed when the OS enforces the limits. */
+  readonly fileRoots?: FileInput["fileRoots"] | undefined;
   /** What the container's network allows, for the agent to know. The proxy decides. */
   readonly hosts?: SandboxHosts;
   readonly research?: boolean;
@@ -336,10 +346,14 @@ function proxyRefusal(line: string) {
   return reason.startsWith(prefix) && !reason.includes("%") && isIP(reason.slice(prefix.length)) !== 0;
 }
 
-export function workspaceTools({ scan, review, research, hosts, watch, fileRoots, ...sandbox }: ToolOptions) {
+export function workspaceTools({ scan, review, research, hosts, watch, fileRoots: roots, ...sandbox }: ToolOptions) {
+  const workspace = sandbox.workspaceRoot ?? roots?.workspace ?? defaultWorkspaceRoot;
+  const fileRoots = { skills: defaultSkills, osSandboxed: false, ...roots, workspace };
+  const helperWorkdir = sandbox.runtime.endAll ? workspace : "/";
   const runner = commandRunner(sandbox);
   const diff = review && reviewDiff(review);
-  const readers = definitions.filter(({ name }) => name === "read_file" || name === "search");
+  const tools = fileTools(workspace, fileRoots.skills);
+  const readers = tools.filter(({ name }) => name === "read_file" || name === "search");
   const allowed = research
     ? readers
     : diff
@@ -359,7 +373,7 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
             ["command"],
           ),
         ]
-      : definitions.map((tool) => (tool.name === "run" ? runTool(hosts) : tool));
+      : [...tools, runTool(workspaceRoot(sandbox), hosts)];
 
   const idleReason =
     "stopped after 5 minutes with almost no CPU use and no writes or output from it or its children. Your workspace is intact. Check what it was waiting for and continue";
@@ -399,7 +413,7 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
     const command: Command = {
       argv: ["node", "-e", `(${fileTool.toString()})()`],
       stdin: Buffer.from(JSON.stringify(input)),
-      workdir: "/",
+      workdir: helperWorkdir,
       limitMs: fileTimeLimitMs,
       // JSON writes one byte as six at most.
       keep: { head: 6 * maxFileBytes + 1024, tail: 0 },
@@ -419,7 +433,8 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
     if (reply.ok) return show(reply);
     if ((research || review) && reply.problem === "too_large")
       return refusal(`the file is larger than ${maxFileBytes} bytes`);
-    return refusal(problems[reply.problem]);
+    const problem = problems[reply.problem];
+    return refusal(typeof problem === "string" ? problem : problem(workspace));
   }
 
   function showFile(content: string, startLine: number) {
@@ -455,7 +470,7 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
 
   async function proxyNote(cancel: AbortSignal) {
     const end = await runner.run(
-      { argv: ["node", "-e", readRefusals], workdir: "/", limitMs: 3000, keep: { head: 8192, tail: 0 } },
+      { argv: ["node", "-e", readRefusals], workdir: helperWorkdir, limitMs: 3000, keep: { head: 8192, tail: 0 } },
       cancel,
     );
     if (end.kind !== "exited" || end.exitCode !== 0 || end.outOfMemory || end.output.dropped) return "";
@@ -505,10 +520,9 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
     if (!request) return refusal("only the git diff commands in the review instructions are allowed");
     let { argv, onCut } = request;
     const keep = { head: shownHead + scanMargin, tail: shownBytes - shownHead + scanMargin };
-    const execute = (keep: Command["keep"]) =>
-      runner.run({ argv, workdir: "/workspace", limitMs, keep, live: { command, watch } }, cancel);
+    const execute = (keep: Command["keep"]) => runner.run({ argv, limitMs, keep, live: { command, watch } }, cancel);
     const git = (argv: string[], stdin?: Buffer) =>
-      runner.run({ argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs: reviewPreparationMs, keep }, cancel);
+      runner.run({ argv, ...(stdin && { stdin }), limitMs: reviewPreparationMs, keep }, cancel);
     let omitted = "";
     let rawNames = "";
     if (diff && request.full) {

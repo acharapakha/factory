@@ -10,6 +10,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest as digestOf } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { setupHeader } from "@acharapakha/factory-features/projects/api";
 import { instanceProjects } from "../src/bindings/instance-projects.ts";
 import { projectReadiness } from "../src/bindings/readiness.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
@@ -242,6 +243,26 @@ configuration:
     expect(current).not.toHaveProperty("proposedDevcontainer");
     expect(current?.environment).toBe('{"run":"container","commands":{"build":"make"}}');
     expect(await list("chat")).not.toHaveProperty("environment");
+  });
+
+  // Why: only a matching, scanned proposal may reach the owner for approval.
+  it("shows a proposed setup only while the project asks for those tools", async () => {
+    const { as, folder } = await setup();
+    const host = join(dirname(folder), first, "host");
+    mkdirSync(host, { recursive: true, mode: 0o700 });
+    const file = join(dirname(folder), "project.yaml");
+    const tools = "Maven";
+    const proposal = join(host, "setup.dockerfile");
+    const proposedInstructions = `${setupHeader({ run: "container", tools })}RUN mvn -v`;
+    writeFileSync(file, `${base}environment: { tools: Maven }`, { mode: 0o600 });
+    writeFileSync(proposal, proposedInstructions, { mode: 0o600 });
+    const list = async () => (await as("owner").listInstanceProjects()).projects[0]?.environment;
+    expect(JSON.parse((await list()) ?? "null")).toEqual({ run: "container", tools, proposedInstructions });
+    writeFileSync(file, `${base}environment: { tools: Java }`);
+    expect(await list()).not.toContain("mvn");
+    writeFileSync(file, `${base}environment: { tools: Maven }`);
+    writeFileSync(proposal, `${proposedInstructions} synthetic-secret`);
+    expect(await list()).not.toContain("synthetic-secret");
   });
 
   it("explains a failed scan without disclosing the environment in the list or log", async () => {

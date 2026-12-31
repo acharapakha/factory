@@ -17,6 +17,7 @@ import {
   type ProjectFileChange,
   parseProjectFileWithLaunch,
   type SetupInput,
+  setupHeader,
 } from "../src/api/index.ts";
 
 const packs = new URL("../../../packs/", import.meta.url);
@@ -311,4 +312,29 @@ it("changes only the environment and preserves the owner's comments", () => {
     ok: false,
     error: { message: "Choose at most one image, dockerfile or devcontainer." },
   });
+});
+
+// Why: approval may arrive after an owner edit and must never install yesterday's proposal.
+it("keeps the image and commands when asking for tools and binds approval to the current file", () => {
+  const before = `${file}environment:\n  image: debian\n  commands: { test: make }\n`;
+  const ask = (tools: string) => changed(before, { environment: { run: "container", tools } }).text;
+  const pending = ask("Maven");
+  const environment = read(pending).launch.environment;
+  if (!environment) expect.unreachable();
+  expect(environment).toEqual({ run: "container", image: "debian", commands: { test: "make" }, tools: "Maven" });
+  const approveSetup = `${setupHeader(environment)}RUN mvn -v\nRUN command -v make`;
+  const approved = changed(pending, { approveSetup }).text;
+  expect(read(approved).launch.environment).toEqual({ ...environment, instructions: approveSetup });
+  expect(changeProjectFile(ask("Rust"), { approveSetup }, [], defaults).ok).toBe(false);
+  expect(changeProjectFile(approved, { approveSetup }, [], defaults).ok).toBe(false);
+});
+
+it("keeps the owner's lines when a new tools request replaces an approved setup", () => {
+  const instructions = "ENV LANG=C.UTF-8\nRUN install-local\n";
+  const environment = { run: "container", tools: "Maven", instructions } as const;
+  const pending = changed(file, { environment }).text;
+  const approveSetup = `${setupHeader(environment)}RUN install-maven\nUSER 10001:10001\nRUN command -v mvn`;
+  const approved = changed(pending, { approveSetup }).text;
+  const next = changed(approved, { environment: { run: "container", tools: "Rust" } }).text;
+  expect(read(next).launch.environment).toEqual({ ...environment, tools: "Rust" });
 });

@@ -253,7 +253,7 @@ export function ticketsFolderWorkSource({
       return { status: "ok", workspaceId: name, actorId: instanceId, actorKind: "service" };
     },
 
-    listQueue: () =>
+    listQueue: (observeIds?: readonly string[]) =>
       attempt(async () => {
         const tickets = new Map<number, Ticket>();
         let complete = true;
@@ -270,7 +270,8 @@ export function ticketsFolderWorkSource({
             report((fault.error as { reason: string }).reason);
           }
         }
-        if ((await stamp(await ticketFiles())) !== before) complete = false;
+        const stable = (await stamp(await ticketFiles())) === before;
+        complete &&= stable;
         const dependency = (number: number): QueueDependency => {
           const state = tickets.get(number)?.state;
           return {
@@ -282,6 +283,12 @@ export function ticketsFolderWorkSource({
         const all = [...tickets.values()];
         const ready = all.filter(({ state }) => state === "ready");
         const backlog = { count: all.filter(({ state }) => state === "backlog").length, complete };
+        const wanted = new Set(observeIds);
+        const observed = new Map(
+          stable && wanted.size
+            ? all.filter(({ number }) => wanted.has(keyOf(number))).map(({ number, state }) => [keyOf(number), state])
+            : [],
+        );
         if (ready.length > MAX_TICKETS) {
           complete = false;
           report(`The tickets folder has more than ${MAX_TICKETS} ready tickets. Give some the state backlog or done.`);
@@ -301,6 +308,15 @@ export function ticketsFolderWorkSource({
           })),
           complete,
           backlog,
+          ...(wanted.size > 0 && {
+            observations: [...wanted].map((sourceId) => {
+              const state = observed.get(sourceId);
+              return {
+                sourceId,
+                state: state === "done" ? ("done" as const) : state ? ("open" as const) : ("unknown" as const),
+              };
+            }),
+          }),
         };
       }),
 

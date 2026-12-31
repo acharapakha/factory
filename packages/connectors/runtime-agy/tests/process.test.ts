@@ -104,6 +104,7 @@ describe("process", () => {
         working,
         working,
         { type: "assistant.text", text: "I look first." },
+        { type: "assistant.text", text: "\n", dropped: true },
         { type: "tool.requested", tool: SANDBOX, callId: `${ID}/2` },
         { type: "tool.completed", tool: SANDBOX, callId: `${ID}/2`, status: "ok" },
         { type: "tool.requested", tool: FACTORY, callId: `${ID}/3` },
@@ -111,6 +112,7 @@ describe("process", () => {
         working,
         working,
         { type: "assistant.text", text: "The word is heron." },
+        { type: "assistant.text", text: "\n", dropped: true },
         usage(2),
         completed,
       ]);
@@ -133,6 +135,7 @@ describe("process", () => {
         working,
         working,
         { type: "assistant.text", text: "Nothing." },
+        { type: "assistant.text", text: "\n", dropped: true },
         usage(2),
         completed,
       ]);
@@ -249,7 +252,12 @@ describe("process", () => {
     it("an answer that broke off is asked for again", async () => {
       const begun = step(1, "agent_response", "ACTIVE", { text_delta: "I wi" });
       const events = await play({ lines: [init, begun, step(2, "error_message", "DONE"), answer, end()] });
-      expect<unknown>(events.slice(1, 4)).toStrictEqual([working, working, { type: "assistant.text", text: "Done." }]);
+      expect<unknown>(events.slice(1, 5)).toStrictEqual([
+        working,
+        { type: "assistant.text", text: "I wi", dropped: true },
+        working,
+        { type: "assistant.text", text: "Done." },
+      ]);
       expect<unknown>(events.at(-1)).toStrictEqual(completed);
     });
 
@@ -272,6 +280,8 @@ describe("process", () => {
       );
       expect(events.filter(({ type }) => type === "assistant.text")).toStrictEqual([
         { type: "assistant.text", text: "Done." },
+        { type: "assistant.text", text: "\n", dropped: true },
+        { type: "assistant.text", text: "Partly discarded.", dropped: true },
         { type: "assistant.text", text: "Recovered." },
       ]);
       expect<unknown>(events.slice(-2)).toStrictEqual([usage(1), completed]);
@@ -284,7 +294,68 @@ describe("process", () => {
         lines: [init, answer, broken, end({ status: "ERROR", error: "Error 503, Message: said" })],
       });
       expect<unknown>(events.at(-1)).toStrictEqual(error("transient", "provider_unavailable"));
-      expect(events.filter(({ type }) => type === "assistant.text")).toStrictEqual([]);
+      expect(events.filter(({ type }) => type === "assistant.text")).toStrictEqual([
+        { type: "assistant.text", text: "Done.\nDiscarded.", dropped: true },
+      ]);
+    });
+
+    // Why: the host gives the files to another agent only if it could search everything that the model wrote.
+    for (const [what, last, unread, detail] of [
+      [
+        "is told when the turn fails",
+        [end({ status: "ERROR", error: "Error 503, Message: said" })],
+        false,
+        "provider_unavailable",
+      ],
+      ["is not vouched for after an unknown line", [line("mystery", {})], true, "unknown_frame"],
+      ["is not vouched for after a broken line", ['"text"'], true, "unknown_frame"],
+    ] as const)
+      it(`an unfinished answer ${what}`, async () => {
+        fake.set({
+          lines: [init, step(1, "agent_response", "ACTIVE", { text_delta: "sec" }), ...last],
+          complaint: undefined,
+          exit: undefined,
+        });
+        const handle = openSession(fake.plan({ urls }), fake.host);
+        const events: Events = [];
+        for await (const event of handle.turn(input)) events.push(event);
+        expect(events.at(-1)).toMatchObject({ type: "error", detail });
+        expect(handle.unread?.()).toBe(unread);
+        if (!unread) expect(events).toContainEqual({ type: "assistant.text", text: "sec", dropped: true });
+      });
+
+    // Why: a protected value can be split between words that are taken back and those that follow them.
+    it("dropped words are told where the model wrote them", async () => {
+      const begun = step(10, "agent_response", "INTERRUPTED", { text_delta: "private@exa" });
+      const next = step(11, "agent_response", "DONE", { text_delta: "mple.invalid" });
+      const events = await play({ lines: [init, begun, next, end()] });
+      expect(events.flatMap((event) => (event.type === "assistant.text" ? [event.text] : [])).join("")).toBe(
+        "private@example.invalid",
+      );
+    });
+
+    // Why: a protected value can be split at a space, and only the shown copy of a finished answer is trimmed.
+    it("the space around finished answers is told when the model is asked again", async () => {
+      for (const parts of [
+        ["private ", "value"],
+        ["private", " ", "value"],
+      ]) {
+        const lines = parts.flatMap((text_delta, at) => [
+          step(2 * at + 1, "error_message", "DONE"),
+          step(2 * at + 2, "agent_response", "DONE", { text_delta }),
+        ]);
+        const events = await play({ lines: [init, ...lines, end()] });
+        const texts = events.filter((event) => event.type === "assistant.text");
+        expect(texts.map(({ text }) => text).join("")).toBe("private value");
+        expect(texts.filter(({ dropped }) => !dropped).map(({ text }) => text)).toStrictEqual(["value"]);
+      }
+    });
+
+    // Why: the host refuses text that it can't search exactly. A repaired copy would pass for searched.
+    it("dropped words are told unchanged, also with half a character", async () => {
+      const begun = step(10, "agent_response", "INTERRUPTED", { text_delta: "half \ud800" });
+      const events = await play({ lines: [init, begun, end()] });
+      expect(events).toContainEqual({ type: "assistant.text", text: "half \ud800", dropped: true });
     });
 
     // Why: the host joins all words since the last call it was told of. A review with older words before it can't be read.
@@ -303,8 +374,10 @@ describe("process", () => {
       it(`only the last answer is told when ${what}`, async () => {
         const second = step(12, "agent_response", "DONE", { text_delta: '{"verdict":"yes"}' });
         const events = await play({ lines: [init, answer, ...between, second, end()] });
-        expect(events.flatMap((event) => (event.type === "assistant.text" ? [event.text] : []))).toStrictEqual([
-          '{"verdict":"yes"}',
+        const texts = events.filter((event) => event.type === "assistant.text");
+        expect(texts.map(({ text, dropped = false }) => [text, dropped])).toStrictEqual([
+          [expect.stringContaining("Done."), true],
+          ['{"verdict":"yes"}', false],
         ]);
         expect<unknown>(events.at(-1)).toStrictEqual(completed);
       });
@@ -502,6 +575,7 @@ describe("process", () => {
       "tool.completed",
       "working",
       "assistant.text",
+      "assistant.text",
       "usage",
       "turn.completed",
     ]);
@@ -518,6 +592,22 @@ describe("process", () => {
     // The program tells what the turn used only after the stop.
     const used = { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "exact" };
     expect<unknown>(events.slice(1)).toStrictEqual([used, error("transient", "interrupted_stop")]);
+  });
+
+  // Why: a protected value can hold a space, and the program can write that space alone.
+  it("every fragment after a stop is told, also a lone space", async () => {
+    const late = ["private", " ", "value"].map((text_delta) => step(1, "agent_response", "ACTIVE", { text_delta }));
+    fake.set({ lines: undefined, scenario: "hold", late });
+    const handle = openSession(fake.plan({ urls }), fake.host);
+    const events: Events = [];
+    for await (const event of handle.turn(input)) {
+      events.push(event);
+      if (event.type === "session.started") void handle.interrupt("stop");
+    }
+    fake.set({ late: undefined });
+    const texts = events.filter((event) => event.type === "assistant.text");
+    expect(texts.every(({ dropped }) => dropped)).toBe(true);
+    expect(texts.map(({ text }) => text).join("")).toBe("private value");
   });
 
   // Why: the host's lookup may never answer. The run then could neither be stopped nor cleaned up.

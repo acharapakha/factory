@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { ok } from "@acharapakha/factory-contracts/kernel";
+import { handleOutput, type SessionHostOptions } from "@acharapakha/factory-features/session/activities/host";
 import { parseHosts, parseRunnerConfig } from "../src/bindings/runner.ts";
 import { ACCOUNT, installCodex, KEY, MAIN, machine, PROJECT, versionReads } from "./machine.ts";
 import { closeMachineFiles } from "./machine-programs.ts";
@@ -83,6 +85,43 @@ describe("start", () => {
       expect(versionReads).toEqual(["claude", "claude"]);
     });
     expect(output).toMatch(/Runner stopped: .*(connect|transport)/i);
+  });
+
+  // Why: the program took some words back, so the file that the owner can read must not bring them up again.
+  it("the stored transcript holds only the text that the agent showed", async () => {
+    const { env, data } = machine();
+    let options: SessionHostOptions | undefined;
+    await run(env, {
+      session: {
+        async createHost(given) {
+          options = given;
+          throw new Error("Not needed");
+        },
+      },
+    });
+    if (!options) expect.unreachable();
+    const output = options.output({ runId: "run-1" } as Parameters<SessionHostOptions["output"]>[0]);
+    const stored = await handleOutput(
+      {
+        ...output,
+        projectId: PROJECT,
+        activeValues: () => ({ provider: [], rotated: [], runToken: Buffer.from("the token of this run") }),
+        quarantine: async () => {},
+      },
+      {
+        kind: "transcript",
+        events: (async function* () {
+          yield { type: "session.started", nativeSessionId: "native", cliVersion: "1" };
+          yield { type: "assistant.text", text: "Shown. " };
+          yield { type: "assistant.text", text: "Discarded words.", dropped: true };
+          yield { type: "assistant.text", text: "Done." };
+          yield { type: "turn.completed", stopReason: "end" };
+        })(),
+      },
+    );
+    expect(stored).toStrictEqual(ok({ kind: "transcript", byteLength: 12 }));
+    const folder = join(data, PROJECT, "host", "outputs");
+    expect(readdirSync(folder).map((name) => readFileSync(join(folder, name), "utf8"))).toStrictEqual(["Shown. Done."]);
   });
 
   // A missing program must leave the other program available so the runner attempts to connect.

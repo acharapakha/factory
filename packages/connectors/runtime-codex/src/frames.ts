@@ -148,12 +148,17 @@ function known(fields: Fields): readonly Frame[] {
   }
 }
 
+/** An unknown name is the program's or the provider's word, and a reason is stored and logged. So only these are told. */
+const TYPES = ["thread.started", "item.started", "item.updated", "item.completed", "turn.completed"];
+const ITEMS = ["agent_message", "tool_call", "mcp_tool_call"];
 /** The program writes the name of a type with points. */
-const typeName = (type: unknown) => (typeof type === "string" ? type.replaceAll(".", "_") : type);
+const typeName = (names: readonly string[], type: unknown) => names.find((name) => name === type)?.replaceAll(".", "_");
 
 /** What one line says. */
 export function readFrames(line: string): readonly Frame[] {
   const fields = parseLine(line);
   const { type, item } = fields;
-  return readNamed([typeName(type), isFields(item) ? typeName(item.type) : undefined], () => known(fields));
+  return readNamed([typeName(TYPES, type), isFields(item) ? typeName(ITEMS, item.type) : undefined], () =>
+    known(fields),
+  );
 }

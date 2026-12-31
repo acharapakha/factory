@@ -185,7 +185,11 @@ An unavailable host during the initial worker check or provisioning ends the run
 
 The workflow records a confirmed plan limit, a provider outage or a committed success once for the attempt that ran the turn. It also stores stream readings from a live result or its journal. An old or missing reading alone leaves admission open.
 
-A run started by role gives up a turn interrupted by a plan limit or confirmed provider outage with `failover_fresh_session`. A sealed or committed result wins first, even at the recovery limit. The parent can replace the run only after the refusal is stored, the turn and slot are released, the run is fenced and the host confirms teardown. The replacement marks its input as possibly seen and starts from the saved base or review head. A change of provider loses unfinished edits.
+A run started by role gives up a turn interrupted by a plan limit or confirmed provider outage with `failover_fresh_session`.
+A sealed or committed result wins first, even at the recovery limit.
+The parent can replace the run only after the refusal is stored, the turn and slot are released, the run is fenced and the host confirms teardown.
+The replacement marks its input as possibly seen and starts from the saved base or review head.
+A writer's replacement goes on from the unfinished files of this run, also with another provider, if everything that its agents wrote was searched.
 
 On an exact profile, a turn that hits a plan limit waits for the reported reset or uses exponential backoff if the reset is unknown. The run allows three retries, then ends with `quota_retries_exhausted`.
 
@@ -402,6 +406,10 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 
 ### Host activities
 
+`serveEnvironments` keeps a checked failure report in the private project host directory for the refused item.
+`environmentFailure` reads that untrusted text for the API.
+Another request for the same item clears the previous report.
+
 `reviewChanges` compares sealed Git objects in a temporary bare repository and returns changed files and line counts (from the conflicted tree when there is one) or proof that the new target preserved the change.
 It grants no approval.
 
@@ -465,8 +473,13 @@ The read-only researcher can also return a triage finding or a single test for t
   Control binds it to the project, fence and assembly.
   `binding(request)` must verify that complete binding against the live fence on every call.
   The proxy uses a separate random credential.
-  Only the proxy hash, assigned network address and host list enter its settings file.
-  The sandbox's proxy environment bypasses the proxy for local loopback addresses.
+  Only the proxy token digest, proxy address and host list enter its settings file.
+  The proxy environment bypasses the proxy for local loopback addresses.
+- Supply `proxy` with a `settingsFile` and either a `containerId` or a `port`.
+  The host connects a container proxy to the run's network and uses its address there on port 8080.
+  With a port, it publishes `127.0.0.1` and uses that port without attaching the proxy to a network.
+  Teardown revokes either grant and disconnects only a container proxy.
+  Building a project environment requires a container proxy.
 - `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies.
   For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented.
   The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence.
@@ -480,6 +493,7 @@ The read-only researcher can also return a triage finding or a single test for t
   A conversation that reached its length limit is forgotten while its workspace is kept for the replacement agent.
   Cleanup checks the saved directory identity before parking a workspace whose restoration was interrupted.
   A refusal before a session opens is handled in the same activity, after the old program has closed and its tool calls have ended.
+  If the refused program's output could not be read in full, or one of its tool calls could not be searched, a writer's turn ends instead, and its files are not continued.
   The runner log and live work status say which choice was made and why.
 - Supply private output sinks, the list of rotated secrets and a scanner. `facts` returns trusted failures, staged requests and outstanding waits. A normal end without a wait is a result. What a reviewer says after its last tool call is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff. The host scans it, gives it to `keepArtifact` and seals its digest in the journal. Anything else is no answer: the host reports `review_unanswered`, and the run still completes.
 - Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request.
@@ -495,10 +509,10 @@ The read-only researcher can also return a triage finding or a single test for t
   Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store.
   Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
-  Before that check can reset the workspace, or when the writer ends with a delegation request, the host looks for applied carried paths that are still staged, edited or untracked.
+  Before that check can reset the workspace, or when the writer ends with a delegation request, the host looks for paths of an applied earlier change or of recovered unfinished work that are still staged, edited or untracked.
   It gives the writer the usual correction in the same session and lists the paths after scanning them.
   The writer can commit the remaining work or restore it.
-  If the carried paths are still dirty, the host reports the incomplete work and seals a normal completion without a change summary or delegation request, so the existing round restart carries the last finished diff again.
+  If the carried paths are still dirty, the host reports the incomplete work and seals a normal completion without a change summary or delegation request, and keeps the workspace, so the next run of the assignment goes on from it.
   The command runs for up to ten minutes in a fresh home in the writer's sandbox, on the finished commit with ignored files kept and `BASE` set to the pinned revision.
   It applies the same loopback proxy bypass to checks in existing sandboxes.
   The root scripts used during the check come from the base, including scripts called by `check:changed`.
@@ -524,10 +538,24 @@ The read-only researcher can also return a triage finding or a single test for t
 - Interrupted writer work is parked by run and assignment, with its starting revision in the member name.
   The host reads only files with Git metadata from the fresh clone and scans the patch, literal paths and changed blobs before restoration.
   The host verifies the applied patch against the captured tree, or restores from the tree and leaves overlaps with a moved target as unmerged index entries.
-  If recovery cannot be verified, preparation fails and the kept workspace stays for a later attempt.
+  A run without kept work of its own takes the newest that another run of the same assignment left, whichever provider that run had.
+  A writer that ends normally without a commit of its own leaves its files in the same way.
+  A run in which a protected value was seen keeps no work, also if the host crashes right after.
+  Everything in a writer's request to the workspace tools is searched before it is answered, also its ID, a repeated name and what no tool would accept.
+  A protected value in it ends the turn with `protected_value_shown`, except for the login of the run's own proxy.
+  A call whose text could not be searched still runs, and one that could not be read, or is not valid UTF-8, is refused, but after either no later agent takes the work over.
+  The search also covers the text that a connector tells as `dropped`, which is never stored and which no answer and no live view contains.
+  If the output ended with something that could not be read, or could not be searched in full, no later agent takes the work over, not even one of the same run.
+  This also holds after a stop or a silence, and for a stream without its last event.
+  The folder stays until the item ends, the log names it, and the status of the next agent says that it started from the last finished change.
+  Work that a crash of the host cut off stays with its own run, and no other run takes it.
+  If recovery of the run's own work cannot be verified, preparation fails and the kept workspace stays for a later attempt.
+  Work of another run that cannot be recovered is set aside until the item ends, and the run starts clean.
   The host records the verified replacement before retiring the kept workspace.
   The runner can still remove kept work from ended runs.
-- `report(code, next)` gives the owner fixed advice for an unreadable program, a failed probe, a missing or refused login, or a plan limit during a turn. It never includes program output.
+- `report(code, next)` gives the owner fixed advice for an unreadable program, a failed probe, a missing or refused login, or a plan limit during a turn.
+  It also names the fixed code of output that the connector doesn't know or can't read.
+  It never includes program output.
 - `report` also receives fixed cleanup and missing-commit codes. A cleanup step that takes more than two minutes reports `cleanup_pending` and keeps the host occupied. The host retries failed program and view closes with their original handles while the worker lives. It empties the folders only after the agent’s container is known to be gone. The network and folders stay for a retry if inventory, removal or emptying failed. If a restarted worker finds the network gone, it makes it again to empty the folders. A completed turn keeps its result when its cleanup fails: the next provision or teardown tries again. Startup retries interrupted cleanup by operation ID. An attempt whose worker was killed before its token existed can be provisioned again, after a new check. Once a token was issued or teardown confirmed absence, even a delayed provision needs a new fence. `turn_lost` names every loss of a turn, `attempt_superseded` as its reason included. A run keeps its slot on the host until its teardown, also while it waits. When all slots are taken, another run gets `host_busy`, and its teardown answers `absent`. A sealed turn can be read again without dispatch.
 
 ### Live text

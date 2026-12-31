@@ -7,10 +7,23 @@ import { dirname, join } from "node:path";
 import { validateFence, validateLogicalTurn } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
 import type { TurnObservation } from "../src/activities/host/index.ts";
 import { outputBuffer } from "../src/api/index.ts";
-import { closeHostFixtures, execution, fixtureHost, hash, lookup, text, turn } from "./host-fixture.ts";
+import {
+  askTools,
+  callTool,
+  closeHostFixtures,
+  email,
+  execution,
+  fixtureHost,
+  hash,
+  lookup,
+  postTools,
+  text,
+  turn,
+} from "./host-fixture.ts";
 
 const revision = "1".repeat(40);
 const moved = "2".repeat(40);
@@ -22,8 +35,15 @@ const third = {
   logicalTurn: turn(3),
 };
 
-function writer(root?: string, target = execution, base = revision) {
-  const f = fixtureHost(root, target);
+/** The same step in another run. */
+function anotherRun(runId: string) {
+  const fence = { ...execution.fence, runId };
+  if (!validateFence(fence)) expect.unreachable();
+  return { ...execution, fence };
+}
+
+function writer(root?: string, target = execution, base = revision, provider?: string) {
+  const f = fixtureHost(root, target, provider);
   const runs = join(f.root, "runs");
   const workspace = join(runs, target.fence.runId, "workspace");
   const file = join(workspace, "tracked");
@@ -84,7 +104,8 @@ function writer(root?: string, target = execution, base = revision) {
     if (path && argv[0] === "bash" && command.workdir === "/workspace") {
       engine.captures++;
       expect([revision, moved]).toContain(argv[6] as string);
-      expect(argv[4]).toContain("GIT_DIR=/workspace/.git GIT_WORK_TREE=/kept");
+      expect(argv[4]).toContain('GIT_DIR="$3/.git" GIT_WORK_TREE=/kept');
+      expect(argv[8]).toBe(command.workdir);
       expect(readFileSync(join(workspace, ".git", "config"), "utf8")).toBe("fresh");
       if (engine.unreadable) exitCode = 1;
       else if (engine.ignoredBytes && /^\s*workspace_git add (?:.* )?(?:-f|--force)(?: |$)/m.test(argv[4] ?? ""))
@@ -120,6 +141,7 @@ function writer(root?: string, target = execution, base = revision) {
       writeFileSync(file, base === moved ? "target edit" : "base");
       rmSync(extra, { force: true });
     } else if (argv[4]?.includes("git unpack-objects -q")) {
+      expect(argv[8]).toBe(command.workdir);
       expect(stdin).toBeInstanceOf(Uint8Array);
       const { tracked, added, untouched } = JSON.parse(Buffer.from(stdin as Uint8Array).toString());
       if (engine.rejectTree) {
@@ -762,23 +784,521 @@ describe("unfinished writer work", () => {
     next.restored();
   });
 
-  it("keeps each run's edits when the task and starting revision match", async () => {
+  // Why: a run can end without a result, and its work would be paid for twice.
+  it("hands the files of an ended run to the next run of the step, also with another provider", async () => {
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    f.edit("first run");
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      yield { type: "error", errorClass: "transient", detail: "provider_unavailable" };
+    };
+    await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+
+    const target = anotherRun("another-run");
+    const other = writer(f.root, target, revision, "codex");
+    const otherHost = await other.open();
+    await otherHost.ready();
+    other.restored("first run");
+    await otherHost.run(target);
+    expect(other.inputs[0]?.objective.text).toContain("in /workspace as uncommitted changes");
+  });
+
+  // Why: such a run has no result either, and the next one would start from nothing.
+  it("hands on the files of a writer that ended normally without a commit", async () => {
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      f.edit("not committed");
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    expect(await host.run(execution)).toMatchObject({ variant: "completed", turnOutcome: "result" });
+    expect(f.errors).toContain("no_commit");
+
+    const other = writer(f.root, anotherRun("another-run"), revision, "codex");
+    await (await other.open()).ready();
+    other.restored("not committed");
+  });
+
+  // Why: the agent didn't make these edits, and the checks of its commit would erase them without a word.
+  it("asks about inherited edits that a commit leaves out, and keeps them", async () => {
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      f.edit();
+      yield { type: "error", errorClass: "transient", detail: "output_ended_early" };
+    };
+    await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+
+    const target = anotherRun("another-run");
+    const next = writer(f.root, target);
+    const { exec } = next.options.containers;
+    next.options.containers.exec = async (id, scope, command) => {
+      const result = await exec(id, scope, command);
+      if (!result.ok || !command.argv.includes("--porcelain=v1")) return result;
+      const stdout = (async function* () {
+        yield Buffer.from("?? new\0");
+      })();
+      return ok({ ...result.value, stdout });
+    };
+    next.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: next.pins.cliVersion };
+      next.state.head = "3".repeat(40);
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const second = await next.open();
+    await second.ready();
+    const result = await second.run(target);
+    expect(next.inputs.at(-1)?.objective.text).toContain('still uncommitted in these files:\n"new"');
+    expect(result.wipCommit).toBeUndefined();
+    expect(next.errors).toContain("carried_work_uncommitted");
+    expect(next.kept()).toHaveLength(1);
+  });
+
+  // Why: what nobody could read may hold a protected value, and the files with it.
+  for (const [what, sameRun, said, detail] of [
+    ["an unknown line, for another run", false, "Words.", "unknown_frame_new"],
+    ["a line that was cut off, for the same run", true, "Words.", "output_cut_off"],
+    ["a line after the result, for another run", false, "Words.", "frame_after_result"],
+    ["more text than can be searched", false, "x".repeat(EXACT_LIMITS.maxInputBytes + 1), undefined],
+  ] as const)
+    it(`takes nothing over after ${what}, keeps the files and says so`, async () => {
+      const f = writer();
+      f.state.unread = detail !== undefined;
+      const host = await f.open();
+      await host.ready();
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        f.edit();
+        yield { type: "assistant.text", text: said };
+        if (detail) yield { type: "error", errorClass: "transient", detail };
+        else yield { type: "turn.completed", stopReason: "end" };
+      };
+      await expect(host.run(execution)).rejects.toMatchObject({
+        type: "turn_lost",
+        details: [expect.objectContaining({ reason: detail ?? "output_withheld" }), []],
+      });
+      expect(f.errors).toContain("unfinished_work_unread");
+      if (detail) expect(f.errors).toContain(detail);
+      const [folder] = f.kept();
+
+      const target = sameRun ? retry : anotherRun("another-run");
+      const next = writer(f.root, target, revision, sameRun ? undefined : "codex");
+      const status = outputBuffer();
+      next.options.observer = Object.assign(new EventEmitter(), {
+        unref() {},
+        postMessage({ logicalTurn, fence, output }: TurnObservation) {
+          if (output?.state === "report") status.publish({ logicalTurn, fence, ...output });
+        },
+      });
+      const second = await next.open();
+      await second.ready();
+      expect(next.engine.captures).toBe(0);
+      expect(readFileSync(next.file, "utf8")).toBe("base");
+      expect(existsSync(next.extra)).toBe(false);
+      await second.run({ ...target, possiblySeen: sameRun });
+      expect(status.report(target)?.line).toContain("started from the last finished change");
+      expect(readFileSync(join(folder ?? "", "new"), "utf8")).toBe("uncommitted");
+    });
+
+  // Why: a program that names another conversation is refused, but what else it wrote is not read. A replacement would
+  // go on in the same files.
+  it("starts no replacement in the files of a refused conversation whose output was not read", async () => {
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    f.edit();
+    await host.run(execution);
+    const next = { ...execution, logicalTurn: turn(2), fence: lookup.fence };
+    Object.assign(f.receipt, lookup.fence);
+    await host.ready();
+    f.state.unread = true;
+    f.state.turn = async function* () {
+      yield { type: "error", errorClass: "fatal", detail: "session_changed" };
+    };
+    const { length } = f.inputs;
+    await expect(host.run(next)).rejects.toMatchObject({
+      type: "turn_lost",
+      details: [expect.objectContaining({ reason: "session_changed" }), []],
+    });
+    expect(f.inputs).toHaveLength(length + 1);
+    expect(f.errors).toContain("unfinished_work_unread");
+  });
+
+  // Why: the refusal can come while a call of the same program is still searched, and that search decides too.
+  it("starts no replacement if a pending call of the refused program could not be searched", async () => {
+    // The tools must really be served.
+    mock.restore();
+    const f = writer();
+    const { output } = f.options;
+    const searching = Promise.withResolvers<void>();
+    const refused = Promise.withResolvers<void>();
+    let failing = false;
+    f.options.output = (receipt) => {
+      const sink = output(receipt);
+      const list: typeof sink.store.list = async () => {
+        if (!failing) return sink.store.list();
+        failing = false;
+        searching.resolve();
+        await refused.promise;
+        throw new Error("unavailable");
+      };
+      return { ...sink, store: { ...sink.store, list } };
+    };
+    const host = await f.open();
+    await host.ready();
+    f.edit();
+    await host.run(execution);
+    const next = { ...execution, logicalTurn: turn(2), fence: lookup.fence };
+    Object.assign(f.receipt, lookup.fence);
+    await host.ready();
+    f.state.turn = async function* () {
+      failing = true;
+      void callTool({ specs: f.specs.slice(-1), state: f.state }, "true").catch(() => {});
+      await searching.promise;
+      yield { type: "error", errorClass: "fatal", detail: "session_changed" };
+      refused.resolve();
+    };
+    const { length } = f.inputs;
+    await expect(host.run(next)).rejects.toMatchObject({
+      type: "turn_lost",
+      details: [expect.objectContaining({ reason: "session_changed" }), []],
+    });
+    expect(f.inputs).toHaveLength(length + 1);
+    expect(f.errors).toContain("unfinished_work_unread");
+  });
+
+  // Why: a call that is too large to read is not searched, and the agent may still have written files.
+  it("takes nothing over from a run with a call that is too large to read", async () => {
+    mock.restore();
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      f.edit();
+      await callTool(f, "x".repeat(8 * 1024 * 1024)).catch(() => {});
+      yield { type: "error", errorClass: "transient", detail: "provider_unavailable" };
+    };
+    await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+    expect(f.errors).toContain("unfinished_work_unread");
+  });
+
+  // Why: a stop says nothing about what was read. Files after an incomplete search went to the next agent of the run.
+  for (const [by, how] of [
+    ["silence", "cut"],
+    ["silence", "unread"],
+    ["a stop", "cut"],
+    ["a stop", "unread"],
+  ] as const)
+    it(`takes nothing over when ${by} ends a turn whose output is ${how}`, async () => {
+      const f = writer();
+      f.state[how] = true;
+      const host = await f.open();
+      await host.ready();
+      if (by === "silence") jest.useFakeTimers();
+      let now = 0;
+      if (by === "silence") spyOn(performance, "now").mockImplementation(() => now);
+      const entered = Promise.withResolvers<void>();
+      const interrupted = Promise.withResolvers<void>();
+      f.state.interrupted = interrupted.resolve;
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        f.edit();
+        entered.resolve();
+        for (const ms of by === "silence" ? [600_000, 120_000] : []) {
+          now += ms;
+          jest.advanceTimersByTime(ms);
+        }
+        await interrupted.promise;
+      };
+      const running = host.run(execution);
+      const lost = expect(running).rejects.toMatchObject(
+        by === "silence" ? { type: "turn_lost" } : { message: "stopped" },
+      );
+      await entered.promise;
+      const stopped = by === "a stop" && host.end();
+      await lost;
+      await stopped;
+      jest.useRealTimers();
+      expect(f.errors).toContain("unfinished_work_unread");
+
+      const next = writer(f.root, retry);
+      const second = await next.open();
+      await second.ready();
+      expect(next.engine.captures).toBe(0);
+      expect(readFileSync(next.file, "utf8")).toBe("base");
+      expect(existsSync(next.extra)).toBe(false);
+      expect(next.kept()).toHaveLength(1);
+      await second.run({ ...retry, possiblySeen: true });
+      expect(next.inputs[0]?.objective.text).toContain("started from the last finished change");
+    });
+
+  // Why: a crash leaves text that nobody searched. The run itself may go on, but its files must not reach another one.
+  it("keeps the files of a crashed turn to its own run, also after a later turn was read in full", async () => {
+    const f = writer();
+    const entered = Promise.withResolvers<void>();
+    const host = await f.open();
+    await host.ready();
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      f.edit();
+      entered.resolve();
+      await new Promise<never>(() => {});
+    };
+    void host.run(execution);
+    await entered.promise;
+
+    const next = writer(f.root, retry);
+    const second = await next.open();
+    await second.ready();
+    next.restored();
+    next.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: next.pins.cliVersion };
+      yield { type: "error", errorClass: "transient", detail: "output_ended_early" };
+    };
+    await expect(second.run({ ...retry, possiblySeen: true })).rejects.toMatchObject({ type: "turn_lost" });
+
+    const other = writer(f.root, anotherRun("another-run"));
+    await (await other.open()).ready();
+    expect(readFileSync(other.file, "utf8")).toBe("base");
+    expect(other.kept()).toHaveLength(1);
+  });
+
+  it("starts clean when an earlier run's files can't be used, and hands on only its own", async () => {
     const f = writer();
     const host = await f.open();
     await host.ready();
     f.edit("first run");
     await host.end();
 
-    const fence = { ...execution.fence, runId: "another-run" };
-    if (!validateFence(fence)) expect.unreachable();
-    const other = writer(f.root, { ...execution, fence });
+    const other = writer(f.root, anotherRun("another-run"));
+    other.engine.unreadable = true;
     const otherHost = await other.open();
     await otherHost.ready();
-    const startingWork = readFileSync(other.file, "utf8");
-    other.edit("other run");
+    expect(readFileSync(other.file, "utf8")).toBe("base");
+    expect(other.errors).toContain("unfinished_work_unusable");
+    expect(other.kept()).toHaveLength(1);
+    other.edit("second run");
     await otherHost.end();
-    expect(startingWork).toBe("base");
-    expect(other.kept()).toHaveLength(2);
+
+    const last = writer(f.root, anotherRun("last-run"));
+    await (await last.open()).ready();
+    expect(readFileSync(last.file, "utf8")).toBe("second run");
+    expect(last.kept()).toHaveLength(1);
+  });
+
+  it("never hands on the files of a run that saw a protected value, even if the host then crashes", async () => {
+    const f = writer();
+    const closing = Promise.withResolvers<void>();
+    const { createRuntime } = f.options;
+    f.options.createRuntime = (options) => {
+      const runtime = createRuntime(options);
+      return {
+        ...runtime,
+        start: async (spec) => ({
+          ...(await runtime.start(spec)),
+          close: () => {
+            closing.resolve();
+            return new Promise<never>(() => {});
+          },
+        }),
+      };
+    };
+    const host = await f.open();
+    await host.ready();
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      f.edit();
+      yield { type: "assistant.text", text: email };
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    void host.run(execution);
+    // The host goes away while it still waits for the program to close.
+    await closing.promise;
+    expect(f.errors).toContain("protected_value_shown");
+
+    const other = writer(f.root, anotherRun("another-run"));
+    await (await other.open()).ready();
+    expect(other.engine.captures).toBe(0);
+    expect(readFileSync(other.file, "utf8")).toBe("base");
+  });
+
+  // Why: a clean answer says nothing about the command that asked for it.
+  for (const [what, tool, input] of [
+    ["a command", "run", { command: `true ${email}` }],
+    ["a file", "write_file", { path: "new", content: email }],
+    ["a call with a wrong shape", "run", { command: { text: [email] } }],
+    ["the name of an argument", "run", { command: "true", [email]: 1 }],
+    ["a call of an unknown tool", "other", { text: email }],
+  ] as const)
+    it(`never hands on the files of a run whose agent put a protected value in ${what}`, async () => {
+      // The tools must really be served.
+      mock.restore();
+      const f = writer();
+      const host = await f.open();
+      await host.ready();
+      let answer = "";
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        f.edit();
+        answer = await askTools(f, "tools/call", { name: tool, arguments: input });
+        yield { type: "assistant.text", text: "Done." };
+        yield { type: "error", errorClass: "transient", detail: "provider_unavailable" };
+      };
+      await expect(host.run(execution)).rejects.toMatchObject({
+        type: "turn_lost",
+        details: [expect.objectContaining({ reason: "protected_value_shown" }), []],
+      });
+      expect(answer).toContain("was not run");
+      expect(f.kept()).toEqual([]);
+
+      const other = writer(f.root, anotherRun("another-run"), revision, "codex");
+      await (await other.open()).ready();
+      expect(other.engine.captures).toBe(0);
+      expect(readFileSync(other.file, "utf8")).toBe("base");
+    });
+
+  // Why: the tools ignore these parts of a request, but the agent wrote them and may have written files too.
+  const call = '"jsonrpc":"2.0","method":"tools/call"';
+  const escaped = email.replace("@", "\\u0040");
+  for (const [what, body, code] of [
+    ["a request ID", `{${call},"id":"${email}","params":{"name":"run","arguments":{"command":"true"}}}`],
+    [
+      "an argument that a second one replaces",
+      `{${call},"id":1,"params":{"name":"run","arguments":{"command":"${escaped}","command":"true"}}}`,
+    ],
+    ["a member beside the arguments", `{${call},"id":1,"params":{"name":"run","arguments":{}},"${escaped}":1}`],
+    ["a notification", `{"jsonrpc":"2.0","method":"notifications/${escaped}"}`],
+    [
+      "bytes that are no text",
+      Buffer.concat([
+        Buffer.from(`{${call},"id":1,"params":{"name":"run","arguments":{"command":"true `),
+        Buffer.of(0xff),
+        Buffer.from('"}}}'),
+      ]),
+      "unfinished_work_unread",
+    ],
+    [
+      "an ID with half a character",
+      `{${call},"id":"\\uD800","params":{"name":"run","arguments":{"command":"true"}}}`,
+      "unfinished_work_unread",
+    ],
+    [
+      "an extra member with half a character",
+      `{${call},"id":1,"params":{"name":"run","arguments":{"command":"true"}},"extra":"\\uD800"}`,
+      "unfinished_work_unread",
+    ],
+  ] as const)
+    it(`takes nothing over from a run whose agent sent ${code ? "" : "a protected value in "}${what}`, async () => {
+      mock.restore();
+      const f = writer();
+      const host = await f.open();
+      await host.ready();
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        f.edit();
+        await postTools(f, body);
+        yield { type: "error", errorClass: "transient", detail: "provider_unavailable" };
+      };
+      await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+      expect(f.errors).toContain(code ?? "protected_value_shown");
+      expect(f.kept()).toHaveLength(code ? 1 : 0);
+
+      const other = writer(f.root, anotherRun("another-run"), revision, "codex");
+      await (await other.open()).ready();
+      expect(other.engine.captures).toBe(0);
+      expect(readFileSync(other.file, "utf8")).toBe("base");
+    });
+
+  // Why: a command that could not be searched may hold a protected value. It still runs, as it did before.
+  it("takes nothing over from a run with a command that could not be searched", async () => {
+    mock.restore();
+    const f = writer();
+    const { output } = f.options;
+    let failing = false;
+    f.options.output = (receipt) => {
+      const sink = output(receipt);
+      const list: typeof sink.store.list = async () => {
+        if (!failing) return sink.store.list();
+        failing = false;
+        throw new Error("unavailable");
+      };
+      return { ...sink, store: { ...sink.store, list } };
+    };
+    const host = await f.open();
+    await host.ready();
+    let answer = "";
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      f.edit();
+      failing = true;
+      answer = await callTool(f, "true");
+      yield { type: "error", errorClass: "transient", detail: "provider_unavailable" };
+    };
+    await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+    expect(answer).toContain("Exit code 0");
+    expect(f.errors).toContain("unfinished_work_unread");
+
+    const other = writer(f.root, anotherRun("another-run"));
+    await (await other.open()).ready();
+    expect(other.engine.captures).toBe(0);
+    expect(readFileSync(other.file, "utf8")).toBe("base");
+    expect(other.kept()).toHaveLength(1);
+  });
+
+  // Why: a clean answer says nothing about the text that the agent wrote besides.
+  for (const [what, said] of [
+    ["in words that the program dropped", [{ text: email, dropped: true }]],
+    ["around such words", [{ text: email.slice(0, 5) }, { text: "Dropped.", dropped: true }, { text: email.slice(5) }]],
+  ] as const)
+    it(`never hands on the files of a finished turn with a protected value ${what}`, async () => {
+      const f = writer();
+      const host = await f.open();
+      await host.ready();
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        f.edit();
+        for (const each of said) yield { type: "assistant.text", ...each };
+        yield { type: "assistant.text", text: "Done." };
+        yield { type: "turn.completed", stopReason: "end" };
+      };
+      await expect(host.run(execution)).rejects.toMatchObject({
+        type: "turn_lost",
+        details: [expect.objectContaining({ reason: "protected_value_shown" }), []],
+      });
+      expect(f.kept()).toEqual([]);
+      expect(f.released).toEqual([]);
+      await host.end();
+
+      const other = writer(f.root, anotherRun("another-run"));
+      await (await other.open()).ready();
+      expect(other.engine.captures).toBe(0);
+      expect(readFileSync(other.file, "utf8")).toBe("base");
+    });
+
+  // Why: the program took these words back, so no record of the turn may bring them up again.
+  it("keeps dropped words out of the turn's journal and result", async () => {
+    const f = writer();
+    const host = await f.open();
+    await host.ready();
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      yield { type: "assistant.text", text: "Shown. " };
+      yield { type: "assistant.text", text: "Discarded words.", dropped: true };
+      yield { type: "assistant.text", text: "Done." };
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    await host.run(execution);
+    expect(f.released).toContain("Shown. Done.");
+    const files = readdirSync(f.root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+    const stored = files.map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"));
+    expect([...f.released, ...f.kept(), ...stored].join("\n")).not.toContain("Discarded words.");
   });
 
   it("removes the preparation sandbox before tearing down the run after a read timeout", async () => {

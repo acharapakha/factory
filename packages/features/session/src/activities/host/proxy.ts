@@ -86,10 +86,13 @@ export async function publish(host: SessionHostOptions, key: string, add?: Entry
   writer.tail = settled;
   return next;
 }
-export async function attach(host: SessionHostOptions, network: NetworkHandle, hosts: SandboxHosts, token: string) {
-  const { containers, proxy } = host;
-  requireHost(proxy, "proxy_missing");
-  const { containerId } = proxy;
+
+async function connect(
+  containers: SessionHostOptions["containers"],
+  network: NetworkHandle | undefined,
+  containerId: string,
+) {
+  requireHost(network, "network_unavailable");
   take(
     await containers.connectNetwork(network.id, network.scope, { role: "proxy", containerId }),
     "proxy_connection_failed",
@@ -97,9 +100,24 @@ export async function attach(host: SessionHostOptions, network: NetworkHandle, h
   const info = take(await containers.inspectNetwork(network.id, network.scope), "network_unavailable");
   const proxyAddress = info.endpoints.find((e) => e.containerId === containerId)?.ipv4;
   requireHost(info.internal && proxyAddress && isIPv4(proxyAddress), "proxy_address_missing");
+  return { proxyAddress, port: 8080 };
+}
+
+export async function attach(
+  host: SessionHostOptions,
+  network: NetworkHandle | undefined,
+  hosts: SandboxHosts,
+  token: string,
+) {
+  const { proxy } = host;
+  requireHost(proxy, "proxy_missing");
+  const { proxyAddress, port } =
+    "containerId" in proxy
+      ? await connect(host.containers, network, proxy.containerId)
+      : { proxyAddress: "127.0.0.1", port: proxy.port };
   const tokenSha256 = hash(token).slice(7);
   await publish(host, tokenSha256, { tokenSha256, proxyAddress, hosts });
-  const url = `http://${token}@${proxyAddress}:8080`;
+  const url = `http://${token}@${proxyAddress}:${port}`;
   return {
     HTTPS_PROXY: url,
     HTTP_PROXY: url,

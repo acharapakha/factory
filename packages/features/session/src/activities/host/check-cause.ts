@@ -87,6 +87,26 @@ const CAUSES = new Map<string, CheckCause>([
   ["host_tool_answered", "own_tools_on"],
 ]);
 
+const UNUSABLE = [
+  "answer_without_call",
+  "call_repeated",
+  "frame_after_result",
+  "frame_before_start",
+  "frame_too_large",
+  "output_cut_off",
+  "output_not_utf8",
+  "second_start",
+  "second_turn",
+  "session_changed",
+  "session_mismatch",
+  "turn_too_large",
+];
+/**
+ * The program printed what the connector doesn't know or can't read. The connectors name only the types on their own
+ * lists, so the code holds nothing else of the line.
+ */
+const notUnderstood = (code: string) => /^unknown_frame(?:_|$)/.test(code) || UNUSABLE.includes(code);
+
 /** Tells the owner a cause from the fixed list. Of an error it passes on the port's fixed code and nothing else. */
 export function reportCause(
   report: (code: string, next?: string) => void,
@@ -99,7 +119,14 @@ export function reportCause(
   const found = code ? OWN_CAUSES.get(code) : undefined;
   if (code && found) return report(code, found);
   const known = (code && CAUSES.get(code)) || cause;
-  if (!known) return;
+  if (!known) {
+    if (code && notUnderstood(code))
+      report(
+        code,
+        "The agent's program printed something that the factory doesn't know or can't read. The code says what it was",
+      );
+    return;
+  }
   report(
     known,
     known === "check_failed" && error instanceof RuntimeFault ? `${next[known]} Code: ${error.reason}.` : next[known],

@@ -403,6 +403,31 @@ describe("host workspace", () => {
     expect(mirrors()).toStrictEqual(["unknown.git"]);
   });
 
+  it("publishes and revokes a loopback proxy grant without attaching the proxy to a network", async () => {
+    const f = fixtureHost();
+    const settingsFile = join(f.root, "settings.json");
+    const read = () => JSON.parse(readFileSync(settingsFile, "utf8"));
+    f.options.proxy = { port: 9123, settingsFile };
+    f.options.repository = async () => ({ path: f.workspace, hosts: "any" });
+    f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+    f.options.containers.inspectNetwork = async () => expect.unreachable();
+    const a = await f.open();
+    await a.ready();
+    const env = f.sandboxes[0]?.env;
+    if (!env?.HTTPS_PROXY) expect.unreachable();
+    const { username } = new URL(env.HTTPS_PROXY);
+    const url = `http://${username}@127.0.0.1:9123`;
+    expect(env).toMatchObject({ HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url });
+    expect(read()).toStrictEqual({
+      version: 1,
+      runs: [{ tokenSha256: hash(username).slice(7), proxyAddress: "127.0.0.1", hosts: "any" }],
+    });
+    await a.end();
+    expect(read()).toStrictEqual({ version: 1, runs: [] });
+    expect(f.steps).not.toContain("connect");
+    expect(f.steps).not.toContain("disconnect");
+  });
+
   // A refused launch must also withdraw the network grant and preserve unrelated entries.
   for (const fails of [false, true])
     it(`proxy entry is scoped to the run, start failure ${fails}`, async () => {

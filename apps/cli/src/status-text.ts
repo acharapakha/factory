@@ -10,6 +10,7 @@ import {
   readRoundRetry,
   span,
   statusSentence,
+  type TrackerStatus,
   usageLines,
   type Work,
 } from "@acharapakha/factory-contracts/words";
@@ -19,6 +20,12 @@ import type { Returns } from "./send-back.ts";
 import { type Timing, timingLines } from "./timing-text.ts";
 
 export type { Progress, Reason, Work };
+
+type WorkWithTracker = Work & { trackerStatus?: TrackerStatus | { state: "unknown" } };
+
+export function withTrackerStatus<T extends Work>(work: T, trackerStatus?: TrackerStatus): T & WorkWithTracker {
+  return work.status === "taken_over" ? { ...work, trackerStatus: trackerStatus ?? { state: "unknown" } } : work;
+}
 export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
 /** An approval that an item waits for, and since when. */
 export interface OpenApproval {
@@ -34,7 +41,7 @@ interface Facts {
   readonly step?: string | undefined;
   readonly openQuestion?: boolean | null | undefined;
   readonly summaryOnly?: boolean;
-  readonly work: Work;
+  readonly work: WorkWithTracker;
   readonly reports?: readonly AgentReport[] | undefined;
   readonly reason: Partial<Reason>;
   /** Empty for a server from before this read. */
@@ -119,6 +126,13 @@ export function endWord({ status }: Work): string | undefined {
   }
 }
 
+export function trackerLine({ status, trackerStatus }: WorkWithTracker): string | undefined {
+  if (status !== "taken_over") return undefined;
+  if (!trackerStatus || trackerStatus.state === "unknown") return "Tracker status is unknown.";
+  const { state, readAt } = trackerStatus;
+  return `Tracker status was ${state} when read at ${minute(readAt)}.`;
+}
+
 /** A list doesn't read conversations or steps. Never promise that nobody needs to act without checking. */
 export function summary(facts: Parameters<typeof statusSentence>[0], clock: number) {
   const { status } = facts.work;
@@ -168,9 +182,11 @@ export function workText(facts: Facts, clock = Date.now()): string {
       : undefined;
   // Since when an approval waits is said with it. A pause and a new end of a wait are changes, too, so no step is named.
   const at = !end && facts.approvals?.length ? undefined : work.lastTransitionAt;
+  const tracker = trackerLine(work);
   return [
     now,
     `Next: ${next}`,
+    ...(tracker ? [tracker] : []),
     ...(stalled ? [notMovingLine(facts.summaryOnly ? stalled : { since: stalled.since }, clock)] : []),
     ...(action === "talk" ? [`  Read and answer it: ${commandLine(facts.project, "talk", work.itemId)}`] : []),
     ...(action === "direction"

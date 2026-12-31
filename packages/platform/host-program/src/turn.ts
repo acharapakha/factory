@@ -82,6 +82,8 @@ export interface TurnHandle<E> {
   close(): Promise<void>;
   /** The start of the program was never tried, so nothing of the input can have left. */
   unsent(): boolean;
+  /** The program ran, and its output was not read to the end or a line of it was not understood. */
+  unread(): boolean;
   processInfo(): ReturnType<NonNullable<Running["processInfo"]>> | undefined;
 }
 
@@ -144,6 +146,7 @@ class Turn<P, E> {
   }
   /** Set before the start: one that fails may still have sent the input. */
   #tried = false;
+  #unread = false;
   #folder: RunFolder | undefined;
   #stopped: Stop | undefined;
   #nothingLeft: Promise<void> | undefined;
@@ -171,6 +174,10 @@ class Turn<P, E> {
 
   unsent(): boolean {
     return !this.#tried;
+  }
+
+  unread(): boolean {
+    return this.#unread || this.#running?.unread?.() === true;
   }
 
   stop(reason: Stop): Promise<void> {
@@ -230,6 +237,7 @@ class Turn<P, E> {
       last = yield* this.#plan.read(this.#reading(running), program);
     } catch (error) {
       this.#step("violation");
+      this.#unread = this.#running !== undefined;
       const known = error instanceof OutputProblem || error instanceof HostProblem;
       last = known ? failure(error.errorClass, error.reason) : failure("fatal", "runtime_failed");
       if (isLeftBehind(error)) this.#left = error;
@@ -318,6 +326,7 @@ export function openTurn<P, E>(plan: TurnPlan<P, E>): TurnHandle<E> {
     interrupt: (reason) => turn.stop(reason),
     close: () => turn.stop("closed"),
     unsent: () => turn.unsent(),
+    unread: () => turn.unread(),
     processInfo: () => turn.processInfo(),
   };
 }

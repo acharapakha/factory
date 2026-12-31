@@ -34,8 +34,12 @@ The configuration ID binds the resolved settings.
 Success includes ownerProof requirements with source lines.
 Failure gives a code and line without echoing file values.
 
-The optional `environment` launch switch selects a container image source, extra instructions and project commands.
-The runner shares the validator through `./activities/host`, which imports no setup or storage code.
+The optional `environment` launch switch selects a container image source, tools described in the owner's words, extra instructions and project commands.
+A change with only `tools` keeps the source, manual instructions and commands and replaces any generated setup.
+Approval writes the proposal into `instructions` only if its header still matches the description and build inputs.
+After approval the first digest in the header identifies the description, so the owner can edit the following lines.
+The runner imports the validator and `setupProposal` through `./activities/host`, which imports no project provisioning or storage code.
+The runner supplies the model question, scans, build and private proposal storage for [sandbox setup](setup.md).
 The switch stays out of stored setup.
 
 Both parsers treat an absent `internet` as `listed` and validate `allowedHosts` against the runner's hostname grammar in that mode.

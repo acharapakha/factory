@@ -14,7 +14,12 @@ import {
   validateProjectLifecycleCommand,
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
-import { environmentOfFile, projectEnvironment, repositoryPath } from "@acharapakha/factory-features/projects/api";
+import {
+  currentProposal,
+  environmentOfFile,
+  projectEnvironment,
+  repositoryPath,
+} from "@acharapakha/factory-features/projects/api";
 import {
   acceptCommandAfter,
   declineCommand,
@@ -34,6 +39,7 @@ import {
   type ProjectRequestFound,
   type ProjectRequestProblem,
   type ProjectRequestState,
+  type ProjectSettingsChange,
   privateFolder,
   readPrivateText,
   readRequest,
@@ -174,17 +180,26 @@ function foundOf(found: ProjectRequestFound): NonNullable<Row["found"]> {
   };
 }
 
-function replacement(text: string) {
+function replacement(text: string): Pick<ProjectSettingsChange, "environment" | "approveSetup"> {
   let input: unknown;
   try {
     input = JSON.parse(text);
   } catch {
     throw new OperationProblem("invalid_request", "Write environment as a mapping.");
   }
-  if (input === null) return null;
+  if (input === null) return { environment: null };
+  if (
+    input &&
+    typeof input === "object" &&
+    "approveSetup" in input &&
+    Object.keys(input).length === 1 &&
+    typeof input.approveSetup === "string" &&
+    input.approveSetup.trim()
+  )
+    return { approveSetup: input.approveSetup };
   const environment = projectEnvironment(input);
-  if (typeof environment === "string") throw new OperationProblem("invalid_request", environment);
-  return environment;
+  if (!environment || typeof environment === "string") throw new OperationProblem("invalid_request", environment);
+  return { environment };
 }
 
 export function instanceProjects({
@@ -211,6 +226,9 @@ export function instanceProjects({
   /** The served projects this caller can open. */
   readonly listProjects: (caller: ClientPrincipal) => Promise<readonly ProjectId[]>;
 }): readonly Binding[] {
+  const proposal = (projectId: string) =>
+    data ? readPrivateText(join(data, projectId, "host", "setup.dockerfile"), 10240) : undefined;
+
   /** The owner in person, or a chat of theirs. A chat can't open the installation, so its owner must own it. */
   async function mayAsk(caller: ClientPrincipal) {
     if (!isChat(caller)) return caller.verifiedOwnerChannel && (await ownsInstance(caller));
@@ -353,7 +371,8 @@ export function instanceProjects({
       throw new OperationProblem("invalid_request");
     await check?.();
     const { environment: text, ...settings } = payload;
-    const environment = text === undefined ? undefined : replacement(text);
+    const edit = text === undefined ? {} : replacement(text);
+    const environment = edit.environment ?? edit.approveSetup;
     if (environment && !(await clean?.(environment))) throw new OperationProblem("quarantined");
     const request = commandRequest("ChangeProject", projectId, command, { ...payload }, "api");
     const receipt = () => storeCommand(replayCommand(context, request).then((value) => value ?? null));
@@ -376,7 +395,7 @@ export function instanceProjects({
       const identity = { instanceId, principalScopeId, requestId: commandId };
       const wanted = {
         ...identity,
-        change: { projectId, expectedRevision, ...settings, ...(environment !== undefined && { environment }) },
+        change: { projectId, expectedRevision, ...settings, ...edit },
       };
       const known = entryAt(folder, requestKey(identity))?.request;
       if (known) {
@@ -395,6 +414,7 @@ export function instanceProjects({
       // An earlier change that isn't over will leave other settings than the caller has seen.
       const overtaken = waiting.some((entry) => change(entry) && entry.request.change.projectId === projectId);
       if (overtaken || status.revision !== expectedRevision) return decline("stale_revision");
+      if (edit.approveSetup && proposal(projectId) !== edit.approveSetup) return decline("stale_revision");
       const name = publication.names[projectId] ?? `project-${projectId}`;
       const since = new Date().toISOString();
       return accept(async () => {
@@ -550,8 +570,12 @@ export function instanceProjects({
         if (!file) continue;
         const { environment, repository } = file;
         if (environment) {
-          if (await clean?.(environment)) project.environment = JSON.stringify(environment);
-          else console.error(`Withheld the environment of project ${projectId} because it did not pass the scan.`);
+          if (await clean?.(environment)) {
+            project.environment = JSON.stringify(environment);
+            const proposedInstructions = environment.tools && currentProposal(environment, proposal(projectId));
+            if (proposedInstructions && (await clean?.(proposedInstructions)))
+              project.environment = JSON.stringify({ ...environment, proposedInstructions });
+          } else console.error(`Withheld the environment of project ${projectId} because it did not pass the scan.`);
           continue;
         }
         project.environment = "null";

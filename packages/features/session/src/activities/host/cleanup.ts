@@ -17,7 +17,7 @@ import type { HostAgent } from "./agent-comparison.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
-import { directoryIdentity, parkWork, workLocation } from "./unfinished.ts";
+import { directoryIdentity, parkWork, setWorkAside, workLocation, workMember } from "./unfinished.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
 import { emptyRunFolders, type WorkspaceToolsServer } from "./workspace-tools/index.ts";
 
@@ -75,7 +75,16 @@ interface Plan {
   proxyHash?: string;
   /** `started`: some may exist and nothing of the agent is in them. `made`: a container may have used them. */
   folders?: "started" | "made";
-  work?: { workspace: string; revision: string; finalJournal?: string; restoringDirectory?: string };
+  work?: {
+    workspace: string;
+    revision: string;
+    finalJournal?: string;
+    restoringDirectory?: string;
+    /** All that its agents wrote was searched for protected values, so another run may go on from it. */
+    searched?: true;
+    /** The agent's output could not be read or searched in full. Nobody goes on from it. */
+    unread?: true;
+  };
 }
 export function attemptPath(root: string, { runId, attemptId, generation }: Fence) {
   return join(root, `${hash(JSON.stringify([runId, attemptId, generation]))}.attempt`);
@@ -299,7 +308,8 @@ export class Resources {
     const used = plan.folders === "made" && (containerId !== undefined || recovery || uncertain || restored);
     if (network && used && !uncertain)
       await this.step("empty_folders_failed", async () => {
-        const slot = work && workLocation(plan.receipt, work.workspace);
+        const state = work?.unread ? "unread" : work?.searched ? "searched" : undefined;
+        const slot = work && workLocation(plan.receipt, work.workspace, state);
         let kept = false;
         if (
           work &&
@@ -307,8 +317,16 @@ export class Resources {
           (!restoring || restored) &&
           !(work.finalJournal && (await finished(host.root, work.finalJournal)))
         ) {
+          // Not on a retry: then the work is already there.
+          const before = work.unread && (await directoryIdentity(work.workspace)) && (await workMember(slot));
+          if (before) await setWorkAside(join(slot, before));
           kept = await parkWork(work.workspace, slot, `${plan.receipt.runId}.${work.revision.padStart(64, "0")}`);
           if (restored) requireHost(kept, "unfinished_work_keep_failed");
+          if (kept && work.unread)
+            this.#report(
+              "unfinished_work_unread",
+              `Run ${plan.receipt.runId}: the agent's output could not be read or searched in full, so no agent goes on from its files. They stay in ${slot} until the item ends.`,
+            );
         }
         take(
           await emptyRunFolders(containers, {
@@ -325,7 +343,7 @@ export class Resources {
     if (key) await this.step("proxy_revoke_failed", () => publish(host, key));
     if (network) {
       const proxy = host.proxy;
-      if (key && proxy)
+      if (key && proxy && "containerId" in proxy)
         await this.step("proxy_disconnect_failed", async () => {
           take(
             await containers.disconnectNetwork(
@@ -380,6 +398,8 @@ function validPlan(p: unknown): p is Plan {
         /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(p.work.revision) &&
         (!("restoringDirectory" in p.work) ||
           (typeof p.work.restoringDirectory === "string" && /^\d+:\d+$/.test(p.work.restoringDirectory))) &&
+        (!("searched" in p.work) || p.work.searched === true) &&
+        (!("unread" in p.work) || p.work.unread === true) &&
         (!("finalJournal" in p.work) ||
           (typeof p.work.finalJournal === "string" && /^journal-[a-f0-9]{64}$/.test(p.work.finalJournal))))) &&
     "image" in p &&
