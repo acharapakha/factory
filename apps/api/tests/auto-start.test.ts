@@ -323,7 +323,8 @@ describe("auto start", () => {
       sSources: [],
     });
     expect(objective.text).not.toContain("EX-0");
-    expect(lines).toStrictEqual([started("EX-1"), started("EX-1")]);
+    // It needs no agent, but the profile that the next one needs has passed no check.
+    expect(lines).toStrictEqual([started("EX-1"), refused(first, "profile_not_checked"), started("EX-1")]);
   });
 
   it("a retro that was cancelled before its agent began leaves its tickets to the next day's", async () => {
@@ -337,7 +338,12 @@ describe("auto start", () => {
       "submit retro-2026-01-05",
       "submit retro-2026-01-05",
     ]);
-    expect(lines).toStrictEqual([started("EX-1"), refused(first, "agent_busy"), started("EX-1")]);
+    expect(lines).toStrictEqual([
+      started("EX-1"),
+      refused(first, "agent_busy"),
+      started("EX-1"),
+      refused(first, "profile_missing"),
+    ]);
   });
 
   it("a refused retro is offered once and leaves the next ticket its turn", async () => {

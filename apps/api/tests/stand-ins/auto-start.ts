@@ -27,21 +27,22 @@ const { shippedPacks } = await loadPacks();
 
 // The admission binding retains these functions when it loads.
 let currentMode: string;
+/** The project has profiles for its roles, and none has passed a check. */
+const unchecked = () => currentMode === "retro" || currentMode === "retro-sensitive";
 
 async function readRuntimeRelease() {
   const adapter = { version: "1", digest: `sha256:${"a".repeat(64)}` };
   return {
     releaseId: "release",
     manifest: {
-      profiles:
-        currentMode === "retro"
-          ? ["machine-lead", "machine-review", "machine-research"].map((profileId) => ({
-              profileId,
-              provider: "codex",
-              adapter,
-              cli: adapter,
-            }))
-          : [],
+      profiles: unchecked()
+        ? ["machine-lead", "machine-review", "machine-research"].map((profileId) => ({
+            profileId,
+            provider: "codex",
+            adapter,
+            cli: adapter,
+          }))
+        : [],
       components: shippedPacks.map(({ packId, digest }) => ({ kind: "work_type_pack", family: packId, digest })),
     },
   };
@@ -49,7 +50,7 @@ async function readRuntimeRelease() {
 
 async function readCapacityPools(_context: database.ProjectContext, id: string) {
   return [
-    currentMode === "retro"
+    unchecked()
       ? id === "main"
         ? { provider: "any", providerAccountRef: "any-host-login" }
         : { provider: "codex", providerAccountRef: "codex-host-login" }
@@ -361,7 +362,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
               ]),
       }),
     readProjectSetup: async () => {
-      const machine = mode === "retro";
+      const machine = unchecked();
       const profile = { provider: "codex", model: "model", effort: "high" };
       return {
         digest: "setup",
