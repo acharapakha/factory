@@ -8,7 +8,7 @@ import type { WorkStatus } from "../work/WorkStatus.ts";
 import type { WorkTicketUrl } from "../work/WorkTicketUrl.ts";
 
 /**
- * The items that tickets of the project have started, the newest start first. The place of an item never changes, so pages neither repeat nor skip one. All rows of a page come from the same moment. next is there when older items follow.
+ * The first page starts with items open for admission, followed by ended items. Later pages contain ended items. Both groups are newest start first. All rows of a page come from the same moment. next is there when older ended items follow. The Factory-Work-List-Open-Count response header counts the leading open rows and appends a slash and the total open count when open rows are omitted.
  */
 export interface WorkListWithTicketUrls {
   projectId: ProjectId;

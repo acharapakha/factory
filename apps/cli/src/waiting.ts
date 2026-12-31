@@ -52,7 +52,7 @@ async function openRequests({ client, operations }: Scope, project: string | und
 type Row = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 
 async function allWork({ client }: Scope, call: CallOptions) {
-  // Starts are newest first. Even a page of ended items can have an older writer behind it.
+  // Later pages can contain ended work that still needs attention.
   const rows: Row[] = [];
   let cursor: string | undefined;
   do {
@@ -142,8 +142,14 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
       }
       // One read of the work for each look, for the questions and for what is stopped.
       let pages: Promise<Row[]> | undefined;
+      let openOmitted = false;
       const work = () => {
-        pages ??= allWork(scope, call);
+        pages ??= allWork(scope, {
+          ...call,
+          onWorkListOpenCount: (shown, total) => {
+            openOmitted ||= total > shown;
+          },
+        });
         return pages;
       };
       const asked = part("questions", ["ListWork", "GetWriterConversation"], async () =>
@@ -184,7 +190,7 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
           if (entry) stalled.push({ itemId, ticket: ticket.key, ...entry });
         }
       }
-      const more = approvals.more || questions.more || steps.more;
+      const more = approvals.more || questions.more || steps.more || openOmitted;
       const lines = [
         ...approvals.found.flatMap(({ approvalId, itemId, title, critical, ownerDecides }) => [
           `Approval ${approvalId}${itemId ? ` of ${itemId}` : ""}: ${quoted(title)}. Critical: ${critical}`,

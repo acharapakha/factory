@@ -31,6 +31,8 @@ import {
   TRACKER_STATUS_HEADER,
   type TrackerStatus,
   WORK_FOLDER_HEADER,
+  WORK_LIST_OPEN_COUNT_HEADER,
+  WORK_LIST_PAGE_SIZE,
 } from "@acharapakha/factory-contracts/words";
 import {
   readChange,
@@ -320,8 +322,10 @@ function takeoverSource(work: Work) {
   return work.item?.takenOverAt ? work.intake?.record.sourceObject : undefined;
 }
 
-const PAGE_SIZE = 25;
-/** The cursor is the page's last item. A start is never deleted and its place never changes, so it stays good. */
+// Both published work-list response schemas cap items at 100.
+const WORK_LIST_MAX_ROWS = 100;
+
+/** The final ended row supplies the cursor, which stays valid as work changes state. */
 const cursorOf = (itemId: string) => Buffer.from(itemId).toString("base64url");
 
 /** One page of the project's items, each as its own reads tell it. */
@@ -332,13 +336,20 @@ async function listOf(
   includeTicketUrls: boolean,
   named: ReturnType<typeof checkNaming>,
 ) {
-  const { page, outside, sources } = await readTogether(context, async (read) => {
+  const { page, outside, sources, openCount, openShown } = await readTogether(context, async (read) => {
     const after = cursor === undefined ? null : Buffer.from(cursor, "base64url").toString();
     // Decoding skips what is no Base64, so only the exact text of a cursor counts.
     if (after !== null && !(cursorOf(after) === cursor && validateItemId(after) && (await read.intake(after))))
       throw new OperationProblem("invalid_request");
-    const found = await read.startedWork(after, limit + 1);
-    const rows = found.slice(0, limit);
+    const openIds = (await read.openIntakes()).map(({ itemId }) => itemId);
+    const openCount = after === null ? openIds.length : 0;
+    // Keep an ended row available for the cursor even when open rows fill the response.
+    const endedLimit = Math.max(1, limit - openCount);
+    const found = await read.startedWork(after, endedLimit + 1, { ids: openIds, include: false });
+    const ended = found.slice(0, endedLimit);
+    const openLimit = Math.min(openCount, WORK_LIST_MAX_ROWS - ended.length);
+    const open = openLimit ? await read.startedWork(null, openLimit, { ids: openIds, include: true }) : [];
+    const rows = [...open, ...ended];
     const outside = await outsideOf(
       read,
       rows.map(({ itemId }) => itemId),
@@ -353,17 +364,18 @@ async function listOf(
         progress: progressOf(context, itemId, work, outside(itemId)),
       };
     });
-    const last = items.at(-1)?.status.itemId;
+    const last = ended.at(-1)?.itemId;
     const page: WorkListWithTicketUrls = {
       projectId: context.projectId,
       items,
-      ...(found.length > limit && last !== undefined && { next: cursorOf(last) }),
+      ...(found.length > endedLimit && last !== undefined && { next: cursorOf(last) }),
     };
-    return { page, outside, sources: rows.map(({ work }) => takeoverSource(work)) };
+    return { page, outside, openCount, openShown: open.length, sources: rows.map(({ work }) => takeoverSource(work)) };
   });
   const items: WorkListWithTicketUrls["items"][number][] = [];
   for (const row of page.items) items.push({ ...row, reason: await named(row.reason, outside(row.status.itemId)) });
-  return { body: { ...page, items }, sources };
+  const openCounts = openShown < openCount ? `${openShown}/${openCount}` : String(openCount);
+  return { body: { ...page, items }, sources, openCounts };
 }
 
 /** The latest review counts after its run completes and the item proceeds or delivers its research report. */
@@ -477,13 +489,22 @@ export function workBindings(
     body: WorkStatus | WorkListWithTicketUrls,
     clean: Parameters<Handler>[5],
     trackerStatus?: string,
+    openCounts?: string,
   ) {
-    const headers = trackerStatus ? { [TRACKER_STATUS_HEADER]: trackerStatus, "cache-control": "no-store" } : undefined;
+    const headers =
+      trackerStatus || openCounts !== undefined
+        ? {
+            ...(trackerStatus && { [TRACKER_STATUS_HEADER]: trackerStatus }),
+            ...(openCounts !== undefined && { [WORK_LIST_OPEN_COUNT_HEADER]: openCounts }),
+            "cache-control": "no-store",
+          }
+        : undefined;
     if (!live) return headers ? new JsonWithHeaders(body, headers) : body;
     const buffers = live;
     const scan = canReadReports(caller, context) ? clean : undefined;
     const reports: AgentReport[] = [];
-    let bytes = 2 + (trackerStatus ? TRACKER_STATUS_HEADER.length + trackerStatus.length + 4 : 0);
+    let bytes = 2;
+    for (const [name, value] of Object.entries(headers ?? {})) bytes += name.length + value.length + 4;
     let changed = false;
 
     async function observe(status: WorkStatus): Promise<WorkStatus> {
@@ -621,11 +642,17 @@ export function workBindings(
       const context = await open(db, caller, projectId);
       if (!context) return undefined;
       const named = checkNaming(caller, context, clean);
-      const { body, sources } = await listOf(context, input.cursor, input.limit ?? PAGE_SIZE, includeTicketUrls, named);
+      const { body, sources, openCounts } = await listOf(
+        context,
+        input.cursor,
+        input.limit ?? WORK_LIST_PAGE_SIZE,
+        includeTicketUrls,
+        named,
+      );
       const items = await Promise.all(
         body.items.map(async (row) => ({ ...row, progress: await publicationWait(row.progress) })),
       );
-      return withReports(caller, context, { ...body, items }, clean, await trackerHeader(context, sources));
+      return withReports(caller, context, { ...body, items }, clean, await trackerHeader(context, sources), openCounts);
     };
 
   return [

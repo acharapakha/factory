@@ -2098,7 +2098,7 @@ describe("items", () => {
   });
 
   // Why: this list is the only way to find an item without its ID. It must miss none, and show nobody else's.
-  it("the list pages through every started item, newest first, and only for its own project", async () => {
+  it("the list shows every open item before paging the ended items of its own project", async () => {
     const service = await setup();
     const { start, owner, member, stranger, projectId, asOwner } = service;
     expect(await owner.listWork()).toStrictEqual({ projectId, items: [] });
@@ -2115,14 +2115,17 @@ describe("items", () => {
     }
     // A second start of a ticket at work is stored, but it is no item of its own.
     if ((await start("again", "EX-5")).resultingRef?.kind !== "running_item") expect.unreachable();
-    // Starts of one moment keep their places, too.
-    await asOwner("update public.intakes set received_at=$2 where project_id=$1 and item_id<>$3", [
-      projectId,
-      now,
-      ids[0],
-    ]);
+    // The open ticket is older than both ended tickets, which have the same timestamp.
+    await asOwner(
+      "update public.intakes set received_at=case when item_id=$3 then $2::timestamptz else $2::timestamptz + interval '1 minute' end where project_id=$1",
+      [projectId, now, ids[0]],
+    );
 
-    const { items, next } = await member.listWork();
+    let openCount = 0;
+    const { items, next } = await member.listWork({}, { onWorkListOpenCount: (count) => (openCount = count) });
+    expect(items.slice(0, openCount).map(({ status }) => status.itemId)).toEqual(
+      (await member.getAdmission()).activeItemIds,
+    );
     if (next !== undefined) expect.unreachable();
     expect<unknown>([items[0]?.status.itemId, items.length]).toStrictEqual([ids[0], 3]);
     expect<unknown>(new Set(items.map(({ status }) => status.itemId))).toStrictEqual(new Set(ids));

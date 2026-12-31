@@ -156,7 +156,14 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   The API scans each note again before release and forbids caching a response carrying notes.
   Missing or withheld notes leave the answer intact.
   Chats still have no access to the messages in `GetRunOutput`.
-- `ListWork` pages through the items that tickets started, the newest start first, with the same three answers for each. All rows of a page come from one moment. The place of an item never changes. An item of an earlier version has no title. A cursor that the project does not know is refused as `invalid_request`.
+- `ListWork` gives the status, reason and progress for each item.
+  The first page begins with items open for admission, and ended items follow in pages, newest start first within each group.
+  `Factory-Work-List-Open-Count` counts the leading open rows and is zero on later pages.
+  The first page can exceed the requested page size, up to 100 rows, to show open items and leave room for an ended row.
+  When open rows are omitted, the header appends a slash and the total open count.
+  All rows of a page come from one moment.
+  A cursor still identifies a start by its item ID and a cursor that the project does not know is refused as `invalid_request`.
+  An item of an earlier version has no title.
 - `ListWorkWithTicketUrls` gives the same page with each ticket's address, when supplied at intake.
   The address is read from the stored intake for active and ended items.
   The separate operation preserves compatibility with published `ListWork` clients, whose closed ticket schema rejects an extra field.

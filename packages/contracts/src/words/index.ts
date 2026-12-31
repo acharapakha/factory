@@ -62,6 +62,8 @@ export const OPEN_INTERNET_NOTICE =
 /** Base64 UTF-8 lines of untrusted project output on a refused start. */
 export const ENVIRONMENT_FAILURE_HEADER = "Factory-Environment-Failure";
 
+export const WORK_LIST_OPEN_COUNT_HEADER = "Factory-Work-List-Open-Count";
+export const WORK_LIST_PAGE_SIZE = 25;
 export const TRACKER_STATUS_HEADER = "Factory-Tracker-Status";
 
 export interface TrackerStatus {
