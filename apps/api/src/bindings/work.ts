@@ -117,15 +117,18 @@ export function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Wo
   const begins = !item && refused === undefined ? intake?.record.sourceEvent.observedAt : undefined;
   const { lastRunChangeAt } = work;
   const latest = lastRunChangeAt && (!movedAt || lastRunChangeAt > movedAt) ? lastRunChangeAt : movedAt;
-  const lastTransitionAt = item?.takenOverAt ?? latest?.toISOString() ?? begins;
+  const lastTransitionAt = item?.takeoverResolvedAt ?? item?.takenOverAt ?? latest?.toISOString() ?? begins;
   const workTypeId = item?.workType ?? intake?.workType;
   return {
     projectId,
     itemId,
     revision: String(item?.revision ?? 0),
-    status: item?.takenOverAt
-      ? "taken_over"
-      : (item?.status ?? (refused === "environment_refused" ? "cancelled" : refused ? "failed" : "received")),
+    status:
+      item?.takeoverResolution === "done"
+        ? "closed"
+        : item?.takenOverAt && !item.takeoverResolution
+          ? "taken_over"
+          : (item?.status ?? (refused === "environment_refused" ? "cancelled" : refused ? "failed" : "received")),
     ...(workTypeId !== undefined && { workTypeId }),
     ...(lastTransitionAt !== undefined && { lastTransitionAt }),
     ...(traversal?.traversalSeq !== undefined && {
@@ -142,6 +145,8 @@ interface Outside {
   readonly change: ReturnType<typeof readChange> | undefined;
   readonly waitsForSlot: boolean;
   readonly workflowMissing: boolean;
+  /** Why the worker's last look found that the item waits in vain. */
+  readonly standstill?: string | undefined;
   readonly repair: string | undefined;
   /** Why the item went back, as a code, until an approval after it was given. */
   readonly returned: string | undefined;
@@ -179,6 +184,7 @@ function returnedFor(
 export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
   const missing = await read.missingWorkflows(itemIds);
+  const still = await read.standstills(itemIds);
   const repairs = await read.repairWaits(itemIds);
   const returns = await read.lastReturns(itemIds);
   return (itemId) => {
@@ -191,6 +197,7 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
         : undefined;
     return {
       workflowMissing: missing.has(itemId),
+      standstill: still.get(itemId),
       repair: repairs.get(itemId),
       change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
       waitsForSlot: waiting.has(itemId),
@@ -223,7 +230,7 @@ function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Pa
 
 function retryReason(reason: string, returned: string | undefined): string {
   // The round ended with this very return, whose code says more.
-  if (reason === "sent_back" && returned) return returned;
+  if ((reason === "sent_back" || reason === "review_objection") && returned) return returned;
   // What follows the colon here are file or check names from the code host.
   const [code = reason, ...names] = reason.split(":");
   return names.length && (code === "base_clash" || code === "ci_failed") ? returnReason("round", [code]) : reason;
@@ -260,11 +267,14 @@ export function progressOf(
   { projectId }: ProjectContext,
   itemId: ItemId,
   { item, runs }: Work,
-  { change, waitsForSlot, workflowMissing, repair }: Outside,
+  { change, waitsForSlot, workflowMissing, standstill, repair }: Outside,
 ): WorkProgress {
   const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
-  const waitsFor = workflowMissing
+  const stuck = workflowMissing
     ? { kind: "workflow_missing" }
+    : standstill && item?.status === "running" && { kind: "standstill", reason: standstill };
+  const waitsFor = stuck
+    ? stuck
     : !item || OVER.includes(item.status)
       ? undefined
       : repair
@@ -319,7 +329,7 @@ export function workNotMoving(context: ProjectContext, now: number) {
 }
 
 function takeoverSource(work: Work) {
-  return work.item?.takenOverAt ? work.intake?.record.sourceObject : undefined;
+  return work.item?.takenOverAt && !work.item.takeoverResolution ? work.intake?.record.sourceObject : undefined;
 }
 
 // Both published work-list response schemas cap items at 100.
@@ -474,7 +484,8 @@ export function workBindings(
   }
 
   async function publicationWait(progress: WorkProgress) {
-    if (!host || progress.waitsFor?.kind === "workflow_missing") return progress;
+    if (!host || progress.waitsFor?.kind === "workflow_missing" || progress.waitsFor?.kind === "standstill")
+      return progress;
     const plan = await planProgress(host.data, progress.projectId, progress.itemId);
     return plan?.waitsFor ? { ...progress, waitsFor: plan.waitsFor } : progress;
   }

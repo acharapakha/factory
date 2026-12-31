@@ -134,6 +134,7 @@ const REASONS = {
   ship_refused: "goes_back",
   not_ready: "goes_back",
   local_fix: "goes_back",
+  review_objection: "goes_back",
   systemic_redesign: "goes_back",
   rejected: "said_no",
   sent_back: "goes_back",

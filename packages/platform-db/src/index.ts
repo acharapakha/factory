@@ -69,6 +69,7 @@ export {
   DUPLICATE_START,
   type Intake,
   type IntakeTicket,
+  MACHINE_TICKET_OPEN,
   OPEN_ITEM,
   REPAIR_SOURCE,
   RETRO_SOURCE,
@@ -78,6 +79,7 @@ export {
   readOpenIntake,
   readRepairSource,
   recordAdmission,
+  resolveTakenOverWork,
   START_NOT_DELIVERED,
   SUGGESTION_SOURCE,
   submitIntake,
@@ -98,7 +100,13 @@ export {
   submitDirection,
   takeStageTurn,
 } from "./repositories/items.ts";
-export { confirmLost, recoverStageTurns } from "./repositories/lost-items.ts";
+export {
+  confirmLost,
+  noteStandstills,
+  recoverStageTurns,
+  type Standstill,
+  settleStandstill,
+} from "./repositories/lost-items.ts";
 export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export { type MeterRequest, recordTurnAdmission } from "./repositories/meter.ts";
 export {

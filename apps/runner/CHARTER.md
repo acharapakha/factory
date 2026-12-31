@@ -85,7 +85,7 @@ Owns host-runner process startup, the check of its environment, and binding host
   If the adapter version matches the release, its configuration digest must match too.
   With a different shipped adapter version, the host uses the freshly checked configuration for the same model and effort.
   The runner does not poll while idle, so a ticket can be admitted before the host detects a CLI self-update.
-- **Round design.** The host sends scanned split follow-ups to the API through the runner's private loopback connection.
+- **Round design.** The host sends scanned scope decisions and split follow-ups to the API through the runner's private loopback connection.
 - **Look before review.** For each look the session host draws one provider from the project's profiles with a configured program and short-question support.
   If there is no such provider, it skips the look.
   If the question fails, the host reports `lean_look_failed` and review continues.

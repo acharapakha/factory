@@ -21,6 +21,7 @@ describe("entries", () => {
     });
     expect(Object.keys(root)).toStrictEqual([
       "DUPLICATE_START",
+      "MACHINE_TICKET_OPEN",
       "OPEN_ITEM",
       "ProvisionError",
       "REPAIR_SOURCE",
@@ -63,6 +64,7 @@ describe("entries", () => {
       "listRelayProblems",
       "listStageTurns",
       "noteSetupFile",
+      "noteStandstills",
       "openRepositories",
       "ownerStep",
       "pollRelay",
@@ -165,9 +167,11 @@ describe("entries", () => {
       "replayCommand",
       "reserveTurn",
       "resolveOwnerWait",
+      "resolveTakenOverWork",
       "reviewDigest",
       "revokeRuntimeRelease",
       "scanMailbox",
+      "settleStandstill",
       "settleTrackerUpdates",
       "stageDelegation",
       "stageMessage",

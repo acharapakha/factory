@@ -8,6 +8,7 @@ export async function reconcileAgents(
   context: ProjectContext,
   root: string,
   inspect: ReturnType<typeof outboxSink>["inspect"],
+  lookAtWaiting: () => Promise<void>,
   signal: AbortSignal,
   report: (line: string) => void,
 ) {
@@ -72,6 +73,7 @@ export async function reconcileAgents(
       previous = new Set();
       if (!signal.aborted) report("Agent comparison unavailable. Will retry.");
     }
+    await lookAtWaiting();
     await delay(Math.max(0, 30_000 - (Date.now() - started)), undefined, { signal }).catch(() => {});
   }
 }

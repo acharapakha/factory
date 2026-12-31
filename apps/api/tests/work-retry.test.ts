@@ -32,6 +32,7 @@ describe("work retry reads", () => {
       runs: [],
     });
     const missing = new Set<string>();
+    const still = new Map<string, string>();
     let last: object | undefined;
     const reads = {
       work,
@@ -53,6 +54,7 @@ describe("work retry reads", () => {
       itemEffects: async () => new Map(),
       waitingForSlot: async () => new Set(),
       missingWorkflows: async () => missing,
+      standstills: async () => still,
       repairWaits: async () => new Map(),
       lastReturns: async () => new Map(last ? [[itemId, last]] : []),
     } as unknown as db.Reads;
@@ -95,6 +97,14 @@ describe("work retry reads", () => {
       );
       const progress = withHost.get("GetWorkProgress");
       if (!progress) expect.unreachable();
+      const progressAlone = handlers.get("GetWorkProgress");
+      if (!progressAlone) expect.unreachable();
+      still.set(itemId, "lost");
+      const waitsFor = { kind: "standstill", reason: "lost" };
+      expect(await progressAlone(caller, {}, params)).toMatchObject({ waitsFor });
+      expect(listBody(await list(caller, {}, params))).toMatchObject({ items: [{ progress: { waitsFor } }] });
+      expect(await progress(caller, {}, params)).toMatchObject({ waitsFor });
+      still.clear();
       for (const kind of ["plan_publication", "workflow_missing"]) {
         if (kind === "workflow_missing") missing.add(itemId);
         expect(await progress(caller, {}, params)).toMatchObject({ waitsFor: { kind } });
@@ -133,6 +143,9 @@ describe("work retry reads", () => {
     expect(await code({ kind: "sent_back" })).toBe("returned:person");
     traversal = { ...stage, roundRetry: { ...roundRetry, reason: "sent_back" } };
     expect(readRoundRetry({ endReason: (await code({ kind: "sent_back" })) ?? "" })?.reason).toBe("returned:person");
+    traversal = { ...stage, roundRetry: { ...roundRetry, reason: "review_objection" } };
+    const objection = await code({ kind: "review_return", body: { objections: ["weaker_test"] } });
+    expect(readRoundRetry({ endReason: objection ?? "" })?.reason).toBe("returned:review:weaker_test");
     for (const cause of ["base_clash", "ci_failed"]) {
       traversal = { ...stage, roundRetry: { ...roundRetry, reason: `${cause}:private` } };
       const waiting = await code({ kind: "round", reason: cause });

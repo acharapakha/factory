@@ -68,6 +68,17 @@ When publication asks for confirmation, an operator on the factory host who has 
 The data folder is the API's `FACTORY_DATA_ROOT`.
 The confirmation applies to the current creation attempt and the publisher searches again before using it.
 
+After three review objections the live round design can settle the ticket's scope.
+The API scans the decision and saves its text after the ticket's configured tracker renders the comment and before it posts it.
+When the tracker cannot publish a scope comment, the writer and reviewers continue with the ticket's existing scope.
+If publication is interrupted, the next turn retries the saved text and the tracker looks for the same marker and body before posting.
+The API records confirmation separately after the tracker confirms the comment.
+The comment explains how a ticket editor can add a Factory scope override at the end of the ticket description.
+The API checks the current description through the same team-scoped tracker before supplying a saved decision to a turn.
+A valid override replaces the saved text for that turn after the same scan, including when a publication claim has an uncertain receipt.
+The runner stops the affected turn if it cannot read or validate current scope.
+The existing owner return and decision paths keep their precedence.
+
 When a live round design splits an item, the runner requests follow-up tickets through the private live-turn endpoint.
 The API uses the parent ticket's configured tracker and team and creates the follow-ups in backlog with a reference to the parent.
 It keeps the round's plan digest and gives each follow-up a fixed marker.
@@ -123,6 +134,7 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   `GetWorkReason` gives the end reason or the current wait, including delayed starts and held ticket storage.
   `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks, the code host or an approval that no longer counts (`approval`), or (`resume`) for a person who lets its stopped run go on.
   Missing workflow history found by the sweep or a declined cancel at this revision takes precedence in `waitsFor` as `workflow_missing`.
+  A wait that the worker found to be in vain comes next, as `standstill` with the reason `answer`, `restart`, `review`, `lost` or `unknown`.
   It reads the stored delivery, broker and slot records and asks the code host nothing.
   `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer.
   A review is over once the item has left its stage, also when its run broke.
@@ -351,6 +363,10 @@ The launcher calls `archiveCommand` in the process holding its exclusive start l
 Under that same lock, `offlineTakeover` checks the owner's terminal login and project grant, copies saved Git workspaces and scanned transcripts to a private directory outside the runner's cleanup root, and records the existing takeover receipt.
 Before recording the takeover, it also restores the exact commits from sealed writer mirrors into independent checkouts in that directory.
 An unreadable journal or unrestorable sealed change stops the takeover.
+The local operator's `returnWork` checks the same terminal login and project grant, copies the selected folder's Git tree into a private snapshot and records the return only after the snapshot is available.
+The launcher supplies the Git command runner to `returnWork`.
+Before copying, the operator verifies that the folder and the project's current target share the takeover round's base.
+A manual completion uses the same project grant and needs no workspace.
 For a cancelled or failed item, a missing mirror is reported as an unavailable revision and any remaining saved work can still be taken over.
 For an open item, it verifies the related Temporal executions before ending them and uses the existing lost-item cancellation transaction.
 It refuses an open shared step or missing workflow history.

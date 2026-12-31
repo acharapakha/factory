@@ -269,7 +269,14 @@ export async function ship(
         const { revoked } = run.reviewReturn;
         run.reviewReturn = null;
         const exit = decide(answer);
-        if (exit) return leave(run, "sent_back", exit);
+        if (exit)
+          return leave(
+            run,
+            "sent_back",
+            exit.result === "finding" && patched("round-review-objections")
+              ? { ...exit, reason: "review_objection" }
+              : exit,
+          );
         const denied = await recordedNo(run, scope);
         if (denied) return leave(run, ...saidNo(denied));
         // A stored return ends this pass. Only an approval still needs a live runtime.

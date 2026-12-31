@@ -1446,6 +1446,21 @@ describe("temporal", () => {
     expect(calls.map((call) => call.method)).toStrictEqual(["describeWorkflowExecution"]);
   });
 
+  // Why: a closed workflow still answers, with a state that nothing will change any more.
+  it("only an open item is asked what it waits for", async () => {
+    const answer = { queryResult: { payloads: [defaultPayloadConverter.toPayload({ effectSeq: 7 })] } };
+    for (const [status, found, asked] of [
+      [1, { effectSeq: 7 }, ["describeWorkflowExecution", "queryWorkflow"]],
+      [3, null, ["describeWorkflowExecution"]],
+    ] as const) {
+      const { connection, calls } = recordingConnection(({ method }) =>
+        method === "describeWorkflowExecution" ? described(status) : answer,
+      );
+      expect(await outboxSink(clientFor(connection, P1)).ask("i1", "pipeline.state.v1")).toEqual(found);
+      expect(calls.map(({ method }) => method)).toStrictEqual([...asked]);
+    }
+  });
+
   // Why: a run that was started a moment ago is in no table yet, and it goes on when its item's workflow is terminated.
   it("a closed item names every run that it started, also before it continued as new", async () => {
     const { connection } = recordingConnection(({ method, request }) => {

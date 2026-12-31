@@ -97,6 +97,25 @@ describe("waiting stopped", () => {
     ]);
   });
 
+  // Why: without this a ticket whose wait is over looks as if it were at work, and only the worker's log knows.
+  it("a wait that is over is shown with its reason, and status gives the command that ends it", async () => {
+    const waitsFor = { kind: "standstill", reason: "lost" };
+    const lost = await factory([{ itemId: "item-1", status: "running", waitsFor }]);
+    const { stdout } = await lost.run("waiting");
+    expect(stdout).toContain(
+      entry(
+        "somebody has to cancel the item and start the ticket again.",
+        "The work stands still. What it waited for has ended without an answer.",
+      ),
+    );
+    const answered = await factory([
+      { itemId: "item-1", status: "running", waitsFor: { kind: "standstill", reason: "answer" } },
+    ]);
+    const { retries, stopped } = JSON.parse((await answered.run("waiting", "--json")).stdout);
+    expect(stopped).toStrictEqual([]);
+    expect(retries).toMatchObject([{ itemId: "item-1", now: expect.stringContaining("queued the missing answer") }]);
+  });
+
   it("a check the factory runs again needs no owner", async () => {
     const waitsFor = { kind: "checks", reason: "ci_failed:test" };
     const { run } = await factory([{ itemId: "item-1", status: "running", waitsFor }]);

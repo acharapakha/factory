@@ -2178,25 +2178,27 @@ export async function runProject(
   return result.status ?? 1;
 }
 
-async function takeOverStopped(
+async function localOwnerWork(
   [itemId, commandId, project, ...extra]: readonly string[],
   env: NodeJS.ProcessEnv,
   system: StartSystem,
+  returning?: "done" | { folder: string },
 ) {
   const at = places(undefined, env);
   if (!itemId || !commandId || extra.length || !env.FACTORY_TOKEN || env.FACTORY_TOKEN_FILE !== undefined)
-    throw new Refused("Use take-over with the owner's terminal login.");
+    throw new Refused("Use this command with the owner's terminal login.");
   const problem = folderProblem(at.home);
   if (problem) throw new Refused(problem);
   const own = addresses(env);
   if (env.FACTORY_API_URL && env.FACTORY_API_URL !== `http://${LOOPBACK}:${own.api}`)
-    throw new Refused("Offline takeover is available for this machine's local factory.");
+    throw new Refused("Use this command on the machine that runs the local factory.");
   const { ownerLogin, SetupProblem } = await import("../../apps/api/src/bindings/project-operator.ts");
   const login = { FACTORY_TOKEN: env.FACTORY_TOKEN, FACTORY_LOGIN_ROOT: at.logins };
   const owner = await ownerLogin(login).catch(() => undefined);
   if (owner?.channel !== "api" && owner?.channel !== "cli") throw new Refused("Use the owner's terminal login.");
-  using _held = onlyStart(at);
+  using _held = returning ? undefined : onlyStart(at);
   if (
+    !returning &&
     (await previousStart(at, env, "stopped", true, system.processes && { ...priorSystem, ...system.processes })).length
   )
     throw new Refused("Cannot verify that the factory and its previous programs have stopped.");
@@ -2207,6 +2209,7 @@ async function takeOverStopped(
   if (!config) throw new Refused("Cannot read the local stack settings. Check Docker Compose.");
   const state = stackState(config, await compose("ps", "--format", "json"));
   const temporary = state === "down";
+  if (returning && state !== "up") throw new Refused("Start the local factory before returning the item.");
   let saved: ReturnType<typeof verifiedStorage>;
   try {
     const storage = state === "up" ? "running" : state === "down" ? "down" : "inspection";
@@ -2219,16 +2222,22 @@ async function takeOverStopped(
   const projects = saved.projectId.split(",");
   const chosen = project ?? (projects.length === 1 ? projects[0] : undefined);
   if (!chosen || !projects.includes(chosen))
-    throw new Refused("Select a project from the last successful start with --project.");
+    throw new Refused(
+      returning
+        ? "Pass the project ID as the last argument to return-work."
+        : "Select a project from the last successful start with --project.",
+    );
   const stack = readStack(config);
   if (choice.pair && restartRequested(at, choice.pair))
-    throw new Refused("Resume the previous maintenance stop before using takeover.");
-  const sandboxes = await run(
-    "docker",
-    ["ps", "-q", "--filter", "label=factory.run_id", "--filter", `label=factory.project_id=${chosen}`],
-    forDocker(env),
-  );
-  if (sandboxes !== "") throw new Refused("Cannot verify that the previous sandboxes have stopped. Check Docker.");
+    throw new Refused("Resume the previous maintenance stop before using this command.");
+  if (!returning) {
+    const sandboxes = await run(
+      "docker",
+      ["ps", "-q", "--filter", "label=factory.run_id", "--filter", `label=factory.project_id=${chosen}`],
+      forDocker(env),
+    );
+    if (sandboxes !== "") throw new Refused("Cannot verify that the previous sandboxes have stopped. Check Docker.");
+  }
   try {
     if (temporary) {
       if (
@@ -2237,15 +2246,24 @@ async function takeOverStopped(
         throw new Refused("Cannot open the local storage services. Check PostgreSQL and Temporal.");
       verifiedStorage(choice.at, config, choice.env, "inspection", system.docker);
     }
-    const { offlineTakeover } = await import("../../apps/api/src/bindings/offline-takeover.ts");
-    return await offlineTakeover({ itemId, commandId, project: chosen }, at.home, {
+    const local = {
       ...login,
+      ...ownEnv(choice.at),
       ...databaseEnv(choice.at, stack),
       FACTORY_DATA_ROOT: choice.at.data,
       TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`,
-    });
+    };
+    if (returning) {
+      const { returnWork } = await import("../../apps/api/src/bindings/return-work.ts");
+      return await returnWork({ itemId, commandId, project: chosen, source: returning }, local, (args, env) =>
+        run("git", args, env, true),
+      );
+    }
+    const { offlineTakeover } = await import("../../apps/api/src/bindings/offline-takeover.ts");
+    return await offlineTakeover({ itemId, commandId, project: chosen }, at.home, local);
   } catch (error) {
     if (error instanceof SetupProblem || error instanceof Refused) throw error;
+    if (returning) throw new Refused("Could not confirm the return. Check the item status and local factory storage.");
     throw new Refused(
       "Could not confirm the takeover. Check local storage and the takeovers directory, then repeat the command while the factory is stopped.",
     );
@@ -2273,8 +2291,16 @@ export async function factoryCommand(
         ...system.project,
         say: output.log,
       });
-    else if (command === "take-over") output.log(JSON.stringify(await takeOverStopped(rest, env, system)));
-    else if (command === "update") return await updateCommand(rest, env);
+    else if (command === "take-over") output.log(JSON.stringify(await localOwnerWork(rest, env, system)));
+    else if (command === "return-work") {
+      const [item, mode, project, ...extra] = rest;
+      if (!item || !mode || extra.length)
+        throw new Refused("Use return-work <item> <absolute-folder> [project] or return-work <item> --done [project].");
+      const source = mode === "--done" ? "done" : { folder: mode };
+      output.log(
+        JSON.stringify(await localOwnerWork([item, randomUUID(), ...(project ? [project] : [])], env, system, source)),
+      );
+    } else if (command === "update") return await updateCommand(rest, env);
     else if (command === "own") output.log(await ownCommand(rest, places(undefined, env).home));
     else if (command === "board")
       output.log(
@@ -2297,7 +2323,7 @@ export async function factoryCommand(
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
       throw new Error(
-        "Usage: factory.ts up [--newest-board]|update|resume|recovery|secrets|board [install [version]]|connector list [--json]|project",
+        "Usage: factory.ts up [--newest-board]|update|resume|recovery|secrets|board [install [version]]|connector list [--json]|project|return-work <item> <absolute-folder>|--done [project]",
       );
     else if (command === "secrets") output.log(makeSecrets(places(undefined, env)));
     else if (command === "recovery") {

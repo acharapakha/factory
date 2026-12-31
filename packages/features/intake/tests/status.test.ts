@@ -24,6 +24,18 @@ it("keeps the owner's ticket in progress even after ordinary cancellation", () =
     expect(desired({ status, takenOver: true, accepted: false, unsettledMerge: false })).toBe("started");
 });
 
+it("reconciles an owner's manual completion after takeover", () => {
+  expect(
+    desired({
+      status: "cancelled",
+      takenOver: true,
+      ownerCompleted: true,
+      accepted: false,
+      unsettledMerge: false,
+    }),
+  ).toBe("completed");
+});
+
 it("completes a delivered report unless a person took it over", () => {
   const report = { accepted: false, deliveredReport: true, unsettledMerge: false };
   for (const status of ["delivered", "closed"] as const) {

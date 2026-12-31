@@ -35,6 +35,7 @@ import {
   confirmLost,
   fenceAttempt,
   hasOpenItems,
+  noteStandstills,
   type RelayTargets,
   readAdmission,
   readItemIntake,
@@ -2631,6 +2632,9 @@ describe("items", () => {
     if ((await owner.listWork()).items[0]?.progress.waitsFor?.kind !== "workflow_missing") expect.unreachable();
     // A sign of life invalidates the offer to end this revision.
     await startRun(project, "back", { item: id.slice("item-".length) });
+    // The queued restart is said until the next look finds nothing that stands still.
+    expect((await owner.getWorkProgress(id)).waitsFor).toMatchObject({ kind: "standstill", reason: "restart" });
+    await noteStandstills(context, new Map([[id, null]]));
     if ((await owner.getWorkProgress(id)).waitsFor !== undefined) expect.unreachable();
     await cancel("original");
     if ((await relay(server(original)))?.state !== "pending") expect.unreachable();

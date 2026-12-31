@@ -34,8 +34,14 @@ export async function localSource(
   if (review) return { repository: { path, baseRevision }, hosts: [] };
   const start = workspace.continueFrom ?? workspace.start;
   // The repository never had the earlier commit. The mirror of the turn that made it has it with all before it.
+  const returned = !workspace.continueFrom && workspace.start?.adoptable === false;
   const repository = start
-    ? { path: mirrorPath(host.root, start.journalId), baseRevision: start.headRevision }
+    ? {
+        path: returned
+          ? mirrorPath(join(host.root, "returned"), start.journalId.replace(/^journal-/, "returned-"))
+          : mirrorPath(host.root, start.journalId),
+        baseRevision: start.headRevision,
+      }
     : { path, baseRevision };
   return { repository, hosts: research ? [] : hosts, ...(!research && npmRegistry && { npmRegistry }) };
 }

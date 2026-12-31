@@ -38,6 +38,7 @@ import { chooseCodeHost, loadCodeHosts, type Place, type WorkerHost } from "./co
 import { openDatabase } from "./database.ts";
 import { endedCopies } from "./joining.ts";
 import { runRelay } from "./relay.ts";
+import { waitingTickets } from "./waiting.ts";
 import { controlRegistrations, type WorkerConfig } from "./worker.ts";
 
 export interface Outside {
@@ -211,7 +212,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       closing.push(() => relay.catch(() => {}));
       const sink = outboxSink(client);
       const { signal } = stop;
-      const agents = reconcileAgents(context, root, sink.inspect, signal, report);
+      const lookAtWaiting = waitingTickets(context, sink, signal, report);
+      const agents = reconcileAgents(context, root, sink.inspect, lookAtWaiting, signal, report);
       closing.push(() => agents);
       const probes = {
         context: brokerContext,
