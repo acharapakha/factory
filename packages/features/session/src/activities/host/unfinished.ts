@@ -34,6 +34,19 @@ function conversationFile(host: Pick<SessionHostOptions, "root">, runId: RunId) 
   return join(host.root, `conversation-${hash(runId).slice(7)}.json`);
 }
 
+/** Work set aside as unread can share the writer's run ID. */
+export async function savedConversationId(root: string, runId: RunId, folder: string): Promise<string | undefined> {
+  try {
+    const raw = await read(conversationFile({ root }, runId));
+    if (!raw) return;
+    const saved: Conversation | null = JSON.parse(raw);
+    const id = saved?.ref?.nativeSessionId;
+    if (typeof id === "string" && saved?.directory && saved.directory === (await directoryIdentity(folder))) return id;
+  } catch {
+    return undefined;
+  }
+}
+
 export function conversationBinding(host: SessionHostOptions, binding: LaunchBinding, account: string) {
   const { projectId, assignmentId, runId, provider, launchContentDigest, authorityCeilingRef } = binding.receipt;
   return hash(

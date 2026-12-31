@@ -9,7 +9,7 @@ import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
-import type { TurnObservation } from "../src/activities/host/index.ts";
+import { savedConversationId, type TurnObservation } from "../src/activities/host/index.ts";
 import { outputBuffer } from "../src/api/index.ts";
 import {
   askTools,
@@ -573,8 +573,14 @@ describe("unfinished writer work", () => {
     expect(next.inputs.at(-1)?.objective.text).toContain("in /workspace as uncommitted changes");
   });
 
+  // Why: Parking renames the workspace and must leave the saved conversation usable there.
   it("takes the writer's work after a normal stop", async () => {
     const f = writer();
+    const { createRuntime } = f.options;
+    f.options.createRuntime = (options) => {
+      const runtime = createRuntime(options);
+      return { ...runtime, restore: (_ref, spec) => runtime.start(spec) };
+    };
     const host = await f.open();
     await host.ready();
     const entered = Promise.withResolvers<void>();
@@ -591,6 +597,9 @@ describe("unfinished writer work", () => {
     const stopped = host.end();
     await expect(running).rejects.toMatchObject({ message: "stopped" });
     await stopped;
+    const [folder] = f.kept();
+    if (!folder) expect.unreachable();
+    expect(await savedConversationId(f.root, execution.fence.runId, folder)).toBe("native");
     const next = writer(f.root, retry);
     await (await next.open()).ready();
     next.restored();
