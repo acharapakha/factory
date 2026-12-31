@@ -12,7 +12,7 @@ import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-run
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { CancelledFailure } from "@temporalio/activity";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { savedConversationId, type TurnObservation } from "../src/activities/host/index.ts";
+import { agentFiles, savedConversationId, type TurnObservation } from "../src/activities/host/index.ts";
 import { outputBuffer } from "../src/api/index.ts";
 import {
   askTools,
@@ -105,11 +105,14 @@ function writer(root?: string, target = execution, base = revision, provider?: s
     let output: Uint8Array | undefined;
     let exitCode = 0;
     let error = "";
-    if (path && argv[0] === "bash" && command.workdir === "/workspace") {
+    if (path && argv[0] === "bash" && command.workdir !== "/") {
       engine.captures++;
       expect([revision, moved]).toContain(argv[6] as string);
-      expect(argv[4]).toContain('GIT_DIR="$3/.git" GIT_WORK_TREE=/kept');
+      expect(argv[4]).toContain('GIT_DIR="$3/.git" GIT_WORK_TREE="$4"');
+      expect(argv[4]).toContain('GIT_INDEX_FILE="$4/.git/index"');
+      expect(command.workdir).toBe(id === "reader" ? workspace : "/workspace");
       expect(argv[8]).toBe(command.workdir);
+      expect(argv[9]).toBe(id === "reader" ? path : "/kept");
       expect(readFileSync(join(workspace, ".git", "config"), "utf8")).toBe("fresh");
       if (engine.unreadable) exitCode = 1;
       else if (engine.oversized) exitCode = 83;
@@ -191,7 +194,25 @@ function writer(root?: string, target = execution, base = revision, provider?: s
     expect(readFileSync(extra, "utf8")).toBe("uncommitted");
     expect(kept()).toEqual([]);
   }
-  return { ...f, workspace, file, extra, engine, kept, edit, restored };
+  function onMachine() {
+    const { exec, stop } = f.options.containers;
+    const engineCall = mock(() => expect.unreachable("container engine called"));
+    f.options.containers = new Proxy(f.options.containers, { get: () => engineCall });
+    const endReader = mock(async () => true);
+    const end = mock(async (_scratch: string) => true);
+    f.options.machine = {
+      open: async ({ kept }) => {
+        if (kept) mounted.set("reader", kept);
+        return {
+          containerId: kept ? "reader" : "writer",
+          runtime: { exec, stop, endAll: kept ? endReader : async () => true, usage: async () => undefined },
+        };
+      },
+      end,
+    };
+    return { open: spyOn(f.options.machine, "open"), end, endReader, engineCall };
+  }
+  return { ...f, workspace, file, extra, engine, kept, edit, restored, onMachine };
 }
 
 describe("unfinished writer work", () => {
@@ -212,17 +233,63 @@ describe("unfinished writer work", () => {
     }
   });
 
+  for (const [ends, target] of [
+    [true, retry],
+    [false, retry],
+    [false, anotherRun("another-run")],
+  ] as const) {
+    it(`only restores machine work after the reader ends (${target.fence.runId}, endAll returns ${ends})`, async () => {
+      const first = writer();
+      const machine = first.onMachine();
+      const host = await first.open();
+      await host.ready();
+      first.edit();
+      await host.end();
+      expect(machine.engineCall).not.toHaveBeenCalled();
+      let parked = first.kept()[0] ?? expect.unreachable();
+
+      const next = writer(first.root, target);
+      next.options.repository = async () => ({ path: next.workspace, hosts: ["packages.example.org"] });
+      next.options.proxy = { port: 8081, settingsFile: join(next.root, "settings.json") };
+      const { open, end, endReader, engineCall } = next.onMachine();
+      endReader.mockResolvedValue(ends);
+      const resumed = await next.open();
+      if (ends) {
+        await resumed.ready();
+        next.restored();
+        await resumed.observeAgents(() => {}, new AbortController().signal);
+        const agent = (await agentFiles(next.root).inventory.read())?.agents[0] ?? expect.unreachable();
+        expect(agent.runId).toBe(target.fence.runId);
+        expect(agent).not.toHaveProperty("containerId");
+        await resumed.end();
+      } else {
+        expect(await resumed.calls["session.provision.v1"](next.receipt)).toMatchObject({
+          variant: "provision_failed",
+          failingCheck: "machine_stop_failed",
+        });
+        if (target !== retry) parked = next.kept()[0] ?? expect.unreachable();
+        expect(next.kept()).toEqual([parked]);
+        expect(readFileSync(join(parked, "new"), "utf8")).toBe("uncommitted");
+      }
+      const scratch = open.mock.calls[0]?.[0].scratch ?? expect.unreachable();
+      expect(open.mock.calls[1]?.[0]).toStrictEqual({
+        workspace: next.workspace,
+        skills: join(next.root, "skills"),
+        scratch,
+        kept: parked,
+        env: {},
+      });
+      expect(next.engine.captures).toBe(1);
+      expect(endReader).toHaveBeenCalled();
+      expect(end).toHaveBeenCalledWith(scratch);
+      expect(engineCall).not.toHaveBeenCalled();
+    });
+  }
+
   it("keeps a machine run in place across restarts until its processes end, then parks the edits", async () => {
     const f = writer();
-    const { exec, stop } = f.options.containers;
-    const engineCall = mock(() => expect.unreachable("container engine called"));
-    f.options.containers = new Proxy(f.options.containers, { get: () => engineCall });
-    const open = mock(async ({ scratch }: { scratch: string }) => ({
-      containerId: scratch,
-      runtime: { exec, stop, endAll: async () => true, usage: async () => undefined },
-    }));
-    const end = mock(async (_scratch: string) => false);
-    f.options.machine = { open, end };
+    const { open, end, engineCall } = f.onMachine();
+    end.mockResolvedValue(false);
     const host = await f.open();
     await host.ready();
     f.edit();

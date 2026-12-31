@@ -483,17 +483,26 @@ The read-only researcher can also return a triage finding or a single test for t
   The prompt and the file tools name the run's real skills folder instead of the container's mount.
   `machine.open` receives the workspace path, that skills folder, the attempt's private scratch folder and the proxy environment.
   For a run with allowed hosts, the host requires a local proxy and passes its port to `open`.
-  The caller supplies an OS sandbox that enforces file access, lets commands read but not change the skills, and returns its command runtime and an ID for this run.
+  The caller supplies an OS sandbox that enforces file access, sets a private `TMPDIR` and returns its command runtime and an ID.
+  To recover parked work, the host calls `machine.open` again with the same workspace, skills and scratch folders, the parked folder as `kept`, an empty environment and no proxy port.
+  Commands in both sandboxes may read the skills folder but never change it.
+  The reader has no network and read-only access to the workspace and parked folder.
+  It can write only in its own temporary folder.
+  The host accepts a capture only after the reader's `endAll` confirms its processes have ended.
+  If the read fails or times out, the host allows another 30 seconds for `open` to settle and `endAll` to confirm that the reader has stopped.
+  A rejected `open` makes the capture unusable.
+  If `open` stays pending or `endAll` fails to confirm the stop within that time, preparation fails with `machine_stop_failed` even for inherited work.
   The host records the machine run in its cleanup plan before opening the sandbox.
   It stops a finished writer through the sandbox runtime.
   After closing the program and tools, cleanup calls `machine.end(scratch)` even if preparation failed or the host restarted.
-  The caller must find and end every process of this run by the scratch path alone and return true only when none remain, including when none started.
+  The caller must find and end every process of the writer and its reader by the scratch path alone and return true only when none remain, including when none started.
   Without that confirmation the host revokes the proxy grant but keeps the marker and folders for another try.
   If recovery throws on startup, the host keeps the scratch folder whose operation ID matches the marker's filename, since it may be of a machine run.
   Once the processes have ended, the host parks unfinished work under the same conditions as for a container.
   Before removal it restores owner access to directories in the workspace and scratch folder without following symbolic links.
   Stopping and cleanup make no container engine calls.
-  Reading a patch from parked work still requires a container.
+  The host inventories machine agents without querying the container engine or reporting a container ID.
+  A missing container cannot interrupt a machine agent.
 - Provision returns the token hash.
   Control binds it to the project, fence and assembly.
   `binding(request)` must verify that complete binding against the live fence on every call.
@@ -589,7 +598,9 @@ The read-only researcher can also return a triage finding or a single test for t
 - Only a recorded stall leaves a note for the next attempt at the same starting revision. The host keeps at most eight entries in memory. A restart loses them. Incomplete or late capture reports `progress_capture_failed` and leaves only the reason and a warning that changes could not be kept.
 - A clean patch goes into the new workspace as uncommitted changes. A failed apply reports `progress_apply_failed` and the attempt starts without those changes. After an interrupted apply the host resets and checks the tree first. If it cannot confirm a clean start, preparation fails with the same code.
 - Interrupted writer work is parked by run and assignment, with its starting revision in the member name.
-  The host reads only files with Git metadata from the fresh clone and scans the patch, literal paths and changed blobs before restoration.
+  The host uses the fresh clone's Git configuration and checks the parked index for staged additions.
+  If a staged addition differs from its working copy, the host retains both versions in the original workspace because the handoff carries one tree.
+  The host scans the patch, literal paths and changed blobs before restoration.
   The host verifies the applied patch against the captured tree, or restores from the tree and leaves overlaps with a moved target as unmerged index entries.
   A run without kept work of its own takes the newest that another run of the same assignment left, whichever provider that run had.
   A writer that ends normally without a commit of its own leaves its files in the same way.
@@ -602,12 +613,12 @@ The read-only researcher can also return a triage finding or a single test for t
   This also holds after a stop or a silence, and for a stream without its last event.
   The folder stays until the item ends, the log names it, and the status of the next agent says that it started from the last finished change.
   Work that a crash of the host cut off stays with its own run, and no other run takes it.
-  If recovery of the run's own work cannot be verified, preparation fails and the kept workspace stays for a later attempt.
-  Work of another run that cannot be recovered is set aside until the item ends, and the run starts without those edits.
-  A handoff that exceeds the size limit also starts without those edits.
+  If the reader's stop cannot be confirmed, preparation fails with `machine_stop_failed` and the kept workspace stays in place, even for inherited work.
+  If a handoff exceeds the size limit, the host sets the work aside until the item ends and the run starts without those edits.
+  For other recovery failures, the run's own work stays for a later attempt and preparation fails.
+  If the work came from another run, the host sets it aside until the item ends and the run starts without those edits.
   The writer's objective gives the reason and location of the latest retained copy for each reason in its run.
   Older copies move aside using the existing kept-work storage.
-  If a staged addition has a different working copy, the host retains both versions in the original workspace because the handoff carries one tree.
   The host records the verified replacement before retiring the kept workspace.
   The runner can still remove kept work from ended runs.
 - For an owner takeover, `savedConversationId` returns the run's native conversation ID only when the kept folder's device and inode match the saved workspace.

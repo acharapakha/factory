@@ -331,9 +331,13 @@ export async function prepare(
         if (keptPath) {
           const base = name ? name.slice(-revision.length) : revision;
           try {
-            kept = await fresh.recoverWork(resources, revision, keptPath, base, { box, output });
+            kept = await fresh.recoverWork(resources, revision, keptPath, base, {
+              box,
+              output,
+              skills: folders.skills,
+            });
           } catch (error) {
-            if (!inherited) throw error;
+            if (!inherited || (error instanceof Refusal && error.message === "machine_stop_failed")) throw error;
             // What another run left must not keep every later run from starting.
             requireHost(await resetWorkspace(box, revision), "unfinished_work_unusable");
             unusableNote = await archiveNotice("unusable", unusableReason, keptPath);

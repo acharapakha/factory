@@ -1,7 +1,9 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:work:WorkListInput:1
 title: WorkListInput
-description: Page through the items of a project. Page size defaults to 25. A cursor comes from the page before.
+description: >-
+  Page through the ended items of a project. The first page includes open items and may exceed the requested size up to the response limit.
+  Page size defaults to 25. A cursor comes from the page before.
 type: object
 additionalProperties: false
 properties:

@@ -3,7 +3,7 @@ import { hash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { validateProjectId } from "@acharapakha/factory-contracts";
-import { AGENT_REPORTS_HEADER } from "@acharapakha/factory-contracts/words";
+import { AGENT_REPORTS_HEADER, WORK_LIST_OPEN_COUNT_HEADER } from "@acharapakha/factory-contracts/words";
 import * as session from "@acharapakha/factory-features/session/api";
 import * as db from "@acharapakha/factory-platform-db";
 import { takeoverTracker } from "../src/bindings/takeover-tracker.ts";
@@ -17,7 +17,7 @@ afterEach(async () => {
   await closeFixtures();
 });
 
-async function workService(login: "owner" | "member") {
+async function workService(login: "owner" | "member", newerEnded = 0, additionalOpen = 0) {
   const projectId = "proj-1";
   if (!validateProjectId(projectId)) expect.unreachable();
   const url = "https://tracker.example/issue/41/original";
@@ -58,38 +58,63 @@ async function workService(login: "owner" | "member") {
     async () => ["ticket-3"],
     () => Date.parse(changedAt),
   );
+  const original = [
+    {
+      itemId: "item-1",
+      ticket: { identifier: "TICKET", url, objective: { labels } },
+      startedAt,
+      work: {
+        item: { status: "running", revision: 1 },
+        movedAt: startedAt,
+        runs: ["run-finished", report.runId].map((runId) => ({
+          assignmentId: runId,
+          runId,
+          phase: "in_turn",
+          reserved: true,
+        })),
+      },
+    },
+    // Why: a refused environment ends only the start. No agent has failed the ticket.
+    {
+      itemId: "item-2",
+      ticket: { identifier: "SECOND", objective: { labels } },
+      startedAt,
+      work: refused,
+    },
+    {
+      itemId: "item-3",
+      ticket: { identifier: "THIRD", objective: { labels } },
+      startedAt,
+      work: takenOver,
+    },
+  ];
+  const newer = Array.from({ length: newerEnded }, (_, index) => ({
+    ticket: { identifier: `NEW-${index}`, objective: { labels } },
+    work: refused,
+    itemId: `item-new-${index}`,
+    startedAt: new Date(startedAt.getTime() + newerEnded - index),
+  }));
+  const retained = Array.from({ length: additionalOpen }, (_, index) => ({
+    ticket: { identifier: `RETAINED-${index}`, objective: { labels } },
+    work: { item: { status: "failed", revision: 1 }, runs: [] },
+    itemId: `item-retained-${index}`,
+    startedAt: new Date(startedAt.getTime() + newerEnded + additionalOpen - index),
+  }));
+  const rows = [...retained, ...newer, ...original];
+  const openIds = [...retained.map(({ itemId }) => itemId), "item-1"];
   const reads = {
-    work: async (id: string) => (id === "item-2" ? refused : id === "item-3" ? takenOver : undefined),
-    startedWork: async () => [
-      {
-        itemId: "item-1",
-        ticket: { identifier: "TICKET", url, objective: { labels } },
-        startedAt,
-        work: {
-          item: { status: "running", revision: 1 },
-          movedAt: startedAt,
-          runs: ["run-finished", report.runId].map((runId) => ({
-            assignmentId: runId,
-            runId,
-            phase: "in_turn",
-            reserved: true,
-          })),
-        },
-      },
-      // Why: a refused environment ends only the start. No agent has failed the ticket.
-      {
-        itemId: "item-2",
-        ticket: { identifier: "SECOND", objective: { labels } },
-        startedAt,
-        work: refused,
-      },
-      {
-        itemId: "item-3",
-        ticket: { identifier: "THIRD", objective: { labels } },
-        startedAt,
-        work: takenOver,
-      },
-    ],
+    work: async (id: string) => rows.find(({ itemId }) => itemId === id)?.work,
+    intake: async (id: string) => rows.find(({ itemId }) => itemId === id),
+    openIntakes: async () => openIds.map((itemId) => ({ itemId })),
+    startedWork: async (
+      after: string | null,
+      limit: number,
+      selection?: { ids: readonly string[]; include: boolean },
+    ) =>
+      rows
+        .slice(after === null ? 0 : rows.findIndex(({ itemId }) => itemId === after) + 1)
+        .filter(({ itemId }) => !selection || selection.ids.includes(itemId) === selection.include)
+        .slice(0, limit),
     itemEffects: async () => new Map(),
     waitingForSlot: async () => new Set(),
     missingWorkflows: async () => new Set(),
@@ -137,6 +162,7 @@ async function workService(login: "owner" | "member") {
     read,
     projectId,
     report,
+    openIds,
     url,
     changedAt,
     failure,
@@ -205,4 +231,62 @@ it("work reads show fresh tracker observations in row order without refreshing t
   trackerOffline();
   await refreshTracker();
   expect((await read("work/item-3")).headers.has("Factory-Tracker-Status")).toBe(false);
+});
+
+it("both lists show an old open ticket before a full page of newer ended tickets", async () => {
+  const { read, openIds } = await workService("member", 26);
+  for (const path of ["work", "work-with-ticket-urls"]) {
+    const response = await read(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(WORK_LIST_OPEN_COUNT_HEADER)).toBe(String(openIds.length));
+    const first = await response.json();
+    const ids = first.items.map((row: { status: { itemId: string } }) => row.status.itemId);
+    expect(ids.slice(0, openIds.length)).toEqual(openIds);
+    expect(ids).toHaveLength(25);
+    expect(first.next).toBe(Buffer.from("item-new-23").toString("base64url"));
+    const older = await read(`${path}?cursor=${first.next}`);
+    expect(older.status).toBe(200);
+    expect(older.headers.get(WORK_LIST_OPEN_COUNT_HEADER)).toBe("0");
+    expect((await older.json()).items.map((row: { status: { itemId: string } }) => row.status.itemId)).toEqual([
+      "item-new-24",
+      "item-new-25",
+      "item-2",
+      "item-3",
+    ]);
+  }
+});
+
+it("keeps all open items and an ended cursor when open items exceed the requested page size", async () => {
+  const { read, openIds } = await workService("member", 2, 25);
+  const response = await read("work");
+  expect(response.status).toBe(200);
+  expect(response.headers.get(WORK_LIST_OPEN_COUNT_HEADER)).toBe("26");
+  const page = await response.json();
+  expect(page.items.map((row: { status: { itemId: string } }) => row.status.itemId)).toEqual([
+    ...openIds,
+    "item-new-0",
+  ]);
+  expect(page.next).toBe(Buffer.from("item-new-0").toString("base64url"));
+});
+
+it.each([100, 101])("lists open and ended rows when %i items are open", async (count) => {
+  const { read, openIds } = await workService("member", 2, count - 1);
+  for (const path of ["work", "work-with-ticket-urls"]) {
+    const response = await read(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get(WORK_LIST_OPEN_COUNT_HEADER)).toBe(`99/${count}`);
+    const page = await response.json();
+    expect(page.items.map((row: { status: { itemId: string } }) => row.status.itemId)).toEqual([
+      ...openIds.slice(0, 99),
+      "item-new-0",
+    ]);
+    expect(page.next).toBe(Buffer.from("item-new-0").toString("base64url"));
+    const older = await read(`${path}?cursor=${page.next}`);
+    expect(older.headers.get(WORK_LIST_OPEN_COUNT_HEADER)).toBe("0");
+    expect((await older.json()).items.map((row: { status: { itemId: string } }) => row.status.itemId)).toEqual([
+      "item-new-1",
+      "item-2",
+      "item-3",
+    ]);
+  }
 });

@@ -16,7 +16,7 @@ const MAX_POINTS = 3;
 const MAX_LENGTH = 500;
 
 // The changes in the workspace with new files, without touching the real index.
-const CURRENT = `dir=$(mktemp -d)
+const CURRENT = `dir=$(mktemp -d "\${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 export GIT_INDEX_FILE="$dir/index"
 git read-tree HEAD
