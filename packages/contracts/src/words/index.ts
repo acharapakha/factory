@@ -9,7 +9,7 @@ export {
 } from "./agent-report.ts";
 export { FAILURES, failureText, looks, type State } from "./board.ts";
 export { CRITICAL, FILES, fileCountPoint, filesNamed, HARMLESS, warningsIn } from "./card-lines.ts";
-export { type ChangeText, changeText, quoted } from "./change-text.ts";
+export { type ChangeText, changeText, failedCheckText, quoted } from "./change-text.ts";
 export { connectorCheckNotes } from "./connector-check.ts";
 export { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 export {
@@ -62,6 +62,8 @@ export const OPEN_INTERNET_NOTICE =
 /** Base64 UTF-8 lines of untrusted project output on a refused start. */
 export const ENVIRONMENT_FAILURE_HEADER = "Factory-Environment-Failure";
 
+export const WORK_LIST_OPEN_COUNT_HEADER = "Factory-Work-List-Open-Count";
+export const WORK_LIST_PAGE_SIZE = 25;
 export const TRACKER_STATUS_HEADER = "Factory-Tracker-Status";
 
 export interface TrackerStatus {

@@ -3557,25 +3557,25 @@
       "family": "work",
       "name": "WorkList",
       "major": 1,
-      "digest": "sha256:2c20c5baebaa89b8ee12d85d32456019e4b8332327d168b866a73e3138878bd9"
+      "digest": "sha256:2f5b5a687fcc3ff1c1e240055f03a7c1f829cd261822917089cf46094222ab6f"
     },
     "urn:factory:work:WorkListInput:1": {
       "family": "work",
       "name": "WorkListInput",
       "major": 1,
-      "digest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75"
+      "digest": "sha256:7bb67f21483960da730a54e608bac143625a3ea90de833002e15cb0bfee97b5b"
     },
     "urn:factory:work:WorkListWithTicketUrls:1": {
       "family": "work",
       "name": "WorkListWithTicketUrls",
       "major": 1,
-      "digest": "sha256:342254657bb6d301d0a95ca91166ba75d02ed8b25e6b22ab34b6fca75f5effb2"
+      "digest": "sha256:3353b859e9f9f1375d22d6dffb7b6c8c7fb99601a3b759e1da335119f782e9d7"
     },
     "urn:factory:work:WorkPath:1": {
       "family": "work",
       "name": "WorkPath",
       "major": 1,
-      "digest": "sha256:6d97bfa1053ccf83547a27cccadad6967f39b762cd66922403d7f959c5864f3e"
+      "digest": "sha256:9cc8ddfed983ba743c58a67578eb617b9bef772aefd21d514fe81f244c8c5aef"
     },
     "urn:factory:work:WorkProgress:1": {
       "family": "work",
@@ -8102,7 +8102,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkPath:1",
-      "outputDigest": "sha256:6d97bfa1053ccf83547a27cccadad6967f39b762cd66922403d7f959c5864f3e"
+      "outputDigest": "sha256:9cc8ddfed983ba743c58a67578eb617b9bef772aefd21d514fe81f244c8c5aef"
     },
     {
       "operationId": "GetWorkProgress",
@@ -8529,8 +8529,8 @@
       "status": 200,
       "inputSchemaId": "urn:factory:work:WorkListInput:1",
       "outputSchemaId": "urn:factory:work:WorkList:1",
-      "inputDigest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75",
-      "outputDigest": "sha256:2c20c5baebaa89b8ee12d85d32456019e4b8332327d168b866a73e3138878bd9"
+      "inputDigest": "sha256:7bb67f21483960da730a54e608bac143625a3ea90de833002e15cb0bfee97b5b",
+      "outputDigest": "sha256:2f5b5a687fcc3ff1c1e240055f03a7c1f829cd261822917089cf46094222ab6f"
     },
     {
       "operationId": "ListWorkWithTicketUrls",
@@ -8551,8 +8551,8 @@
       "status": 200,
       "inputSchemaId": "urn:factory:work:WorkListInput:1",
       "outputSchemaId": "urn:factory:work:WorkListWithTicketUrls:1",
-      "inputDigest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75",
-      "outputDigest": "sha256:342254657bb6d301d0a95ca91166ba75d02ed8b25e6b22ab34b6fca75f5effb2"
+      "inputDigest": "sha256:7bb67f21483960da730a54e608bac143625a3ea90de833002e15cb0bfee97b5b",
+      "outputDigest": "sha256:3353b859e9f9f1375d22d6dffb7b6c8c7fb99601a3b759e1da335119f782e9d7"
     },
     {
       "operationId": "OpenRunFolder",

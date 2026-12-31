@@ -22,18 +22,19 @@ async function pages<T>(
 }
 
 export async function workPages(client: Client) {
-  const { items } = await client.listWork({ limit: 100 });
-  expect(items.map((item) => item.startedAt)).toStrictEqual(
-    items
-      .map((item) => item.startedAt)
-      .sort()
-      .reverse(),
-  );
+  let openCount = 0;
+  const { items } = await client.listWork({ limit: 100 }, { onWorkListOpenCount: (count) => (openCount = count) });
+  const open = items.slice(0, openCount);
+  const ended = items.slice(openCount);
+  for (const group of [open, ended]) {
+    const times = group.map((item) => item.startedAt);
+    expect(times).toStrictEqual(times.toSorted().reverse());
+  }
   await expect(client.listWork({ cursor: "bad" })).rejects.toEqual(problem("invalid_request"));
   return pages(async (input) => {
     const { items: rows, ...rest } = await client.listWork(input);
-    return { rows, ...rest };
-  }, items);
+    return { rows: input.cursor === undefined ? rows.slice(openCount) : rows, ...rest };
+  }, ended);
 }
 
 export async function inboxPages(client: Client) {

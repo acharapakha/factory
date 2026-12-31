@@ -8,7 +8,7 @@ import type { EarlierChangeResult } from "../session/EarlierChangeResult.ts";
 import type { CheckpointInput } from "../tools/CheckpointInput.ts";
 
 /**
- * Stage visits in entry order. Start includes the queue wait. A null time or stage means it wasn't recorded or is unknown. An open visit has no end. Checkpoints are untrusted agent statements, never proof of progress. Quote them as plain text with controls escaped. earlierChangeResult is present once an outcome has been recorded for the retry.
+ * Stage visits in entry order. Start includes the queue wait. A null time or stage means it wasn't recorded or is unknown. An open visit has no end. Checkpoints are untrusted agent statements, never proof of progress. Quote them as plain text with controls escaped. earlierChangeResult is present once an outcome has been recorded for the retry. failedCheck is present while the last finished commit of an agent failed the factory's check.
  */
 export interface WorkPath {
   projectId: ProjectId;
@@ -18,6 +18,13 @@ export interface WorkPath {
    */
   earlierChange?: true;
   earlierChangeResult?: EarlierChangeResult;
+  failedCheck?: {
+    command: string;
+    /**
+     * The failed tests with their messages, then the end of the output unless a short one names failed tests. It is untrusted text. Absent when it was withheld.
+     */
+    output?: string;
+  };
   passes: {
     traversalId: Id;
     stageId: string | null;

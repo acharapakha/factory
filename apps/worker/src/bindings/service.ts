@@ -91,9 +91,25 @@ async function readSetup(context: ProjectContext, config: WorkerConfig, report: 
   };
 }
 
+export function runControl(
+  { temporalAddress, namespaceMode, projectId, held = false }: WorkerConfig,
+  registrations: Awaited<ReturnType<typeof controlRegistrations>>,
+  publish: () => Promise<void>,
+  work: () => Promise<void>,
+  run = runWorkers,
+  ready: (line: string) => void = (line) => process.stdout.write(`${line}\n`),
+) {
+  return run(temporalAddress, { namespaceMode, registrations, held }, async () => {
+    // Publishing requires a poll and also moves open workflows to this build.
+    if (!held) await publish();
+    ready(`Worker ready for ${projectId}`);
+    if (!held) await work();
+  });
+}
+
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
 export async function serve(config: WorkerConfig, report: (line: string) => void, outside?: Outside) {
-  const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress, namespaceMode } = config;
+  const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress } = config;
   const { criticalPaths, passthrough, reviewApproval, helpers, ownRoot } = config;
   const actor = serviceIdentities(instanceId).worker;
   const gone = Promise.withResolvers<never>();
@@ -175,9 +191,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     const registrations = await controlRegistrations(config, context, activities, calledActivities);
     const { client, serveBuild, close: disconnect } = await connectProject(temporalAddress, projectId);
     closing.push(disconnect);
-    await runWorkers(temporalAddress, { namespaceMode, registrations }, async () => {
-      await serveBuild(buildId, stop.signal);
-      process.stdout.write(`Worker ready for ${projectId}\n`);
+    const publish = () => serveBuild(buildId, stop.signal);
+    await runControl(config, registrations, publish, async () => {
       const root = join(dataRoot, projectId, "host");
       const canAbandon = canAbandonTurn.bind(null, root);
       const progress = { reported: new Set<string>() };

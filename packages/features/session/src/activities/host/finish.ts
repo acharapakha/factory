@@ -12,7 +12,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { SessionHostOptions } from "./bindings.ts";
-import { type ChangeChecks, correctionForCheck, runChangeChecks } from "./change-checks.ts";
+import { type ChangeChecks, runChangeChecks } from "./change-checks.ts";
 import type { execute } from "./execute.ts";
 import { changedWorkspacePaths, workspaceChanges } from "./fresh-start.ts";
 import { leanLook } from "./lean-look.ts";
@@ -225,8 +225,15 @@ async function freeze(
         path = file;
       },
       stage: async (checked, diff) => {
-        const summary = { ...checked, ...(checks && { checks }) };
-        summaryDigest = hash(canonicalJson(JSON.parse(JSON.stringify(summary))));
+        const text = (value: object) => canonicalJson(JSON.parse(JSON.stringify(value)));
+        let summary = { ...checked, ...(checks && { checks }) };
+        // The check output is scanned on its own before. Here it is scanned exactly as it is stored.
+        if (
+          checks?.some(({ output }) => output !== undefined) &&
+          (await findingIn(p.output, text(summary), signal).catch(() => "unavailable"))
+        )
+          summary = { ...checked, checks: checks.map(({ command, end }) => ({ command, end })) };
+        summaryDigest = hash(text(summary));
         await host.stage(id, summary, diff, mirrorPath(host.root, id), summaryDigest);
       },
     },
@@ -336,9 +343,14 @@ export async function finish(
   const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
   const check = async ({ final, isHelper, delegating, wipCommit, adoptedHead }: typeof now) => {
     const revision = wipCommit ?? adoptedHead;
-    return final && revision && content.workspace && !isHelper && !delegating
-      ? await runChangeChecks(box, { baseRevision: content.workspace.baseRevision, revision }, clean, extra)
-      : undefined;
+    if (!(final && revision && content.workspace) || isHelper || delegating) return undefined;
+    const ran = await runChangeChecks(box, { baseRevision: content.workspace.baseRevision, revision }, clean, extra);
+    if (ran?.reportLeft)
+      host.report(
+        "check_report_not_deleted",
+        "The check's test report could not be deleted, so the writer can't go on in this sandbox. The finished commit is kept. If the check failed, correct it in a new round",
+      );
+    return ran;
   };
   const writer = content.writer && resources.plan.workspace === "isolated_clone";
   const leftOver = async () =>
@@ -440,17 +452,16 @@ export async function finish(
       .join("\n\n");
   let askedAboutFiles = left.length > 0;
   let consideredCheckCorrection = !askedAboutFiles;
-  let note = [
+  const notes = async () => [
     askedAboutFiles && (await fileCorrection()),
-    !nextWriter && ran && correctionForCheck(ran),
+    !nextWriter && ran?.note,
     !left.length &&
       looks &&
       baseRevision &&
       now.wipCommit &&
       (await leanLook(host, box, objective, { baseRevision, revision: now.wipCommit }, clean, extra)),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  ];
+  let note = ran?.reportLeft ? "" : (await notes()).filter(Boolean).join("\n\n");
   while (note && !refused) {
     const second = await again(note);
     quota = second?.quota ?? quota;
@@ -476,7 +487,7 @@ export async function finish(
       ) {
         const reran = await check(now);
         checks = reran?.checks;
-        if (!consideredCheckCorrection && !nextWriter && reran) checkCorrection = correctionForCheck(reran);
+        if (!consideredCheckCorrection && !nextWriter) checkCorrection = reran?.note;
         consideredCheckCorrection = true;
       }
     } else if (next) remaining = await leftOver();
@@ -506,7 +517,7 @@ export async function finish(
     await resources.closeTools();
     requireHost(!resources.errors.length, "tools_close_failed");
     if (content.research) resultDigest = await keepResearch(host, p, lastMessage);
-    const stopped = take(await host.containers.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
+    const stopped = take(await box.runtime.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
     if (isHelper) {
       const report = left.length

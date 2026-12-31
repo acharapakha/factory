@@ -483,9 +483,26 @@ The read-only researcher can also return a triage finding or a single test for t
   The prompt and the file tools name the run's real skills folder instead of the container's mount.
   `machine.open` receives the workspace path, that skills folder, the attempt's private scratch folder and the proxy environment.
   For a run with allowed hosts, the host requires a local proxy and passes its port to `open`.
-  The caller supplies an OS sandbox that enforces file access, lets commands read but not change the skills, and returns its command runtime and an ID for this run.
-  If preparation fails after opening the sandbox, the host calls `endAll` before cleanup.
-  Finishing a turn, cleanup and recovery of parked work still depend on containers.
+  The caller supplies an OS sandbox that enforces file access, sets a private `TMPDIR` and returns its command runtime and an ID.
+  To recover parked work, the host calls `machine.open` again with the same workspace, skills and scratch folders, the parked folder as `kept`, an empty environment and no proxy port.
+  Commands in both sandboxes may read the skills folder but never change it.
+  The reader has no network and read-only access to the workspace and parked folder.
+  It can write only in its own temporary folder.
+  The host accepts a capture only after the reader's `endAll` confirms its processes have ended.
+  If the read fails or times out, the host allows another 30 seconds for `open` to settle and `endAll` to confirm that the reader has stopped.
+  A rejected `open` makes the capture unusable.
+  If `open` stays pending or `endAll` fails to confirm the stop within that time, preparation fails with `machine_stop_failed` even for inherited work.
+  The host records the machine run in its cleanup plan before opening the sandbox.
+  It stops a finished writer through the sandbox runtime.
+  After closing the program and tools, cleanup calls `machine.end(scratch)` even if preparation failed or the host restarted.
+  The caller must find and end every process of the writer and its reader by the scratch path alone and return true only when none remain, including when none started.
+  Without that confirmation the host revokes the proxy grant but keeps the marker and folders for another try.
+  If recovery throws on startup, the host keeps the scratch folder whose operation ID matches the marker's filename, since it may be of a machine run.
+  Once the processes have ended, the host parks unfinished work under the same conditions as for a container.
+  Before removal it restores owner access to directories in the workspace and scratch folder without following symbolic links.
+  Stopping and cleanup make no container engine calls.
+  The host inventories machine agents without querying the container engine or reporting a container ID.
+  A missing container cannot interrupt a machine agent.
 - Provision returns the token hash.
   Control binds it to the project, fence and assembly.
   `binding(request)` must verify that complete binding against the live fence on every call.
@@ -545,10 +562,26 @@ The read-only researcher can also return a triage finding or a single test for t
   It applies the same loopback proxy bypass to checks in existing sandboxes.
   The root scripts used during the check come from the base, including scripts called by `check:changed`.
   The summary's `checks` records how the command ended.
-  For a nonzero exit it also carries up to 20 lines and 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
-  The retained output prefers lines naming failed tests and check steps.
+  For a nonzero exit it also carries up to 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
+  The host sets `BUN_OPTIONS` so that `bun test` also writes its JUnit report, and collects the reports of all runs in the check.
+  Each check collects them through a pipe in a new private folder in the run's temporary folder and deletes that folder before the writer goes on, also when the check, the collection or a scan fails.
+  The pipe leads to the host over the command's error stream, so the check writes no report file that a process left by a test could move or link.
+  If a test moved, filled or replaced the pipe or its folder, reports can be missing and the check's verdict stands.
+  If the folder can't be deleted, the host reports `check_report_not_deleted`, keeps the finished commit and gives the writer no further turn in that sandbox.
+  From them it takes the first failed tests, each with its name and the first line of its message, and the number of the others.
+  The report says only that a test timed out, so the limit comes from the result line in the output that has the same name and measured time.
+  Without such a line the text says that the output doesn't give the limit.
+  Nothing else in the output names a failed test or gives a message, because a test can print anything.
+  If the runs count more failed tests than the reports name, the text gives the number that no report names.
+  Reports that are incomplete or mixed name nothing, and if the report can't be set up, the check still runs.
+  The writer and the summary get the same text about failed tests, and a sentence in it says what is left out.
+  Below it the summary keeps up to 20 last lines of the output, as far as they fit.
+  If failed tests are named and the output is at most 260 KiB long, only its line about failed steps follows.
+  The host scans what each part was cut from, and then the note to the writer, the stored output and its form in the status, each exactly as it is shown.
+  One finding withholds the output from all of them.
+  The summary is scanned as it is stored when the commit is sealed, and a finding there keeps the output out of storage and the status.
   The result is evidence of mistakes in a workspace the writer also controlled.
-  A nonzero exit gives the writer one correction turn in the same session, with up to 4 KB of scanned output framed as untrusted data.
+  A nonzero exit gives the writer one correction turn in the same session, with the same text about failed tests and by the same rule up to 4 KB of the end of the output, framed as untrusted data.
   A file correction can precede or follow that check correction when both are needed.
   Without a clean scan the note says that the output is withheld.
   The host checks a new finished commit from that turn and otherwise keeps the first commit and result.
@@ -565,7 +598,9 @@ The read-only researcher can also return a triage finding or a single test for t
 - Only a recorded stall leaves a note for the next attempt at the same starting revision. The host keeps at most eight entries in memory. A restart loses them. Incomplete or late capture reports `progress_capture_failed` and leaves only the reason and a warning that changes could not be kept.
 - A clean patch goes into the new workspace as uncommitted changes. A failed apply reports `progress_apply_failed` and the attempt starts without those changes. After an interrupted apply the host resets and checks the tree first. If it cannot confirm a clean start, preparation fails with the same code.
 - Interrupted writer work is parked by run and assignment, with its starting revision in the member name.
-  The host reads only files with Git metadata from the fresh clone and scans the patch, literal paths and changed blobs before restoration.
+  The host uses the fresh clone's Git configuration and checks the parked index for staged additions.
+  If a staged addition differs from its working copy, the host retains both versions in the original workspace because the handoff carries one tree.
+  The host scans the patch, literal paths and changed blobs before restoration.
   The host verifies the applied patch against the captured tree, or restores from the tree and leaves overlaps with a moved target as unmerged index entries.
   A run without kept work of its own takes the newest that another run of the same assignment left, whichever provider that run had.
   A writer that ends normally without a commit of its own leaves its files in the same way.
@@ -578,12 +613,12 @@ The read-only researcher can also return a triage finding or a single test for t
   This also holds after a stop or a silence, and for a stream without its last event.
   The folder stays until the item ends, the log names it, and the status of the next agent says that it started from the last finished change.
   Work that a crash of the host cut off stays with its own run, and no other run takes it.
-  If recovery of the run's own work cannot be verified, preparation fails and the kept workspace stays for a later attempt.
-  Work of another run that cannot be recovered is set aside until the item ends, and the run starts without those edits.
-  A handoff that exceeds the size limit also starts without those edits.
+  If the reader's stop cannot be confirmed, preparation fails with `machine_stop_failed` and the kept workspace stays in place, even for inherited work.
+  If a handoff exceeds the size limit, the host sets the work aside until the item ends and the run starts without those edits.
+  For other recovery failures, the run's own work stays for a later attempt and preparation fails.
+  If the work came from another run, the host sets it aside until the item ends and the run starts without those edits.
   The writer's objective gives the reason and location of the latest retained copy for each reason in its run.
   Older copies move aside using the existing kept-work storage.
-  If a staged addition has a different working copy, the host retains both versions in the original workspace because the handoff carries one tree.
   The host records the verified replacement before retiring the kept workspace.
   The runner can still remove kept work from ended runs.
 - For an owner takeover, `savedConversationId` returns the run's native conversation ID only when the kept folder's device and inode match the saved workspace.
