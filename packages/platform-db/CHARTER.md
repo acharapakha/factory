@@ -451,6 +451,7 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
 - `recordTranscript(ctx, receipt, id, artifactId, retainedUntil)` records the scanned artifact. `readChangeSummary(ctx, itemId, headRevision)` uses the scoped view.
 - `reserveTurn(ctx, request, runs, journal?)` allocates the next number or adopts the exact prior reservation.
   Fresh allocation abandons any reservation of the assignment whose holder is in a final run state, and conflicts while a live holder still has one.
+  Once an update of the factory has begun, a fresh allocation fails with the retryable `update_begun`, also for a run that already has its slot.
   Supply the verified completion journal to adopt without provisioning.
   A later attempt can adopt the same sealed result again.
   `abandonTurn(ctx, request, runs)` keeps the number and only changes the turn, also after several bumps.

@@ -3,9 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { openVersions } from "../../../apps/api/src/bindings/new-version.ts";
+import { ticketsBeforeRestart } from "../../../apps/api/src/bindings/work.ts";
+import { updateChoice } from "../../../apps/worker/src/bindings/database.ts";
 import { Lab, type Ticket } from "../../../apps/worker/tests/whole-path/lab.ts";
 import * as run from "../../../apps/worker/tests/whole-path/run-stand-ins.ts";
 import { standIn, TABLE } from "../../../apps/worker/tests/whole-path/table.ts";
+import { base, fixture } from "../../../packages/features/broker/tests/fakes.ts";
+import * as db from "../../../packages/platform-db/src/index.ts";
 import { FILTERED, places, writePrivate } from "../factory.ts";
 import { onlyMaintenance } from "../maintenance.ts";
 import { type UpdateSystem, updateCommand } from "../update.ts";
@@ -155,6 +160,8 @@ function installation() {
     /** Open tickets in the database. */
     stored: [] as { projectId: string; intakes: object[]; items: object[] }[],
     onList: () => {},
+    /** The API reads the open tickets for the choice. */
+    onVersion: (): unknown => ({ state: "due" }),
     failing: undefined as RegExp | undefined,
     tickets: [written(), checked()],
     after: undefined as ReturnType<typeof ticket>[] | undefined,
@@ -183,6 +190,14 @@ function installation() {
             versions: { bootstrap: 1, families: [] },
             authorizedChoices: [PROJECT, id(2)],
             operations: [],
+          });
+        if (url.pathname === "/v1/instance/new-version")
+          return Response.json({
+            running: OLD,
+            waitingFor: [],
+            staysOpen: [],
+            sentence: "",
+            ...Object(await state.onVersion()),
           });
         state.onList();
         const projectId = url.pathname.split("/")[3];
@@ -371,6 +386,108 @@ describe("one command updates the factory", () => {
       expect(text).not.toMatch(/goes on/);
       using _free = new DatabaseSync(join(at.home, "start.lock"));
       _free.exec("BEGIN EXCLUSIVE");
+      mock.restore();
+    }
+  });
+
+  // Why: an agent can begin just before the preparation, and the stop would interrupt its agent.
+  it("asks for running work again right before the stop", async () => {
+    const chosen = { state: "due", choice: "once-idle", available: NEW, changes: [] };
+    for (const [found, left] of [
+      ["idle", "updated"],
+      ["work", "waiting"],
+      ["newer", "due"],
+      ["cancelled", "available"],
+      ["unreadable", "updating"],
+      ["unsaved", "updating"],
+    ]) {
+      const { state, at, calls, update } = installation();
+      mkdirSync(at.data);
+      const file = join(at.data, "new-version.json");
+      const save = (value: object) => writePrivate(file, JSON.stringify(value));
+      save({ ...chosen, state: "updating" });
+      state.onStart = async () => save({ state: "updated" });
+      state.onVersion = () => {
+        expect(calls.join("\n")).toMatch(/check\.ts/);
+        expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(chosen);
+        if (found === "work") save({ ...chosen, state: "waiting" });
+        if (found === "newer") save({ ...chosen, available: "c".repeat(40) });
+        if (found === "cancelled") save({ state: "available", available: NEW, changes: [] });
+        if (found === "unreadable") throw new Error("offline");
+        const waitingFor = found === "unsaved" ? [{ projectId: PROJECT, itemId: "item-1", ticket: "ONE-1" }] : [];
+        return { state: "due", waitingFor };
+      };
+      const done = update(NEW, "--hand-back");
+      if (left === "updating") await expect(done).rejects.toThrow(/Could not check for running work/);
+      else expect((await done).status).toBe(0);
+      expect(calls.includes("stop"), found).toBe(found === "idle");
+      expect(JSON.parse(readFileSync(file, "utf8")).state).toBe(left);
+      mock.restore();
+    }
+  });
+
+  // Why: a merge that the update holds back says that it waits for checks. The update would wait for it and never come.
+  it("stops after the poll of a merge whose target has a failed check", async () => {
+    const failed = { name: "test", kind: "check_run", status: "completed", conclusion: "failure" } as const;
+    for (const [ci, reason] of [
+      ["failed", "ci_base_failed"],
+      // With its own checks green, the merge is held back before the target's checks are read.
+      ["green", undefined],
+    ] as const) {
+      const { state, at, calls, update } = installation();
+      mkdirSync(at.data);
+      const file = join(at.data, "new-version.json");
+      const chosen = { choice: "once-idle", available: NEW, changes: [] };
+      const f = fixture();
+      await f.ready();
+      await f.send("push");
+      await f.send("pr");
+      f.remote.baseChecks = { ok: true, value: { headSha: base, overall: "failed", entries: [failed] } };
+      const none = async () => new Map();
+      const read = {
+        openIntakes: async () => [{ itemId: "item-1", ticket: { identifier: "ONE-1" } }],
+        work: async () => ({
+          item: { status: "running", revision: 1, endReason: null, ciWaitUntil: "2099-01-02T05:04:05.000Z" },
+          traversal: { stageId: "ship", traversalId: "ship-1", traversalSeq: 1 },
+          movedAt: new Date(),
+          runs: [],
+        }),
+        itemEffects: async () => new Map([["item-1", f.store.op]]),
+        waitingForStep: async () => new Set(),
+        waitingForSlot: async () => new Set(),
+        holdingSlot: async () => new Set(),
+        missingWorkflows: async () => new Set(),
+        openQuestions: async () => [],
+        standstills: none,
+        repairWaits: none,
+        lastReturns: none,
+      } as unknown as db.Reads;
+      spyOn(db, "readAfterStarts").mockImplementation(async (_context, work) => work(read, true, async () => false));
+      const env = { FACTORY_DATA_ROOT: at.data, FACTORY_CHECKOUT: "checkout", FACTORY_RUNNING_COMMIT: OLD };
+      const context = { projectId: PROJECT } as unknown as db.ProjectContext;
+      const versions = await openVersions(
+        env,
+        async () => true,
+        (begun) => ticketsBeforeRestart(context, begun),
+      );
+      const answer = versions.bindings.find(([name]) => name === "GetNewVersion")?.[1] ?? expect.unreachable();
+      const owner = { verifiedOwnerChannel: true } as Parameters<typeof answer>[0];
+      const polls: unknown[] = [];
+      // The ship stage polls while the update is due. The API then reads what the broker stored.
+      state.onVersion = async () => {
+        f.store.otherWrite = updateChoice(at.data).begun();
+        f.remote.ci = ci;
+        const { receiptState, recoveryRef } = await f.dispatch(f.request("merge"));
+        polls.push([f.store.otherWrite, receiptState, recoveryRef]);
+        return answer(owner, {}, {});
+      };
+      state.onStart = async () => writePrivate(file, JSON.stringify({ state: "updated" }));
+      writePrivate(file, JSON.stringify({ ...chosen, state: "updating" }));
+      expect((await update(NEW, "--hand-back")).status).toBe(0);
+      expect(polls).toStrictEqual([[true, "proposed", reason]]);
+      expect(f.sends).toHaveLength(2);
+      expect(calls).toContain("stop");
+      expect(JSON.parse(readFileSync(file, "utf8")).state).toBe("updated");
       mock.restore();
     }
   });

@@ -480,6 +480,35 @@ describe("control", () => {
     if (p.f.executions.length !== 2) expect.unreachable();
   });
 
+  // Why: the stop of an update would interrupt a turn that begins after its last look for running agents.
+  it("a run with a slot from before an update begins its turn only once the update is over", async () => {
+    let begun = false;
+    const p = await project({}, () => begun);
+    const { "scheduling.admit.v1": admit, "session.reserveTurn.v1": reserve, "session.runTurn.v1": turn } = p.f.fakes;
+    if (!admit || !reserve || !turn) expect.unreachable();
+    p.f.fakes["scheduling.admit.v1"] = async (request) => {
+      const slot = await admit(request);
+      begun = true;
+      return slot;
+    };
+    let held = 0;
+    p.f.fakes["session.reserveTurn.v1"] = async (request) => {
+      try {
+        return await reserve(request);
+      } catch (error) {
+        expect(error).toMatchObject({ code: "update_begun" });
+        if (++held === 2) begun = false;
+        throw error;
+      }
+    };
+    p.f.fakes["session.runTurn.v1"] = async (execution) => {
+      expect(begun).toBe(false);
+      return turn(execution);
+    };
+    expect((await lab.run(p.f)).result.variant).toBe("completed");
+    expect([held, p.f.executions.length]).toStrictEqual([2, 1]);
+  });
+
   // Why: storage can be fenced before the workflow hears of it. The result can't be stored then, and a resume would
   // do the work again.
   it("a run whose finished turn can't be committed any more ends and says why", async () => {

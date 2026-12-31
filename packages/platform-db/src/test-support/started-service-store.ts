@@ -356,6 +356,7 @@ function transaction(project: Project): ProjectTx {
       case effectsSql.bodiesOfItems:
       case approvalSql.list:
       case capacitySql.waitingForSlot:
+      case capacitySql.holdingSlot:
       case deliverySql.recordChannel:
       case intakesSql.lockStarts:
       case readSetup:

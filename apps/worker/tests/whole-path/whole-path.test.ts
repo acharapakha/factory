@@ -333,6 +333,38 @@ describe("the whole path", () => {
     });
   }
 
+  // Why: an update doesn't wait for a ticket between two tries, so the next try has to outlive the restart.
+  it("a ticket that waits for its next try goes on after the workers restart", async () => {
+    let checks = 0;
+    const refuse = standIn(
+      "pipeline.assessStage.v1",
+      (world) => async (input) =>
+        ++checks > 2
+          ? assessStage(world)(input)
+          : { variant: "finding", kind: "rejected", reasonRef: "host_unreadable", findingId: input.requestId },
+    );
+    const waits = Promise.withResolvers<void>();
+    const record = standIn("pipeline.recordTransition.v1", (world) => async (input) => {
+      const receipt = await recordTransition(world)(input);
+      if (input.roundRetry) waits.resolve();
+      return receipt;
+    });
+    await lab.ticket(
+      TABLE.map((line) => [refuse, record].find(({ name }) => name === line.name) ?? line),
+      async (ticket) => {
+        await ticket.start();
+        await waits.promise;
+        expect(checks).toBe(2);
+        await lab.stopWorkers();
+        await lab.startWorkers();
+        await ticket.resolve(await ticket.skipping(ticket.asked()), "approved");
+        expect((await ticket.end()).item.tag).toBe("closed");
+        expect(checks).toBeGreaterThan(2);
+        clean(ticket);
+      },
+    );
+  });
+
   // Why: a run waits for an answer to a due check-in before it goes on. Nobody looks at one yet, so the item has to let
   // the run go on, or both wait for ever.
   it("a run with a check-in due is let go on and finishes", async () => {

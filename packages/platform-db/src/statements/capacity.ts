@@ -260,24 +260,36 @@ export const itemsOfRuns = declare<[readonly string[]], { runId: string; itemId:
 );
 
 /**
- * Whether the present attempt of a run asked for a slot, was given none and still wants one. A run is linked to its item
+ * The slots that the present attempts of runs asked for and didn't give up. A run is linked to its item
  * only once its first session is assembled, after it has a slot. But before it asks for one it selects the runtime of
  * its item's stage, and that answer is stored under the run's workflow and names the item's own pin. The app may not read
  * the project of an answer. Row security keeps to the present one.
  */
-const waiting = `from public.capacity_reservations c
+const requested = `from public.capacity_reservations c
    join public.run_fences f using(project_id,run_id)
    join public.activity_results a on a.workflow_id='run/'||c.run_id and a.operation='releases.resolveRuntime.v1'
    join public.stage_runtime_pins s on s.project_id=c.project_id and s.stage_runtime_ref=a.result->>'stageRuntimeRef'
    where (c.attempt_id,c.generation)=(f.attempt_id,f.generation)
-     and c.reservation_id is null and c.released_at is null
+     and c.released_at is null
      and f.run_state->>'tag' not in ('completed','failed','superseded','cancelled')`;
+/** Those that weren't granted yet. */
+const waiting = `${requested} and c.reservation_id is null`;
 
 export const waitingForSlot = declare<[readonly string[]], string>(
   "callback",
   `select distinct s.item_id ${waiting} and s.item_id=any($1)`,
   ({ item_id: itemId }) => {
     if (!validateId(itemId)) throw new Error("Invalid stored wait");
+    return itemId;
+  },
+);
+
+/** Those of the items with a run that was granted a slot. It counts before the run itself is linked to its item. */
+export const holdingSlot = declare<[readonly string[]], string>(
+  "callback",
+  `select distinct s.item_id ${requested} and c.reservation_id is not null and not ${ended("c")} and s.item_id=any($1)`,
+  ({ item_id: itemId }) => {
+    if (!validateId(itemId)) throw new Error("Invalid stored grant");
     return itemId;
   },
 );

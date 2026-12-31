@@ -31,6 +31,7 @@ import { conflict, invalid } from "./refusal.ts";
 
 interface Repository {
   updateWaiting: () => boolean;
+  updateBegun: () => boolean;
   client: ClientPrincipal | undefined;
   ownerChannel: string | undefined;
   takeoverGrant: boolean;
@@ -71,8 +72,8 @@ const actsFor = ({ actor, origin }: ClientPrincipal, sponsor: ActorRef): boolean
   actor.onBehalfOf === sponsor.actorId &&
   actor.instanceId === sponsor.instanceId;
 
-export const openRepositories = (options: Options, updateWaiting?: () => boolean) =>
-  openRepositoriesFor(openStore(options), updateWaiting);
+export const openRepositories = (options: Options, updateWaiting?: () => boolean, updateBegun?: () => boolean) =>
+  openRepositoriesFor(openStore(options), updateWaiting, updateBegun);
 
 export function openRepositoriesFor(
   store: Pick<
@@ -80,6 +81,7 @@ export function openRepositoriesFor(
     "close" | "isOwner" | "listProjects" | "resolveScope" | "withMachineTx" | "withProjectTx"
   >,
   updateWaiting = () => false,
+  updateBegun = () => false,
 ) {
   return {
     close: store.close,
@@ -119,6 +121,7 @@ export function openRepositoriesFor(
         const context = scope.value;
         issued.set(context, {
           updateWaiting,
+          updateBegun,
           client,
           ownerChannel: client?.verifiedOwnerChannel ? client.channel : undefined,
           takeoverGrant: (client?.origin === "takeover" || client?.origin === "mcp-takeover") && grantee !== actor,

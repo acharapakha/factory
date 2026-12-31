@@ -29,7 +29,7 @@ import {
   summary,
   workRuns,
 } from "../statements/assemblies.ts";
-import { agentSeconds, waitingForSlot } from "../statements/capacity.ts";
+import { agentSeconds, holdingSlot, waitingForSlot } from "../statements/capacity.ts";
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect, publications, publicationUpdates } from "../statements/effects.ts";
@@ -474,6 +474,8 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
       new Map((await tx.query(standstills, itemIds.map(known))).map(({ itemId, found }) => [itemId, found])),
     /** Those of the items whose next run waits for a slot. */
     waitingForSlot: async (itemIds: readonly string[]) => new Set(await tx.query(waitingForSlot, itemIds.map(known))),
+    /** Those of the items with a run that was granted a slot, also before its session is assembled. */
+    holdingSlot: async (itemIds: readonly string[]) => new Set(await tx.query(holdingSlot, itemIds.map(known))),
     /** What the item's runs have used so far, and up to which fact of the project that is known. */
     async itemUsage(itemId: string) {
       const [counted = { turns: 0, uncounted: 0 }] = await tx.query(itemTurns, known(itemId));

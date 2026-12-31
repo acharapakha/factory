@@ -39,7 +39,7 @@ interface Draft<T> {
   readonly read: Reads;
   claim(proposal: C.EffectProposal): Promise<void>;
   lockApproval(id: string, stepScopeDigest?: C.Digest): Promise<Grant | null>;
-  /** Whether another operation has a write out. Those that ask take turns until they commit. */
+  /** Whether another operation has a write out, or an update has begun. Those that ask take turns until they commit. */
   otherWrite(): Promise<boolean>;
 }
 function check(op: Operation, project: string, id: string) {
@@ -134,7 +134,7 @@ export function effectTransaction<T extends Operation, R>(
 ): Promise<R> {
   const project = ctx.projectId;
   if (!C.validateId(id)) throw invalid("operation");
-  const { run, owner, ownerChannel, actor } = repository(ctx);
+  const { run, owner, ownerChannel, actor, updateBegun } = repository(ctx);
   return run(async (tx) => {
     await tx.query(sql.serialize, project, id);
     const [stored] = await tx.query(sql.read, id, null);
@@ -192,7 +192,7 @@ export function effectTransaction<T extends Operation, R>(
       },
       async otherWrite() {
         await tx.query(sql.serialize, project, "write");
-        return (await tx.query(sql.otherWrite, id)).length > 0;
+        return updateBegun() || (await tx.query(sql.otherWrite, id)).length > 0;
       },
     };
     const result = await work(draft);

@@ -210,6 +210,32 @@ function heldBack(before: Ticket, after: Ticket | undefined, ready: readonly str
   return after !== before && now === sentence(before, at).now ? `${now} That was so before the update.` : now;
 }
 
+/**
+ * A ticket can start an agent just before the update begins. So the choice becomes due again, and the API puts it back
+ * to waiting if there is work now. In both states no agent's turn and no merge begins, so what it finds stays true
+ * until the stop. Tells whether the factory may be stopped.
+ */
+async function stillIdle({ home }: Places, version: string, to: string) {
+  const updating = readVersion(version);
+  if (updating?.state !== "updating" || updating.choice === "now") return true;
+  if (!replaceVersion(version, updating, transition(updating, { type: "prepared" }))) return false;
+  let problem = "";
+  try {
+    const { url, token } = read<{ url: string; token: string }>(join(home, "client.json"));
+    const { waitingFor } = await createClient({ baseUrl: url, token }).getNewVersion(call);
+    if (waitingFor.length) problem = "The API could not save that the update waits again.";
+  } catch (error) {
+    problem = why(error);
+  }
+  const due = readVersion(version);
+  // The API or the owner withdrew it, or a newer version was found, which needs its own preparation.
+  if (due?.state !== "due" || due.available !== to) return false;
+  if (!replaceVersion(version, due, transition(due, { type: "began" }))) return false;
+  if (problem && due.choice !== "now")
+    throw new Refused(`Could not check for running work before the stop. Choose again. ${problem}`);
+  return true;
+}
+
 /** The commit to take. Undefined if it runs already. */
 async function newest(root: string, env: NodeJS.ProcessEnv, from: string, run: typeof runProgram, chosen?: string) {
   const git = (...args: string[]) => run("git", args, root, env);
@@ -418,6 +444,10 @@ export async function updateCommand(
   // The list can take a while, so these are the last checks before the stop.
   await stillRuns();
   requireClear(home);
+  if (version && !(await stillIdle(home, version, to))) {
+    say("The factory still runs. The update waits again or was withdrawn.");
+    return 0;
+  }
 
   const change = async (commit: string) => {
     await run("git", ["reset", "--quiet", "--keep", commit], root, env);

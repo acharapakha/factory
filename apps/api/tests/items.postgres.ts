@@ -1017,7 +1017,7 @@ describe("items", () => {
   // Only the assignee may read the stored guide. The terminal must give a way forward while no task exists.
   it("a private repository denial reaches the owner through steps and text status", async () => {
     const { owner, member, projectId, asOwner, stepId, itemId, cli, context } = await waitingStep();
-    expect(await ticketsBeforeRestart(context)).toMatchObject({ waitingFor: [], staysOpen: [{ itemId }] });
+    expect(await ticketsBeforeRestart(context, false)).toMatchObject({ waitingFor: [], staysOpen: [{ itemId }] });
     expect(await asOwner("select step_id from public.human_steps where setup ? 'ownerId'")).toStrictEqual([]);
     const view = await owner.getHumanStepDetails(stepId);
     expect(view.view).toStrictEqual(await owner.getHumanStep(stepId));
@@ -1742,7 +1742,10 @@ describe("items", () => {
       totalSlots: 1,
       updatedAt: now,
     });
+    // An update that is about to stop the factory waits for a granted slot, before a run is linked to the ticket.
+    expect((await ticketsBeforeRestart(context, true)).waitingFor).toStrictEqual([]);
     if ((await admit()).variant !== "granted") expect.unreachable();
+    expect((await ticketsBeforeRestart(context, true)).waitingFor).toMatchObject([{ itemId: id }]);
     // The request of the first attempt is still stored. Nobody waits for it any more.
     expect<unknown>(await owner.getWorkProgress(id)).toStrictEqual(nothing);
     for (const hidden of [stranger.getWorkProgress(id), owner.getWorkProgress("item-none")])

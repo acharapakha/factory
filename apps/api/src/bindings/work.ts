@@ -903,14 +903,65 @@ export function personNeeded(facts: Parameters<typeof statusSentence>[0]) {
   if (facts.work.status.startsWith("parked_") || (action && !readRoundRetry(facts.reason))) return now;
 }
 
-export function ticketsBeforeRestart(context: ProjectContext) {
+/** Why a check that a merge waits for doesn't run. Nothing says that it ever will. */
+const NO_CHECK_RUNS = ["ci_never_started", "ci_check_missing", "ci_only_skipped", "ci_base_failed"];
+
+/** Whether a change is on its way into the target branch. */
+function isMerging({ item, traversal }: Work, { change }: Outside, held: boolean) {
+  // The ship stage stores a deadline before it asks for the merge, and clears it once the answer is known.
+  if (traversal?.stageId !== "ship" || !change || !item?.ciWaitUntil) return false;
+  const { pullRequest, wait, queued } = change;
+  if (pullRequest.variant === "known" && pullRequest.mergeRevision !== undefined) return false;
+  if (queued || !wait || wait.step === "sent") return true;
+  // Nothing was sent. The merge follows by itself only while its checks run and nothing holds it.
+  if (held || wait.step === "denied" || wait.kind !== "checks") return false;
+  return !NO_CHECK_RUNS.includes(wait.reason?.split(":")[0] ?? "");
+}
+
+/** Whether an agent works for this ticket. */
+function hasAgent({ runs }: Work, { waitsForSlot }: Outside, needsPerson: boolean) {
+  return runs.some(({ phase, reserved }) =>
+    // Between turns a run can wait for a slot or for a person. Then it has no agent at work.
+    (waitsForSlot || needsPerson) && !reserved && ["admitting", "idle", "in_turn"].includes(phase)
+      ? false
+      : isWorking(phase) || phase === "attached" || phase === "stopping",
+  );
+}
+
+/** Why an open ticket doesn't delay an update. Undefined while an agent or a merge is at work. */
+function notAtWork(
+  facts: Parameters<typeof personNeeded>[0],
+  work: Work,
+  outside: Outside,
+  { holdsSlot = false, begun = false },
+) {
+  const person = personNeeded(facts);
+  // Nothing moves such a ticket any more, so what is stored of its runs and its merge can be out of date.
+  if (person && (outside.workflowMissing || outside.standstill)) return person;
+  // A pause or an open question doesn't end a turn or a merge that has begun. The next try can begin before its
+  // stored time is cleared. Of a new run nothing but its slot is known at first.
+  if (holdsSlot || hasAgent(work, outside, !!person)) return;
+  // A queue deadline can outlast the round.
+  if (!person && readRoundRetry(facts.reason)) return "Waits for its next try.";
+  // An update that has begun holds back what isn't sent yet, as a person does.
+  if (isMerging(work, outside, !!person || begun)) return;
+  if (person) return person;
+  if (outside.waitsForSlot) return "Waits for a free run slot.";
+  if (work.runs.some(({ phase }) => phase === "suspended")) return "Waits until its provider can be used again.";
+  return "No agent is at work, and no change is being merged.";
+}
+
+/** `begun`: the update has begun, so the workers start no turn and no merge any more. */
+export function ticketsBeforeRestart(context: ProjectContext, begun: boolean) {
   return readAfterStarts(context, async (read, active, pendingApproval) => {
     const waitingFor: NewVersion["waitingFor"] = [];
     const staysOpen: NewVersion["staysOpen"] = [];
     const intakes = await read.openIntakes();
     if (!intakes.length) return { waitingFor, staysOpen };
     const waitingForStep = await read.waitingForStep();
-    const outside = await outsideOf(read, intakes.map((row) => row.itemId).filter(validateItemId));
+    const itemIds = intakes.map((row) => row.itemId).filter(validateItemId);
+    const outside = await outsideOf(read, itemIds);
+    const holdingSlot = await read.holdingSlot(itemIds);
     for (const { itemId, ticket } of intakes) {
       if (!validateItemId(itemId)) throw new Error("Cannot identify an open ticket.");
       const row = { projectId: context.projectId, itemId, ticket: ticket.identifier };
@@ -923,15 +974,14 @@ export function ticketsBeforeRestart(context: ProjectContext) {
         continue;
       }
       const work = await read.work(itemId);
-      const why =
-        work &&
-        personNeeded({
-          work: statusOf(context, itemId, work),
-          reason: reasonOf(context, itemId, work, outside(itemId)),
-          progress: progressOf(context, itemId, work, outside(itemId)),
-          openApprovals: (await pendingApproval(itemId)) ? 1 : 0,
-          openQuestion: (await read.openQuestions(itemId)).length > 0,
-        });
+      const facts = work && {
+        work: statusOf(context, itemId, work),
+        reason: reasonOf(context, itemId, work, outside(itemId)),
+        progress: progressOf(context, itemId, work, outside(itemId)),
+        openApprovals: (await pendingApproval(itemId)) ? 1 : 0,
+        openQuestion: (await read.openQuestions(itemId)).length > 0,
+      };
+      const why = facts && notAtWork(facts, work, outside(itemId), { holdsSlot: holdingSlot.has(itemId), begun });
       if (why) staysOpen.push({ ...row, why });
       else waitingFor.push(row);
     }

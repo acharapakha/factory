@@ -504,15 +504,16 @@ export class ControlMemory {
     );
   }
 
-  repositories() {
-    return openRepositoriesFor({
+  repositories(updateBegun?: () => boolean) {
+    const store = {
       close: async () => {},
       isOwner: () => false,
       listProjects: async () => [this.#context.projectId],
       resolveScope: async () => ok(this.#context),
       withMachineTx: (read) => this.#transaction(read),
       withProjectTx: (_, read) => this.#transaction(read),
-    });
+    } satisfies Parameters<typeof openRepositoriesFor>[0];
+    return openRepositoriesFor(store, undefined, updateBegun);
   }
 
   async #transaction<T>(run: (tx: ProjectTx) => Promise<T>): Promise<T> {

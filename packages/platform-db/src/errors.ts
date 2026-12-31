@@ -43,6 +43,16 @@ export class StorageRefusal extends StorageError {
   }
 }
 
+/** An update of the factory has begun, so no agent's turn may begin. The same call succeeds once the update is over. */
+export class UpdateBegun extends StorageError {
+  readonly code = "update_begun";
+  readonly final = false;
+  constructor() {
+    super("update_begun: no turn begins until the update of the factory is over");
+    this.name = "UpdateBegun";
+  }
+}
+
 /**
  * - `not_found`: the target is missing or the caller may not open it.
  * - `unavailable`: no verified connection, a check before the callback failed, the connection was lost before COMMIT,
