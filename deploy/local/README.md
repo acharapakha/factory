@@ -639,6 +639,26 @@ The proxy accepts packuments up to 4 MiB and queues up to 64 npm requests behind
 If the queue fills, reduce npm's `maxsockets` and retry.
 Use a container environment for this setting.
 
+## Run the agents' commands on this Mac
+
+A project can do without a container, for work that needs the tools of your Mac, such as Xcode. Write this into its project file yourself. No change through the factory can.
+
+```yaml
+environment:
+  run: machine
+  readable: [~/.nvm/versions/node]
+  commands:
+    build: swift build --disable-sandbox --build-system native
+    test: swift test --disable-sandbox --build-system native
+```
+
+- Each command runs under the Mac's sandbox. It reads the ticket's checkout, the system and developer tools, Homebrew without its `etc` and `var`, and the folders that `readable` names. It can't read the factory's folder or the rest of your home.
+- Commands have none of your logins. A tool or a private registry that needs one fails, and `npmRegistry` is refused.
+- An agent that writes code can't call a server it starts itself.
+- A test run that reproduces a bug can, and it then reaches every program on this Mac that listens on a port from 49152 up. So the factory's own ports must lie below that.
+- `image`, `dockerfile`, `devcontainer`, `tools` and `instructions` are refused: they only shape a container.
+- A tool that starts a sandbox of its own, as SwiftPM does, needs it turned off. SwiftPM also needs its native build system here, as above.
+
 ## Good to know
 
 - **Keep an account's address out of everything the factory publishes.** You don't have to: the factory works without it. If you want it, write one line for each account, at most 16, into `~/.factory/runner/account` with mode 0600, like `claude: you@example.com` or `codex: other@example.com`, with plain addresses of at least eight characters. Then restart. Every output is checked for these addresses, ignoring letter case. A line in another form is left out.

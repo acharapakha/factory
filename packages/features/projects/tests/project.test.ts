@@ -576,7 +576,14 @@ it("validates the environment only as a launch switch", () => {
   if (!parsed.ok) expect.unreachable();
   expect(parsed.value.launch.environment).toStrictEqual({ ...choice, run: "container" });
   expect(parsed.value.project).toStrictEqual(parseProject(file));
-  expect(read({ run: "machine" })).toMatchObject({ error: { message: "running on this machine isn't built yet" } });
+  expect(read({ run: "machine", commands })).toMatchObject({
+    value: { launch: { environment: { run: "machine", commands } } },
+  });
+  // Nothing of a container would reach a project without one.
+  expect(read({ run: "machine", image: "debian" })).toMatchObject({
+    error: { message: expect.stringContaining("only shape a container") },
+  });
+  expect(read({ run: "laptop" })).toMatchObject({ error: { message: "Set environment.run to container or machine." } });
   const readable = ["~/.sdkman/candidates/java", "/opt/toolchains"];
   expect(read({ readable })).toMatchObject({ value: { launch: { environment: { readable } } } });
   expect(read({ readable: ["tools"] })).toMatchObject({

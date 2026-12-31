@@ -35,6 +35,7 @@ Success includes ownerProof requirements with source lines.
 Failure gives a code and line without echoing file values.
 
 The optional `environment` launch switch selects a container image source, tools described in the owner's words, extra instructions and project commands.
+With `run: machine` there is no container: it takes only commands and `readable`, and no change of the project moves it there or away.
 A change with only `tools` keeps the source, manual instructions and commands and replaces any generated setup.
 Approval writes the proposal into `instructions` only if its header still matches the description and build inputs.
 After approval the first digest in the header identifies the description, so the owner can edit the following lines.

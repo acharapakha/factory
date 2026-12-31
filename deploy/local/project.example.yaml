@@ -89,7 +89,8 @@ settings:
 # Optional. Each ticket uses the target commit at admission. Choose at most one
 # image, dockerfile or devcontainer. File paths are relative to the repository.
 # Instructions add Dockerfile lines. Commands are advice for the agents.
-# readable names tools for work on this machine, which isn't built yet. Only you write it, never an agent.
+# run: machine runs the agents' commands on this Mac without a container. See the README before you use it.
+# readable names the folders of your own tools that such commands may read. Only you write run and readable.
 # environment:
 #   run: container
 #   dockerfile: Dockerfile

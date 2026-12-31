@@ -329,6 +329,17 @@ it("keeps the paths that only the owner names and refuses to alter them", () => 
     [file, ["/opt/jdk"]],
   ] as const)
     expect(changeProjectFile(text, { environment: { ...environment, readable } }, [], defaults).ok).toBe(false);
+  // Without a container commands reach more of this computer, so no change moves a project there or away.
+  const machine = `${file}environment:\n  run: machine\n`;
+  for (const [text, change] of [
+    [file, { run: "machine" }],
+    [machine, environment],
+    [machine, null],
+  ] as const)
+    expect(changeProjectFile(text, { environment: change }, [], defaults).ok).toBe(false);
+  const commands = { test: "make test" };
+  const kept2 = changed(machine, { environment: { run: "machine", commands } }).text;
+  expect(read(kept2).launch.environment).toEqual({ run: "machine", commands });
 });
 
 // Why: approval may arrive after an owner edit and must never install yesterday's proposal.

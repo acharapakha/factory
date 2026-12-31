@@ -35,12 +35,13 @@ export function projectEnvironment(value: unknown): ProjectEnvironment | string 
   const { run = "container", commands, readable, ...choice } = value;
   if (readable !== undefined && !(Array.isArray(readable) && readable.every(namesPath)))
     return "Give environment.readable as a list of paths, each absolute or starting with ~/.";
-  if (run === "machine") return "running on this machine isn't built yet";
-  if (run !== "container") return "Set environment.run to container.";
+  if (run !== "container" && run !== "machine") return "Set environment.run to container or machine.";
   if (!strings(choice, ["image", "dockerfile", "devcontainer", "tools", "instructions"]))
     return "Use nonempty strings for image, dockerfile, devcontainer, tools and instructions.";
   if ([choice.image, choice.dockerfile, choice.devcontainer].filter(Boolean).length > 1)
     return "Choose at most one image, dockerfile or devcontainer.";
+  if (run === "machine" && Object.keys(choice).length)
+    return "With environment.run: machine, take out image, dockerfile, devcontainer, tools and instructions: they only shape a container.";
   if (commands !== undefined && !strings(commands, ["install", "build", "test"]))
     return "Give environment.commands only install, build and test as nonempty strings.";
   return { run, ...choice, ...(readable && { readable }), ...(commands && { commands }) };

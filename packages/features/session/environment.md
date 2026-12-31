@@ -2,7 +2,7 @@
 
 1. The owner starts a ticket with no environment and gets the usual sandbox.
    With commands alone the owner gets the base and the agents get the project's commands.
-   The launcher validates the switch, refuses machine execution or bad input and leaves stored setup alone.
+   The launcher validates the switch, refuses bad input and leaves stored setup alone.
 2. With a selection the owner waits for admission (`build pin`).
    Intake sends the fetched target to the local runner, which exports that commit, builds through the proxy, retires access and keeps the image and commands by item.
    A content hit inside the builder follows the same path.
