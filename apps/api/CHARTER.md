@@ -130,6 +130,8 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   The API checks the private build report again before sending its bounded untrusted text and forbids caching the response.
   Missing or withheld reports leave the reason intact.
 - A verified owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
+  For an instance owner each applied answer, including a repeat, lists the cancelled item's available kept folders.
+  Only the folder matching a writer's saved workspace can include its Claude or Codex conversation ID.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
   The `Factory-Tracker-Status` response header carries an array in response row order, with one row for a single status.
   An observed state is a pair of state and read time.

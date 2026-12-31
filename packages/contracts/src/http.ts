@@ -4,6 +4,7 @@ import type { VersionsResponse } from "../generated/types/bootstrap/VersionsResp
 import { validateVersionsResponse } from "../generated/validators/bootstrap.js";
 import { validateCommandReceipt } from "../generated/validators/commands.js";
 import { validateCommandId, validateId, validateInstant, validateRunId } from "../generated/validators/common.js";
+import { uuid } from "./formats.ts";
 import { decodeProblemCore } from "./problems.ts";
 import { checkRules } from "./rules.ts";
 import {
@@ -72,7 +73,11 @@ export interface CallOptions {
   readonly onEnvironmentFailure?: (lines: readonly string[]) => void;
   /** Tracker observations in response row order. A single work status has one row. Missing entries are unknown. */
   readonly onTrackerStatuses?: (statuses: readonly (TrackerStatus | undefined)[]) => void;
-  readonly onKeptFolder?: (path: string, until: string) => void;
+  readonly onKeptFolder?: (
+    path: string,
+    until: string,
+    conversation?: { program: "claude" | "codex"; id: string },
+  ) => void;
   /** Live activity and estimates for this list or status only. Empty also on an older server. */
   readonly onAgentReports?: (reports: readonly AgentReport[]) => void;
   readonly signal?: AbortSignal;
@@ -301,9 +306,20 @@ export function transport({
       value.operationName === "TakeOverWork" &&
       value.disposition === "applied"
     ) {
-      const [until, ...paths] = response.headers.get(WORK_FOLDER_HEADER)?.split(",") ?? [];
-      if (validateInstant(until))
-        for (const path of paths) if (path.startsWith("%2F")) call.onKeptFolder(decodeURIComponent(path), until);
+      const [until, ...entries] = response.headers.get(WORK_FOLDER_HEADER)?.split(",") ?? [];
+      if (validateInstant(until)) {
+        for (const [index, path] of entries.entries()) {
+          if (!path.startsWith("%2F")) continue;
+          const [program, id, extra] = entries[index + 1]?.split(":") ?? [];
+          call.onKeptFolder(
+            decodeURIComponent(path),
+            until,
+            (program === "claude" || program === "codex") && id && uuid(id) && extra === undefined
+              ? { program, id }
+              : undefined,
+          );
+        }
+      }
     }
     if (
       schemaId === "urn:factory:work:WorkList:1" ||

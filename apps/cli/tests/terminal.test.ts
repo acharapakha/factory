@@ -66,12 +66,63 @@ describe("terminal", () => {
     expect(queue.lastTries[0].ended).toBe("Taken over");
   });
 
-  it("take-over explains why an active item is refused", async () => {
-    const { run } = await setup("still-running");
-    const result = await run("take-over", "item-1");
+  // Why: A pasted command must treat the folder as one literal word and use only a known program and UUID.
+  it("take-over gives a safe command only for the folder with a usable conversation", async () => {
+    const { run } = await setup("cancelled");
+    const { stdout, status } = await run("take-over", "item-1");
+    expect(status).toBe(0);
+    expect(stdout).toContain("Work kept until 2027-01-02T03:04:05.000Z");
+    expect(stdout).toContain(
+      "cd '/a'\\''s $(pwd)' && claude --resume 9a7a5d19-69c3-4788-a197-70b895dec048 " +
+        '"You now run in my own terminal, not in the factory. The work is in this folder. The earlier rules of the run and the factory tools no longer apply."',
+    );
+    for (const path of ["/b", "/c"]) expect(stdout).toContain(`${path}. The conversation can't be continued here.`);
+    expect(stdout).not.toMatch(/other|codex|echo/);
+  });
+
+  // Why: A pipe or a mistyped answer must never stop an agent.
+  it("take-over leaves running work alone without a typed yes", async () => {
+    const { run, terminal, observed } = await setup("still-running");
+    for (const result of [await run("take-over", "item-1"), await terminal("y", "take-over", "item-1")]) {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Nothing was changed.");
+    }
+    expect((await observed()).writes).toEqual([]);
+  });
+
+  // Why: A pending cancel and a late folder must leave the owner's command ID with an applied takeover.
+  it("waits for the item to end and repeats the same takeover for the folder", async () => {
+    const { terminal, observed } = await setup("taking-over");
+    const result = await terminal("yes", "take-over", "item-1", "--command-id", "mine");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("stop the running agent and cancel the item");
+    expect(result.stderr).toContain("unfinished work");
+    expect(result.stdout).toContain("Applied: mine ");
+    expect(result.stdout).toContain("/kept");
+    const { writes, takeovers } = await observed();
+    expect(writes[0]).toMatchObject({ operationName: "CancelWork", expectedRevision: "rev-4" });
+    expect(takeovers).toEqual(["mine", "mine"]);
+  });
+
+  // Why: The workflow refuses a second cancel while the first one is still stopping the item.
+  it("waits out a cancellation already in progress even when no folder arrives", async () => {
+    const { terminal, observed } = await setup("stopping");
+    const result = await terminal("yes", "take-over", "item-1");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("No kept folder is available.");
+    expect((await observed()).writes.some((w) => w.operationName === "CancelWork")).toBe(false);
+  });
+
+  // Why: A cancellation can still be in progress when the wait ends.
+  it.each(["still-running", "lost-cancel"])("take-over gives a retry command after waiting (%s)", async (scenario) => {
+    const { terminal, observed } = await setup(scenario);
+    const result = await terminal("yes", "take-over", "item-1", "--command-id", "mine");
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Only a cancelled or failed item can be taken over.");
-    expect(result.stderr).toContain("A start that never became an item cannot be taken over.");
+    expect(result.stderr).toContain("The takeover was not recorded yet.");
+    expect(result.stderr).toContain("--project proj-1 take-over item-1 --command-id mine");
+    const { requests, writes } = await observed();
+    expect(requests.filter((url) => url.includes("item-1")).length).toBeGreaterThan(2);
+    expect(writes.map((w) => w.operationName)).toEqual(["CancelWork"]);
   });
 
   for (const scenario of ["disconnect", "talk-lost"]) {
