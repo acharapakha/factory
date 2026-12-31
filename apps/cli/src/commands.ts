@@ -5,7 +5,13 @@ import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
-import { type AgentReport, commandLine, PROGRAM, projectClosed } from "@acharapakha/factory-contracts/words";
+import {
+  type AgentReport,
+  commandLine,
+  OPEN_INTERNET_NOTICE,
+  PROGRAM,
+  projectClosed,
+} from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
 import { setupProposal, shownProject } from "./project-text.ts";
@@ -606,15 +612,16 @@ export function createCommands(
         });
         const send = () => submission.requestProject(body, request);
         // The same request can be sent twice, so a lost answer is no reason to leave the caller in doubt.
-        const { name, state } = await send().catch((error: unknown) => {
+        const { name, state, internet } = await send().catch((error: unknown) => {
           if (error instanceof ApiError || !sent) throw error;
           doubt = true;
           return send();
         });
 
         const { state: last, stopped, project } = await follow(client, requestId, { name, state, ...input });
-        if (stopped) return { status: "refused", ...stopped };
+        if (internet === "open" && last !== "refused") project.now += ` ${OPEN_INTERNET_NOTICE}`;
         const { now } = project;
+        if (stopped) return { status: "refused", code: stopped.code, sentence: now };
         if (last !== "ready")
           return {
             status: "project_request",

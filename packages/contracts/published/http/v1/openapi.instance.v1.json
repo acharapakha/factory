@@ -1715,7 +1715,8 @@
             "x-factory-open": true,
             "x-extensible-enum": ["checking", "setting_up", "starting", "ready", "down", "refused"]
           },
-          "since": { "$ref": "#/components/schemas/Instant_v1" }
+          "since": { "$ref": "#/components/schemas/Instant_v1" },
+          "internet": { "type": "string", "enum": ["open", "listed"] }
         }
       },
       "GitBranchName_v1": {

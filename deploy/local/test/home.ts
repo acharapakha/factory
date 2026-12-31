@@ -178,6 +178,7 @@ export function recoveryHome(
     const folder = join(at.home, "projects");
     if (n !== 1 && !existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
     const text = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+      .replace(/^internet: open\n/m, "") // Existing projects inherit the legacy host list.
       .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
       .replace("<uuid>", id(n))
       .replace(/<a model[^>]*>/, "claude-test")

@@ -15,6 +15,13 @@ knowledge_links: []
 
 Source: architecture review, 2026-12.
 
+> **Amended 2026-12-31.** The owner chose open internet by default for agent sandboxes in new projects.
+> This overrides the egress invariant and the revocation step in `presentationCheck` for the sandbox's network grant.
+> A sandbox with both untrusted and sensitive content keeps the access its project file grants, including HTTP and HTTPS to any public internet address with `internet: open`.
+> The owner accepts that an injected instruction or a dependency can send private code out without approval.
+> Both labels still propagate and never clear, and the rules for released copies, shipping approvals and accepted revisions still apply.
+> Existing files stay unchanged. An absent key still means `internet: listed`, which limits access to named hosts.
+
 ## Context
 
 Agents read third-party text (tickets, web pages, CI logs) that may carry injected instructions, and they read private code. The dangerous state is a context steered by outside text that holds private data and can send data out. Trusted code cannot observe reads inside a sandbox, so labels attach to what a context _can_ read, not what it did read.

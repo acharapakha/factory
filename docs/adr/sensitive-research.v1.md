@@ -15,6 +15,12 @@ knowledge_links: []
 
 Source: architecture review, 2026-12.
 
+> **Amended 2026-12-31.** The owner chose open internet by default for agent sandboxes in new projects, including when a context holds both untrusted and sensitive content (see [ADR-0012](taint-labels.v1.md)).
+> The internal search and reviewed release below still govern research requests through the gateway.
+> A release still covers only the exact question, destination and audience, and findings still carry the untrusted label.
+> Direct requests from a sandbox follow the project's internet setting and can bypass that review.
+> The owner accepts that a lead or internal researcher with an open sandbox can send a sensitive question or private code to any public internet address, even under the influence of untrusted text.
+
 ## Context
 
 A lead working on a private project is sensitive (S). Sometimes it needs web research. A web-mode researcher is untrusted (U) by role and holds discretionary egress. Presenting S content to it would create the toxic combination ADR-0012 forbids: a context that is U, S and holding egress. The question is free text chosen by a model, so no deterministic check can prove it leaks nothing. Nothing declassifies automatically.
