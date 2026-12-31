@@ -40,7 +40,8 @@ import {
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "@acharapakha/factory-platform-db";
-import { commandRequest, openForOwnerOrChat, type Repositories, readCommand, storeCommand } from "./commands.ts";
+import { isMcp } from "./chat-login.ts";
+import { commandRequest, open, openForOwnerOrChat, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, OperationProblem } from "./http.ts";
 import type { ProjectReady } from "./readiness.ts";
 import { trackerDeadlines } from "./tracker-quota.ts";
@@ -383,7 +384,7 @@ export function intakeBindings({
     [
       "GetTicket",
       async (caller, _input, { projectId, id: key = "" }): Promise<TicketText | undefined> => {
-        const context = await openForOwnerOrChat(db, caller, projectId);
+        const context = await (isMcp(caller) ? open : openForOwnerOrChat)(db, caller, projectId);
         if (!context) return undefined;
         const target = { projectId: context.projectId, key };
         const refuse = (reason: string): TicketText => ({ ...target, answer: { variant: "refusal", reason } });

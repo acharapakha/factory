@@ -2340,6 +2340,80 @@ async function localOwnerWork(
   }
 }
 
+async function connectMcp(args: string[], env: NodeJS.ProcessEnv, system: StartSystem, say: (line: string) => void) {
+  const [client, name, grant, ...extra] = args;
+  if (
+    (client !== "claude" && client !== "codex" && client !== "config") ||
+    !name ||
+    !/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(name) ||
+    (grant !== undefined && grant !== "--takeover") ||
+    extra.length
+  )
+    throw new Refused("Use factory mcp connect <claude|codex|config> <name> [--takeover].");
+
+  const at = places(undefined, env);
+  const problem = folderProblem(at.home);
+  if (problem) throw new Refused(problem);
+  const command = installed(env, "factory");
+  if (!command) throw new Refused("Put the installed factory on PATH and retry.");
+  const program = client === "config" ? undefined : installed(env, client);
+  if (client !== "config" && !program)
+    throw new Refused(`Put ${client} on PATH and retry, or use factory mcp connect config to print the configuration.`);
+
+  const port = String(addresses(env).api);
+  const file = join(at.home, `mcp-${name}.login`);
+  const settings = { FACTORY_HOME: at.home, FACTORY_PORT: port, FACTORY_TOKEN_FILE: file };
+  const { environmentBinding } = await import("../../apps/cli/src/index.ts");
+  const { operator, operatorError } = await import("../../apps/api/src/bindings/logins.ts");
+  let token: string;
+  try {
+    token = environmentBinding({
+      ...env,
+      FACTORY_HOME: at.home,
+      ...(env.FACTORY_TOKEN !== undefined || env.FACTORY_TOKEN_FILE !== undefined
+        ? { FACTORY_API_URL: `http://${LOOPBACK}:${port}` }
+        : {}),
+    }).token;
+  } catch {
+    throw new Refused("Start the local factory or set FACTORY_TOKEN to the owner's terminal login, then retry.");
+  }
+  let credential = "";
+  try {
+    await operator(["login", "create", name, grant === "--takeover" ? "--mcp-takeover" : "--mcp"], {
+      env: { FACTORY_LOGIN_ROOT: at.logins },
+      token,
+      write: (text) => {
+        credential = text;
+      },
+    });
+  } catch (error) {
+    throw new Refused(operatorError(error));
+  }
+  try {
+    writePrivate(file, credential);
+  } catch {
+    throw new Refused("Could not save the MCP login file. Check local factory storage and rerun the same command.");
+  }
+
+  if (!program) {
+    say(JSON.stringify({ mcpServers: { [name]: { command, args: ["mcp"], env: settings } } }, null, 2));
+    return;
+  }
+  const flags = Object.entries(settings).flatMap(([key, value]) => ["--env", `${key}=${value}`]);
+  const registration =
+    client === "claude"
+      ? ["mcp", "add", "--scope", "user", "--transport", "stdio", name, ...flags]
+      : ["mcp", "add", name, ...flags];
+  const result = await (system.run ?? ask)(program, [...registration, "--", command, "mcp"], {
+    ...forProgram(env),
+    ...pick(env, ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"]),
+  });
+  const retry = `factory mcp connect config ${name}${grant ? " --takeover" : ""}`;
+  if (result === undefined)
+    throw new Refused(`Could not register ${name} with ${client}. Check its MCP settings or run ${retry}.`);
+  say(`Connected ${name} to ${client} with ${grant ? "takeover" : "read-only"} access.`);
+}
+
 export async function factoryCommand(
   args: string[],
   env: NodeJS.ProcessEnv,
@@ -2367,6 +2441,8 @@ export async function factoryCommand(
       output.log(
         JSON.stringify(await localOwnerWork([item, randomUUID(), ...(project ? [project] : [])], env, system, source)),
       );
+    } else if (command === "mcp" && rest[0] === "connect") {
+      await connectMcp(rest.slice(1), env, system, output.log);
     } else if (command === "mcp" && rest.length === 0) {
       const { serveTicketTools } = await import("../../apps/cli/src/mcp.ts");
       const local = { ...env, FACTORY_API_URL: `http://${LOOPBACK}:${addresses(env).api}` };
