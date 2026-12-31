@@ -20,7 +20,7 @@ import { agentFiles, type HostAgent, type HostContainer } from "./agent-comparis
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
 import { attemptPath, type Resources, recover, retryCleanup } from "./cleanup.ts";
-import { execute, interrupted, interruption, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
+import { execute, interrupted, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { freshStarts } from "./fresh-start.ts";
@@ -30,7 +30,7 @@ import { liveOutput } from "./live-output.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { observations } from "./observer.ts";
 import { type Checks, type Prepared, prepare } from "./prepare.ts";
-import { hash, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
+import { hash, interruption, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
 import { forgetConversation } from "./unfinished.ts";
 import { attemptUsage, recoverUsage } from "./used.ts";
@@ -72,6 +72,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   const observe = host.observer && observations(host.observer);
   const fresh = freshStarts(host);
   const runs = new Map<string, Run>();
+  let stopping = false;
   const occupied = new Set<Run>();
   const reproductions = queue();
   /** A reproduction takes a place like a session. It has no run, and it ends by itself. */
@@ -308,12 +309,11 @@ export async function createSessionHost(options: SessionHostOptions) {
         result,
         sealed: files,
         final,
-        declined,
+        preserveWork,
       } = await finish(p.resources.host, p, request, record.journalId, first, text.objective, extra, again, signal);
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
-      // The next run of the assignment goes on from what a declined one left.
-      if (final && !declined && p.resources.plan.work)
+      if (final && !preserveWork && p.resources.plan.work)
         await p.resources.saveWork({ ...p.resources.plan.work, finalJournal: record.journalId });
       await record.write(result.variant, { result, ...resumable(p) }, files);
       p.resources.trace(() => endTrace?.(false));
@@ -341,8 +341,14 @@ export async function createSessionHost(options: SessionHostOptions) {
           ? await fresh.captureWork(p, stall, stop)
           : undefined;
       // The owner or deadline can still interrupt while the program closes, a tool finishes or work is captured.
-      if (stall && stop.aborted) loss = lossOf(interruption(stop), started);
-      const stopped = loss.reason === "stopped";
+      const cancel = stop.reason;
+      const shutdown = cancel instanceof CancelledFailure && cancel.message === "WORKER_SHUTDOWN";
+      if (stall && stop.aborted && !shutdown) loss = lossOf(interruption(stop), started);
+      // Acknowledge shutdown even when the journal must keep the stall that preceded it.
+      const stopped = loss.reason === "stopped" || (stall !== undefined && shutdown);
+      // The SDK also cancels a late activity whose heartbeat expired. Only an explicit stop is free.
+      if (stopped && cancel instanceof CancelledFailure && !shutdown && cancel.message !== "CANCELLED")
+        loss = lossOf(new Refusal(cancel.message === "TIMED_OUT" ? "deadline" : "turn_lost"), started);
       // Whatever else went wrong would let the run try again. After a stop, only the journal tells this.
       if (owned && p?.exposed.aborted) loss = lossOf(p.exposed.reason, started);
       let recorded = false;
@@ -359,7 +365,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (carried) fresh.keep(request.fence.runId, carried);
       // Cleanup already in progress leaves its pending resources for teardown.
       const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
-      if (stopped) {
+      if (stopped && p) {
         const cancelled = new CancelledFailure("stopped");
         cancelled.stack = "stopped";
         throw cancelled;
@@ -434,7 +440,14 @@ export async function createSessionHost(options: SessionHostOptions) {
         return check.probe(request);
       }),
     ),
-    implementActivity("session.provision.v1", (request) => inRun(request.runId, (run) => provision(run, request))),
+    implementActivity("session.provision.v1", async (request) => {
+      const result = await inRun(request.runId, (run) => provision(run, request));
+      // The draining worker cannot hand out a session. Let Temporal retry on the next worker.
+      const reason = asyncLocalStorage.getStore()?.cancellationSignal.reason;
+      if (reason instanceof CancelledFailure && reason.message === "WORKER_SHUTDOWN") throw reason;
+      if (stopping) throw failure("WorkerShutdown");
+      return result;
+    }),
     implementActivity("session.runTurn.v1", async (request) => {
       const record = journal(root, request);
       const usage = attemptUsage(host, request, record.journalId, send);
@@ -650,6 +663,15 @@ export async function createSessionHost(options: SessionHostOptions) {
 
   return {
     activities,
+    async stopping() {
+      stopping = true;
+      // Recovery can find this even if the turn never starts or the runner dies before its final write.
+      await Promise.all(
+        Array.from(runs.values(), async ({ active }) => {
+          if (active) await replace(attemptPath(root, active.receipt), "stopped");
+        }),
+      );
+    },
     observeAgents,
     retryUsage,
     needsProbe: (profileId: string) => !!profiles.get(profileId)?.probe,

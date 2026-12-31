@@ -21,6 +21,7 @@ import { boundary, handlers, initial, type LegacyPending, type Pending } from ".
 import { continueAsNew, signalExternal } from "./generated/calls.ts";
 import { closed, declaredCalls, failure, id, requireValid, workerShutdown } from "./io.ts";
 import { accountOf, quotaActivities, sameAccount } from "./quota.ts";
+import { excludeStops, replacePreparation } from "./stop-patch.ts";
 import { type Completion, Turn } from "./turn.ts";
 
 const MAX_QUOTA_RETRIES = 3;
@@ -714,6 +715,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     } finally {
       finish();
     }
+    if (result.variant === "provision_failed" && result.failingCheck === "turn_lost") return "turn_lost";
     if (result.variant !== "ready") return result.variant;
     if (interrupted()) return;
     restartHost = undefined;
@@ -746,6 +748,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     let current = options.current;
     let stale = 0;
     let rechecked = false;
+    let replaced = false;
     while (!interrupted()) {
       current ??= await attempt();
       if (interrupted()) return;
@@ -792,8 +795,16 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         requireValid(!replacing || (previous?.hostId ?? restartHost) === hostId);
         if (state.tag === "requested") await move({ type: "slots_granted" });
         if (interrupted()) return;
-        const result = await provision(current, choice, resolution, hostId, sessionId, kept);
-        if (!result || interrupted()) return;
+        const prepared = await provision(current, choice, resolution, hostId, sessionId, kept);
+        if (!prepared || interrupted()) return;
+        // A retry after token issue cannot reuse the old attempt. Replace it once, retaining the recovery grant.
+        if (prepared === "turn_lost" && !replaced && replacePreparation()) {
+          replaced = true;
+          await beforeReplacement();
+          current = undefined;
+          continue;
+        }
+        const result = prepared === "turn_lost" ? "provision_failed" : prepared;
         if (resume) {
           if (result !== "sandbox_ready") return notResumed(resume, result);
           return release("wait");
@@ -1103,19 +1114,26 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
 
   async function recover() {
     requireValid(session && turn && settings);
-    const spent = ++recoveries > settings.values["run.max_recoveries"];
     const previous = turn;
     const { turn: logicalTurn, fence: priorFence } = turn.state;
     const { hostId } = session;
     const current = await attempt();
     requireValid(fenceState);
+    const freeStops = excludeStops();
     const journal = await recoveryJournal(hostId, {
       ...base,
       logicalTurn,
       originalAttemptId: priorFence.attemptId,
+      ...(freeStops && { originalGeneration: priorFence.generation }),
       fence: current,
     });
     const lost = handed ?? { logicalTurn, attemptId: priorFence.attemptId, hostId, stopped: false };
+    // A recorded cause wins over shutdown while the host was cleaning up. A timeout alone proves no stop.
+    const reason = journal?.variant === "found" && journal.phase === "lost" ? journal.loss?.reason : undefined;
+    const stopReason = reason ?? turn.reportedReason;
+    const stopped = stopReason === "stopped" || (!stopReason && (turn.stoppedByFactory || journal?.stoppedByFactory));
+    if (!stopped || !freeStops) recoveries++;
+    const spent = recoveries > settings.values["run.max_recoveries"];
     judge(lost, journal);
     if (journal?.variant === "found") {
       requireValid(runs.isCurrent(priorFence, journal.fence) && journal.batchId === turn.batchId);
@@ -1152,7 +1170,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       (lost.outageFence !== undefined || journal.loss?.reason === "provider_unavailable");
     const refusal = switching && (outage || (journal.variant === "found" && journal.phase === "limit_hit"));
     if (spent && !finished && !refusal) {
-      const reason = journal.variant === "found" && journal.phase === "lost" ? journal.loss?.reason : undefined;
       if (reason === "progress_silent" || reason === "progress_loop")
         return end(
           reason,

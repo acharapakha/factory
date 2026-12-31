@@ -8,6 +8,7 @@ import { mirror, objectId } from "./git.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
+import { defaultSkills } from "./workspace-tools/tools.ts";
 
 export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
   if (!workspace) return { hosts: [] };
@@ -39,10 +40,11 @@ export async function localSource(host: SessionHostOptions, { workspace, review,
 export const LAST_PUSHED_REF = "refs/factory/last-pushed";
 
 /** Import a trusted copy without running Git in the source or moving the writer's HEAD. */
-export async function keepPushed(
+async function keepCommit(
   root: string,
   workspace: string,
-  { headRevision, mirror: name, suggest }: NonNullable<NonNullable<LaunchContent["workspace"]>["pushed"]>,
+  { headRevision, mirror: name }: { headRevision: string; mirror: string },
+  ref: string,
   runGit: ReturnType<SessionHostOptions["output"]>["runGit"],
 ) {
   const path =
@@ -51,9 +53,33 @@ export async function keepPushed(
       : join(dirname(root), "joined", name);
   const git = mirror(join(workspace, ".git"), headRevision.length, runGit);
   await git.take(path, headRevision, 4 * 1024 ** 3);
-  await git.updateRef(LAST_PUSHED_REF, headRevision);
-  if (suggest)
+  await git.updateRef(ref, headRevision);
+}
+
+type Workspace = NonNullable<LaunchContent["workspace"]>;
+
+export async function keepPushed(
+  root: string,
+  workspace: string,
+  pushed: NonNullable<Workspace["pushed"]>,
+  runGit: ReturnType<SessionHostOptions["output"]>["runGit"],
+) {
+  await keepCommit(root, workspace, pushed, LAST_PUSHED_REF, runGit);
+  if (pushed.suggest)
     return `The carried change has fewer files than the last commit pushed to this ticket's open pull request. Inspect \`git show ${LAST_PUSHED_REF}\` for missing work and recover only the changes the ticket still needs.`;
+}
+
+export const FINISHED_REF = "refs/factory/finished";
+
+/** Brings the finished change into this clone and returns the commit it began with. */
+export async function keepFinished(
+  root: string,
+  workspace: string,
+  finished: NonNullable<NonNullable<Workspace["earlier"]>["merge"]>,
+  runGit: ReturnType<SessionHostOptions["output"]>["runGit"],
+) {
+  await keepCommit(root, workspace, finished, FINISHED_REF, runGit);
+  return finished.baseRevision;
 }
 
 function fourQuestions(bytes: Uint8Array) {
@@ -68,6 +94,7 @@ function fourQuestions(bytes: Uint8Array) {
   return text;
 }
 
+/** `root` is the folder on this machine. Without a container the agent reads the skills there, else at the mount. */
 export async function stageSkills(host: SessionHostOptions, root: string, { skills, review }: LaunchContent) {
   const rules: string[] = [];
   const folders: string[] = [];
@@ -95,7 +122,7 @@ export async function stageSkills(host: SessionHostOptions, root: string, { skil
       requireHost(file, "least_change_missing_skill_md");
       rules.push(fourQuestions(file.bytes));
     } else {
-      folders.push(`/etc/factory/skills/${skillId}`);
+      folders.push(host.machine ? folder : `${defaultSkills}/${skillId}`);
     }
   }
   return { rules, folders };

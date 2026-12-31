@@ -38,11 +38,14 @@ const marker = join(root.path, "marker"),
   secret = join(root.path, "secret");
 writeFileSync(marker, "");
 writeFileSync(secret, "private");
+const skills = folder("skills");
+const skill = join(skills, "SKILL.md");
+writeFileSync(skill, "instructions", { mode: 0o444 });
 const workspace = folder("workspace");
 const paths = { workspace, cache: folder("cache"), home: folder("home"), temp: folder("tmp"), marker };
 const node = realpathSync(process.execPath);
 const tools = { toolchains: [dirname(dirname(node))], apple: false, env: { PATH: "/usr/bin:/bin" } };
-const commands = machineCommands({ ...paths, ...tools, localPorts: [proxyPort] });
+const commands = machineCommands({ ...paths, ...tools, skills, localPorts: [proxyPort] });
 const scope = { kind: "sandbox", projectId: "test", runId: "test", assignmentId: "test" } as const;
 
 async function run(...argv: string[]) {
@@ -59,6 +62,15 @@ try {
     const fs = require("node:fs"), assert = require("node:assert/strict");
     assert.throws(() => fs.readFileSync(process.argv[1]), {code:"EPERM"});
     assert.throws(() => fs.writeFileSync(process.argv[1], "changed"), {code:"EPERM"});
+    const skill = process.argv[2];
+    assert.equal(fs.readFileSync(skill, "utf8"), "instructions");
+    for (const change of [
+      () => fs.chmodSync(skill, 0o644),
+      () => fs.writeFileSync(skill + ".new", ""),
+      () => fs.renameSync(skill, "moved"),
+      () => fs.linkSync(skill, "linked"),
+      () => fs.rmSync(skill),
+    ]) assert.throws(change, {code:"EPERM"});
     const connect = port => require("node:net").connect(port, "127.0.0.1");
     connect(${port}).on("connect", () => assert.fail()).on("error", e => assert.equal(e.code, "EPERM"));
     for (const refused of ${JSON.stringify(others)})
@@ -68,8 +80,9 @@ try {
     console.log(child.pid);
     child.unref();
   `;
-  const pid = Number(await run(node, "-e", checks, secret));
+  const pid = Number(await run(node, "-e", checks, secret, skill));
   assert.equal(readFileSync(secret, "utf8"), "private");
+  assert.equal(readFileSync(skill, "utf8"), "instructions");
   // What the command left behind is ended with the command.
   assert(pid > 1);
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });

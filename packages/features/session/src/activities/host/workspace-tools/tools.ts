@@ -84,7 +84,7 @@ const runTool = (workspace: string, hosts: SandboxHosts = []) =>
     ["command"],
   );
 
-const defaultSkills = "/etc/factory/skills";
+export const defaultSkills = "/etc/factory/skills";
 const fileTools = (workspace: string, skills: string): readonly Definition[] => [
   define(
     "read_file",

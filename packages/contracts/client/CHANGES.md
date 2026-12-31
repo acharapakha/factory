@@ -19,6 +19,9 @@
 - In `getWriterTalk` and `getWriterConversation` a pending remark can go to the next writer of the item. The `runId` of a received remark names the run that received it, and that of an answer the run that asked.
 - The list of projects can hold `environment` (the project's own environment as JSON text, `"null"` when unset) and `proposedDevcontainer` (a file that the owner can choose). In `changeProject`, `environment` replaces the whole environment, and the JSON text `null` removes it. It counts after the project restarts.
 - A start whose environment can't be prepared ends as `cancelled` with the reason `environment_refused`. Pass `onEnvironmentFailure` to `getWorkReason` to receive the last lines of the failed build. Only verified owners and their chats get them, and the callback isn't called when there are none to show. Show them as untrusted plain text.
+- The answer of `requestProject` can say `internet`: `open` when the new project may reach any public address, `listed` when only named hosts. A new request from the owner's own verified login gets `open` when it leaves out `allowedHosts`, and `listed` when it has the field, even with an empty list. The owner's chats have to leave it out and get `listed`. Show `OPEN_INTERNET_NOTICE` for `open`, unless the request was refused. A missing field says nothing.
+- `onKeptFolder` of `takeOverWork` gets a third value for a folder with a saved conversation of its writer: `{ program, id }`, with `claude` or `codex` as the program. Without it, that conversation can't be continued from the folder.
+- A change that holds text like a secret isn't pushed. The reason code is `secret_detected:<rule>`, also inside `returned:round:` and `round_retry:<Unix milliseconds>:`. Only the owner's own login can get the file as a further part, with `~` for `/`. The shared words name the rule and, when the answer has it, the file, never the text that was found.
 
 ## 1.4.0
 

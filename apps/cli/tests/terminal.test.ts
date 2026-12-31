@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { span } from "@acharapakha/factory-contracts/words";
 import { main } from "../src/bindings/start.ts";
-import { closeCliFixtures, factoryEnvironment } from "./cli-fixture.ts";
+import { createRegistry, environmentBinding } from "../src/index.ts";
+import { closeCliFixtures, factoryEnvironment, runRegistry } from "./cli-fixture.ts";
 import { terminalServer } from "./scenario.ts";
 import { setup } from "./terminal-fixture.ts";
 
@@ -64,6 +65,36 @@ describe("terminal", () => {
     }
     const queue = JSON.parse((await run("queue", "--json")).stdout);
     expect(queue.lastTries[0].ended).toBe("Taken over");
+  });
+
+  it("uses the offline operator only after an unreachable API and typed consent", async () => {
+    const env = await factoryEnvironment("http://127.0.0.1:8090");
+    const refused = new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) });
+    const fetch = spyOn(globalThis, "fetch").mockRejectedValue(refused);
+    try {
+      const handled: string[] = [];
+      const terminal = createRegistry(env, {
+        binding: () => environmentBinding(env),
+        async offlineTakeover(item, command, project) {
+          handled.push(item, command, project ?? "");
+          return {
+            project: "proj-1",
+            folders: [{ path: "/kept" }],
+            unavailableChanges: [{ runId: "run_finished", revision: "c".repeat(40) }],
+          };
+        },
+      });
+      const args = ["--project", "proj-1", "take-over", "item-1", "--command-id", "test"];
+      expect((await runRegistry(terminal, args, ["no"])).status).toBe(1);
+      expect(handled).toEqual([]);
+      const result = await runRegistry(terminal, args, ["yes"]);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("Work copied to /kept.");
+      expect(result.stdout).toContain(`Finished change ${"c".repeat(40)} from run run_finished is unavailable`);
+      expect(handled).toEqual(["item-1", "test", "proj-1"]);
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   // Why: A pasted command must treat the folder as one literal word and use only a known program and UUID.

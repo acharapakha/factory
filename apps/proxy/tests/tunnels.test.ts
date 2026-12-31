@@ -714,6 +714,36 @@ describe("tunnels", () => {
     });
   });
 
+  it("the process lets the system choose a port of this computer and says if none can be used", async () => {
+    const start = async (FACTORY_PROXY_PORT: string) => {
+      const said: string[] = [];
+      await runProxy(
+        [],
+        { FACTORY_PROXY_SETTINGS: "/settings", FACTORY_PROXY_PORT },
+        {
+          stdout: () => expect.unreachable(),
+          stderr: (line) => said.push(line),
+          exit: (code) => said.push(String(code)),
+          start: async ({ host, port }) => {
+            expect(host).toBe("127.0.0.1");
+            expect(port).toBe(Number(FACTORY_PROXY_PORT));
+            throw Object.assign(new Error("listen"), { syscall: "listen", code: "EADDRINUSE" });
+          },
+        },
+      );
+      return said;
+    };
+    expect(await start("0")).toStrictEqual([
+      "Proxy stopped: No free port can be used on 127.0.0.1 (EADDRINUSE)\n",
+      "1",
+    ]);
+    expect(await start("9123")).toStrictEqual([
+      "Proxy stopped: Port 9123 can't be used on 127.0.0.1 (EADDRINUSE)\n",
+      "1",
+    ]);
+    expect(await start("65536")).toStrictEqual(["Proxy stopped: FACTORY_PROXY_PORT is not a port\n", "1"]);
+  });
+
   // A run can fill its share without ever sending a request.
   it("idle connections count against the run before CONNECT", async () => {
     const { connection, ask } = await setup();

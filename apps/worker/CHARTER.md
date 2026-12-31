@@ -61,6 +61,7 @@ Two consecutive looks must agree before it orders host cleanup or frees the reco
 The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
 It supplies the finished writer commit separately for the comparison between rounds.
 The writer receives an eligible diff with its labels and any verified, scanned objection to the same change.
+The launch also names that change's commit, its base and the sealed local copy to merge from.
 For an open pull request, the worker names the last verified push and its sealed local copy in the continuing writer's launch.
 It asks the host to point out the ref when the carried summary has fewer files than the pushed summary.
 When the diff cannot be carried, the writer starts from the refreshed base and its objective says that the earlier change and objection were left out.
@@ -77,8 +78,10 @@ An identical complete patch can keep an approval on the same base or when Git re
 For a review item with one objector, that reviewer alone checks the whole correction and its effects for both concerns.
 The other approval covers only what stayed unchanged.
 A rewrite gets a full review when source additions and deletions exceed half the sum of those counts in both versions.
-After a conflict the worker measures edits from Git's conflicted tree.
 This uses the same source filter as change size and ignores whitespace-only differences for that decision.
+After a conflict the reviewer gets only the resolution, compared with Git's conflicted tree, whatever its size.
+The tree marks every clashing file, so a kept file that the target deleted shows up too.
+The mark names the reviewed commit, so no content of that commit can equal it.
 A missing trusted review or comparison copy requires a full review.
 The answer always covers the current head.
 The worker supplies the previous base for the head being compared and stores the Git host's proof when a clean join preserves the base-relative change.

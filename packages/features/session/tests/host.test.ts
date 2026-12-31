@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
+import * as files from "node:fs";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import { validateAssemblyReceipt, validateFence, validateJournalRequest } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
@@ -23,6 +25,7 @@ import {
   ticketEnvironment,
 } from "../src/activities/host/index.ts";
 import {
+  askTools,
   callTool,
   closeHostFixtures,
   email,
@@ -264,6 +267,7 @@ describe("host", () => {
     try {
       expect(open).toHaveBeenCalledWith({
         workspace: f.workspace,
+        skills: join(f.root, "skills"),
         scratch: firstScratch(f.root),
         proxyPort: 8081,
         env: expect.objectContaining({ HTTPS_PROXY: expect.stringMatching(/^http:\/\/[a-f0-9]+@127\.0\.0\.1:8081$/) }),
@@ -278,6 +282,70 @@ describe("host", () => {
     } finally {
       await host.end();
     }
+  });
+
+  // Why: a folder that only exists in a container would leave the agent without its skills.
+  it("without a container a tool reads a skill where the prompt says and can't change it", async () => {
+    const f = fixtureHost();
+    const [skill] = aRelease({ skills: { sample: "How to work" } }).manifest.skills;
+    if (!skill) expect.unreachable();
+    f.launch.skills = [{ skillId: "sample", digest: skill.digest }];
+    f.options.skill = async () => [{ path: "SKILL.md", bytes: Buffer.from("How to work"), executable: false }];
+    f.launch.writer = true;
+    f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+    f.state.head = f.launch.workspace.baseRevision;
+    mkdirSync(f.workspace, { recursive: true });
+    const { exec, stop } = f.options.containers;
+    const runtime: Awaited<ReturnType<NonNullable<typeof f.options.machine>["open"]>>["runtime"] = {
+      stop,
+      endAll: async () => true,
+      async exec(id, target, spec) {
+        const { argv, stdin } = spec;
+        const started = await exec(id, target, spec);
+        if (!started.ok || argv[0] !== "node" || !(stdin instanceof Uint8Array)) return started;
+        // Run the file tool's real source here. Only its standard streams are stand-ins.
+        let reply = "";
+        const readFileSync = (fd: number) => (fd === 0 ? Buffer.from(stdin).toString() : files.readFileSync(fd));
+        // Reading and refusing a change start no process, so that module stays empty.
+        const modules = { "node:fs": { ...files, readFileSync }, "node:path": { posix }, "node:child_process": {} };
+        const load = async (name: keyof typeof modules) => modules[name];
+        const process = { stdout: { write: (text: string) => (reply = text) } };
+        const source = String(argv[2]).replaceAll("import(", "load(");
+        await runInNewContext(source, { process, Buffer, Error, TextDecoder, load });
+        async function* stdout() {
+          yield Buffer.from(reply);
+        }
+        return ok({ ...started.value, stdout: stdout() });
+      },
+    };
+    f.options.machine = { open: async () => ({ runtime, containerId: "local" }) };
+    const answers: string[] = [];
+    let told = "";
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      told =
+        /^Read the SKILL\.md in each of these folders before you start: (.*)\.$/m.exec(f.specs[0]?.prompt ?? "")?.[1] ??
+        "";
+      const path = join(told, "SKILL.md");
+      for (const [name, args] of [
+        ["read_file", { path }],
+        ["write_file", { path, content: "changed" }],
+        ["edit_file", { path, old_text: "How", new_text: "changed" }],
+      ] as const)
+        answers.push(await askTools(f, "tools/call", { name, arguments: args }));
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const host = await f.open();
+    await host.ready();
+    await host.run(execution);
+    expect(told).toBe(join(f.root, "skills/sample"));
+    expect(answers).toEqual([
+      expect.stringContaining("How to work"),
+      expect.stringMatching(/Error: .*outside/),
+      expect.stringMatching(/Error: .*outside/),
+    ]);
+    expect(readFileSync(join(told, "SKILL.md"), "utf8")).toBe("How to work");
+    await host.end();
   });
 
   it("refuses a review on this machine before preparing the workspace or opening a sandbox", async () => {
@@ -1511,7 +1579,8 @@ describe("host", () => {
   // Cancellation and a deadline have different meanings to the workflow.
   it("stop interrupts the handle and a deadline reports timeout", async () => {
     jest.useFakeTimers();
-    for (const deadline of [false, true]) {
+    for (const reason of ["CANCELLED", "WORKER_SHUTDOWN", "TIMED_OUT", "NOT_FOUND", "deadline"] as const) {
+      const deadline = reason === "deadline";
       const f = fixtureHost();
       // The host keeps 15 seconds of the activity's time for the clean-up.
       const activity = new MockActivityEnvironment(
@@ -1522,7 +1591,7 @@ describe("host", () => {
       f.state.interrupted = interrupted.resolve;
       f.state.turn = async function* () {
         if (deadline) jest.advanceTimersByTime(600);
-        else activity.cancel("CANCELLED");
+        else activity.cancel(reason);
         await interrupted.promise;
         yield { type: "error", errorClass: "fatal", detail: raw };
       };
@@ -1531,6 +1600,9 @@ describe("host", () => {
       const rejected = expect(activity.run(a.run, execution)).rejects;
       if (deadline) await rejected.toSatisfy(lost("deadline"));
       else await rejected.toBeInstanceOf(CancelledFailure);
+      const stopped = reason === "CANCELLED" || reason === "WORKER_SHUTDOWN";
+      const loss = stopped ? "stopped" : reason === "NOT_FOUND" ? "turn_lost" : "deadline";
+      expect(await a.read()).toMatchObject({ phase: "lost", loss: { reason: loss } });
       if (!(f.steps.includes("interrupt") && f.steps.includes("workspace"))) expect.unreachable();
     }
   });
@@ -1606,6 +1678,46 @@ describe("host", () => {
       expect(prompt.includes("/etc/factory/skills")).toBe(skills.length > 0);
       await a.end();
     }
+  });
+
+  it("a program reporting stopped without a cancellation still loses the turn", async () => {
+    const f = fixtureHost();
+    f.state.turn = async function* () {
+      yield { type: "error", errorClass: "transient", detail: "stopped" };
+    };
+    const host = await f.open();
+    await host.ready();
+    await expect(host.run(execution)).rejects.toSatisfy(lost("runtime_error"));
+    expect(await host.read()).toMatchObject({ loss: { reason: "runtime_error" } });
+  });
+
+  it("journal recovery sees the original stop even if the queued turn never ran", async () => {
+    const f = fixtureHost();
+    const first = await f.open();
+    await first.ready();
+    await first.stopping();
+    const next = await f.open();
+    const read = next.calls["session.readJournal.v1"];
+    expect(await read({ ...lookup, originalGeneration: execution.fence.generation })).toMatchObject({
+      variant: "missing",
+      stoppedByFactory: true,
+    });
+    await first.end();
+  });
+
+  it("a preparation that finishes as the worker shuts down cannot promise a live session", async () => {
+    const f = fixtureHost();
+    const activity = new MockActivityEnvironment({}, { logger: temporalLog });
+    const prepare = f.options.workspace.prepare;
+    f.options.workspace.prepare = async (input) => {
+      activity.cancel("WORKER_SHUTDOWN");
+      return prepare(input);
+    };
+    const host = await f.open();
+    await expect(activity.run(host.calls["session.provision.v1"], f.receipt)).rejects.toMatchObject({
+      message: "WORKER_SHUTDOWN",
+    });
+    await host.end();
   });
 
   // After process loss the new worker cannot turn an old provision into a fresh dispatch.

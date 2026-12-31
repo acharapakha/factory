@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
-import { git, workspaceCommand } from "./git.ts";
+import { reviewChanges } from "../src/activities/host/index.ts";
+import { git, observeGit, runGit, workspaceCommand } from "./git.ts";
 import {
   callTool,
   closeHostFixtures,
@@ -81,7 +82,7 @@ function repository(f: Watching, mode: string) {
   f.options.workspace.prepare = async (request) => {
     git(source, "clone", "-q", "--no-local", source, f.workspace);
     // The container sees other file times and owners than the host that wrote the index.
-    utimesSync(join(f.workspace, "file"), 0, 0);
+    if (existsSync(join(f.workspace, "file"))) utimesSync(join(f.workspace, "file"), 0, 0);
     return prepare(request);
   };
   const exec = f.options.containers.exec;
@@ -594,8 +595,15 @@ describe("host progress", () => {
         expect(git(saved.mirror, "show", `${saved.headRevision}:file`)).toBe("theirs and mine");
       }
       const objective = f.inputs[0]?.objective.text ?? "";
-      if (!used) expect(objective).toBe(text.objective);
-      else if (mode === "objected") {
+      if (!used) {
+        expect(objective).toContain(
+          mode === "unusable"
+            ? "could not be applied: patch does not apply"
+            : "could not be applied: change unavailable",
+        );
+        expect(objective).toContain(hash(change));
+        if (objection) expect(objective).toContain(objection);
+      } else if (mode === "objected") {
         expect(objective).toMatch(
           /tried before.*reviewer objected.*uncommitted changes.*quoted untrusted review data/s,
         );
@@ -607,8 +615,78 @@ describe("host progress", () => {
         );
     });
 
-  for (const reason of ["stopped", "deadline"] as const)
-    it(`${reason} during capture wins and cleanup still runs`, async () => {
+  // Why: the stored diff is only the second choice, so the merge must do without it.
+  it("merges the finished change into the new target and shows its conflicts", async () => {
+    const f = watching();
+    const { git, source, baseRevision } = repository(f, "merge");
+    writeFileSync(join(source, "file"), "mine\n");
+    writeFileSync(join(source, "new"), "new file\n");
+    git(source, "commit", "-qam", "Finished work");
+    const finished = git(source, "rev-parse", "HEAD");
+    const mirror = `journal-${"5".repeat(64)}`;
+    git(source, "clone", "--bare", "-q", source, join(f.root, `${mirror}.git`));
+    git(source, "reset", "-q", "--hard", baseRevision);
+    writeFileSync(join(source, "file"), "theirs\n");
+    git(source, "commit", "-qam", "target");
+    const target = git(source, "rev-parse", "HEAD");
+    const labels = { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] };
+    const merge = { baseRevision, headRevision: finished, mirror };
+    f.launch.workspace = {
+      repository: "repo",
+      baseRevision: target,
+      earlier: { diffDigest: hash("diff"), labels, merge },
+    };
+    const host = await f.open();
+    expect((await host.ready()).earlierChangeResult).toStrictEqual({ variant: "applied" });
+    expect(git(f.workspace, "rev-parse", "HEAD")).toBe(target);
+    expect(existsSync(join(f.workspace, "new"))).toBe(true);
+    expect(readFileSync(join(f.workspace, "file"), "utf8")).toMatch(/<<<<<<<.*theirs.*mine.*>>>>>>>/s);
+    await host.run(execution);
+    expect(f.inputs[0]?.objective.text).toMatch(
+      /uncommitted changes\. Resolve the conflicts.*git log [0-9a-f]+\.\.refs\/factory\/finished.*Leave the rest of the change as it is/s,
+    );
+    await host.end();
+  });
+
+  // Why: the target can be rewritten between the refused join and the next round, and a diff can't be laid over a deleted file.
+  it("merges a finished change whose base the target dropped, with its conflict and without the dropped commit", async () => {
+    const f = watching();
+    const { git, source, baseRevision } = repository(f, "rewritten");
+    writeFileSync(join(source, "dropped"), "dropped by the target\n");
+    git(source, "add", ".");
+    git(source, "commit", "-qm", "dropped");
+    const began = git(source, "rev-parse", "HEAD");
+    writeFileSync(join(source, "file"), "mine\n");
+    writeFileSync(join(source, "new"), "new file\n");
+    git(source, "add", ".");
+    git(source, "commit", "-qm", "Finished work");
+    const finished = git(source, "rev-parse", "HEAD");
+    const mirror = `journal-${"5".repeat(64)}`;
+    git(source, "clone", "--bare", "-q", source, join(f.root, `${mirror}.git`));
+    git(source, "reset", "-q", "--hard", baseRevision);
+    rmSync(join(source, "file"));
+    git(source, "commit", "-qam", "target");
+    f.launch.workspace = {
+      repository: "repo",
+      baseRevision: git(source, "rev-parse", "HEAD"),
+      earlier: {
+        diffDigest: hash("diff"),
+        labels: { untrusted: true, sensitive: false, uSources: ["ticket"], sSources: [] },
+        merge: { baseRevision: began, headRevision: finished, mirror },
+      },
+    };
+    const host = await f.open();
+    expect((await host.ready()).earlierChangeResult).toStrictEqual({ variant: "applied" });
+    expect(readFileSync(join(f.workspace, "file"), "utf8")).toBe("mine\n");
+    expect(existsSync(join(f.workspace, "new"))).toBe(true);
+    expect(existsSync(join(f.workspace, "dropped"))).toBe(false);
+    await host.run(execution);
+    expect(f.inputs[0]?.objective.text).toContain("Leave the rest of the change as it is and commit.");
+    await host.end();
+  });
+
+  for (const reason of ["stopped", "deadline", "WORKER_SHUTDOWN"] as const)
+    it(`records the right loss and cleans up after ${reason} during capture`, async () => {
       const f = watching();
       f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
       f.launch.writer = true;
@@ -627,9 +705,10 @@ describe("host progress", () => {
       const pending = activity.run(host.run, execution);
       await taking.promise;
       const teardown = reason === "stopped" ? host.end() : undefined;
-      if (!teardown) f.advance(600);
+      if (reason === "WORKER_SHUTDOWN") activity.cancel(reason);
+      if (reason === "deadline") f.advance(600);
       await expect(pending).rejects.toMatchObject(
-        teardown
+        reason !== "deadline"
           ? { message: "stopped" }
           : {
               type: "turn_lost",
@@ -638,7 +717,7 @@ describe("host progress", () => {
       );
       await teardown;
       const journal = await host.read();
-      if (!(journal.variant === "found" && journal.loss?.reason === reason)) expect.unreachable();
+      expect(journal).toMatchObject({ loss: { reason: reason === "WORKER_SHUTDOWN" ? "progress_silent" : reason } });
       if (!f.steps.includes("workspace")) expect.unreachable();
     });
 
@@ -671,5 +750,57 @@ describe("host progress", () => {
     expect(git(f.workspace, "rev-parse", "HEAD")).toBe(head);
     expect(git(f.workspace, "diff", "--name-only", previous, "HEAD")).toBe("correction");
     await host.end();
+  });
+
+  // Why: the reviewer must not judge a comparison that the host can't recreate.
+  it("review of a resolution opens on the marked conflict and refuses any other", async () => {
+    for (const planned of ["marked", "plain"] as const) {
+      const f = watching();
+      const { git, source, baseRevision } = repository(f, "review");
+      const previousMirror = `journal-${"4".repeat(64)}`;
+      const path = join(f.root, `${previousMirror}.git`);
+      const commit = (text: string) => {
+        writeFileSync(join(source, "file"), text);
+        git(source, "commit", "-qam", text);
+        return git(source, "rev-parse", "HEAD");
+      };
+      const mergeHead = commit("mine\n");
+      git(source, "clone", "--bare", "-q", source, path);
+      git(source, "reset", "--hard", baseRevision);
+      const target = commit("theirs\n");
+      const head = commit("both\n");
+      const previous = { path, head: mergeHead, base: baseRevision };
+      const current = { path: join(source, ".git"), head, target };
+      // The marks are added to Git's own tree.
+      const plain: string[] = [];
+      observeGit(([step, tree]) => {
+        if (step === "read-tree" && tree) plain.push(tree);
+      });
+      const { conflictTree } = await reviewChanges(previous, current, runGit);
+      observeGit(() => {});
+      const [plainTree] = plain;
+      if (!conflictTree || !plainTree) expect.unreachable();
+      expect(plainTree).not.toBe(conflictTree);
+      delete f.launch.writer;
+      f.state.head = head;
+      f.launch.workspace = { repository: "repo", baseRevision: head };
+      f.launch.review = {
+        baseRevision: planned === "marked" ? conflictTree : plainTree,
+        fullBaseRevision: target,
+        mergeHead,
+        mergeBase: baseRevision,
+        previousMirror,
+        diffDigest: hash("diff"),
+        journalId: `journal-${"3".repeat(64)}`,
+      };
+      const host = await f.open();
+      if (planned === "marked") await host.ready();
+      else {
+        const refused = { variant: "provision_failed", failingCheck: "launch_content_mismatch" };
+        expect(await host.calls["session.provision.v1"](f.receipt)).toMatchObject(refused);
+        expect(f.advice.join()).toContain("planned on another conflict");
+      }
+      await host.end();
+    }
   });
 });

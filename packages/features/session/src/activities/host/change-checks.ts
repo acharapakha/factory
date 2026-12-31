@@ -2,14 +2,19 @@ import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { failedCheckText } from "@acharapakha/factory-contracts/words";
 import { cleanText, describeFailures } from "./failed-tests.ts";
 import { loopbackProxyEnv } from "./proxy.ts";
-import { type CommandEnd, commandRunner, keepAll, type Sandbox } from "./workspace-tools/container.ts";
+import { type CommandEnd, collector, commandRunner, keepAll, type Sandbox } from "./workspace-tools/container.ts";
 import { framed, lastBytes, scanMargin } from "./workspace-tools/tools.ts";
 
 export type ChangeChecks = NonNullable<ChangeSummary["checks"]>;
 type Check = ChangeChecks[number];
 type End = Check["end"];
 /** The note asks the writer to correct an observed failure. An interrupted check has no verdict. */
-type Ran = { checks: [Check]; note?: string };
+type Ran = {
+  checks: [Check];
+  note?: string;
+  /** The report could not be deleted, so the writer must not go on in this sandbox. */
+  reportLeft?: true;
+};
 
 const LIMIT_MS = 10 * 60_000;
 const COMMAND = "pnpm run check:changed";
@@ -18,8 +23,12 @@ const GIT_LIMIT_MS = 30_000;
 const SHOWN_BYTES = 4096;
 const STORED_BYTES = 2000;
 const STORED_LINES = 20;
-/** Where the reports of all `bun test` runs of a check are collected. */
-const REPORT = "/tmp/factory-check.xml";
+// Each check collects its reports in a private folder of its own, in the temporary folder that the run was given.
+// The template names that folder because mktemp on a Mac prefers another one.
+const makeReportFolder = `mktemp -d "\${TMPDIR:-/tmp}/factory-check.XXXXXXXXXX"`;
+// A test can take away the folder's write permission, and then nothing in it can be deleted.
+const removeReportFolder = 'chmod u+rwx -- "$1" 2> /dev/null; rm -rf -- "$1"';
+const REPORT_FOLDER = /^\/.*\/factory-check\.\w{10}(?=\n$)/;
 
 // Keep the container's proxy and certificates. Personal settings and caches belong to one invocation only.
 // The installed pnpm must work offline even when the pinned version isn't in the new home.
@@ -42,19 +51,28 @@ export ${Object.entries(loopbackProxyEnv)
 const plainRun = '"$@" 2>&1';
 // Each `bun test` run replaces its report file, so a pipe collects the reports of all runs one after the other.
 // Only `bun test` uses these options. A script's own options win, and the exit code stays the command's.
-// The report only adds messages. If its files can't be made, the check still runs and gives the verdict.
-const reportedRun = `if ! { rm -rf ${REPORT} && touch ${REPORT} && mkfifo "$HOME/reports"; } 2> /dev/null; then
-  ${plainRun}
+// The report only adds messages. If the pipe can't be made, the check still runs and gives the verdict.
+// A process that a test leaves behind could move or link a report file, and then deleting it would leave a copy. So the
+// reports go through the pipe and the wrapper's own error stream to the host, and the check writes them to no file.
+const reportedRun = `report=$1
+reporter=$2
+shift 2
+if ! mkfifo -m 600 -- "$report" 2> /dev/null; then
+  ${plainRun} 4>&-
   exit
 fi
-cat "$HOME/reports" > ${REPORT} &
-exec 3> "$HOME/reports"
-export BUN_OPTIONS="$BUN_OPTIONS --reporter=junit --reporter-outfile=$HOME/reports"
+cat -- "$report" >&4 &
+exec 3> "$report" 4>&-
+export BUN_OPTIONS="$BUN_OPTIONS $reporter"
 "$@" 2>&1 3>&-
 code=$?
 exec 3>&-
 wait
 exit "$code"`;
+// Bun splits BUN_OPTIONS at spaces. It takes quotes and backslashes away only if the quotes enclose the whole option.
+const reporterOptions = (file: string) => `--reporter=junit "--reporter-outfile=${file.replace(/["\\]/g, "\\$&")}"`;
+// Only the reports go to the error stream. Everything else stays in the output.
+const reportStream = "exec 4>&2 2>&1\n";
 
 // Keep the image's system safe.directory for the mounted workspace.
 const prepareGit = [
@@ -128,13 +146,23 @@ export async function runChangeChecks(
   const runner = commandRunner(box);
   const until = Date.now() + LIMIT_MS;
 
-  const exec = (program: string[], limitMs: number, keep = { head: 0, tail: 0 }, run = plainRun) => {
-    const argv = ["bash", "-c", freshHome + run, "check", ...program];
-    return runner.run({ argv, limitMs, keep }, signal);
+  const exec = (
+    program: string[],
+    limitMs: number,
+    keep = { head: 0, tail: 0 },
+    reports?: ReturnType<typeof collector>,
+  ) => {
+    const script = reports ? reportStream + freshHome + reportedRun : freshHome + plainRun;
+    const argv = ["bash", "-c", script, "check", ...program];
+    return runner.run({ argv, limitMs, keep, ...(reports && { errors: reports }) }, signal);
   };
   const git = (...args: string[]) => exec([...prepareGit, ...args], GIT_LIMIT_MS, { head: 1024 * 1024, tail: 0 });
   const passed = (end: CommandEnd) => end.kind === "exited" && end.exitCode === 0;
-  const report = (end: End): Ran => ({ checks: [{ command: COMMAND, end }] });
+  let latest: Ran | undefined;
+  const report = (end: End): Ran => {
+    latest = { checks: [{ command: COMMAND, end }] };
+    return latest;
+  };
   const setupFailed = (end: CommandEnd) =>
     report(end.kind === "exited" ? { variant: "not_finished", reason: "sandbox_failed" } : endOf(end));
   const entry = await git("ls-tree", baseRevision, "--", "package.json");
@@ -154,13 +182,24 @@ export async function runChangeChecks(
     passed(await git("reset", "--quiet", "--hard", revision)) && passed(await git("clean", "-fdq"));
   if (!(await clean()))
     return report({ variant: "not_finished", reason: signal.aborted ? "time_limit" : "sandbox_failed" });
+  let folder: string | undefined;
   try {
     const pinned = await exec(["node", "-e", pinScripts, JSON.stringify(scripts)], GIT_LIMIT_MS);
     if (!passed(pinned)) return setupFailed(pinned);
+    const made = await runner.run(
+      { argv: ["bash", "-c", makeReportFolder], limitMs: GIT_LIMIT_MS, keep: { head: 4096, tail: 0 } },
+      signal,
+    );
+    if (made.kind === "exited" && passed(made))
+      folder = REPORT_FOLDER.exec(Buffer.from(made.output.head).toString())?.[0];
+    const file = folder && `${folder}/report.xml`;
     const left = until - Date.now();
     if (signal.aborted || left <= 0) return report({ variant: "not_finished", reason: "time_limit" });
     const program = ["env", `BASE=${baseRevision}`, "pnpm", "run", "check:changed"];
-    const result = await exec(program, left, keepAll, reportedRun);
+    const reports = collector(keepAll);
+    const result = await (file
+      ? exec([file, reporterOptions(file), ...program], left, keepAll, reports)
+      : exec(program, left, keepAll));
     const ran = report(endOf(result));
     const [check] = ran.checks;
     if (result.kind === "exited" && check.end.variant === "exited" && check.end.exitCode !== 0) {
@@ -169,8 +208,7 @@ export async function runChangeChecks(
       const all = result.output.head;
       const last = all.subarray(-SHOWN_BYTES - scanMargin);
       const tail = cleanText(last);
-      const read = await exec(["cat", REPORT], GIT_LIMIT_MS, keepAll);
-      const xml = read.kind === "exited" && passed(read) ? Buffer.from(read.output.head).toString() : "";
+      const xml = reports.output().head.toString();
       const steps = tail.match(/^Failed checks: .{1,200}$/gm)?.at(-1) ?? "";
       const failures = describeFailures(cleanText(all), xml, STORED_BYTES - Buffer.byteLength(steps) - 1);
       const lines = (...parts: string[]) => parts.filter(Boolean).join("\n");
@@ -195,6 +233,18 @@ export async function runChangeChecks(
     }
     return ran;
   } finally {
+    // The writer can go on after this, so the reports must be gone, also when the check was stopped by the signal.
+    if (folder) {
+      const argv = ["bash", "-c", removeReportFolder, "remove", folder];
+      const removed = await runner.run(
+        { argv, limitMs: GIT_LIMIT_MS, keep: { head: 0, tail: 0 } },
+        new AbortController().signal,
+      );
+      if (latest && !passed(removed)) {
+        latest.reportLeft = true;
+        delete latest.note;
+      }
+    }
     await clean();
   }
 }
