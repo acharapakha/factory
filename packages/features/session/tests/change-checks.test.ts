@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
+import { failedCheckText } from "@acharapakha/factory-contracts/words";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { runChangeChecks } from "../src/activities/host/index.ts";
 import { previousCheckFailure } from "../src/activities/index.ts";
@@ -79,6 +80,10 @@ function writer(ticket: string, baseScripts: Record<string, string> = BASE_SCRIP
         const deadline = Date.now() + 10 * 60_000;
         jest.spyOn(Date, "now").mockReturnValue(deadline);
       }
+    } else if (wrapped && argv[4] === "cat") {
+      // There is no report here.
+      expect(argv.at(-1)).toBe("/tmp/factory-check.xml");
+      exitCode = 1;
     } else if (wrapped) {
       expect(argv.slice(4)).toStrictEqual([
         "env",
@@ -180,6 +185,14 @@ function previousNote(
   );
 }
 
+/** Lets the rules find something in every text that matches. */
+function findingIn({ f }: ReturnType<typeof writer>, matches: (text: string) => boolean) {
+  const sink = f.options.output(f.receipt);
+  const finding = { kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 } as const;
+  const scan: typeof sink.scanner.scan = async (bytes) => ok(matches(Buffer.from(bytes).toString()) ? [finding] : []);
+  f.options.output = () => ({ ...sink, scanner: { scan } });
+}
+
 const point = { file: "added.mjs", what: "The new file. The value can be changed in place." };
 const more = JSON.stringify({ extra: true, leaveOut: [{ ...point, line: null }] });
 
@@ -215,7 +228,8 @@ describe("repository change checks", () => {
     const seen: (readonly string[])[] = [];
     let lost = false;
     let checkOutput = testFailure;
-    let withheld = false;
+    let report = "";
+    let withheld: string | undefined;
     const runtime: Parameters<typeof runChangeChecks>[0]["runtime"] = {
       async exec(_id, _scope, { argv }) {
         const program = argv.slice(4);
@@ -226,7 +240,9 @@ describe("repository change checks", () => {
             ? JSON.stringify({ scripts: BASE_SCRIPTS })
             : program.includes("pnpm")
               ? checkOutput
-              : "";
+              : program[0] === "cat"
+                ? report
+                : "";
         const check = program.includes("pnpm");
         if (check)
           expect(argv[2]).toContain(
@@ -245,11 +261,14 @@ describe("repository change checks", () => {
       },
       stop: async () => ok({ exitCode: 0, oomKillSeen: false, error: null }),
     };
-    const run = () =>
+    const run = (scanning?: (text: string) => void) =>
       runChangeChecks(
         { runtime, containerId: "sandbox", scope: { kind: "sandbox", ...scope } },
         { baseRevision, revision },
-        async (output) => !withheld || !Buffer.from(output).includes("test with a failed request"),
+        async (output) => {
+          scanning?.(Buffer.from(output).toString());
+          return !withheld || !Buffer.from(output).includes(withheld);
+        },
         new AbortController().signal,
       );
     const red = await run();
@@ -265,6 +284,7 @@ describe("repository change checks", () => {
     expect(await previousNote(red?.checks)).toContain(testFailure);
     expect(await previousNote(red?.checks)).toMatch(/untrusted-output/);
     const failingTest = "(fail) local server > test with a failed request";
+    const leftOut = "Left out: file names, stack traces and all but the first line of each message.";
     checkOutput = [
       `\x1b[31m${failingTest}\x1b[0m`,
       ...Array.from({ length: 200 }, () => "passed step ".repeat(10)),
@@ -272,16 +292,165 @@ describe("repository change checks", () => {
     ].join("\n");
     const early = await run();
     if (!early) expect.unreachable();
-    expect(early.checks[0].output).toBe(`${failingTest}\nFailed checks: test:changed`);
-    expect(early.output).toContain(failingTest);
-    expect(await previousNote(early.checks)).toContain(failingTest);
-    withheld = true;
+    expect(early.checks[0].output).toBe(`${`${"passed step ".repeat(10)}\n`.repeat(16)}Failed checks: test:changed`);
+    expect(early.note).not.toContain(failingTest);
+    const noise = "passed step\n".repeat(30_000);
+    checkOutput = [noise, "a.test.ts:", failingTest, noise, "Failed checks: test:changed"].join("\n");
+    report = `<testsuites name="bun test"><testsuite name="a.test.ts"><testsuite name="local server"><testcase name="test with a failed request"><failure type="Error" message="expected 1, received 2" /></testcase></testsuite></testsuite></testsuites>`;
+    const long = await run();
+    const named = [failingTest, "  Error: expected 1, received 2", leftOut].join("\n");
+    // Why: the end of a long output can hold the errors of another step, so it stays below the failed tests.
+    const end = (lines: number) => `${"passed step\n".repeat(lines)}\nFailed checks: test:changed`;
+    expect(long?.note).toContain(`\n${named}\npassed step\n`);
+    expect(long?.note).toContain(`${end(300)}\n`);
+    expect(long?.checks[0].output).toBe(`${named}\n${end(18)}`);
+    withheld = "test with a failed request";
     expect((await run())?.checks).toEqual([{ command: CHECK, end: failed }]);
-    withheld = false;
-    checkOutput = `${failingTest}\n${"passed step\n".repeat(30_000)}Failed checks: test:changed`;
-    const truncated = await run();
-    expect(truncated?.checks[0].output).toContain("Failed checks: test:changed");
-    expect(truncated?.checks[0].output).not.toContain(failingTest);
+    withheld = undefined;
+    // The output and the report have the form that Bun 1.5.0 gives them.
+    const failure = (name: string, message: string, type = "Error") =>
+      `<testcase name="${name}" time="0.0001"><failure type="${type}" message="${message}">${type}</failure></testcase>`;
+    const timeout = (name: string, time = "0.050247") =>
+      `<testcase name="${name}" time="${time}"><failure type="TimeoutError" message="test timed out" /></testcase>`;
+    const inFile = (cases: string) =>
+      `<testsuites name="bun test"><testsuite name="a.test.ts">${cases}</testsuite></testsuites>\n`;
+    const cases: [printed: string[], report: string, shown: string[]][] = [
+      // Why: with --parallel a passing test's logged error stands right before the results. It must reach nobody.
+      [
+        ["error: logged", "error: y", "(pass) logs", "(fail) throws [0.10ms]"],
+        `<testcase name="logs" time="0" />${failure("throws", "y&#10;more &amp;amp;")}`,
+        ["(fail) throws", "  Error: y"],
+      ],
+      [
+        ["(fail) store > in <x> > keeps order (attempt 2) [0.10ms]"],
+        `<testsuite name="store"><testsuite name="in &lt;x&gt;">${failure("keeps order", "a &lt; b")}</testsuite></testsuite>`,
+        ["(fail) store > in <x> > keeps order", "  Error: a < b"],
+      ],
+      [
+        ["(fail) slow [50.25ms]", "  ^ this test timed out after 50ms."],
+        timeout("slow"),
+        ["(fail) slow", "  This test timed out after 50ms."],
+      ],
+      // Why: a passing test can print result lines. They must not change the limit of a real failure or add one.
+      [
+        [
+          "(fail) late",
+          "  ^ this test timed out after 40ms.",
+          "(fail) late [65.00ms]",
+          "  ^ this test timed out after 50ms.",
+        ],
+        timeout("late", "0.065003"),
+        ["(fail) late", "  This test timed out after 50ms."],
+      ],
+      // Why: two tests of one name can have different limits.
+      [
+        [
+          "(fail) both [51.20ms]",
+          "  ^ this test timed out after 50ms.",
+          "(fail) both [102.40ms]",
+          "  ^ this test timed out after 100ms.",
+        ],
+        timeout("both", "0.102401") + timeout("both", "0.051199"),
+        ["(fail) both", "  This test timed out after 100ms.", "(fail) both", "  This test timed out after 50ms."],
+      ],
+      // Why: the time that a test took is not its limit, so it must not be given as one.
+      [
+        [],
+        timeout("unclear"),
+        ["(fail) unclear", "  This test ran into its time limit. The output doesn't say which one."],
+      ],
+      [
+        [],
+        failure("(unhandled error)", "no &apos;./b&apos;", "ResolveMessage"),
+        ["(fail) (unhandled error)", "  ResolveMessage: no './b'"],
+      ],
+      // Why: several files can have a test of one name. Each is a failure of its own, also with the same message.
+      [
+        [],
+        ["1", "2", "3", "4", "4"].map((message) => failure("rejects", message)).join(""),
+        ["1", "2", "3", "4", "4"].flatMap((message) => ["(fail) rejects", `  Error: ${message}`]),
+      ],
+      [
+        [],
+        failure("huge", "x".repeat(70_000)),
+        ["(fail) huge", "  Its message is left out: it is longer than 64 KiB."],
+      ],
+    ];
+    const failures = cases.flatMap(([, , shown]) => shown).filter((line) => line.startsWith("(fail) ")).length;
+    checkOutput = ["a.test.ts:", ...cases.flatMap(([printed]) => printed), ` ${failures} fail`].join("\n");
+    // Why: a check can run several suites, and the last one's report must not hide the failures of the others.
+    const passing = inFile('<testcase name="smoke" time="0" />');
+    const failing = inFile(cases.map(([, xml]) => xml).join("\n"));
+    report = failing + passing;
+    const attributed = await run();
+    expect(attributed?.checks[0].output).toBe([...cases.flatMap(([, , shown]) => shown), leftOut].join("\n"));
+    expect(attributed?.note).not.toContain("logged");
+    const rest = checkOutput;
+    // Why: a run can write its report elsewhere, and a test can print any number of result lines. Neither may add a name
+    // that no report has, and the reader must learn that a failure is missing.
+    const invented = Array.from({ length: 40 }, (_, i) => [
+      `(fail) ${String(i).padEnd(250, "x")} [${i + 1}.50ms]`,
+      `  ^ this test timed out after ${i + 1}ms.`,
+    ]).flat();
+    const unreported = ["(fail) elsewhere [9.00ms]", "  ^ this test timed out after 8ms."];
+    report = inFile(failure("throws", "y")) + passing;
+    // A run that stops at its first failures has another last line.
+    for (const end of [" 1 fail", "Bailed out after 1 failure"]) {
+      checkOutput = ["(fail) throws [0.10ms]", " 1 fail", ...invented, ...unreported, end].join("\n");
+      expect((await run())?.checks[0].output).toBe(
+        ["(fail) throws", "  Error: y", "1 more failed: no report names them.", leftOut].join("\n"),
+      );
+    }
+    // Why: if a check fails at another step, a line that a passing test printed names no failed test.
+    report = passing;
+    checkOutput = [...unreported, " 0 fail", "error: types"].join("\n");
+    expect((await run())?.checks[0].output).toBe(checkOutput);
+    checkOutput = [...unreported, " 2 fail"].join("\n");
+    expect((await run())?.checks[0].output).toBe(["2 failed: no report names them.", checkOutput].join("\n"));
+    report = failing + passing;
+    checkOutput = rest;
+    // Why: a value that starts in the shown line can end in a line that is left out.
+    withheld = "y\nmore &amp;";
+    expect((await run())?.checks).toEqual([{ command: CHECK, end: failed }]);
+    withheld = undefined;
+    // Why: runs that write at the same time can mix their reports, and then a message could get to another test.
+    report = failing.replace("</testsuite></testsuites>", `${passing}</testsuite></testsuites>`);
+    const mixed = (await run())?.checks[0].output;
+    expect(mixed).toStartWith(`${failures} failed: no report names them.\n`);
+    expect(mixed).not.toContain("Error: y");
+    checkOutput = "";
+    const names300 = Array.from({ length: 300 }, (_, i) => `test ${i}`);
+    report = inFile(names300.map((name) => failure(name, "é".repeat(900))).join(""));
+    const many = await run();
+    const text = many?.checks[0].output ?? "";
+    // Why: the writer and the owner must not read about different tests.
+    expect(many?.note).toContain(`\n${text}\n`);
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(2000);
+    const names = text.match(/^\(fail\) test \d+$/gm) ?? [];
+    expect(names.length).toBeGreaterThanOrEqual(5);
+    expect(text.match(/^ {2}Error: é/gm)).toHaveLength(names.length);
+    expect(text).toEndWith(`\n${300 - names.length} more failed.\n${leftOut}`);
+    // Why: choosing lines can join a protected value that the report holds only in pieces.
+    withheld = "(fail) test 0\n  Error: é";
+    expect((await run())?.checks).toEqual([{ command: CHECK, end: failed }]);
+    withheld = undefined;
+    report = "";
+    // Why: the writer and the owner must see only texts that passed the scan in exactly that form.
+    const scanned: string[] = [];
+    checkOutput = Array.from({ length: 100 }, (_, i) => `line "${i}"`).join("\n");
+    const plain = await run((text) => scanned.push(text));
+    if (!plain) expect.unreachable();
+    const command = CHECK;
+    const [{ output }] = plain.checks;
+    expect(scanned).toEqual(
+      expect.arrayContaining([plain.note, output, failedCheckText({ command, ...(output && { output }) })]),
+    );
+    withheld = String.raw`"line \"99\""`; // Only the status writes it so.
+    expect(await run()).toEqual({
+      checks: [{ command, end: failed }],
+      note: expect.stringContaining("Its output is withheld."),
+    });
+    withheld = undefined;
     lost = true;
     const unfinished = await run();
     expect(unfinished?.checks).toEqual([
@@ -578,6 +747,14 @@ describe("repository change checks", () => {
       if (!(!note.includes("early value") && !note.includes("the cause 1"))) expect.unreachable();
       if (!(Buffer.byteLength(note) < 5000)) expect.unreachable();
     });
+
+  // Why: the summary around the output is stored with it, so exactly that text must pass the scan.
+  it("stores no output when only the whole summary has a finding", async () => {
+    const w = writer(objective("Keep the API compatible."));
+    findingIn(w, (text) => text.includes('"diffDigest":') && text.includes("expected value 1"));
+    const { checks } = await w.finish();
+    expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: failed }]);
+  });
 
   it("when a second go commits a change that fails too, the second run's scanned output is stored", async () => {
     for (const cleanSecond of [true, false]) {

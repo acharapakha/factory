@@ -525,10 +525,22 @@ The read-only researcher can also return a triage finding or a single test for t
   It applies the same loopback proxy bypass to checks in existing sandboxes.
   The root scripts used during the check come from the base, including scripts called by `check:changed`.
   The summary's `checks` records how the command ended.
-  For a nonzero exit it also carries up to 20 lines and 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
-  The retained output prefers lines naming failed tests and check steps.
+  For a nonzero exit it also carries up to 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
+  The host sets `BUN_OPTIONS` so that `bun test` also writes its JUnit report, and collects the reports of all runs in the check.
+  From them it takes the first failed tests, each with its name and the first line of its message, and the number of the others.
+  The report says only that a test timed out, so the limit comes from the result line in the output that has the same name and measured time.
+  Without such a line the text says that the output doesn't give the limit.
+  Nothing else in the output names a failed test or gives a message, because a test can print anything.
+  If the runs count more failed tests than the reports name, the text gives the number that no report names.
+  Reports that are incomplete or mixed name nothing, and if the report can't be set up, the check still runs.
+  The writer and the summary get the same text about failed tests, and a sentence in it says what is left out.
+  Below it the summary keeps up to 20 last lines of the output, as far as they fit.
+  If failed tests are named and the output is at most 260 KiB long, only its line about failed steps follows.
+  The host scans what each part was cut from, and then the note to the writer, the stored output and its form in the status, each exactly as it is shown.
+  One finding withholds the output from all of them.
+  The summary is scanned as it is stored when the commit is sealed, and a finding there keeps the output out of storage and the status.
   The result is evidence of mistakes in a workspace the writer also controlled.
-  A nonzero exit gives the writer one correction turn in the same session, with up to 4 KB of scanned output framed as untrusted data.
+  A nonzero exit gives the writer one correction turn in the same session, with the same text about failed tests and by the same rule up to 4 KB of the end of the output, framed as untrusted data.
   Without a clean scan the note says that the output is withheld.
   The host checks a new finished commit from that turn and otherwise keeps the first commit and result.
   Both end five minutes before the turn's time limit so the host can still seal the commit.

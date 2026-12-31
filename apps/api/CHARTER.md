@@ -113,7 +113,9 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   A repeat of the command answers from storage.
   While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command.
   Until something supplies a project's setup, each start is declined with `project_not_set_up`.
-- `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents. Chat logins cannot read them.
+- `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents.
+  It also gives the scanned output of a failed factory check on the last finished commit of an agent, which `status` shows.
+  Chat logins cannot read them.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest.
   Unless the owner has taken over, `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
   A run whose turn reservation has ended is shown as idle until the next phase is recorded.

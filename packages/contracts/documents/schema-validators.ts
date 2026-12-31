@@ -1680,6 +1680,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "factRef",
   "factType",
   "factsRevision",
+  "failedCheck",
   "failedInvariantRef",
   "failingCheck",
   "failover.on_exhausted",

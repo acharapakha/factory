@@ -21,6 +21,13 @@ const code = (sign: string) => `\\u{${sign.codePointAt(0)?.toString(16) ?? ""}}`
 /** Somebody else's words in quotes and on one line, so they can't pass for a line of this program. */
 export const quoted = (text: string) => JSON.stringify(text).replace(UNSEEN, code);
 
+/** A failed factory check in the status. The host scans exactly this text before it stores the output. */
+export const failedCheckText = ({ command, output }: { readonly command: string; readonly output?: string }) =>
+  [
+    `The factory's check failed on the agent's last finished commit: ${quoted(command)}`,
+    ...(output === undefined ? ["  Its output is not shown."] : output.split("\n").map((line) => `  ${quoted(line)}`)),
+  ].join("\n");
+
 /**
  * One line without its end. Bytes that are no UTF-8 are written out too, because a replacement sign would hide them.
  * A line with something written out starts with `!`, and its own backslashes are doubled. So the text `\t` never looks

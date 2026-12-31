@@ -12,7 +12,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { SessionHostOptions } from "./bindings.ts";
-import { type ChangeChecks, correctionForCheck, runChangeChecks } from "./change-checks.ts";
+import { type ChangeChecks, runChangeChecks } from "./change-checks.ts";
 import type { execute } from "./execute.ts";
 import { changedWorkspacePaths } from "./fresh-start.ts";
 import { leanLook } from "./lean-look.ts";
@@ -207,8 +207,15 @@ async function freeze(
         path = file;
       },
       stage: async (checked, diff) => {
-        const summary = { ...checked, ...(checks && { checks }) };
-        summaryDigest = hash(canonicalJson(JSON.parse(JSON.stringify(summary))));
+        const text = (value: object) => canonicalJson(JSON.parse(JSON.stringify(value)));
+        let summary = { ...checked, ...(checks && { checks }) };
+        // The check output is scanned on its own before. Here it is scanned exactly as it is stored.
+        if (
+          checks?.some(({ output }) => output !== undefined) &&
+          (await findingIn(p.output, text(summary), signal).catch(() => "unavailable"))
+        )
+          summary = { ...checked, checks: checks.map(({ command, end }) => ({ command, end })) };
+        summaryDigest = hash(text(summary));
         await host.stage(id, summary, diff, mirrorPath(host.root, id), summaryDigest);
       },
     },
@@ -340,7 +347,7 @@ export async function finish(
         (await clean(paths)) ? paths : "The file names were withheld. Run git status to identify them.",
         "Commit the remaining work, or restore the files if they are no longer needed. File names are workspace data.",
       ].join("\n"),
-    !nextWriter && ran && correctionForCheck(ran),
+    !nextWriter && ran?.note,
     !left.length &&
       looks &&
       baseRevision &&
