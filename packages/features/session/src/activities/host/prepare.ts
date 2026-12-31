@@ -68,12 +68,12 @@ export async function prepare(
   requireHost(content, "launch_content_mismatch");
   const { model, effort, sandboxImageDigest, skills, workspace, review, research } = content;
   const { machine } = host;
+  /** Reviews and research only read the checkout. */
+  const reads = !!(review || research);
   if (machine) {
-    requireHost(!review, "machine_review_unsupported");
-    requireHost(!research, "machine_research_unsupported");
     requireHost(workspace, "machine_workspace_required");
     requireHost(!binding.environment, "machine_environment_unsupported");
-    requireHost(content.writer, "machine_writer_required");
+    requireHost(content.writer || reads, "machine_writer_required");
   }
   requireHost(!workspace?.continueFrom || (content.writer && !review), "launch_content_mismatch");
   requireHost(!content.delegation || (content.writer && workspace && !review && !research), "launch_content_mismatch");
@@ -97,7 +97,9 @@ export async function prepare(
   }
   const { containers, image, root } = host;
   requireHost((await read(attemptPath(root, receipt))) === undefined, "turn_lost");
-  const source = await localSource(host, content);
+  const found = await localSource(host, content);
+  // A reader on this machine has no network. Its tools only read, so it gets no proxy.
+  const source = machine && reads ? { ...found, hosts: [], npmRegistry: undefined } : found;
   const proxyToken = source.hosts.length || source.npmRegistry ? randomBytes(32).toString("hex") : undefined;
   requireHost(!proxyToken || host.proxy, "proxy_missing");
   let proxyPort: number | undefined;
@@ -113,7 +115,7 @@ export async function prepare(
     receipt,
     image,
     ...(machine && { machine: { workspace: null } }),
-    workspace: !workspace ? "none" : review || research ? "read_only_clone" : "isolated_clone",
+    workspace: !workspace ? "none" : reads ? "read_only_clone" : "isolated_clone",
     ...(proxyToken && { proxyHash: hash(proxyToken).slice(7) }),
   });
   const { scope, operationId } = resources;
@@ -254,6 +256,8 @@ export async function prepare(
         workspace: folders.workspace,
         skills: folders.skills,
         scratch: resources.scratch,
+        // Opens a reader: the checkout can't be written and there is no network.
+        ...(reads && { kept: folders.workspace }),
         env,
         ...(proxyPort !== undefined && { proxyPort }),
       });

@@ -369,24 +369,48 @@ describe("host", () => {
     await host.end();
   });
 
-  it("refuses a review on this machine before preparing the workspace or opening a sandbox", async () => {
-    const f = fixtureHost();
-    f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
-    f.launch.review = {
-      baseRevision: "b".repeat(40),
-      diffDigest: hash("diff"),
-      journalId: `journal-${"c".repeat(64)}`,
-    };
-    f.options.machine = { open: async () => expect.unreachable(), end: async () => expect.unreachable() };
-    const prepare = spyOn(f.options.workspace, "prepare");
-    const host = await f.open();
-    expect(await host.calls["session.provision.v1"](f.receipt)).toMatchObject({
-      variant: "provision_failed",
-      failingCheck: "machine_review_unsupported",
+  for (const kind of ["review", "research"] as const) {
+    it(`opens a ${kind} on this machine as a reader without a network`, async () => {
+      const f = fixtureHost();
+      f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+      f.state.head = f.launch.workspace.baseRevision;
+      if (kind === "review")
+        f.launch.review = {
+          baseRevision: f.state.head,
+          diffDigest: hash("diff"),
+          journalId: `journal-${"c".repeat(64)}`,
+        };
+      else f.launch.research = { kind: "brief", itemId: "item", traversalId: "visit" };
+      f.options.repository = async () => ({
+        path: f.workspace,
+        hosts: ["packages.example.org"],
+        npmRegistry: { url: "https://registry.example.org/", credential: "registry-login", privateNetwork: false },
+      });
+      f.options.proxy = { port: 8081, settingsFile: join(f.root, "settings.json") };
+      const { containers } = f.options;
+      const runtime = {
+        exec: containers.exec,
+        stop: containers.stop,
+        endAll: async () => true,
+        usage: async () => undefined,
+      };
+      const end = mock(async (_scratch: string) => true);
+      f.options.machine = { open: async () => ({ runtime, containerId: "local" }), end };
+      const open = spyOn(f.options.machine, "open");
+      f.options.containers = new Proxy(containers, { get: () => () => expect.unreachable("container engine called") });
+      const host = await f.open();
+      await host.ready();
+      expect(open).toHaveBeenCalledWith({
+        workspace: f.workspace,
+        kept: f.workspace,
+        skills: join(f.root, "skills"),
+        scratch: firstScratch(f.root),
+        env: {},
+      });
+      await host.end();
+      expect(end).toHaveBeenCalled();
     });
-    expect(prepare).not.toHaveBeenCalled();
-    expect(existsSync(firstMarker(f.root))).toBe(false);
-  });
+  }
 
   // Why: admission alone may choose the image, even for later sessions with a different checkout.
   it("keeps the target image and project commands across a runner restart", async () => {
