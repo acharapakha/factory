@@ -9,6 +9,7 @@ const scope = { kind: "sandbox", projectId: "test", runId: "test", assignmentId:
 
 test("only the named local ports open, and shared folders and services are opt-in", () => {
   const profile = machineProfile(spec);
+  expect(profile).not.toContain("system-fcntl");
   expect(profile.split("\n").filter((line) => line.includes("network-outbound"))).toEqual([
     '(allow network-outbound (remote tcp "localhost:8000"))',
     '(allow network-outbound (remote tcp "localhost:9000"))',
@@ -22,6 +23,7 @@ test("only the named local ports open, and shared folders and services are opt-i
 
 test("a reader has limited device access and no network, POSIX IPC or Mach lookup rules", () => {
   const profile = machineProfile({ ...spec, apple: true, localPorts: [], reader: { kept: "/kept" } });
+  expect(profile).toContain("(deny system-fcntl (fcntl-command 80 110))");
   expect(profile).toMatch(/file-read\*.*"\/work".*"\/cache".*"\/home".*"\/kept"/);
   const reads = profile.split("\n").filter((line) => line.includes("file-read"));
   expect(reads.join(" ").match(/\(\w+ "\/dev[^"]*"\)/g)).toEqual([
@@ -36,6 +38,20 @@ test("a reader has limited device access and no network, POSIX IPC or Mach looku
   );
   expect(profile).not.toMatch(/network-|ipc-posix-|mach-lookup|file-ioctl/);
   expect(() => machineProfile({ ...spec, localPorts: [], reader: {}, toolchains: ["/dev"] })).toThrow();
+});
+
+test("commands can read the skills but not write to them", () => {
+  const reader = { ...spec, localPorts: [], reader: {} };
+  for (const mode of [spec, reader]) {
+    const lines = machineProfile({ ...mode, skills: "/run/skills" }).split("\n");
+    const granting = lines.filter((line) => line.includes("/run/skills"));
+    expect(granting).toEqual([expect.stringMatching(/^\(allow file-read\* .*\(subpath "\/run\/skills"\)/)]);
+  }
+  for (const skills of ["/tmp", "/tmp/skills"]) expect(() => machineProfile({ ...reader, skills })).toThrow("Skills");
+  expect(() => machineProfile({ ...reader, temp: "/skills/tmp", skills: "/skills" })).toThrow("Skills");
+  for (const skills of ["/work", "/work/skills", "/", "relative", '/"'])
+    expect(() => machineProfile({ ...spec, skills })).toThrow();
+  expect(() => machineProfile({ ...spec, home: "/run/skills/home", skills: "/run/skills" })).toThrow("Skills");
 });
 
 test("paths and ports cannot inject rules or expose the marker", () => {

@@ -21,8 +21,11 @@ The connector imports the container-runtime port and Node built-ins.
 ## Interface
 
 `machineProfile` renders the rules from the specification and, for Apple tools outside reader mode, the two resolved user folders.
+In both modes, commands can read the optional `skills` folder but cannot change it.
+The profile rejects a `skills` folder that overlaps a writable folder.
 With `reader`, commands can read the workspace, home, cache and optional `reader.kept` folder.
 The run's temporary folder (`TMPDIR`) must be separate from those folders and is the only writable tree outside `/dev`.
+Readers cannot use `fcntl` commands 80 and 110 to change files through read-only descriptors.
 Reader paths supplied by the host must be outside `/dev`.
 Under `/dev`, readers can read `null`, `zero`, `random`, `urandom` and the `fd` tree and write only to `null`, `tty` and the `fd` tree.
 The reader profile grants no device ioctls, POSIX shared memory or semaphores, or Mach service lookups.
