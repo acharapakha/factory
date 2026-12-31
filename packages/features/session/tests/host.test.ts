@@ -333,7 +333,7 @@ describe("host", () => {
         return ok({ ...started.value, stdout: stdout() });
       },
     };
-    f.options.machine = { open: async () => ({ runtime, containerId: "local" }) };
+    f.options.machine = { open: async () => ({ runtime, containerId: "local" }), end: async () => true };
     const answers: string[] = [];
     let told = "";
     f.state.turn = async function* () {
