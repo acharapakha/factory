@@ -111,11 +111,11 @@ export async function prepare(
   const resources = new Resources(host, {
     receipt,
     image,
+    ...(machine && { machine: { workspace: null } }),
     workspace: !workspace ? "none" : review || research ? "read_only_clone" : "isolated_clone",
     ...(proxyToken && { proxyHash: hash(proxyToken).slice(7) }),
   });
   const { scope, operationId } = resources;
-  let endMachine: (() => Promise<void>) | undefined;
   try {
     if (proxyToken) resources.protect(proxyToken);
     await resources.save();
@@ -182,6 +182,7 @@ export async function prepare(
       saved && saved.binding === conversationKey && check.sessions && check.runtime.restore ? saved : undefined;
     let replacementReason: Replacement | undefined =
       saved && !restart ? (!check.runtime.restore || !check.sessions ? "unsupported" : "binding_changed") : undefined;
+    if (resources.plan.machine) resources.plan.machine.workspace = folders.workspace;
     await resources.folders("made");
     requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
     const sink = host.output(structuredClone(receipt));
@@ -255,7 +256,6 @@ export async function prepare(
         env,
         ...(proxyPort !== undefined && { proxyPort }),
       });
-      endMachine = async () => requireHost(await runtime.endAll(), "machine_stop_failed");
       box = { runtime, containerId, scope, workspaceRoot: folders.workspace };
     } else {
       requireHost(network, "network_unavailable");
@@ -501,7 +501,6 @@ export async function prepare(
       },
     };
   } catch (error) {
-    if (endMachine) await resources.step("machine_stop_failed", endMachine);
     await cleanup(resources);
     throw error;
   }

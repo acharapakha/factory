@@ -1,5 +1,5 @@
-import { readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, lstat, readdir, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import {
   type AssemblyReceipt,
   type Fence,
@@ -66,6 +66,29 @@ export function leftBehind(reason: unknown) {
   return reason === "process_left_behind" || reason === "run_folder_left_behind" || reason === "run_left_behind";
 }
 
+/** A trailing slash would make lstat follow a link at the root of the workspace. */
+function absoluteFolder(path: unknown): path is string {
+  return typeof path === "string" && path !== "/" && resolve(path) === path;
+}
+
+/** Only after machine.end, when no command can swap a directory for a link between lstat and chmod. */
+async function restoreAccess(path: string | Buffer) {
+  if (typeof path === "string") {
+    requireHost(absoluteFolder(path), "invalid_run_folder");
+    path = Buffer.from(path);
+  }
+  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!info?.isDirectory()) return;
+  if ((info.mode & 0o700) !== 0o700) await chmod(path, (info.mode & 0o7777) | 0o700);
+  // A command can create names that don't round-trip through UTF-8.
+  const prefix = Buffer.concat([path, Buffer.from("/")]);
+  // Each entry is checked with lstat above, so a link is never followed.
+  for (const name of await readdir(path, { encoding: "buffer" })) await restoreAccess(Buffer.concat([prefix, name]));
+}
+
 interface Plan {
   /** Only a successful close or an owner check can clear this. */
   leftBehind?: string;
@@ -73,7 +96,9 @@ interface Plan {
   workspace: SandboxCreateSpec["workspace"];
   image: string;
   proxyHash?: string;
-  /** `started`: some may exist and nothing of the agent is in them. `made`: a container may have used them. */
+  /** Present from the first save. Keep the path even when a protected value rules out parking work. */
+  machine?: { workspace: string | null };
+  /** `started`: some may exist and nothing of the agent is in them. `made`: a sandbox may have used them. */
   folders?: "started" | "made";
   work?: {
     workspace: string;
@@ -241,19 +266,9 @@ export class Resources {
       delete this.tools;
     }
   }
-  async cleanup(recovery?: "disk" | "memory") {
-    const { host, scope, plan } = this;
-    const { containers } = host;
-    try {
-      this.redactions.dispose();
-    } catch {
-      // Redaction cleanup cannot prevent sandbox cleanup.
-    }
-    this.move("cleanup");
-    if (recovery === "memory" && this.local.closeProgram)
-      this.#report("cleanup_marker_missing", "The cleanup marker is gone. Retrying cleanup on this worker.");
-    await this.closeProgram();
-    await this.closeTools();
+  async #removeContainer(recovery?: "disk" | "memory") {
+    const { scope, plan } = this;
+    const { containers } = this.host;
     // A failed create may have reached the engine. A restarted worker has no handles.
     if (!this.network || !this.containerId)
       await this.step("inventory_failed", async () => {
@@ -285,13 +300,39 @@ export class Resources {
         const made = await containers.createNetwork({ operationId: this.operationId, scope: owner });
         this.network = take(made, "network_failed");
       });
-    const { containerId, network } = this;
+    const { containerId } = this;
     if (containerId)
       await this.step("container_remove_failed", async () => {
         const result = await containers.remove(containerId, scope, { force: true });
         if (result.ok || result.error.kind === "not_found") return;
         take(result, "remove_failed");
       });
+  }
+  async cleanup(recovery?: "disk" | "memory") {
+    const { host, scope, plan } = this;
+    const { containers } = host;
+    try {
+      this.redactions.dispose();
+    } catch {
+      // Redaction cleanup cannot prevent sandbox cleanup.
+    }
+    this.move("cleanup");
+    if (recovery === "memory" && this.local.closeProgram)
+      this.#report("cleanup_marker_missing", "The cleanup marker is gone. Retrying cleanup on this worker.");
+    await this.closeProgram();
+    await this.closeTools();
+    const key = plan.proxyHash;
+    const revoke = () => key && this.step("proxy_revoke_failed", () => publish(host, key));
+    if (plan.machine) {
+      await this.step("machine_stop_failed", async () => {
+        requireHost((await host.machine?.end(this.scratch)) === true, "machine_stop_failed");
+      });
+      if (this.errors.includes("machine_stop_failed")) {
+        await revoke();
+        return this.errors;
+      }
+    } else await this.#removeContainer(recovery);
+    const { containerId, network } = this;
     // Before the swap the clone and the parked work have different identities.
     const work = plan.work;
     const restoring = work?.restoringDirectory;
@@ -305,8 +346,9 @@ export class Resources {
       this.errors.includes(code),
     );
     const restored = directory !== undefined && directory === restoring;
-    const used = plan.folders === "made" && (containerId !== undefined || recovery || uncertain || restored);
-    if (network && used && !uncertain)
+    const used =
+      plan.folders === "made" && (plan.machine || containerId !== undefined || recovery || uncertain || restored);
+    if ((plan.machine || network) && used && !uncertain)
       await this.step("empty_folders_failed", async () => {
         const state = work?.unread ? "unread" : work?.searched ? "searched" : undefined;
         const slot = work && workLocation(plan.receipt, work.workspace, state);
@@ -328,19 +370,22 @@ export class Resources {
               `Run ${plan.receipt.runId}: the agent's output could not be read or searched in full, so no agent goes on from its files. They stay in ${slot} until the item ends.`,
             );
         }
-        take(
-          await emptyRunFolders(containers, {
-            ...this.base,
-            workspace: kept || (restoring && directory === undefined) ? "none" : plan.workspace,
-            networkId: network.id,
-          }),
-          "empty_failed",
-        );
+        if (plan.machine) {
+          if (!kept && plan.machine.workspace) await restoreAccess(plan.machine.workspace);
+        } else if (network) {
+          take(
+            await emptyRunFolders(containers, {
+              ...this.base,
+              workspace: kept || (restoring && directory === undefined) ? "none" : plan.workspace,
+              networkId: network.id,
+            }),
+            "empty_failed",
+          );
+        }
         // A next try has nothing left to empty, and may find the folders gone.
         await this.folders("started");
       });
-    const key = plan.proxyHash;
-    if (key) await this.step("proxy_revoke_failed", () => publish(host, key));
+    await revoke();
     if (network) {
       const proxy = host.proxy;
       if (key && proxy && "containerId" in proxy)
@@ -371,7 +416,10 @@ export class Resources {
         delete plan.folders;
         await this.save();
       });
-    await this.step("run_folder_failed", () => rm(this.scratch, { force: true, recursive: true }));
+    await this.step("run_folder_failed", async () => {
+      if (plan.machine) await restoreAccess(this.scratch);
+      await rm(this.scratch, { force: true, recursive: true });
+    });
     if (!this.errors.length) await this.step("cleanup_marker_failed", () => rm(this.marker, { force: true }));
     if (!this.errors.length) this.move("remove");
     return this.errors;
@@ -387,6 +435,11 @@ function validPlan(p: unknown): p is Plan {
     validateAssemblyReceipt(p.receipt) &&
     "workspace" in p &&
     (p.workspace === "none" || p.workspace === "isolated_clone" || p.workspace === "read_only_clone") &&
+    (!("machine" in p) ||
+      (!!p.machine &&
+        typeof p.machine === "object" &&
+        "workspace" in p.machine &&
+        (p.machine.workspace === null || absoluteFolder(p.machine.workspace)))) &&
     (!("folders" in p) || p.folders === "started" || p.folders === "made") &&
     (!("work" in p) ||
       (!!p.work &&
@@ -424,27 +477,38 @@ async function recoverOne(host: SessionHostOptions, name: string, pending?: Reso
     if (pending.local.unsaved) plan.leftBehind = pending.local.unsaved;
   }
   await resources.cleanup(data === undefined ? "memory" : "disk");
-  requireHost(!resources.errors.length, "cleanup_failed");
+  return resources;
 }
 
-export function retryCleanup(pending: Resources) {
-  return recoverOne(pending.host, markerName(pending.plan.receipt), pending);
+export async function retryCleanup(pending: Resources) {
+  const resources = await recoverOne(pending.host, markerName(pending.plan.receipt), pending);
+  requireHost(!resources.errors.length, "cleanup_failed");
 }
 
 export async function recover(host: SessionHostOptions) {
   const names = await readdir(host.root);
+  // A machine run still needs its scratch folder to identify processes on the next try.
+  const pending = new Set<string>();
   let failed = false;
   for (const name of names.filter(marker)) {
     try {
-      await recoverOne(host, name);
+      const resources = await recoverOne(host, name);
+      if (resources.errors.length) {
+        failed = true;
+        if (resources.plan.machine) pending.add(resources.scratch);
+      }
     } catch {
       // One broken record must not prevent the cleanup of another run.
       failed = true;
+      // It may be of a machine run, also on a host that no longer has `machine`.
+      const id = /^active-([a-f0-9]{64})\.json$/.exec(name)?.[1];
+      if (id) pending.add(join(host.root, `turns-${id}`));
     }
   }
   // Only startup can remove orphaned program folders. No session has been accepted yet.
   for (const name of names) {
     if (name !== "turns" && !/^turns-[a-f0-9]{64}$/.test(name)) continue;
+    if (pending.has(join(host.root, name))) continue;
     try {
       await rm(join(host.root, name), { force: true, recursive: true });
     } catch {

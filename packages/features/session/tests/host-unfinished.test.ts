@@ -212,6 +212,55 @@ describe("unfinished writer work", () => {
     }
   });
 
+  it("keeps a machine run in place across restarts until its processes end, then parks the edits", async () => {
+    const f = writer();
+    const { exec, stop } = f.options.containers;
+    const engineCall = mock(() => expect.unreachable("container engine called"));
+    f.options.containers = new Proxy(f.options.containers, { get: () => engineCall });
+    const open = mock(async ({ scratch }: { scratch: string }) => ({
+      containerId: scratch,
+      runtime: { exec, stop, endAll: async () => true },
+    }));
+    const end = mock(async (_scratch: string) => false);
+    f.options.machine = { open, end };
+    const host = await f.open();
+    await host.ready();
+    f.edit();
+    const scratch = open.mock.calls[0]?.[0].scratch ?? expect.unreachable();
+    const marker = readdirSync(f.root).find((name) => name.startsWith("active-")) ?? expect.unreachable();
+    const pending = () => {
+      expect(existsSync(join(f.root, marker))).toBe(true);
+      expect(existsSync(scratch)).toBe(true);
+      f.restored();
+    };
+    await expect(host.end()).rejects.toMatchObject({ type: "cleanup_failed" });
+    expect(end).toHaveBeenCalledWith(scratch);
+    expect(f.errors).toContain("machine_stop_failed");
+    pending();
+
+    const plan = readFileSync(join(f.root, marker));
+    writeFileSync(join(f.root, marker), "{");
+    await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
+    pending();
+    delete f.options.machine;
+    await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
+    pending();
+    writeFileSync(join(f.root, marker), plan);
+
+    await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
+    pending();
+    const retry = mock(async (_scratch: string) => true);
+    f.options.machine = { open: async () => expect.unreachable(), end: retry };
+    await f.open();
+    expect(retry).toHaveBeenCalledWith(scratch);
+    expect(existsSync(join(f.root, marker))).toBe(false);
+    expect(existsSync(scratch)).toBe(false);
+    expect(existsSync(f.workspace)).toBe(false);
+    const kept = f.kept()[0] ?? expect.unreachable();
+    expect(readFileSync(join(kept, "new"), "utf8")).toBe("uncommitted");
+    expect(engineCall).not.toHaveBeenCalled();
+  });
+
   for (const scenario of [
     "crash",
     "stop",
