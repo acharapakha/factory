@@ -200,7 +200,7 @@ test("bin and sbin alone or in a project grant only the PATH entry", async () =>
   expect(spec?.toolchains.filter((path) => path.startsWith(f.base))).toEqual(entries);
 });
 
-test("an install with var opens only its tool parts and public certificates, by real path", async () => {
+test("an install with var opens only its own tool parts and public certificates, never through a link", async () => {
   using f = fixture();
   const bin = f.folder("brew/bin");
   f.folder("brew/.git");
@@ -223,6 +223,7 @@ test("an install with var opens only its tool parts and public certificates, by 
   symlinkSync(service, join(f.base, "brew/etc/openssl-link"));
   const external = f.folder("external");
   symlinkSync(external, join(f.base, "brew/opt"));
+  symlinkSync(join(f.base, "brew/config"), join(f.base, "brew/conf"));
   symlinkSync(f.folder("brew/var/log"), join(f.base, "brew/log"));
   symlinkSync(f.folder("user/.gemini"), join(f.base, "brew/login"));
   f.settings.path = bin;
@@ -231,7 +232,7 @@ test("an install with var opens only its tool parts and public certificates, by 
   if (!spec) expect.unreachable();
   expect(spec.env?.PATH).toBe(bin);
   expect(spec.toolchains.filter((path) => path.startsWith(f.base)).sort()).toEqual(
-    [bin, cellar, certs, publicCerts, pem, config, external].sort(),
+    [bin, cellar, certs, publicCerts, pem, config].sort(),
   );
 });
 

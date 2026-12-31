@@ -75,11 +75,11 @@ function tools(settings: Settings, root: string, reader: boolean) {
     if (!tree) continue;
     // The install itself can hold service settings, tokens, databases and logs, so only its tool parts open.
     const etc = directory(join(parent, "etc"));
-    const closed = [etc, directory(join(parent, "var"))].filter((folder) => folder !== undefined);
     for (const name of installParts) {
       try {
-        const part = real(join(parent, name));
-        if (!inside(part, parent) && !closed.some((folder) => overlaps(folder, part))) grant(part);
+        // A link could stand for any other folder, such as a project's `conf -> config`.
+        const part = join(parent, name);
+        if (real(part) === part) grant(part);
       } catch {
         // This install has no such part.
       }
