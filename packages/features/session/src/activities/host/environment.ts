@@ -133,8 +133,11 @@ export async function requestEnvironment(root: string, request: Target) {
   }
 }
 
-/** Only the local control worker can ask for a build. It never supplies a path, proxy grant or image. */
-export async function serveEnvironments(host: SessionHostOptions, brief: string | false, build?: Build) {
+/**
+ * Only the local control worker can ask for a build. It never supplies a path, proxy grant or image.
+ * With `"no-image"`, for work that runs in no image, a new item is answered without a pin.
+ */
+export async function serveEnvironments(host: SessionHostOptions, brief: string | false, build?: Build | "no-image") {
   const { root } = host;
   await privateParent(root);
   // A full project path can exceed the platform's Unix socket path limit.
@@ -163,6 +166,8 @@ export async function serveEnvironments(host: SessionHostOptions, brief: string 
       const pin = await ticketEnvironment(root, itemId);
       if (pin) {
         requireHost(pin.repository === repository && pin.baseRevision === baseRevision, "environment_target_changed");
+        phase = transition(phase, "reuse");
+      } else if (build === "no-image") {
         phase = transition(phase, "reuse");
       } else {
         phase = transition(phase, "build");
