@@ -93,6 +93,7 @@ A second writer on its initial pass may leave the first writer's commit unchange
 The reviewer must be independent of both writers unless the project permits review by its sole provider.
 An earlier run of the writer's assignment counts as a writer too, even if it ended without a result, because its files can be part of the change.
 A later reviewer gets the previous objections that pass the label and secret checks, quoted as untrusted data.
+It also gets the change's own difference to the target branch, and only something in it can be more than the ticket asks.
 It compares with the previous head only when the complete review still stands and every objection can be shown.
 A proved join supplies the comparison on a new base.
 Otherwise the reviewer checks the target's interaction with the change or the resolution against Git's conflicted tree.

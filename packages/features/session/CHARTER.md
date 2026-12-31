@@ -748,7 +748,10 @@ Host names can come from the command, so up to 20 scanned lines appear in their 
 The command keeps its full 40,000-byte output budget.
 With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
 Then `run` calls Git directly with the pinned revisions and accepts only `git diff BASE HEAD`, `git diff --stat BASE HEAD` and `git diff BASE HEAD -- PATH`.
-A later review uses `fullBaseRevision` only for generated file attributes.
+A later review also accepts these three commands with `fullBaseRevision` as BASE, which show what the change itself adds to the target branch.
+The review rules use that difference only to decide whether the change does more than the ticket asks.
+`reviewRules` of `./activities` words those rules and is exported so that a test can hold them against these commands.
+Generated file attributes come from `fullBaseRevision` whenever it is given.
 Everything after `-- ` is one literal path.
 A path with no changes is refused.
 Git shows the diff as text even for files marked binary.
