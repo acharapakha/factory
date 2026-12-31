@@ -406,7 +406,7 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 - `roundScope` reads a ticket's scope decision or sends one from the existing round design turn after three review objections.
   It checks the live turn and its labels.
   Writers and reviewers get the current decision verbatim from the tracker-backed reader.
-  A later owner decision takes precedence.
+  It follows the owner's decisions in the objective, and an owner's decision takes precedence, whichever came first.
   After the decision a review checks only whether its required points and open objections are settled and whether the last correction broke something.
   A full review of a rewrite also gets the diff since the last review, so it can tell what the correction broke from what was already missing.
   Without that diff it counts something as broken only if the code or an earlier objection shows that it worked before, and notes the rest.

@@ -1631,7 +1631,10 @@ describe("objective", () => {
       expect((await talk())?.entries.map((e) => e.state)).toStrictEqual(["received"]);
       expect<unknown>(await input()).toStrictEqual([["remark", receipt.resultingRef?.id, "received"]]);
       const third = await next();
-      expect(third.content.objective).toBe(first.content.objective);
+      // Delivered once as a remark, it stays among the decisions.
+      expect(third.content.objective).toStartWith(first.content.objective);
+      expect(third.content.objective).toEndWith(JSON.stringify({ decisions: [text] }));
+      expect(third.content.objective).not.toContain('{"remarks":');
       if ((await finish(third.execution)).turnOutcome !== "result") expect.unreachable();
     });
 
@@ -1702,6 +1705,42 @@ describe("objective", () => {
     expect((await talk())?.entries.map((e) => e.state)).toStrictEqual(["pending"]);
     await finish(first.execution, "continue");
     expect((await next()).content.objective).toContain(JSON.stringify({ remarks: [text] }));
+  });
+
+  // Why: a writer that no longer saw the first rule built exactly what it had ruled out.
+  it("every later writer gets all of the owner's decisions in order, like the reviewers", async () => {
+    const { s, run, post, text, finish } = await writing();
+    const { itemId } = run;
+    const start = (name: string, options: Parameters<typeof startRun>[2] = { writing: baseRevision }) =>
+      startRun(s, name, { item: "writing", ...options });
+    await post();
+    await finish((await present(s, run)).execution, "continue");
+    await giveUp(s, run, { tag: "failed", reason: "recovery_exhausted" });
+
+    const second = await start("second");
+    const { execution, content } = await present(s, second);
+    expect(content.objective).toContain(JSON.stringify({ decisions: [text] }));
+    expect(content.objective).not.toContain('{"remarks":');
+    await finish(execution, "continue");
+    await giveUp(s, second, { tag: "failed", reason: "recovery_exhausted" });
+
+    const third = await start("third");
+    const rule = "Never rename the file.";
+    expect((await post(third.runId, "rule", "1", rule)).disposition).toBe("applied");
+    const note = "Add a test.";
+    // The fixture dates this note before both rules.
+    await citeOwner(s, itemId, "note", note);
+    await keepShipRecord(s.context, "sent_back", "approval", async () => ({
+      subjectId: itemId,
+      body: { approvalId: "approval", number: 1, citationRef: "note" },
+    }));
+    const decisions = JSON.stringify({ decisions: [note, text, rule] });
+    const last = (await present(s, third)).content.objective;
+    expect(last).toContain(decisions);
+    expect(last).toContain(JSON.stringify({ owner: [note] }));
+    expect(last).toContain(JSON.stringify({ remarks: [rule] }));
+    const review = await start("review", { assignment: "review", reviews: headRevision });
+    expect((await present(s, review)).content.objective).toContain(decisions);
   });
 
   // A remark must have an item and a place in its conversation even when written outside the command handler.
@@ -1820,7 +1859,9 @@ describe("objective", () => {
     expect<unknown>(await state()).toStrictEqual([undefined, [[second.runId, "received"]]]);
 
     const third = await start("third", { writing: baseRevision });
-    if ((await present(s, third)).content.objective.includes(JSON.stringify(text))) expect.unreachable();
+    const { objective } = (await present(s, third)).content;
+    expect(objective).toEndWith(JSON.stringify({ decisions: [text] }));
+    expect(objective).not.toContain('{"remarks":');
     expect<unknown>(await state()).toStrictEqual([third.runId, [[second.runId, "received"]]]);
   });
 
@@ -1835,7 +1876,8 @@ describe("objective", () => {
     ]);
     const second = await startRun(s, "second", { item: "writing", writing: baseRevision });
     const other = await present(s, second);
-    if (other.content.objective.includes(JSON.stringify(text))) expect.unreachable();
+    expect(other.content.objective).toEndWith(JSON.stringify({ decisions: [text] }));
+    expect(other.content.objective).not.toContain('{"remarks":');
     expect((await talk())?.entries.map((e) => [e.runId, e.state])).toStrictEqual([[run.runId, "pending"]]);
     await finish(execution, "continue");
     if ((await finish(other.execution)).turnOutcome !== "result") expect.unreachable();
@@ -2000,7 +2042,9 @@ describe("objective", () => {
     expect(content.objective).not.toMatch(/"o2"|"Old"/);
     expect(await s.received(run.runId)).toStrictEqual(["ask", "tracker"]);
     await finish(execution, "continue");
-    if ((await next()).content.objective !== "Change the name") expect.unreachable();
+    const later = (await next()).content.objective;
+    expect(later).toEndWith(JSON.stringify({ decisions: [{ question: "Which spelling?", selected: "Both" }] }));
+    expect(later).not.toContain('{"remarks":');
   });
 
   it("a review quotes the posted question, chosen words and owner return with their sources", async () => {
@@ -2049,7 +2093,7 @@ describe("objective", () => {
   });
 
   // An answer belongs to the work of the run that asked. A direct remark given beside it goes on alone.
-  it("a writer on another assignment gets the direct remark, but not the answer", async () => {
+  it("a writer on another assignment gets the direct remark, and the answer only as a decision", async () => {
     const box = await mailbox();
     const { s, run, input, post, talk, text, finish } = box;
     await firstMove(s, run.runId, "provisioning");
@@ -2059,7 +2103,9 @@ describe("objective", () => {
     const replacement = await takeOver(s, "another");
     const { execution, content } = await present(s, replacement);
     if (!content.objective.includes(JSON.stringify(text))) expect.unreachable();
-    expect(content.objective).not.toMatch(/Which spelling/);
+    const answer = { question: "Which spelling?", selected: "Both" };
+    expect(content.objective).toContain(JSON.stringify({ decisions: [answer, text] }));
+    expect(content.objective).toContain(JSON.stringify({ remarks: [text] }));
     if ((await finish(execution)).turnOutcome !== "result") expect.unreachable();
     expect((await talk())?.entries.map((e) => [e.runId, e.state])).toStrictEqual([[replacement.runId, "received"]]);
     expect(await answers(box)).toStrictEqual([[run.runId, "cancelled"]]);
@@ -2787,7 +2833,9 @@ describe("objective", () => {
       const second = await next();
       expect(second.content.objective).toMatch(expired ? /"recommended":"Both"/ : /"selected":"Old"/);
       await finish(second.execution, "continue");
-      expect((await next()).content.objective).not.toMatch(/Keep both names/);
+      const later = (await next()).content.objective;
+      expect(later).not.toMatch(/"recommended"|"remarks"/);
+      expect(later.includes('"selected":"Old"')).toBe(!expired);
       expect((await readConversation(owner, itemId))?.entries.map((e) => e.state)).toStrictEqual(
         expired ? ["cancelled"] : ["answered", "received"],
       );
