@@ -12,6 +12,11 @@ export const WORKSPACE_TOOL_NAMES: readonly string[] = definitions.map(({ name }
 export interface WorkspaceToolsOptions extends ToolOptions {
   /** This run's token: at least 256 random bits, in base64url or hex. Only its hash is kept. */
   readonly token: string;
+  /**
+   * Searches all that a writer's request holds before it is answered. Undefined: it could not be read. False: it holds
+   * a protected value, and a call must not run.
+   */
+  readonly given?: (bytes: Uint8Array | undefined) => Promise<boolean>;
 }
 
 export interface WorkspaceToolsServer {
@@ -42,6 +47,8 @@ interface Request {
   readonly id: Id | undefined;
   readonly method: string;
   readonly params: Readonly<Record<string, unknown>>;
+  /** All that was sent, with escapes decoded. Parsing drops a repeated name, but the agent wrote it too. */
+  readonly sent: string;
 }
 const record = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -62,11 +69,25 @@ async function readBody(request: IncomingMessage): Promise<Buffer | undefined> {
 
 function parse(body: Buffer): Request | undefined {
   try {
-    const message: unknown = JSON.parse(body.toString());
+    // Bytes that are no text must not be replaced: nobody could search them.
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
+    // An answer can repeat a number in another notation.
+    const numbers: number[] = [];
+    const message: unknown = JSON.parse(text, (_, value) => {
+      if (typeof value === "number") numbers.push(value);
+      return value;
+    });
     if (!record(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") return undefined;
     if (message.id !== undefined && !isId(message.id)) return undefined;
     if (message.params !== undefined && !record(message.params)) return undefined;
-    return { id: message.id, method: message.method, params: message.params ?? {} };
+    // Valid JSON has a backslash only in an escape.
+    const decoded = text.replace(/\\(?:u[0-9a-fA-F]{4}|.)/g, (part) => JSON.parse(`"${part}"`));
+    return {
+      id: message.id,
+      method: message.method,
+      params: message.params ?? {},
+      sent: [decoded, ...numbers].join("\n"),
+    };
   } catch {
     return undefined;
   }
@@ -79,7 +100,7 @@ function parse(body: Buffer): Request | undefined {
 export async function serveWorkspaceTools(
   options: WorkspaceToolsOptions,
 ): Promise<Result<WorkspaceToolsServer, { readonly kind: "weak_token" | "invalid_review" | "listen_failed" }>> {
-  const { token, ...rest } = options;
+  const { token, given, ...rest } = options;
   if (!/^[A-Za-z0-9_-]{43,512}$/.test(token)) return err({ kind: "weak_token" });
   if (rest.review) {
     const { baseRevision, headRevision, fullBaseRevision } = rest.review;
@@ -108,8 +129,16 @@ export async function serveWorkspaceTools(
   }
   const failure = (id: Id | null, code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } });
 
-  async function callTool(id: Id, params: Request["params"], response: ServerResponse) {
-    if (running.has(id)) return send(response, 200, failure(id, -32600, "this request ID is in use"));
+  async function callTool(
+    id: Id,
+    params: Request["params"],
+    response: ServerResponse,
+    search: () => Promise<boolean | undefined>,
+  ) {
+    if (running.has(id)) {
+      await search();
+      return send(response, 200, failure(id, -32600, "this request ID is in use"));
+    }
     const controller = new AbortController();
     running.set(id, controller);
     // The CLI is gone or gave up. Nobody would read the answer, so the command ends too.
@@ -133,7 +162,12 @@ export async function serveWorkspaceTools(
     }
     let answer: unknown;
     try {
-      const result = typeof name === "string" ? await tools.call(name, input, controller.signal) : undefined;
+      const refused = (await search()) === false;
+      const result = refused
+        ? { text: "Error: the call was not run because it contains a protected value.", isError: true }
+        : typeof name === "string"
+          ? await tools.call(name, input, controller.signal)
+          : undefined;
       if (result?.isError) failed(result.text);
       else answered();
       answer = result
@@ -159,18 +193,25 @@ export async function serveWorkspaceTools(
     }
     if (request.url !== "/mcp") return send(response, 404);
     if (request.method !== "POST") return send(response, 405);
-    const body = await readBody(request);
+    const body = await readBody(request).catch(() => undefined);
+    const message = body && parse(body);
+    if (!message) await given?.(undefined);
     if (!body) {
       response.setHeader("connection", "close");
       return send(response, 413, failure(null, -32600, `the request is larger than ${maxBodyBytes} bytes`));
     }
-    const message = parse(body);
     if (!message) return send(response, 400, failure(null, -32600, "expected one JSON-RPC request"));
     const { id, method, params } = message;
-    if (id === undefined) {
-      if (method === "notifications/cancelled" && isId(params.requestId)) running.get(params.requestId)?.abort();
-      return send(response, 202);
-    }
+    const search = async () => {
+      // An escape can stand for half a character. It has no bytes, so the search can't see all that was sent.
+      if (!message.sent.isWellFormed()) await given?.(undefined);
+      return given?.(Buffer.from(message.sent));
+    };
+    if (id !== undefined && method === "tools/call") return callTool(id, params, response, search);
+    if (id === undefined && method === "notifications/cancelled" && isId(params.requestId))
+      running.get(params.requestId)?.abort();
+    await search();
+    if (id === undefined) return send(response, 202);
     const reply = (result: unknown) => send(response, 200, { jsonrpc: "2.0", id, result });
     switch (method) {
       case "initialize":
@@ -184,8 +225,6 @@ export async function serveWorkspaceTools(
         return reply({});
       case "tools/list":
         return reply({ tools: tools.definitions });
-      case "tools/call":
-        return callTool(id, params, response);
       default:
         return send(response, 200, failure(id, -32601, "unknown method"));
     }

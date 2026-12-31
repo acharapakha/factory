@@ -185,6 +185,7 @@ function scenario() {
     runResult: async (id) => `of-${id}`,
     changeSummary: async (_, id) => summaries.get(id),
     returns: async () => history,
+    itemAttemptUsage: async () => [],
     shipRecord: async (_, id) => ({ body: history.find((entry) => entry.recordId === id)?.body }),
     shipRecords: async () => joins,
     effect: async () => null,

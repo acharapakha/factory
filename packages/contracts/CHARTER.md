@@ -105,6 +105,8 @@ A draft launch workspace can also mark when another writing stage follows or whe
   An entry without a line carries the last observed agent event.
   A report line can also carry a fixed conversation recovery message.
   The shared status sentence uses these reports and activity times only in `now`.
+- On `getWorkReason` the SDK passes bounded lines of untrusted build output to the optional `onEnvironmentFailure` callback.
+  It ignores a missing or malformed `Factory-Environment-Failure` header.
 - On list and status reads the SDK passes the checked `Factory-Tracker-Status` header to the optional `onTrackerStatuses` callback.
   The entries follow response row order and give the tracker state and read time for taken-over work.
   A missing header or entry means the tracker state is unknown.

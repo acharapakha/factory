@@ -35,6 +35,16 @@ export const matchingRun = declare<[string, string, string, string, string], boo
   "select from public.runs where run_id=$1 and item_id=$2 and traversal_id=$3 and assignment_id=$4 and provider=$5",
   () => true,
 );
+/** What the other runs of the same task have received. A new writer can go on from the files that one of them left. */
+export const earlierRunLabels = declare<[item: string, assignment: string, run: string], C.Labels>(
+  "callback",
+  `select distinct e.value from public.runs r cross join lateral jsonb_array_elements(public.run_labels(r.run_id)) e
+ where r.item_id=$1 and r.assignment_id=$2 and r.run_id<>$3`,
+  (r) => {
+    if (!C.validateLabels(r.value)) throw new Error("Invalid context labels");
+    return r.value;
+  },
+);
 export const saveAssembly = declare<[string, string, ...Execution, string, Buffer, string, string, string], boolean>(
   "callback",
   `insert into public.session_assemblies select $1,$2,$3,$4,$5,snapshot_id,$7,$8,$9

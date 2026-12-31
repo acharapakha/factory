@@ -300,8 +300,8 @@ async function setup(facts: Facts = {}) {
       },
     },
   };
-  const attempt = async (sessionId: string, attemptId = sessionId): Promise<AssemblyRequest> => {
-    const { runId, attemptId: checked } = aFence({ runId: "run", attemptId });
+  const attempt = async (sessionId: string, attemptId = sessionId, run = "run"): Promise<AssemblyRequest> => {
+    const { runId, attemptId: checked } = aFence({ runId: run, attemptId });
     const fence = await fenceAttempt(
       context,
       { projectId, runId, variant: "new_attempt", attemptId: checked, requestId: attemptId },
@@ -390,6 +390,19 @@ describe("assembly", () => {
     expect(content.rules).toMatch(/The workspace already holds your earlier change to this ticket/);
     expect(content.rules).toMatch(new RegExp(`git diff ${workspace.baseRevision} HEAD`));
     expect(content.rules).toMatch(/Don't quote it or speak of it in a commit message/);
+  });
+
+  // Why: a writer can go on from the files that another run of its task left, and those came from what that run had read.
+  it("a writer takes over the labels of the earlier runs of its task", async () => {
+    const earlier = { diffDigest: digest("diff"), labels: { ...labels, untrusted: true, uSources: ["website"] } };
+    const facts: Facts = { earlier };
+    const { attempt, assemble, context } = await setup(facts);
+    assembled(await assemble(await attempt("session")));
+    delete facts.earlier;
+    const next = await attempt("next", "next", "next-run");
+    assembled(await assemble(next));
+    const taken = await readRunEvidence(context, next.fence, ({ labels }) => ({ value: labels, labels }));
+    expect(taken.uSources).toContain("website");
   });
 
   // Why: the new run has not read what the earlier one did. Without these labels its change would ship as if it had no source.

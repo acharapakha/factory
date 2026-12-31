@@ -99,7 +99,7 @@ export function liveOutput(output: Prepared["output"], fragmentedText = false) {
 
   function observe(event: RuntimeEvent<Values>) {
     if (!send || failure) return;
-    if (event.type === "assistant.text") {
+    if (event.type === "assistant.text" && !event.dropped) {
       if (typeof event.text !== "string" || !event.text.isWellFormed()) return fail("unavailable");
       // Each piece adds at most one line break.
       size += Buffer.byteLength(event.text) + 1;

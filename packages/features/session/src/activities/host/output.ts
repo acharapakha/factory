@@ -68,6 +68,7 @@ class Payload {
 async function transcript(
   events: AsyncIterable<RuntimeEvent<RuntimeValues>>,
   payload: Payload,
+  visible: Payload,
 ): Promise<OutputReason | undefined> {
   let started = false;
   let ended = false;
@@ -80,8 +81,9 @@ async function transcript(
         break;
       case "assistant.text": {
         const text = event.text;
-        if (!started || typeof text !== "string" || !text.isWellFormed()) return "incomplete";
-        const failure = payload.append(text);
+        // A stop can come before the program named its session. What it still writes is searched too.
+        if ((!started && !event.dropped) || typeof text !== "string" || !text.isWellFormed()) return "incomplete";
+        const failure = payload.append(text) ?? (event.dropped ? undefined : visible.append(text));
         if (failure) return failure;
         break;
       }
@@ -112,11 +114,17 @@ export async function handleOutput(
   input: SessionOutput,
 ): Promise<Result<OutputSummary, OutputError>> {
   let payload: Payload | undefined;
+  let visible: Payload | undefined;
   try {
     const kind = input.kind;
     if (kind === "transcript") {
       payload = new Payload(EXACT_LIMITS.maxInputBytes);
-      const failure = await transcript(input.events, payload);
+      visible = new Payload(EXACT_LIMITS.maxInputBytes);
+      const failure = await transcript(input.events, payload, visible);
+      // Dropped text can stand between two halves of a value, so the visible text is searched on its own too.
+      const shown = visible.bytes;
+      const found = shown.length < payload.bytes.length ? await scan(host, shown) : undefined;
+      if (found) return withhold(host, shown, found);
       if (failure) return withhold(host, payload.bytes, failure);
     } else {
       const size = input.byteLength;
@@ -129,9 +137,10 @@ export async function handleOutput(
       if (failure) return withhold(host, payload.bytes, failure);
     }
 
-    const bytes = payload.bytes;
-    const failure = await scan(host, bytes);
-    if (failure) return withhold(host, bytes, failure);
+    const failure = await scan(host, payload.bytes);
+    if (failure) return withhold(host, payload.bytes, failure);
+    // Dropped text ends here: only what the agent showed is stored.
+    const { bytes } = visible ?? payload;
     if (kind !== "log") {
       try {
         await host.release(kind, bytes);

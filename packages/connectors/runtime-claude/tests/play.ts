@@ -51,6 +51,7 @@ export async function play(
   }
   switch (scenario) {
     case "missing-session-result":
+    case "missing-session-more":
       await line({
         type: "result",
         subtype: "error_during_execution",
@@ -59,6 +60,7 @@ export async function play(
         errors: ["No conversation found with session ID: {{session}}"],
         usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
       });
+      if (scenario === "missing-session-more") await frames([control.frame]);
       return 1;
     case "missing-session-stderr":
       return 1;

@@ -86,8 +86,8 @@ The time before a start, with the wait for the token, is one minute. A turn may 
 - Another account kind, such as an API key: `account_kind_unsupported`.
 - A fixed answer shape: `output_schema_unsupported`.
 - A stop reason other than a finished answer: `stop_reason_unsupported`.
-- A frame this connector doesn't know: `unknown_frame_<type>_<subtype>`, or `unknown_frame` when the line has no usable name.
-  Only letters, digits and `_` are taken over, never anything else of the line.
+- A frame this connector doesn't know: `unknown_frame_<type>_<subtype>`, or `unknown_frame` when its type isn't on the connector's own list.
+  Only names on that list are taken over, never anything else of the line.
   A new program version may need a new adapter version.
   `tests/claude.test.ts` checks the connector’s stream handling with a stand-in.
 - The weekly window of a single model, such as Fable, and the reset times in the answer to `/usage`.

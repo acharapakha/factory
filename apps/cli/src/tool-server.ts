@@ -88,6 +88,7 @@ function item(data: Json, reports: readonly AgentReport[]): Json {
       "status",
       "lastTransitionAt",
       "endReason",
+      "untrustedBuildOutput",
       "waitingApprovals",
       "openQuestion",
       "openQuestionId",

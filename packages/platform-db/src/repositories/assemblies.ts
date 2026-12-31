@@ -99,6 +99,9 @@ export async function recordAssembly(
       // Stored with the launch, so no run sees the earlier change without its labels.
       const earlier = data.content.workspace?.earlier;
       if (earlier) await raise(tx, { kind: "run", id: fence.runId }, earlier.labels, "earlier_try");
+      if (data.content.writer)
+        for (const labels of await tx.query(sql.earlierRunLabels, itemId, assignmentId, fence.runId))
+          await raise(tx, { kind: "run", id: fence.runId }, labels, "earlier_run");
       const { objections } = data.content;
       if (objections) await raise(tx, { kind: "run", id: fence.runId }, objections.labels, "earlier_review");
       if (request.resumeFromDigest) {

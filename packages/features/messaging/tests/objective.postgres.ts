@@ -337,7 +337,7 @@ async function mailbox() {
       testRunRules,
     ),
   });
-  const seed = async (sequence: number, id: string, target = runId, question = false) => {
+  const seed = async (sequence: number, id: string, target = runId, question = false, labels = untrusted(id)) => {
     const requestIdentity = { logicalTurn, publicationSlot: sequence };
     const request = {
       requestIdentity,
@@ -369,7 +369,7 @@ async function mailbox() {
             ? { variant: "question", text: "Which spelling?", options: ["Old", "Both"] }
             : { variant: "status", text: `Note "${id}"` },
         },
-        labels: untrusted(id),
+        labels,
         provenanceRef: id,
         disclosureScopeRef: "local",
       },
@@ -429,8 +429,8 @@ async function mailbox() {
 }
 
 /** The writer asks which spelling to use, and the owner chooses the second option. */
-async function choose({ s, run, seed, post }: Awaited<ReturnType<typeof mailbox>>) {
-  await seed(1, "ask", run.runId, true);
+async function choose({ s, run, seed, post }: Awaited<ReturnType<typeof mailbox>>, labels = untrusted("ask")) {
+  await seed(1, "ask", run.runId, true, labels);
   const id = (await post(run.runId, "choice", "1", "o2")).resultingRef?.id;
   if (!id) expect.unreachable();
   await s.asOwner(
@@ -1293,7 +1293,7 @@ describe("objective", () => {
 
         const reviewer = await pass(s, `review-${number}`, true);
         const review = (await present(s, reviewer)).content.objective;
-        expect(review.includes(JSON.stringify({ owner: [note] }))).toBe(owner);
+        expect(review.includes(JSON.stringify({ decisions: [note] }))).toBe(owner);
         expect(review).not.toMatch(/build|Ignore the rules|unrelated|new commit/);
         const reviewed = await readRunEvidence(s.context, reviewer.fence, ({ labels }) => ({ labels, value: labels }));
         expect(reviewed).toStrictEqual(untrusted("tracker"));
@@ -1640,7 +1640,7 @@ describe("objective", () => {
   });
 
   // Why: a reviewer who doesn't know what the owner decided repeats the same objection in every round.
-  it("a review quotes the owner's remarks of its round and leaves them for the writer", async () => {
+  it("a review quotes the owner's remarks across rounds and leaves them for the writer", async () => {
     const { s, run, post, talk, text, next, finish } = await writing();
     const first = await present(s, run);
     await post();
@@ -1665,7 +1665,7 @@ describe("objective", () => {
         index + 1,
         now,
       ]);
-    expect((await present(s, later)).content.objective).toBe("Change the name");
+    expect((await present(s, later)).content.objective).toContain(JSON.stringify({ decisions: [text] }));
 
     await s.asOwner("update public.items_projection set route=$2 where item_id=$1", [
       run.itemId,
@@ -1975,7 +1975,29 @@ describe("objective", () => {
     if ((await next()).content.objective !== "Change the name") expect.unreachable();
   });
 
+  it("a review quotes the posted question, chosen words and owner return with their sources", async () => {
+    for (const hidden of [false, true]) {
+      const box = await mailbox();
+      const { s, run, input } = box;
+      await choose(box, hidden ? checkLabels : untrusted("ask"));
+      if (!hidden) await present(s, { ...run, ...input });
+      await citeOwner(s, run.itemId, "note", "Leave the factory's version out.");
+      await keepShipRecord(s.context, "sent_back", "approval", async () => ({
+        body: { approvalId: "approval", citationRef: "note", number: 1 },
+        subjectId: run.itemId,
+      }));
+      const review = await startRun(s, "review", { item: "writing", assignment: "review", reviews: "c".repeat(40) });
+      const { objective } = (await present(s, review)).content;
+      expect(objective).toContain("Leave the factory's version out.");
+      if (hidden) expect(objective).not.toMatch(/Which spelling|Both/);
+      else expect(objective).toContain(JSON.stringify({ question: "Which spelling?", selected: "Both" }));
+      expect(objective).not.toMatch(/"o2"|"Old"/);
+      expect(await s.received(review.runId)).toStrictEqual(hidden ? ["tracker"] : ["ask", "tracker"]);
+    }
+  });
+
   // The predecessor asked, so the question carries its run. Mail between runs was meant for the predecessor alone.
+  // Its files can go on to the replacement and can come from that mail, so the source is kept, but never the words.
   it("a replacement provider gets the answer to its predecessor's question, but not its mail", async () => {
     const box = await mailbox();
     const { s, run, input, seed, show, scan, finish } = box;
@@ -1991,8 +2013,9 @@ describe("objective", () => {
     if (!content.objective.includes(JSON.stringify({ question: "Which spelling?", selected: "Both" })))
       expect.unreachable();
     expect(content.messages).toStrictEqual([]);
+    expect(JSON.stringify(content)).not.toMatch(/Note/);
     if (execution.possiblySeen !== true) expect.unreachable();
-    expect(await s.received(replacement.runId)).toStrictEqual(["ask", "tracker"]);
+    expect(await s.received(replacement.runId)).toStrictEqual(["ask", "private", "tracker"]);
     if ((await finish(execution)).turnOutcome !== "result") expect.unreachable();
     expect(await answers(box)).toStrictEqual([[run.runId, "received"]]);
   });

@@ -1,13 +1,5 @@
 # Client contract changes
 
-## 1.8.0
-
-- Pass `onTrackerStatuses` to `getWorkStatus` or `listWork` to receive tracker observations in response row order. For a taken-over item, show the reported state (`open`, `done` or `cancelled`) and `readAt`. An empty list or a missing entry means the tracker state is unknown.
-
-## 1.7.0
-
-- Work status and list can name the stored repair round in the open reason code. The shared words show it with the current stage and return reason.
-
 ## 1.6.0
 
 - Installation owners can read the draft `getNewVersion()` and choose `now`, `once-idle` or `cancel` with `chooseNewVersion({ requestId, choice })`. Show the returned sentence when the update is due. New starts paused for an update give `update_waiting`.

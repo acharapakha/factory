@@ -232,10 +232,17 @@ export function emptyRegistry(env: NodeJS.ProcessEnv = process.env): Registry {
       try {
         parsed = parseArgs({ args: argv.slice(0, at), options: GLOBALS, allowPositionals: true });
         if (at !== undefined) {
-          verb = verbs.get(argv[at] ?? "");
+          // Keep "ticket <key>" a preview even for a ticket named "start" or "status".
+          const subcommand = argv[at + 1];
+          const grouped =
+            argv[at] === "ticket" &&
+            (subcommand === "start" || subcommand === "status") &&
+            argv[at + 2] !== undefined &&
+            !argv[at + 2]?.startsWith("-");
+          verb = verbs.get(grouped ? subcommand : (argv[at] ?? ""));
           if (verb === undefined) return fail("usage", `unknown command; see ${PROGRAM} --help`);
           parsed = parseArgs({
-            args: argv.toSpliced(at, 1),
+            args: argv.toSpliced(at, grouped ? 2 : 1),
             options: { ...verb.options, ...GLOBALS },
             allowPositionals: true,
           });

@@ -931,7 +931,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       await move({ type: "binding_exhausted" });
     }
     if (interrupted()) return;
-    log.info("Requesting a fresh run after a provider refusal. Unfinished edits will be lost.", {
+    log.info("Requesting a fresh run after a provider refusal. A writer goes on from the files of this one.", {
       runId,
       provider: chosen?.provider,
       cause,
