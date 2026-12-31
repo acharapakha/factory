@@ -20,8 +20,18 @@ The connector imports the container-runtime port and Node built-ins.
 
 ## Interface
 
-`machineProfile` renders the rules from the specification and, for Apple tools, the two resolved user folders.
-Commands can read the optional `skills` folder but not change it, and one that overlaps a writable folder is refused.
+`machineProfile` renders the rules from the specification and, for Apple tools outside reader mode, the two resolved user folders.
+In both modes, commands can read the optional `skills` folder but cannot change it.
+The profile rejects a `skills` folder that overlaps a writable folder.
+With `reader`, commands can read the workspace, home, cache and optional `reader.kept` folder.
+Under `/usr`, readers get system read access only to `/usr/bin`, `/usr/lib`, `/usr/libexec` and `/usr/share`, so `/usr/local` stays private unless the host grants it separately.
+The run's temporary folder (`TMPDIR`) must be separate from those folders and is the only writable tree outside `/dev`.
+Readers cannot use `fcntl` commands 80 and 110 to change files through read-only descriptors.
+Reader paths supplied by the host must be outside `/dev`.
+Under `/dev`, readers can read `null`, `zero`, `random`, `urandom` and the `fd` tree and write only to `null`, `tty` and the `fd` tree.
+The reader profile grants no device ioctls, POSIX shared memory or semaphores, or Mach service lookups.
+Readers cannot use `KERN_PROCARGS2` to read the arguments or environment of processes outside their sandbox.
+Readers require an empty `localPorts` list and cannot connect, bind or listen over TCP.
 `checkMachine` returns a reason for unavailability or null after testing process discovery and termination.
 `machineCommands` exposes a subset of the container-runtime port for one run per instance.
 The first call to `exec` or `stop` binds the instance to a container ID and scope, and both operations refuse any other ID or scope.
@@ -32,12 +42,12 @@ A command that needs an output scanner is refused.
 
 ## Threat model
 
-Commands can read the arguments and environment variables of other processes owned by the same user because Seatbelt does not gate that access.
-They can see that files exist through metadata.
-Outgoing connections go only to the named local TCP ports, so the internet is reached through a proxy on one of them.
+Outside reader mode, commands can read the arguments and environment variables of other processes owned by the same user.
+In both modes, commands can see that files exist through metadata.
+Outside reader mode, outgoing connections go only to the named local TCP ports, so the internet is reached through a proxy on one of them.
 A test server on any other port can listen but not be reached.
 Rules that open all local ports and deny some were tried: Seatbelt then leaves some denied ports open.
-Apple tools also share the user's temporary and cache folders with other programs.
+Outside reader mode, Apple tools also share the user's temporary and cache folders with other programs.
 
 ## State
 

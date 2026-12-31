@@ -434,6 +434,22 @@ describe("terminal", () => {
     });
   }
 
+  // Why: a person must see which test holds a ticket up without searching the output.
+  it("status names the failed test and its time limit", async () => {
+    const { run } = await setup("failed-check");
+    const plain = await run("status", "item-1");
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(plain.stdout).toContain(
+      [
+        "The factory's check failed on the agent's last finished commit: \"pnpm run check:changed\"",
+        '  "(fail) store > keeps order [5000.10ms]"',
+        '  "  ^ this test timed out after 5000ms."',
+      ].join("\n"),
+    );
+    const json = await run("status", "item-1", "--json");
+    expect(JSON.parse(json.stdout).failedCheck.output).toContain("store > keeps order");
+  });
+
   // Why: the owner pays with time and tokens. New and cached input together mislead, and so does a sum with a turn missing.
   it("status says what the item used and which turns are not in it", async () => {
     const text = async (scenario: string) => (await (await setup(scenario)).run("status", "item-1")).stdout;

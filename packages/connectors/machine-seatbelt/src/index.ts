@@ -148,7 +148,9 @@ interface Commands {
 export function machineCommands(spec: MachineSpec, deps: MachineDeps = local): Commands {
   const profile = machineProfile(
     spec,
-    spec.apple ? [deps.getconf("DARWIN_USER_TEMP_DIR"), deps.getconf("DARWIN_USER_CACHE_DIR")] : undefined,
+    spec.apple && !spec.reader
+      ? [deps.getconf("DARWIN_USER_TEMP_DIR"), deps.getconf("DARWIN_USER_CACHE_DIR")]
+      : undefined,
   );
   const { workspace, marker, home, temp } = spec;
   const active = new Set<Child>();
