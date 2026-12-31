@@ -1371,6 +1371,12 @@ describe("factory", () => {
     ];
     const stack = readStack(JSON.stringify({ services }));
     expect(stack.published).toEqual(expect.arrayContaining([14317, 14318]));
+    // A running stack may have other ports than the settings now say, and a port may be left to the system.
+    services.jaeger.ports.push({ target: 16686, published: "0" });
+    const publishers = [{ PublishedPort: 0 }, { PublishedPort: 50000 }];
+    const { published } = readStack(JSON.stringify({ services }), `${JSON.stringify({ Publishers: publishers })}\n`);
+    expect(published).toEqual(expect.arrayContaining([0, 50000]));
+    expect(published?.filter((port) => port === 0)).toHaveLength(1);
     const runner = (enabled: string) => {
       const env = { PATH: bin, FACTORY_TELEMETRY: enabled, FACTORY_OTLP_TRACES_URL: "http://example.org/v1/traces" };
       const programs = plan(places("/home/x/.factory"), stack, machine, env, {

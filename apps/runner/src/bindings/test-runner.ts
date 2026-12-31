@@ -75,8 +75,9 @@ export async function recoverReproductions(
       if (error.code !== "ENOENT") throw error;
     });
     if (onThisMachine) {
-      if (!machine || !(await endMachine(machine, scratch))) throw new Error("Test sandbox removal failed");
+      // The checkout goes first: a command that was still starting, and so is not yet found, then finds no test.
       if (!(await workspace.remove(scope)).ok) throw new Error("Test workspace removal failed");
+      if (!machine || !(await endMachine(machine, scratch))) throw new Error("Test sandbox removal failed");
       await unlink(join(folder, runId));
       continue;
     }

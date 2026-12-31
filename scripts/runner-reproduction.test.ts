@@ -126,6 +126,7 @@ describe("runner reproduction", () => {
     const lines: string[] = [];
     const opened: object[] = [];
     const ended: string[] = [];
+    const checkouts: boolean[] = [];
     let stuck = false;
     const machine: MachineHost = {
       async open(options) {
@@ -146,6 +147,7 @@ describe("runner reproduction", () => {
       },
       async end(scratch) {
         ended.push(scratch);
+        checkouts.push(existsSync((opened.at(-1) as { workspace: string }).workspace));
         return !stuck;
       },
     };
@@ -173,6 +175,8 @@ describe("runner reproduction", () => {
     expect(existsSync(left)).toBe(true);
     stuck = false;
     await recover();
+    // A restart removes the checkout before it looks for what still runs.
+    expect(checkouts).toEqual([true, true, false, false]);
     expect({ runs: readdirSync(runs), scratch: existsSync(left) }).toEqual({ runs: [], scratch: false });
   });
 

@@ -121,8 +121,9 @@ export function addresses(env: NodeJS.ProcessEnv) {
 }
 /** A test run on this machine may connect to every port from 49152 up, for the test's own servers. */
 function keepBelowTestPorts(ports: readonly number[]) {
-  const high = ports.find((port) => port >= 49152);
-  if (high)
+  // A port that isn't fixed may be any.
+  const high = ports.find((port) => !(port > 0 && port < 49152));
+  if (high !== undefined)
     throw new Refused(`A project that runs on this machine needs the factory's ports below 49152, not ${high}.`);
 }
 const INSTANCE_ID = "local";
@@ -151,7 +152,7 @@ export interface Stack {
   readonly postgresPort: number;
   readonly temporalPort: number;
   readonly tracesPort?: number;
-  /** Every port that Compose publishes on this computer. */
+  /** The ports that Compose publishes on this computer, as set and as a running stack has them. 0: not fixed. */
   readonly published?: readonly number[];
   readonly passwords: Readonly<Record<string, string>>;
 }
@@ -868,8 +869,11 @@ export function stackState(config: string, running: string | undefined, strict =
 }
 
 const ROLE = /^FACTORY_(\w+)_PASSWORD$/;
-/** Reads the stack's resolved settings from Compose, which holds the defaults and applies `.env`. */
-export function readStack(config: string): Stack {
+/**
+ * Reads the stack's resolved settings from Compose, which holds the defaults and applies `.env`. A stack that runs
+ * already may have been started with other ports, which `running`, the answer of `compose ps`, tells.
+ */
+export function readStack(config: string, running = ""): Stack {
   const { services } = JSON.parse(config);
   const port = (service: string) => Number(services[service].ports[0].published);
   const roles: Env = services["postgres-bootstrap"].environment;
@@ -878,9 +882,17 @@ export function readStack(config: string): Stack {
     database: services.postgres.environment.POSTGRES_DB,
     postgresPort: port("postgres"),
     temporalPort: port("temporal"),
-    published: Object.values<{ ports?: { published?: string }[] }>(services).flatMap(({ ports = [] }) =>
-      ports.map(({ published }) => Number(published)),
-    ),
+    published: [
+      ...Object.values<{ ports?: { published?: string }[] }>(services).flatMap(({ ports = [] }) =>
+        ports.map(({ published }) => Number(published) || 0),
+      ),
+      // Publishers also names ports that are only exposed, with 0.
+      ...running
+        .split("\n")
+        .filter((line) => line.trim())
+        .flatMap((line): { PublishedPort: number }[] => JSON.parse(line).Publishers ?? [])
+        .flatMap(({ PublishedPort }) => (PublishedPort ? [PublishedPort] : [])),
+    ],
     ...(tracesPort && { tracesPort: Number(tracesPort) }),
     passwords: Object.fromEntries(
       Object.entries(roles).flatMap(([name, password]) => {
@@ -1556,7 +1568,11 @@ async function checkPrerequisites(
     );
   if (config === undefined)
     throw new Error(`The local stack's settings are not valid.${resume ? "" : " Run: pnpm stack:up"}`);
-  const stackNow = async () => stackState(config, await stackCommand(run, env, "ps", "--format", "json"), resume);
+  let running: string | undefined;
+  const stackNow = async () => {
+    running = await stackCommand(run, env, "ps", "--format", "json");
+    return stackState(config, running, resume);
+  };
   const state = await stackNow();
   if (mode === "update" && state !== "up") throw new Error("The running stack must be healthy to check an update.");
   if (state === "unclear" && installedStart)
@@ -1566,7 +1582,7 @@ async function checkPrerequisites(
       "The local stack runs only in part, or Docker doesn't say. Run: " +
         (resume ? "pnpm stack:down, then resume again." : "pnpm stack:up or pnpm stack:down"),
     );
-  const stack = readStack(config);
+  const stack = readStack(config, running);
   if (mode === "update") {
     for (const [role, password] of Object.entries(stack.passwords))
       checkPassword(join(at.secrets, "postgres", role), password);
