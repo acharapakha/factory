@@ -66,6 +66,8 @@ describe("launch", () => {
       const portFile = (project: string) =>
         start.calls.find((p) => p.name === `runner ${project}`)?.env.FACTORY_PROXY_PORT_FILE;
       expect(portFile(PROJECT)).toBeUndefined();
+      const home = (project: string) => start.calls.find((p) => p.name === `runner ${project}`)?.env.FACTORY_HOME;
+      expect([home(PROJECT), home(id(2))]).toStrictEqual([undefined, fixture.at.home]);
       const file = portFile(id(2));
       if (!file) expect.unreachable();
       expect(dirname(file)).not.toBe(fixture.at.proxy);

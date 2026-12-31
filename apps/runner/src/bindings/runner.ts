@@ -42,6 +42,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_ENVIRONMENT",
   "FACTORY_HAND_BACK_TRIAL",
   "FACTORY_HELPERS",
+  "FACTORY_HOME",
   "FACTORY_HOST_ID",
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
@@ -100,6 +101,8 @@ export interface HostSettings {
   readonly traces?: { build: string; url: string };
   readonly helpers: boolean;
   readonly environment?: ProjectEnvironment;
+  /** The factory's folder, which commands on this machine never read. */
+  readonly factoryHome?: string;
   /** The user's own folder, with the own skills of a run. */
   readonly ownRoot?: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
@@ -210,6 +213,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     scanner: path("FACTORY_SCANNER"),
     ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
     ...(environment && { environment }),
+    ...(env.FACTORY_HOME !== undefined && { factoryHome: path("FACTORY_HOME") }),
     helpers: env.FACTORY_HELPERS === "on",
     ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: path("FACTORY_OWN_ROOT") }),
     profiles,

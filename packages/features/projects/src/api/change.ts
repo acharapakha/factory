@@ -111,6 +111,9 @@ export function changeFile(
     environment = { ...rest, ...environment, ...(instructions && { instructions }) };
   }
 
+  // Only the owner says what commands may read. A change keeps it, and one that would alter it is refused below.
+  if (environment && previous?.readable && !environment.readable)
+    environment = { ...environment, readable: previous.readable };
   if (environment === null) doc.delete("environment");
   else if (environment) {
     // Update retained scalars in place so their comments survive replacement.

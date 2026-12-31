@@ -314,6 +314,19 @@ it("changes only the environment and preserves the owner's comments", () => {
   });
 });
 
+// Why: an agent that asks for a change must not be able to open more of this computer to commands.
+it("keeps the paths that only the owner names and refuses to alter them", () => {
+  const before = `${file}environment:\n  readable: [/opt/jdk]\n`;
+  const environment = { run: "container", tools: "Maven" } as const;
+  const kept = read(changed(before, { environment }).text).launch.environment;
+  expect(kept?.readable).toEqual(["/opt/jdk"]);
+  for (const [text, readable] of [
+    [before, ["/opt/jdk", "/opt/other"]],
+    [file, ["/opt/jdk"]],
+  ] as const)
+    expect(changeProjectFile(text, { environment: { ...environment, readable } }, [], defaults).ok).toBe(false);
+});
+
 // Why: approval may arrive after an owner edit and must never install yesterday's proposal.
 it("keeps the image and commands when asking for tools and binds approval to the current file", () => {
   const before = `${file}environment:\n  image: debian\n  commands: { test: make }\n`;
