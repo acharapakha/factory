@@ -520,6 +520,15 @@ The read-only researcher can also return a triage finding or a single test for t
   When a connector reports cumulative counts, its saved conversation includes the latest counters reported by that connector.
   Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store.
   Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
+- Before the check below, the host looks for what `checkPush` would refuse as `protected_path` in the finished commit.
+  A finding gives the writer, also a helper, one correction turn of its own in the same session, with the rule and up to 20 files of each kind.
+  The names are scanned first, or the note says that they are withheld.
+  A commit from the correction turn of the next paragraph gets the same look, unless the writer has had this correction.
+  While commits stay refused, the factory check doesn't run, since it resets the workspace.
+  The correction counts only if it commits any new files left by the first go and leaves nothing uncommitted.
+  A writer who takes the refused commits back altogether ends without a commit.
+  The look decides nothing: `checkPush` still checks the last commit, also when the look failed or its time ended.
+  If `checkPush` then refuses it as `protected_path`, the turn is lost, and `report` gets the reason with the run and the scanned names.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
   When an isolated writer finishes its assignment, the host looks for staged or untracked additions and for applied carried paths that are still dirty before running checks or accepting delegation.
   It gives the writer a correction in the same session and lists the paths after scanning them.

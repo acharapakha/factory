@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { Server } from "node:http";
 import { dirname, join } from "node:path";
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
@@ -8,7 +8,7 @@ import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { runChangeChecks } from "../src/activities/host/index.ts";
 import { previousCheckFailure } from "../src/activities/index.ts";
-import { git, gitCommand } from "./git.ts";
+import { git, gitCommand, workspaceCommand } from "./git.ts";
 import { closeHostFixtures, execution, fixtureHost, scope } from "./host-fixture.ts";
 import { Observer } from "./turn-observer.ts";
 
@@ -69,7 +69,9 @@ function writer(ticket: string, baseScripts: Record<string, string> = BASE_SCRIP
                 .split("\n")
                 .filter((line) => line.endsWith("\tpackage.json"))
                 .join("\n")
-            : gitCommand(f.workspace, args).toString();
+            : args[subcommand] === "status"
+              ? workspaceCommand(f.workspace, "git", args).stdout.toString()
+              : gitCommand(f.workspace, args).toString();
       } catch {
         exitCode = 1;
       }
@@ -90,7 +92,7 @@ function writer(ticket: string, baseScripts: Record<string, string> = BASE_SCRIP
       command = CHECK;
       ran.push(command);
       revisions.push(git(f.workspace, "rev-parse", "HEAD"));
-      expect(existsSync(join(f.workspace, "left.txt"))).toBe(false);
+      expect(git(f.workspace, "status", "--porcelain")).toBe("");
       expect(existsSync(join(f.workspace, "installed/package.mjs"))).toBe(true);
       const file = join(f.workspace, "tests/missing.test.mjs");
       if (!existsSync(file)) {
@@ -816,6 +818,219 @@ describe("repository change checks", () => {
       yield { type: "turn.completed", stopReason: "end" };
     };
     expect<unknown>((await w.finish(5 * 60_000 + 5000)).head).toBe(w.f.state.head);
+  });
+
+  /** A writer whose commits the check before the push refuses. Each further go does what `correct` does. */
+  function refusedWriter(
+    kind: "hidden" | "link",
+    correct: (w: ReturnType<typeof writer>) => void,
+    name = "ci.yml",
+    scripts = {},
+  ) {
+    const w = writer(objective("Keep the API compatible."), scripts);
+    w.f.launch.writer = true;
+    const path = kind === "hidden" ? `.github/${name}` : "outside";
+    if (kind === "hidden") w.write(path, "changed");
+    else symlinkSync("/etc", join(w.f.workspace, path));
+    w.commit();
+    rmSync(join(w.f.workspace, path));
+    w.f.state.head = w.commit();
+    let goes = 0;
+    w.f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+      if (++goes > 1) correct(w);
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    return { w, path };
+  }
+
+  // Why: the writer used to hear only of an interruption, and finished with the same commits again.
+  for (const [kind, rule] of [
+    ["hidden", "no commit may touch a protected file"],
+    ["link", "A link must be relative"],
+  ] as const)
+    it(`the writer corrects commits that the push would refuse in the same turn: ${kind}`, async () => {
+      const { w, path } = refusedWriter(kind, ({ f, commit }) => {
+        git(f.workspace, "reset", "--soft", f.launch.workspace?.baseRevision ?? "");
+        f.state.head = commit();
+      });
+      const refused = w.f.state.head;
+      const { head } = await w.finish();
+      expect<unknown>(head).toBe(w.f.state.head);
+      // The work of the refused commits and the edits beside them are all in the corrected one.
+      const base = w.f.launch.workspace?.baseRevision ?? "";
+      expect(git(w.f.workspace, "diff", "--name-only", base, head).split("\n").filter(Boolean)).toStrictEqual([
+        "added.mjs",
+        "left.txt",
+        "tests/new.test.mjs",
+        "value.mjs",
+      ]);
+      expect(git(w.f.workspace, "show", `${head}:added.mjs`)).toContain("export const value = 2;");
+      expect<unknown>(head).not.toBe(refused);
+      expect(w.f.inputs).toHaveLength(2);
+      const note = w.f.inputs[1]?.objective.text ?? "";
+      expect(note).toContain(JSON.stringify(path));
+      expect(note).toContain(rule);
+      expect(note).toContain("Leave nothing uncommitted.");
+      expect(w.f.errors).toStrictEqual([]);
+    });
+
+  for (const kind of ["hidden", "link"] as const)
+    it(`commits that stay refused after one correction end the turn, and the log names the run and the file: ${kind}`, async () => {
+      const { w, path } = refusedWriter(kind, ({ f, write, commit }) => {
+        write("more.txt", "more");
+        f.state.head = commit();
+      });
+      await expect(w.finish()).rejects.toMatchObject({
+        type: "turn_lost",
+        details: [{ reason: "protected_path" }, []],
+      });
+      expect(w.f.inputs).toHaveLength(2);
+      expect(w.f.errors).toStrictEqual(["protected_path"]);
+      expect(w.f.advice[0]).toContain(`Run ${execution.fence.runId}. `);
+      expect(w.f.advice[0]).toContain(JSON.stringify(path));
+      expect(w.f.steps).not.toContain("stage");
+    });
+
+  it("reports the rule and files even after the correction time ends", async () => {
+    jest.useFakeTimers();
+    const { w, path } = refusedWriter("hidden", () => {});
+    const policy = w.f.options.policy;
+    w.f.options.policy = async (...args) => {
+      jest.advanceTimersByTime(6000);
+      return policy(...args);
+    };
+    await expect(w.finish(5 * 60_000 + 5000)).rejects.toMatchObject({ details: [{ reason: "protected_path" }, []] });
+    expect(w.f.inputs).toHaveLength(1);
+    expect(w.f.advice[0]).toContain("A commit changes these protected files");
+    expect(w.f.advice[0]).toContain(JSON.stringify(path));
+  });
+
+  for (const when of ["before", "during"] as const)
+    it(`refuses a correction that loses a new file left uncommitted ${when} the correction`, async () => {
+      const { w, path } = refusedWriter("hidden", ({ f, write, commit }) => {
+        git(f.workspace, "reset", "--soft", f.launch.workspace?.baseRevision ?? "");
+        if (when === "before") rmSync(join(f.workspace, "left.txt"));
+        f.state.head = commit();
+        if (when === "during") write("more.txt", "more");
+      });
+      await expect(w.finish()).rejects.toMatchObject({ details: [{ reason: "protected_path" }, []] });
+      expect(w.f.inputs).toHaveLength(2);
+      expect(w.f.advice[0]).toContain(JSON.stringify(path));
+      expect(w.f.steps).not.toContain("stage");
+    });
+
+  // Why: a change can consist of nothing but what is refused. The refused commit must not come back then.
+  it("a writer who takes the refused commits back ends without a commit", async () => {
+    const { w } = refusedWriter("hidden", ({ f }) => {
+      f.state.head = f.launch.workspace?.baseRevision ?? "";
+      git(f.workspace, "reset", "--hard", f.state.head);
+    });
+    const host = await w.f.open();
+    await host.ready();
+    const content = { objective: objective("Keep the API compatible."), messages: [] };
+    const result = await host.run({ ...execution, turnContentDigest: digest(content) });
+    expect(result).toMatchObject({ variant: "completed", turnOutcome: "result" });
+    expect(result.wipCommit).toBeUndefined();
+    expect(w.f.errors).toStrictEqual(["no_commit"]);
+    expect(w.f.inputs).toHaveLength(2);
+    expect(w.f.steps).not.toContain("stage");
+    await host.end();
+  });
+
+  // Why: the factory check resets the workspace, and the next attempt goes on from its files.
+  it("the check leaves the files of a correction that met a limit", async () => {
+    const { w } = refusedWriter("link", () => {}, undefined, BASE_SCRIPTS);
+    w.f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+      if (w.f.inputs.length === 1) yield { type: "turn.completed", stopReason: "end" };
+      else {
+        w.write("rest.txt", "rest");
+        yield { type: "turn.limit", kind: "rate", resetsAt: null, detail: "limit" };
+      }
+    };
+    const { remove } = w.f.options.containers;
+    let kept = "";
+    w.f.options.containers.remove = (...args) => {
+      kept = readFileSync(join(w.f.workspace, "rest.txt"), "utf8");
+      return remove(...args);
+    };
+    await expect(w.finish()).rejects.toMatchObject({ details: [{ reason: "protected_path" }, []] });
+    expect(w.ran).toStrictEqual([]);
+    expect(kept).toBe("rest");
+    expect(w.f.inputs).toHaveLength(2);
+  });
+
+  // Why: a correction of something else can bring in what the push refuses.
+  it("commits that become refused in the correction of a failed check are corrected too", async () => {
+    const w = writer(objective("Keep the API compatible."));
+    w.f.launch.writer = true;
+    let goes = 0;
+    w.f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: w.f.pins.cliVersion };
+      if (++goes === 1) {
+        // This one has no dirt, so the check runs first.
+        git(w.f.workspace, "reset", "--hard", w.f.state.head ?? "");
+        rmSync(join(w.f.workspace, "left.txt"), { force: true });
+      } else if (goes === 2) {
+        symlinkSync("/etc", join(w.f.workspace, "outside"));
+        w.f.state.head = w.commit();
+      } else if (goes === 3) {
+        git(w.f.workspace, "reset", "--soft", w.f.launch.workspace?.baseRevision ?? "");
+        rmSync(join(w.f.workspace, "outside"));
+        w.f.state.head = w.commit();
+      }
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const { head } = await w.finish();
+    expect<unknown>(head).toBe(w.f.state.head);
+    expect(w.f.inputs).toHaveLength(3);
+    expect(w.f.inputs[2]?.objective.text).toContain('"outside"');
+    expect<unknown>(w.revisions.at(-1)).toBe(head);
+  });
+
+  // Why: the correction of refused commits must not use up the one for a failed check.
+  it("the check runs on the corrected commit, and its failure still goes to the writer", async () => {
+    const { w } = refusedWriter(
+      "link",
+      ({ f, write, commit }) => {
+        if (f.inputs.length > 2) return;
+        git(f.workspace, "reset", "--soft", f.launch.workspace?.baseRevision ?? "");
+        write("value.mjs", `export { value } from "./added.mjs";\n`);
+        f.state.head = commit();
+      },
+      undefined,
+      BASE_SCRIPTS,
+    );
+    const { head, checks } = await w.finish();
+    expect<unknown>(head).toBe(w.f.state.head);
+    expect<unknown>(w.revisions).toStrictEqual([w.f.state.head]);
+    expect(git(w.f.workspace, "show", `${head}:added.mjs`)).toContain("export const value = 2;");
+    expect(checks?.[0]?.end).toStrictEqual(failed);
+    expect(w.f.inputs).toHaveLength(3);
+    expect(w.f.inputs[2]?.objective.text).toContain("The factory check failed on that commit");
+  });
+
+  // Why: whoever corrects the change needs the link. Its destination can be a file that the change doesn't touch.
+  it("the writer is told each unsafe or leading link and no other", async () => {
+    const { w } = refusedWriter("hidden", () => {});
+    symlinkSync(".github/private", join(w.f.workspace, "latest"));
+    symlinkSync("/etc", join(w.f.workspace, "outside"));
+    symlinkSync("value.mjs", join(w.f.workspace, "fine"));
+    w.f.state.head = w.commit();
+    await expect(w.finish()).rejects.toMatchObject({ type: "turn_lost" });
+    const note = w.f.inputs[1]?.objective.text ?? "";
+    expect(note).toContain(`doesn't show them: ".github/ci.yml".`);
+    expect(note).toContain('or lead to a protected file: "outside", "latest".');
+    expect(note).not.toContain('"fine"');
+  });
+
+  it("a protected value in a refused file's name reaches neither the writer nor the log", async () => {
+    const { w } = refusedWriter("hidden", () => {}, "previous-bearer");
+    await expect(w.finish()).rejects.toMatchObject({ type: "turn_lost" });
+    const note = w.f.inputs[1]?.objective.text ?? "";
+    expect(note).toContain("The file names were withheld.");
+    expect(JSON.stringify([note, w.f.advice])).not.toContain("previous-bearer");
   });
 
   it("runs nothing when the base does not provide the script, even if the change adds it", async () => {
