@@ -11,7 +11,7 @@ import { interrupted, type Replacement, RuntimeLoss } from "./execute.ts";
 import { changedWorkspacePaths, earlierObjection, type freshStarts, resetWorkspace } from "./fresh-start.ts";
 import { mirror } from "./git.ts";
 import { liveCommands } from "./live-command.ts";
-import { author, keepPushed, localSource, stageSkills } from "./materialize.ts";
+import { author, keepFinished, keepPushed, localSource, stageSkills } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
 import type { checks } from "./probe.ts";
@@ -193,6 +193,14 @@ export async function prepare(
             return undefined;
           })
         : undefined;
+    const finished = content.writer && !review && !research ? workspace?.earlier?.merge : undefined;
+    const finishedBase =
+      finished && folders.workspace
+        ? await keepFinished(host.root, folders.workspace, finished, sink.runGit).catch(() => {
+            host.report("finished_change_unavailable", "The finished change could not be loaded. Applying its diff");
+            return undefined;
+          })
+        : undefined;
     if (review?.previousMirror && folders.workspace) {
       // Only import objects, before mounting the read-only clone. Its checkout stays at the head being judged.
       const name = review.previousMirror;
@@ -202,9 +210,14 @@ export async function prepare(
       const git = mirror(join(folders.workspace, ".git"), review.baseRevision.length, sink.runGit);
       await git.take(path, review.mergeHead ?? review.baseRevision, 4 * 1024 ** 3);
       if (review.mergeHead) {
-        requireHost(review.fullBaseRevision, "launch_content_mismatch");
-        const merged = await git.merge(review.fullBaseRevision, review.mergeHead);
-        requireHost("clashes" in merged && merged.tree === review.baseRevision, "launch_content_mismatch");
+        requireHost(review.fullBaseRevision && revision, "launch_content_mismatch");
+        const sides = [review.fullBaseRevision, review.mergeHead] as const;
+        const merged = await git.merge(...sides, review.mergeBase);
+        requireHost("clashes" in merged, "launch_content_mismatch");
+        const marked = await git.markClashes(...sides, revision, merged.tree, merged.clashes);
+        // A review planned by an earlier release starts from Git's own tree.
+        const known = marked === review.baseRevision || (await git.merge(...sides)).tree === review.baseRevision;
+        requireHost(known, "launch_content_mismatch");
       }
     }
     if (writable && restart) {
@@ -348,7 +361,7 @@ export async function prepare(
     if (carried && !restart) replacementReason ??= "stalled";
     const continued =
       !restart && !recoveryNote && earlier
-        ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection)
+        ? await fresh.goOn(box, revision, earlier.diffDigest, finishedBase, earlier.objection)
         : undefined;
     const carriedPaths =
       writer && (restart || recoveryNote || continued?.result.variant === "applied")

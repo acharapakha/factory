@@ -4,6 +4,7 @@ import type { AssemblyReceipt, Digest, EarlierChangeResult } from "@acharapakha/
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SessionHostOptions } from "./bindings.ts";
 import type { Resources } from "./cleanup.ts";
+import { FINISHED_REF } from "./materialize.ts";
 import type { OutputHost } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
 import { requireHost } from "./private.ts";
@@ -183,6 +184,16 @@ export async function resetWorkspace(box: Sandbox, revision: string) {
 const merge = `git update-index -q --refresh
 git apply --3way --whitespace=nowarn - && exit
 [ -n "$(git diff --name-only --diff-filter=U)" ]`;
+
+// Merges the change as one commit on the base it began with. So nothing comes back that a rewritten target dropped, and
+// the change's own commits stay out of what is published. Unlike a patch, a merge also shows a file that one side deleted
+// or renamed as a conflict.
+const mergeFinished = `git update-index -q --refresh
+change=$(git commit-tree "$1^{tree}" -p "$2" -m "finished change") || exit
+git -c core.hooksPath=/dev/null -c core.fsmonitor=false cherry-pick --no-commit "$change"
+status=$?
+rm -f .git/MERGE_MSG
+[ "$status" -eq 0 ] || [ -n "$(git ls-files --unmerged)" ]`;
 
 // Git's own line can name a private file, so only these words of it reach the log.
 const refusals = [
@@ -449,20 +460,38 @@ export function freshStarts(host: SessionHostOptions) {
     writer: Sandbox,
     revision: string,
     diffDigest: Digest,
+    finishedBase: string | undefined,
     objection?: string,
   ): Promise<{ result: EarlierChangeResult; note?: string }> {
-    const patch = await (async () => host.reproduction?.read(diffDigest))().catch(() => undefined);
-    const reason = patch ? await apply(writer, revision, patch, ["sh", "-c", merge]) : "change unavailable";
-    if (reason) {
-      const where = `The earlier change could not be applied: ${reason}. Its saved diff reference in the project's private file store is ${diffDigest}. Ask the operator for the diff if you need it.`;
-      return {
-        result: { variant: "not_applied", reason },
-        note: objection ? earlierObjection(objection, where) : where,
-      };
+    const merged =
+      finishedBase &&
+      !(await apply(writer, revision, Buffer.alloc(0), ["sh", "-c", mergeFinished, "sh", FINISHED_REF, finishedBase]));
+    if (!merged) {
+      const patch = await (async () => host.reproduction?.read(diffDigest))().catch(() => undefined);
+      const reason = patch ? await apply(writer, revision, patch, ["sh", "-c", merge]) : "change unavailable";
+      if (reason) {
+        const where = `The earlier change could not be applied: ${reason}. Its saved diff reference in the project's private file store is ${diffDigest}. Ask the operator for the diff if you need it.`;
+        return {
+          result: { variant: "not_applied", reason },
+          note: objection ? earlierObjection(objection, where) : where,
+        };
+      }
     }
-    const where = `It is in ${workspaceRoot(writer)} as uncommitted changes. Resolve conflict markers in any unmerged files shown by \`git status\`. Keep what both sides meant.`;
+    const unmerged = await workspaceCommand(writer, ["git", "ls-files", "--unmerged"]);
+    const clashes = unmerged?.kind === "exited" && unmerged.exitCode === 0 && unmerged.output.head.length > 0;
+    const where = [
+      `It is in ${workspaceRoot(writer)} as uncommitted changes. Resolve the conflicts in any unmerged files shown by \`git status\`. Keep what both sides meant.`,
+      ...(merged
+        ? [
+            `Describe the whole change in the commit message. \`git log ${finishedBase}..${FINISHED_REF}\` shows the earlier ones.`,
+          ]
+        : []),
+    ].join(" ");
+    const next = clashes
+      ? "Leave the rest of the change as it is and commit."
+      : "Check the change against the ticket and commit what is good.";
     const note = !objection
-      ? `This ticket was tried before. The change was finished but could not ship. ${where} Check the change against the ticket and commit what is good.`
+      ? `This ticket was tried before. The change was finished but could not ship. ${where} ${next}`
       : earlierObjection(objection, where);
     return { result: { variant: "applied" }, note };
   }

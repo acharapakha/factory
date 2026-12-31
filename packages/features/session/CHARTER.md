@@ -460,8 +460,11 @@ The read-only researcher can also return a triage finding or a single test for t
   The host scans these patches before sharing them with the model.
   Missing evidence is named together in the prompt.
   The host scans the advice before adding it to the writer's objective and reports `round_design_failed` if the writer must diagnose the round on its own.
-  With `workspace.earlier` the host lays the stored diff of the preceding round over a writer's fresh clone as uncommitted changes, with conflict markers where it clashes, and the first turn is told so, with any quoted reviewer objection.
+  With `workspace.earlier` the host lays the finished change of the preceding round over a writer's fresh clone as uncommitted changes, with every conflict in it, and the first turn is told so, with any quoted reviewer objection.
+  With `earlier.merge` it takes that commit from its sealed local copy into `refs/factory/finished` and merges it from the commit it began with, without committing, so the resolution becomes one commit on the target.
+  It applies the stored diff instead when the copy is gone or the merge fails.
   A diff that is gone or can't be laid down leaves the clean clone and gives the writer the reason, the private diff reference and any objection.
+  After a clash the round's rules name the resolution as the writer's only task.
   The run takes over `earlier.labels` when its assembly is stored.
   With `workspace.pushed` the host takes the last pushed commit from a sealed local copy into `refs/factory/last-pushed` without moving the checkout.
   The first turn points to the ref when the worker found fewer files in the carried change.
