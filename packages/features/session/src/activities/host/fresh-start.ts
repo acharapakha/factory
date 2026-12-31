@@ -6,7 +6,7 @@ import type { SessionHostOptions } from "./bindings.ts";
 import type { Resources } from "./cleanup.ts";
 import type { OutputHost } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
-import { requireHost } from "./private.ts";
+import { Refusal, requireHost } from "./private.ts";
 import { scan, withhold } from "./scan.ts";
 import { reportWork } from "./unfinished.ts";
 import { type CommandEnd, commandRunner, type Sandbox, workspaceRoot } from "./workspace-tools/container.ts";
@@ -46,7 +46,7 @@ export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal) {
 
 // Start with the tracked files at HEAD, then include edits, deletions and new files without touching the real index.
 const capture = String.raw`exec 2>/dev/null
-dir=$(mktemp -d "${"$"}{TMPDIR:-/tmp}/index.XXXXXXXX")
+dir=$(mktemp -d /tmp/index.XXXXXXXX) || dir=$(mktemp -d "${"$"}{TMPDIR:?}/index.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 export GIT_INDEX_FILE="$dir/index" GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
 workspace_git() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
@@ -350,8 +350,14 @@ export function freshStarts(host: SessionHostOptions) {
         const patch = await Promise.race([read, timedOut.promise]).catch(() => undefined);
         // commandRunner confirms endAll before returning output. An exec that throws or hangs can miss that sweep.
         if (patch && !signal.aborted) return patch;
-        const cleanup = opening.then(({ runtime }) => runtime.endAll());
-        await Promise.race([cleanup, timedOut.promise]);
+        const cleanup = opening.then(
+          ({ runtime }) => runtime.endAll(),
+          () => true, // A rejected open left no reader.
+        );
+        const overdue = Promise.withResolvers<boolean>();
+        using _stop = addAbortListener(AbortSignal.timeout(limitMs), () => overdue.resolve(false));
+        const ended = await Promise.race([cleanup, overdue.promise]).catch(() => false);
+        requireHost(ended === true, "machine_stop_failed");
         return;
       }
       requireHost(network, "unfinished_work_unusable");
@@ -386,7 +392,10 @@ export function freshStarts(host: SessionHostOptions) {
         await containers.remove(id, scope, { force: true }).catch(() => {});
       }
     };
-    const work = await readPatch().catch(() => undefined);
+    const work = await readPatch().catch((error) => {
+      if (error instanceof Refusal && error.message === "machine_stop_failed") throw error;
+      return undefined;
+    });
     if (!work)
       note("unfinished_work_unusable", "the kept workspace could not be read or its changes failed the checks.");
     requireHost(work, "unfinished_work_unusable");

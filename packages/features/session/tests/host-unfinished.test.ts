@@ -222,8 +222,12 @@ describe("unfinished writer work", () => {
     }
   });
 
-  for (const ends of [true, false]) {
-    it(`only restores parked machine work after the reader ends (endAll returns ${ends})`, async () => {
+  for (const [ends, target] of [
+    [true, retry],
+    [false, retry],
+    [false, anotherRun("another-run")],
+  ] as const) {
+    it(`only restores machine work after the reader ends (${target.fence.runId}, endAll returns ${ends})`, async () => {
       const first = writer();
       const machine = first.onMachine();
       const host = await first.open();
@@ -231,9 +235,9 @@ describe("unfinished writer work", () => {
       first.edit();
       await host.end();
       expect(machine.engineCall).not.toHaveBeenCalled();
-      const parked = first.kept()[0] ?? expect.unreachable();
+      let parked = first.kept()[0] ?? expect.unreachable();
 
-      const next = writer(first.root, retry);
+      const next = writer(first.root, target);
       next.options.repository = async () => ({ path: next.workspace, hosts: ["packages.example.org"] });
       next.options.proxy = { port: 8081, settingsFile: join(next.root, "settings.json") };
       const { open, end, endReader, engineCall } = next.onMachine();
@@ -244,14 +248,15 @@ describe("unfinished writer work", () => {
         next.restored();
         await resumed.observeAgents(() => {}, new AbortController().signal);
         const agent = (await agentFiles(next.root).inventory.read())?.agents[0] ?? expect.unreachable();
-        expect(agent.runId).toBe(retry.fence.runId);
+        expect(agent.runId).toBe(target.fence.runId);
         expect(agent).not.toHaveProperty("containerId");
         await resumed.end();
       } else {
         expect(await resumed.calls["session.provision.v1"](next.receipt)).toMatchObject({
           variant: "provision_failed",
-          failingCheck: "unfinished_work_unusable",
+          failingCheck: "machine_stop_failed",
         });
+        if (target !== retry) parked = next.kept()[0] ?? expect.unreachable();
         expect(next.kept()).toEqual([parked]);
         expect(readFileSync(join(parked, "new"), "utf8")).toBe("uncommitted");
       }

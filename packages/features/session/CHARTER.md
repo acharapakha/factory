@@ -479,6 +479,9 @@ The read-only researcher can also return a triage finding or a single test for t
   The reader has no network and read-only access to both trees.
   It can write only in its own temporary folder.
   The host accepts a capture only after the reader's `endAll` confirms its processes have ended.
+  If the read fails or times out, the host allows another 30 seconds for `open` to settle and `endAll` to confirm that the reader has stopped.
+  A rejected `open` makes the capture unusable.
+  If `open` stays pending or `endAll` fails to confirm the stop within that time, preparation fails with `machine_stop_failed` even for inherited work.
   The host records the machine run in its cleanup plan before opening the sandbox.
   It stops a finished writer through the sandbox runtime.
   After closing the program and tools, cleanup calls `machine.end(scratch)` even if preparation failed or the host restarted.
@@ -571,7 +574,7 @@ The read-only researcher can also return a triage finding or a single test for t
   The folder stays until the item ends, the log names it, and the status of the next agent says that it started from the last finished change.
   Work that a crash of the host cut off stays with its own run, and no other run takes it.
   If recovery of the run's own work cannot be verified, preparation fails and the kept workspace stays for a later attempt.
-  Work of another run that cannot be recovered is set aside until the item ends, and the run starts clean.
+  If recovery of another run's work fails for any reason other than `machine_stop_failed`, the host sets the work aside until the item ends and the run starts clean.
   The host records the verified replacement before retiring the kept workspace.
   The runner can still remove kept work from ended runs.
 - For an owner takeover, `savedConversationId` returns the run's native conversation ID only when the kept folder's device and inode match the saved workspace.

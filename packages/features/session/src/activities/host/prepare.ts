@@ -290,7 +290,7 @@ export async function prepare(
           try {
             keptNote = await fresh.recoverWork(resources, revision, keptPath, base, { box, output });
           } catch (error) {
-            if (!inherited) throw error;
+            if (!inherited || (error instanceof Refusal && error.message === "machine_stop_failed")) throw error;
             // What another run left must not keep every later run from starting.
             await setWorkAside(keptPath);
             keptPath = undefined;
