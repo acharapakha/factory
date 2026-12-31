@@ -525,8 +525,9 @@ describe("auto intake", () => {
     }
     expect<unknown>(await result).toStrictEqual(refused("quota_limited"));
 
-    // A retro without readable work asks no agent, so the limit must not keep it from ending.
-    const start = automatic("unreadable");
+    // A retro without readable work asks no agent, so it can end without an account. Every other start names one.
+    const { account: _, ...start } = automatic("unreadable");
+    await expect(submitIntake(context, start)).rejects.toThrow("Invalid automatic start");
     const { ticket } = start.source;
     const objective = { ...ticket.objective, nothingReadable: true };
     const ended = await submitIntake(context, {

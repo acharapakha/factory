@@ -27,21 +27,22 @@ const { shippedPacks } = await loadPacks();
 
 // The admission binding retains these functions when it loads.
 let currentMode: string;
+/** The project uses models of this machine, and none has passed its check. */
+const unchecked = () => currentMode === "retro" || currentMode === "retro-sensitive";
 
 async function readRuntimeRelease() {
   const adapter = { version: "1", digest: `sha256:${"a".repeat(64)}` };
   return {
     releaseId: "release",
     manifest: {
-      profiles:
-        currentMode === "retro"
-          ? ["machine-lead", "machine-review", "machine-research"].map((profileId) => ({
-              profileId,
-              provider: "codex",
-              adapter,
-              cli: adapter,
-            }))
-          : [],
+      profiles: unchecked()
+        ? ["machine-lead", "machine-review", "machine-research"].map((profileId) => ({
+            profileId,
+            provider: "codex",
+            adapter,
+            cli: adapter,
+          }))
+        : [],
       components: shippedPacks.map(({ packId, digest }) => ({ kind: "work_type_pack", family: packId, digest })),
     },
   };
@@ -49,7 +50,7 @@ async function readRuntimeRelease() {
 
 async function readCapacityPools(_context: database.ProjectContext, id: string) {
   return [
-    currentMode === "retro"
+    unchecked()
       ? id === "main"
         ? { provider: "any", providerAccountRef: "any-host-login" }
         : { provider: "codex", providerAccountRef: "codex-host-login" }
@@ -112,7 +113,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
     },
   };
   let retroStarted = mode === "retro-existing" || yesterday;
-  let limited = mode === "retro-sensitive-limited";
+  let busyOnce = mode === "retro-sensitive-busy";
   const retryMode = mode === "retro-retry";
   let olderStarted = false;
   const width = mode === "four" ? 4 : mode === "retro-suggestion" || retryMode ? 3 : 2;
@@ -361,7 +362,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
               ]),
       }),
     readProjectSetup: async () => {
-      const machine = mode === "retro";
+      const machine = unchecked();
       const profile = { provider: "codex", model: "model", effort: "high" };
       return {
         digest: "setup",
@@ -421,8 +422,10 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
       if (source.connectorInstanceId === "factory-retro") {
         // Without a runner in this stand-in, a valid retro plan stops only at checkStart's check or profile lookup.
         const start = build(1);
-        const expected = mode === "retro" ? "profile_not_checked:machine-research" : "profile_missing:profile";
-        if (start.error !== expected) throw new Error(`Invalid retro start plan: ${String(start.error)}`);
+        const refusal = mode === "retro" ? "profile_not_checked:machine-research" : "profile_missing:profile";
+        // One that only has to end needs no profile.
+        if (start.ok !== onlySensitive || start.error !== (onlySensitive ? undefined : refusal))
+          throw new Error(`Invalid retro start plan: ${String(start.error)}`);
         record(
           JSON.stringify({
             connector: source.connectorInstanceId,
@@ -433,9 +436,9 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
           }),
         );
         if (onlySensitive) record(JSON.stringify(ticket.objective));
-        if (mode === "retro-refused" || limited) {
-          limited = false;
-          return { variant: "refused", reason: "quota_limited" };
+        if (mode === "retro-refused" || busyOnce) {
+          busyOnce = false;
+          return { variant: "refused", reason: onlySensitive ? "agent_busy" : "quota_limited" };
         }
         retroStarted = true;
         return { variant: "applied", resultingRef: { id: "retro-item" } };

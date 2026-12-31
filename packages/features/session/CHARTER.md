@@ -372,7 +372,7 @@ An accepted setting is shown as `done`.
 `readSuggestionWork` marks an accepted own-layer entry `done` when its commit time is supplied and measures it around that commit time once a week has passed, and `retroObjective` includes the quoted own instructions and other entry names.
 `retroObjective` leaves out what is marked sensitive, counts it by kind in `omittedSensitive` and carries only the labels of what it quotes.
 A sensitive ticket still counts in the numbers, but its key and objections are not named, and all its objections of the last week count as left out.
-If every ticket of the two weeks is sensitive, the answer has `nothingReadable`, and intake ends the retro.
+If every ticket of the two weeks is sensitive, the answer has `nothingReadable`, and intake ends the retro, also without a checked profile or an account.
 A daily retro needs a ticket that ended after the last retro began.
 A retro that failed or was cancelled before its agent reported any use doesn't count as one, so the next day's retro looks at the same tickets.
 `readRetroObjective` takes another builder only for a test, which shows on stored tickets what the builder before 6de73699b caused.

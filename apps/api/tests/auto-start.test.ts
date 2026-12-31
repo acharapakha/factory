@@ -314,6 +314,9 @@ describe("auto start", () => {
   it("a retro over sensitive tickets only is handed over once, marked to end by itself and without their names", async () => {
     const { events, lines } = await run("retro-sensitive", [first], true);
     expect(events.filter((event) => event.startsWith("submit retro"))).toStrictEqual(["submit retro-2026-01-05"]);
+    // The profile of its agent has passed no check, which must not keep it from ending.
+    const claim = JSON.parse(events.find((event) => event.startsWith('{"connector":"factory-retro"')) ?? "{}");
+    expect(claim).toStrictEqual({ connector: "factory-retro", id: "retro-2026-01-05", type: "retro", tracker: null });
     const objective = JSON.parse(events.find((event) => event.startsWith('{"text":')) ?? "{}");
     expect(objective.nothingReadable).toBe(true);
     expect(objective.labels).toStrictEqual({
@@ -332,12 +335,12 @@ describe("auto start", () => {
   });
 
   it("a retro that only has to end is offered again after a refusal", async () => {
-    const { events, lines } = await run("retro-sensitive-limited", [first], true);
+    const { events, lines } = await run("retro-sensitive-busy", [first], true);
     expect(events.filter((event) => event.startsWith("submit retro"))).toStrictEqual([
       "submit retro-2026-01-05",
       "submit retro-2026-01-05",
     ]);
-    expect(lines).toStrictEqual([started("EX-1"), refused(first, "quota_limited"), started("EX-1")]);
+    expect(lines).toStrictEqual([started("EX-1"), refused(first, "agent_busy"), started("EX-1")]);
   });
 
   it("a refused retro is offered once and leaves the next ticket its turn", async () => {
