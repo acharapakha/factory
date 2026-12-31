@@ -977,7 +977,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   }
 
   function withheld(reason: string | undefined, scanDetail?: string) {
-    if (reason === "secret_detected")
+    if (reason === "secret_detected" && patched("end-held-change-on-secret"))
       return ApplicationFailure.nonRetryable("The change did not pass the secret scan", reason, scanDetail ?? null);
     if (reason === "out_of_scope" && start.delegation?.variant === "helper")
       return ApplicationFailure.nonRetryable("The helper wrote outside its declared paths", reason);

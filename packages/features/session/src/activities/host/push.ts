@@ -421,6 +421,14 @@ async function oldLines({ git }: Collected, part: Part): Promise<(line: string) 
   return (line) => versions.every((version) => version.has(line));
 }
 
+function repeatsPath(path: string, found: string) {
+  const name = path.toLowerCase();
+  for (let i = 0; i + 6 <= name.length; i++) {
+    if (found.includes(name.slice(i, i + 6))) return true;
+  }
+  return name.split("/").some((segment) => segment.length < 6 && found.includes(segment));
+}
+
 async function scanPush(
   host: Inspector,
   collected: Collected,
@@ -462,7 +470,7 @@ async function scanPush(
     });
     if (!added) continue;
     if (host.finding) {
-      const { rule, startLine, endLine } = added;
+      const { rule, startLine } = added;
       let path = part.path;
       // Git emits patches in raw diff order. Attribute added content only, never a header.
       const line = lines[startLine - 1];
@@ -470,10 +478,17 @@ async function scanPush(
         const index = lines.slice(0, startLine).filter((l) => l.startsWith("diff --git ")).length - 1;
         path = part.patch[index]?.path;
       }
-      // A name can repeat the value without the surrounding text that triggered the rule.
-      const found = lines.slice(startLine - 1, endLine).join("\n");
-      const repeated = path && found.match(/[A-Za-z0-9_-]+/g)?.some((word) => path.includes(word));
-      host.finding(rule, repeated || !found || !added.endColumn ? undefined : path);
+      // A name can repeat part of any value in the report.
+      if (path) {
+        for (const { startLine, endLine, endColumn } of result.value) {
+          const found = lines.slice(startLine - 1, endLine).join("\n");
+          if (!endColumn || !found || repeatsPath(path, Buffer.from(found, "latin1").toString().toLowerCase())) {
+            path = undefined;
+            break;
+          }
+        }
+      }
+      host.finding(rule, path);
     }
     return "secret_detected";
   }

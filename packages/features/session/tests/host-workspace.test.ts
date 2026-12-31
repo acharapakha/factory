@@ -532,19 +532,21 @@ describe("host workspace", () => {
     });
 
   it("a held change names only the rule and a clean filename in the log and journal", async () => {
-    for (const unsafe of [false, true]) {
-      const f = changed("key = invented-42");
+    for (const mode of ["clean", "flagged", "suffix"]) {
+      const unsafe = mode !== "clean";
+      const f = changed(mode === "suffix" ? "key = invented-42\nkey = invented-FILE" : "key = invented-42");
       const output = f.options.output;
       f.options.output = (receipt) => ({
         ...output(receipt),
         scanner: {
           scan: async (bytes) => {
             const lines = Buffer.from(bytes).toString().split("\n");
-            const line = lines.findIndex((l) => l.includes("invented-42") || (unsafe && l === "file")) + 1;
             return ok(
-              line
-                ? [{ kind: "rule", rule: "example", startLine: line, endLine: line, startColumn: 1, endColumn: 18 }]
-                : [],
+              lines.flatMap((text, i) =>
+                text.includes("invented-") || (mode === "flagged" && text === "file")
+                  ? [{ kind: "rule", rule: "example", startLine: i + 1, endLine: i + 1, startColumn: 1, endColumn: 18 }]
+                  : [],
+              ),
             );
           },
         },
