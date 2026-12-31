@@ -153,6 +153,11 @@ test("a toolchain with var grants only the other safe folders by real path", asy
   using f = fixture();
   const bin = f.folder("brew/bin");
   const cellar = f.folder("brew/Cellar");
+  const certs = f.folder("brew/etc/ca-certificates");
+  const openssl = f.folder("brew/etc/openssl@3");
+  const service = f.folder("brew/etc/service");
+  symlinkSync(service, join(f.base, "brew/service"));
+  symlinkSync(service, join(f.base, "brew/etc/openssl-link"));
   const external = f.folder("external");
   symlinkSync(external, join(f.base, "brew/opt"));
   symlinkSync(f.folder("brew/var/log"), join(f.base, "brew/log"));
@@ -162,7 +167,9 @@ test("a toolchain with var grants only the other safe folders by real path", asy
   const [spec] = f.specs;
   if (!spec) expect.unreachable();
   expect(spec.env?.PATH).toBe(bin);
-  expect(spec.toolchains.filter((path) => path.startsWith(f.base)).sort()).toEqual([bin, cellar, external].sort());
+  expect(spec.toolchains.filter((path) => path.startsWith(f.base)).sort()).toEqual(
+    [bin, cellar, certs, openssl, external].sort(),
+  );
 });
 
 test("a fresh binding can end every marker, including readers, and unused folders need no cleanup", async () => {

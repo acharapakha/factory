@@ -53,11 +53,13 @@ In both modes, commands cannot use `KERN_PROCARGS2` to read the arguments or env
 Writers can read and write pnpm's fixed folders under `/private/tmp` because pnpm ignores `TMPDIR` for its locks.
 These folders hold lock files and are shared with the user's own pnpm.
 Writers cannot unlink entries or create symbolic links in these folders.
+Writers can still change the contents and permissions of pnpm's lock files and folders, which can block the user's other pnpm installs until the contents and permissions are restored.
 In both modes, commands can see that files exist through metadata.
 Outside reader mode, outgoing connections go only to the named local TCP ports, so the internet is reached through a proxy on one of them.
 A test server on any other port can listen but not be reached.
 Rules that open all local ports and deny some were tried: Seatbelt then leaves some denied ports open.
 Outside reader mode, Apple tools also share the user's temporary and cache folders with other programs.
+A command that keeps forking short-lived processes can slip between two process searches, so cleanup cannot prove that the chain has ended.
 
 ## State
 

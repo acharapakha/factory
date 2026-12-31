@@ -21,6 +21,7 @@ interface Settings {
 
 const real = realpathSync.native;
 const inside = (root: string, path: string) => root === "/" || path === root || path.startsWith(`${root}/`);
+const overlaps = (a: string, b: string) => inside(a, b) || inside(b, a);
 
 function directory(path: string) {
   try {
@@ -39,7 +40,7 @@ function tools(settings: Settings, root: string, reader: boolean) {
   const toolchains = new Set<string>();
   function grant(path: string) {
     if (inside(path, home) || inside("/dev", path) || /["\\\r\n]/.test(path)) return false;
-    if (blocked.some((p) => inside(p, path) || inside(path, p))) return false;
+    if (blocked.some((p) => overlaps(p, path))) return false;
     if (!system.some((p) => inside(p, path))) toolchains.add(path);
     return true;
   }
@@ -50,18 +51,25 @@ function tools(settings: Settings, root: string, reader: boolean) {
     const parent = dirname(path);
     // A direct child of home can hold credentials alongside bin, as in ~/.cargo.
     const tree = /^s?bin$/.test(basename(path)) && !["/", "/usr", home].includes(parent) && dirname(parent) !== home;
-    // Homebrew and /usr/local can keep databases and logs under var.
+    // Homebrew and /usr/local can keep databases and logs under var and service credentials under etc.
     const varDir = tree && directory(join(parent, "var"));
     if (!grant(tree && !varDir ? parent : path)) continue;
     entries.push(path);
     if (!varDir) continue;
+    const etc = directory(join(parent, "etc"));
     try {
       for (const name of readdirSync(parent)) {
         const child = directory(join(parent, name));
-        if (child && !inside(varDir, child) && !inside(child, varDir)) grant(child);
+        if (child && !overlaps(varDir, child) && !(etc && overlaps(etc, child))) grant(child);
+      }
+      if (!etc) continue;
+      for (const name of readdirSync(etc)) {
+        if (name !== "ca-certificates" && !name.startsWith("openssl")) continue;
+        const tls = join(etc, name);
+        if (directory(tls) === tls && !overlaps(varDir, tls)) grant(tls);
       }
     } catch {
-      // Keep the PATH entry even if we cannot list its siblings.
+      // Keep the PATH entry even if we cannot list its siblings or etc.
     }
   }
   const java = directory("/Library/Java");
