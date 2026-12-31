@@ -200,6 +200,21 @@ export const ruleOf = ({ rule, reason }: CriticalMark["hits"][number]): string =
 
 export const criticalKind = (rule: string): CriticalHit["kind"] => (CHECKS.has(rule) ? "check" : "owner");
 
+/** These rules only ask the owner to answer, because they sent the change back. */
+const QUESTIONS = new Set(["sent_back", "look_again"]);
+/**
+ * Whether these reasons make a change critical. After the owner sent it back, a missing review or an objection only says
+ * why they are asked, unless the reviewer calls the change hard to undo.
+ */
+export function callsCritical(hits: readonly Pick<CriticalHit, "rule" | "subjects">[]): boolean {
+  const asked = hits.some(({ rule }) => QUESTIONS.has(rule));
+  return hits.some(
+    ({ rule, subjects }) =>
+      !QUESTIONS.has(rule) &&
+      !(asked && (rule === "missing_review" || (rule === "review_objection" && !subjects.includes("hard_to_undo")))),
+  );
+}
+
 /** One acknowledgement per distinct rule, even when two findings have the same rule. */
 export function checkedRules(rules: readonly string[], checked: readonly string[]): boolean {
   if (!Array.isArray(rules) || !Array.isArray(checked) || !rules.length) return false;
@@ -260,6 +275,12 @@ function notPassed({ command, end }: TicketCommand): string[] {
   return end.exitCode === 0 ? [] : [`FAILED with exit code ${end.exitCode}: ${shown}`];
 }
 
+/**
+ * How a change stands to the words with which its owner sent it back. `look`: the owner asked to see the next version.
+ * `read`: the latest review was given all of them, so its yes covers them. False when the owner never sent it back.
+ */
+export type OwnerReturn = false | "read" | "unread" | "look";
+
 export interface CriticalGateFacts {
   readonly findings: GateAssessment["findings"];
   readonly labels: Labels;
@@ -271,8 +292,7 @@ export interface CriticalGateFacts {
   readonly privatePaths: readonly string[] | null;
   /** The owner said no to this change, or took an approval of it back. `unknown` when an earlier answer can't be read. */
   readonly takenBack: boolean | "unknown";
-  /** The owner sent a change of this ticket back with words of their own, however long ago. */
-  readonly sentBack: boolean;
+  readonly sentBack: OwnerReturn;
   /** Every command that the ticket names, or `unreadable` when its text can't be read. A pass proves nothing against a hostile change. */
   readonly commands: readonly TicketCommand[] | "unreadable";
   /** Questions the owner answered on this ticket, in conversation order. */
@@ -361,8 +381,13 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
     ),
     ...hit(
       "sent_back",
-      "You sent this ticket's change back with your own words, and only you can say whether they are met.",
-      sentBack ? ["Your words to the agent"] : [],
+      "You sent this change back, and no review confirmed that this version follows your words.",
+      sentBack === "unread" || (sentBack === "read" && reviews.length > 0) ? ["Your words to the agent"] : [],
+    ),
+    ...hit(
+      "look_again",
+      "You sent this change back and asked to see the next version yourself.",
+      sentBack === "look" ? ["Your words to the agent"] : [],
     ),
     ...hit(
       "open_question",

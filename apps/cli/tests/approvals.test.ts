@@ -247,7 +247,7 @@ describe("approvals", () => {
       expect((await run("status", "item-1")).stdout).toMatch(offered);
       const { status, stdout, stderr } = await run("send-back", "appr-1", "Keep the old name");
       expect(status, stderr).toBe(0);
-      expect(stdout).toMatch(/Sent back\..*the factory asks you again\./);
+      expect(stdout).toMatch(/Sent back\..*asks you again unless a review may approve and finds your words followed\./);
       expect(stdout).not.toMatch(/once more|no more|[0-9]+ more times/);
       const { writes } = await observed();
       if (writes.length !== 1) expect.unreachable();
@@ -273,7 +273,13 @@ describe("approvals", () => {
     const lost = await setup("returns:sent_back:1");
     const again = await lost.run("send-back", "appr-1", "Keep the old name", "--command-id", "return-1");
     expect(again.status, again.stderr).toBe(0);
-    expect(again.stdout).toMatch(/Sent back\..*the factory asks you again\./);
+    expect(again.stdout).toMatch(/Sent back\..*the factory asks you again/);
+    const looking = await setup("returns:possible:0");
+    const next = await looking.run("send-back", "appr-1", "Keep the old name", "--show-next");
+    expect(next.stdout, next.stderr).toMatch(/and then the factory asks you again\./);
+    expect((await looking.observed()).writes[0]).toMatchObject({
+      payload: { note: "Keep the old name", showNext: true },
+    });
 
     const { run, observed } = await setup("returns:possible:0");
     for (const args of [["appr-1"], ["appr-1", " "], ["appr-1", "two", "notes"]])

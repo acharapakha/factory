@@ -88,6 +88,10 @@ const MESSAGES = new Map<string, string>([
   ],
   ["approval_checks_differ", "Name each rule on the current card exactly once with --checked. Nothing was approved."],
   [
+    "approval_asks_you",
+    "This change waits for your own answer, for the reasons at the top of the card. Nothing was approved. The --unless-critical option refuses every finding.",
+  ],
+  [
     "approval_critical",
     "This change is critical, for the reasons at the top of the card. Nothing was approved. The --unless-critical option refuses every finding.",
   ],

@@ -3,7 +3,7 @@ import { validateItemId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { aFence, aLogicalTurn, approvalPolicy, testRunRules } from "@acharapakha/factory-testkit";
 import { Pool } from "pg";
-import { openRepositories, readTogether, recordApproval, reviewDigest } from "../src/index.ts";
+import { openRepositories, type Reads, readTogether, recordApproval, reviewDigest } from "../src/index.ts";
 
 const testCleanups: (() => unknown)[] = [];
 function registerTestCleanup(cleanup: () => unknown): void {
@@ -543,4 +543,66 @@ afterEach(async () => {
     }
   }
   if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
+});
+
+describe("the owner's words and the review", () => {
+  const back = (citationRef: string, more: object = {}) => ({ kind: "sent_back", citationRef, ...more });
+  /** `shown` names the citations that the objective of each review run quoted. */
+  async function covers(
+    returns: readonly { kind: string }[],
+    shown: Record<string, string[]>,
+    other?: { runId: string; headRevision: string },
+    given = false,
+  ) {
+    const { ctx } = await session([], (sql, params) => {
+      if (sql.includes("select r.kind"))
+        return returns.map(({ kind, ...more }, i) => ({
+          kind,
+          record_id: `approval-${i}`,
+          body: { approvalId: `approval-${i}`, number: i + 1, ...more },
+        }));
+      if (sql.includes("as given")) {
+        expect(params).toStrictEqual([itemId, `approval-${returns.findLastIndex(({ kind }) => kind === "sent_back")}`]);
+        return [{ given }];
+      }
+      if (sql.includes("b.batch->>'objectiveRef'")) return (shown[String(params[1])] ?? []).map((id) => ({ id }));
+      return undefined;
+    });
+    const review = {
+      runId,
+      headRevision: change.headRevision,
+      ...(other && { other: { runId: other.runId, answer: { headRevision: other.headRevision } } }),
+    } as unknown as Parameters<Reads["ownerReturn"]>[1];
+    return readTogether(ctx, (read) => read.ownerReturn(itemId, Object.keys(shown).length ? review : null));
+  }
+
+  // Why: a yes from a review that never saw a remark says nothing about it.
+  it("only a review that was given every remark covers them", async () => {
+    const both = [back("one"), { kind: "review_return" }, back("two")];
+    expect(await covers([{ kind: "review_return" }], {})).toBe(false);
+    expect(await covers(both, { [runId]: ["one", "two"] })).toBe("read");
+    expect(await covers(both, { [runId]: ["one"] })).toBe("unread");
+    expect(await covers(both, {})).toBe("unread");
+  });
+
+  it("two reviewers of one commit both need the remark, and one of an earlier commit doesn't count", async () => {
+    const other = { runId: "other", headRevision: change.headRevision };
+    expect(await covers([back("one")], { [runId]: ["one"] }, other)).toBe("unread");
+    expect(await covers([back("one")], { [runId]: ["one"], other: ["one"] }, other)).toBe("read");
+    expect(await covers([back("one")], { [runId]: ["one"] }, { ...other, headRevision: "b".repeat(40) })).toBe("read");
+  });
+
+  it("the wish to see the next version holds until a later return without it", async () => {
+    const look = back("one", { showNext: true });
+    expect(await covers([look], { [runId]: ["one"] })).toBe("look");
+    expect(await covers([look, back("two")], { [runId]: ["one", "two"] })).toBe("read");
+  });
+
+  // Why: the wish is for one version. A repair after its owner approved that one is a change like any other.
+  it("the wish to see the next version ends once the owner approved one", async () => {
+    const history = [back("one", { showNext: true }), { kind: "automatic_return" }];
+    expect(await covers(history, { [runId]: ["one"] })).toBe("look");
+    expect(await covers(history, { [runId]: ["one"] }, undefined, true)).toBe("read");
+    expect(await covers(history, { [runId]: [] }, undefined, true)).toBe("unread");
+  });
 });

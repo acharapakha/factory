@@ -1762,7 +1762,7 @@ const schema48 = {
   $id: "urn:factory:human-desk:ApprovalMark:1",
   title: "ApprovalMark",
   description:
-    "Whether the change behind an approval is critical, from the mark that the approval's own digest covers. `critical` has at least one hit in `mark`. `unknown` means that no such mark is stored, and has none. It is never a second judgment.",
+    "Whether the change behind an approval is critical, from the mark that the approval's own digest covers. `critical` has at least one hit in `mark`. `not_critical` can have hits too: they only ask the owner to answer, because they sent the change back (`sent_back`) or asked to see the next version (`look_again`). A missing review or an objection can stand beside these. `unknown` means that no such mark is stored, and has none. It is never a second judgment.",
   type: "object",
   additionalProperties: false,
   required: ["projectId", "approvalId", "scopeDigest", "state"],
@@ -34058,13 +34058,14 @@ const schema339 = {
   title: "SendBackApproval",
   $comment: "lifecycle: draft.",
   description:
-    "Close the displayed request for good and have the same work tried again, starting from this change. `note` says what should be different. The agent reads it word for word, and it is stored. The factory writes it into nothing that it publishes.",
+    "Close the displayed request for good and have the same work tried again, starting from this change. `note` says what should be different. The agent reads it word for word, and it is stored. The factory writes it into nothing that it publishes. If the next review finds the note followed and objects to nothing, the change can go on without another question. With `showNext` the next version waits for the owner in any case. Only the owner can ask for that.",
   type: "object",
   additionalProperties: false,
   required: ["expectedDigest", "note"],
   properties: {
     expectedDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
     note: { type: "string", minLength: 1, maxLength: 16384, pattern: "\\S" },
+    showNext: { type: "boolean" },
   },
 };
 const pattern288 = new RegExp("\\S", "u");
@@ -34114,7 +34115,7 @@ function validate149(
       errors++;
     }
     for (const key0 in data) {
-      if (!(key0 === "expectedDigest" || key0 === "note")) {
+      if (!(key0 === "expectedDigest" || key0 === "note" || key0 === "showNext")) {
         const err2 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -34228,8 +34229,25 @@ function validate149(
         errors++;
       }
     }
+    if (data.showNext !== undefined) {
+      if (typeof data.showNext !== "boolean") {
+        const err9 = {
+          instancePath: instancePath + "/showNext",
+          schemaPath: "#/properties/showNext/type",
+          keyword: "type",
+          params: { type: "boolean" },
+          message: "must be boolean",
+        };
+        if (vErrors === null) {
+          vErrors = [err9];
+        } else {
+          vErrors.push(err9);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err9 = {
+    const err10 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -34237,9 +34255,9 @@ function validate149(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err9];
+      vErrors = [err10];
     } else {
-      vErrors.push(err9);
+      vErrors.push(err10);
     }
     errors++;
   }

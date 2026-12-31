@@ -581,7 +581,7 @@
       "family": "human-desk",
       "name": "ApprovalMark",
       "major": 1,
-      "digest": "sha256:5710bdd9361edd38b7bd39aeaf221b45138dd5a614b78f0bd87b471a8f870368"
+      "digest": "sha256:71b00dc3f65f6e5a32f2bf5d68c924ed114b4cb17c30b8bbe2c96be491a47e12"
     },
     "urn:factory:human-desk:ApprovalQuestion:1": {
       "family": "human-desk",
@@ -923,7 +923,7 @@
       "family": "human-desk",
       "name": "SendBackApproval",
       "major": 1,
-      "digest": "sha256:55aff8e1148c4e4ebe16da42e7c7a35318ed1043ae9fb0cbc38e336056277254"
+      "digest": "sha256:97bb50924771db8440857542eea905efb9da25c5d44d7a05fec79651491a6a8d"
     },
     "urn:factory:human-desk:StepNotificationReceipt:1": {
       "family": "human-desk",
@@ -2933,7 +2933,7 @@
       "family": "ship",
       "name": "GateVerdict",
       "major": 1,
-      "digest": "sha256:af9c7167f75899cc68f78533d832b94fa6c8f7e3453b767a90cf995f61a0c8a5"
+      "digest": "sha256:485d0142d2550c49d1a5d199d4b578d6bd2331c1e3b4726e7843538cb0581815"
     },
     "urn:factory:ship:MainVerification:1": {
       "family": "ship",
@@ -3857,7 +3857,7 @@
       "inputDigest": "sha256:e5b285acd1a09c55325b14127f91eec74f6c8c646eab466a6ea2e1102e39eee8",
       "output": ["urn:factory:ship:GateVerdict:1"],
       "outputDigests": {
-        "urn:factory:ship:GateVerdict:1": "sha256:af9c7167f75899cc68f78533d832b94fa6c8f7e3453b767a90cf995f61a0c8a5"
+        "urn:factory:ship:GateVerdict:1": "sha256:485d0142d2550c49d1a5d199d4b578d6bd2331c1e3b4726e7843538cb0581815"
       },
       "identity": "operationKey",
       "authority": "policyDecision",
@@ -7383,7 +7383,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:human-desk:ApprovalMark:1",
-      "outputDigest": "sha256:5710bdd9361edd38b7bd39aeaf221b45138dd5a614b78f0bd87b471a8f870368"
+      "outputDigest": "sha256:71b00dc3f65f6e5a32f2bf5d68c924ed114b4cb17c30b8bbe2c96be491a47e12"
     },
     {
       "operationId": "GetApprovalQuestion",
@@ -8876,7 +8876,7 @@
       "status": 202,
       "inputSchemaId": "urn:factory:human-desk:SendBackApproval:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:55aff8e1148c4e4ebe16da42e7c7a35318ed1043ae9fb0cbc38e336056277254",
+      "inputDigest": "sha256:97bb50924771db8440857542eea905efb9da25c5d44d7a05fec79651491a6a8d",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {

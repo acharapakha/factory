@@ -29,7 +29,7 @@ describe("review return", () => {
       diffDigest: change.diffDigest,
       answer: "ask_owner",
       summary: "Review",
-      reasons: [{ code: "weaker_test", text: "Restore the assertion.", paths: [] }],
+      reasons: [{ code: "not_the_ticket", text: "The owner asked for the old name, and it is gone.", paths: [] }],
       lookedAt: [],
     };
     const review = { runId: ids.runId, phase: "completed", ...previous, headRevision: change.headRevision, answer };
@@ -43,9 +43,11 @@ describe("review return", () => {
     let selected = writer;
     let allowed = true;
     let joined = false;
+    let owner: Awaited<ReturnType<Reads["ownerReturn"]>> = "read";
     const db = read({
       item: async () => ({ ...item, route: [pass, request] }),
       review: async () => run,
+      ownerReturn: async () => owner,
       approval: async () => null,
       changeSummary: async (_, head) => (head === shipped.headRevision ? shipped : null),
       shipRecords: async (kind) =>
@@ -109,7 +111,7 @@ describe("review return", () => {
               headRevision: commit.headRevision,
               diffDigest: commit.diffDigest,
               assignmentId: ids.assignmentId,
-              objections: joined ? ["weaker_test", "unsure"] : ["weaker_test"],
+              objections: joined ? ["not_the_ticket", "unsure"] : ["not_the_ticket"],
               provenance: { sourceRevision: change.headRevision },
             });
             const id = await verify(db, input);
@@ -127,7 +129,20 @@ describe("review return", () => {
     async function none(options?: Parameters<typeof check>[0]) {
       expect([await check(options), bytes]).toEqual([null, null]);
     }
+    // The objection says that the owner's remark was not followed, so the change goes back to the agent.
     expect(await check()).toEqual(yes);
+    // An owner who asked to see this version gets it with the objection, also if they ask only now.
+    owner = "look";
+    await none();
+    owner = "read";
+    expect(
+      await check({
+        during: () => {
+          owner = "look";
+        },
+      }),
+    ).toEqual(no);
+    owner = "read";
     expect(
       await check({
         during: () => {

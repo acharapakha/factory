@@ -93,7 +93,7 @@ export interface ShipSnapshot {
     ticketNamed: readonly string[];
     privatePaths: CriticalGateFacts["privatePaths"];
     takenBack: boolean | "unknown";
-    sentBack: boolean;
+    sentBack: CriticalGateFacts["sentBack"];
     unanswered?: readonly string[];
     /** The commands that the ticket names. For a joined change, as they ended before the join. */
     commands: CriticalGateFacts["commands"];

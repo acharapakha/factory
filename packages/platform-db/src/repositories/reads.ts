@@ -514,6 +514,31 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
     /** All returns of the item's change, the oldest first. */
     returns: async (itemId: string) =>
       (await tx.query(ship.returns, known(itemId))).map(({ body: _body, ...summary }) => summary),
+    /**
+     * Whether this review was given all the words with which the owner sent the change back. What it answered is left to
+     * the caller. Of two reviewers, one that only read an earlier commit doesn't count. `look`: the owner asked to see
+     * the next version and has approved none since. Nobody else can approve one before that.
+     */
+    async ownerReturn(
+      itemId: string,
+      review: Pick<StoredReview, "runId" | "headRevision" | "other"> | null,
+    ): Promise<"read" | "unread" | "look" | false> {
+      const own = (await tx.query(ship.returns, known(itemId))).filter(
+        (one) => one.kind === "sent_back" && !one.program,
+      );
+      const last = own.at(-1);
+      if (!last) return false;
+      if (last.body.showNext !== undefined && !(await tx.query(ship.givenSince, itemId, last.approvalId))[0])
+        return "look";
+      if (!review) return "unread";
+      const { runId, headRevision, other } = review;
+      const runs = other && other.answer?.headRevision === headRevision ? [runId, other.runId] : [runId];
+      for (const id of runs) {
+        const words = await tx.query(ship.reviewedWords, itemId, known(id));
+        if (own.some(({ body }) => !words.some((word) => word === body.citationRef))) return "unread";
+      }
+      return "read";
+    },
     /** Returns with a note and its citation, the oldest first. */
     sentBack: (itemId: string) => tx.query(ship.sentBack, known(itemId)),
     /** Why each of the open items last went back, until an approval after it was given. */

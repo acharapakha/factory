@@ -85,11 +85,16 @@ async function programHits(
   if (hits.some(({ rule }) => criticalKind(rule) !== "check") || (hits.length && !projectPaths)) return null;
   if (!(await coversPaths(read, stored, projectPaths ?? [], paths))) return null;
   const history = await read.returns(stored.waiter.itemId);
-  for (const { kind, program } of history) {
+  for (const { kind } of history) {
     if (kind === "automatic_return" && !hits.some(({ rule }) => rule === "changed_after_red_check")) return null;
     // The reviewer read the correction. Only its yes to exactly this change says that the mistake is gone.
     if (kind === "review_return" && (review ?? (await agentReview(read, stored))) !== "approve") return null;
-    if (kind === "sent_back" && !program) return null;
+  }
+  if (history.some(({ kind, program }) => kind === "sent_back" && !program)) {
+    // Only a yes to exactly this change, from a review that was given the owner's words, says that they were followed.
+    if ((review ?? (await agentReview(read, stored))) !== "approve") return null;
+    const { itemId } = stored.waiter;
+    if ((await read.ownerReturn(itemId, await read.review(itemId, true))) !== "read") return null;
   }
   return hits.map(({ rule }) => rule);
 }

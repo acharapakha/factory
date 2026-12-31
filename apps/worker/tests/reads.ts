@@ -86,6 +86,7 @@ export function database(rows: Partial<Reads>): Reads {
     shipRecord: unexpected,
     shipRecords: unexpected,
     returns: unexpected,
+    ownerReturn: async () => false,
     sentBack: unexpected,
     automaticPlaces: unexpected,
     openIntakes: unexpected,

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
 import type { createCommands } from "../apps/cli/src/commands.ts";
-import { criticalRefusal } from "../apps/cli/src/critical.ts";
+import { criticalOf, criticalRefusal } from "../apps/cli/src/critical.ts";
 import { diffVerb } from "../apps/cli/src/diff-verb.ts";
 import { refusalMessage } from "../apps/cli/src/refusal-message.ts";
 import { summary, workText } from "../apps/cli/src/status-text.ts";
@@ -569,7 +569,7 @@ async function checkPullRequestText(reviewed: boolean) {
     /Commits: 2, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world"\n\s+[0-9a-f]{12} "Say how big the world is"\n/,
   );
   expect(corrected).toMatch(/ticket's code and address were searched for/);
-  expect(corrected).toMatch(/MAKE A CRITICAL CHANGE.*You sent this ticket's change back/s);
+  expect(corrected).toMatch(/THIS WAITS FOR YOUR ANSWER.*You sent this change back/s);
   const first = await mergeCard(
     { title, body },
     { ...published, commits: commits.slice(0, 1) },
@@ -593,7 +593,9 @@ async function checkPullRequestText(reviewed: boolean) {
   );
   expect(joined).toMatch(/The target branch "main" has moved\./);
   expect(joined).toMatch(/no second agent has read it/);
-  expect(joined).toMatch(/MAKE A CRITICAL CHANGE.*review_objection: The reviewer asks you to look at this change\./s);
+  expect(joined).toMatch(
+    /THIS WAITS FOR YOUR ANSWER.*review_objection: The reviewer asks you to look at this change\./s,
+  );
   expect(joined).toContain(`now:    ${"2".repeat(40)}`);
   expect(joined).toMatch(
     /Commits: 3, published with these messages:\n\s+[0-9a-f]{12} "Say hello to the world"\n\s+[0-9a-f]{12} "Say how big the world is"\n\s+[0-9a-f]{12} "Join the updated target branch"\n/,
@@ -690,13 +692,13 @@ async function mergeCard(
       ticketNamed: [],
       privatePaths: [],
       takenBack: false,
-      sentBack,
+      sentBack: sentBack && "unread",
       commands: [],
       answered: [],
     }).map(({ rule, reason, subjects, subjectCount }) => ({ rule, reason, subjects, subjectCount })),
   };
   if (pass === "corrected")
-    expect(criticalRefusal({ state: "critical", hits: mark.hits })).toMatchObject({ code: "approval_critical" });
+    expect(criticalRefusal({ state: "not_critical", hits: mark.hits })).toMatchObject({ code: "approval_asks_you" });
   const stored = {
     waiter: { kind: "item", itemId },
     state: { tag: "pending", scope: { approvalId: "approval", steps: [facts] } },
@@ -737,6 +739,7 @@ async function mergeCard(
         : [];
     },
     returns: async () => (sentBack ? [{ kind: "sent_back", approvalId: "earlier" }] : []),
+    ownerReturn: async () => sentBack && "unread",
     openQuestions: async () => [],
     ownerInput: async () => [],
     review: async () => (reviewed ? { answer, phase: "completed", traversalId: "previous", runId: "review" } : null),
@@ -934,4 +937,20 @@ afterEach(async () => {
     }
   }
   if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
+});
+
+// Why: such a change waits for its owner without being critical, and a command that approves for them must still stop.
+it("a change that only waits for its owner after a return is not critical and still refused", () => {
+  const judged = (...rules: string[]) => {
+    const hits = rules.map((rule) => ({ rule, reason: "Look.", subjects: ["a"], subjectCount: 1 }));
+    const named = { ref: { kind: "critical_mark" }, digest: digest({ hits }) };
+    const view = { scope: { scopeDigest: "scope" }, bundle: { items: [named] } };
+    const read = { state: "not_critical", scopeDigest: "scope", mark: { hits } };
+    return criticalOf(...([view, read] as unknown as Parameters<typeof criticalOf>));
+  };
+  for (const rules of [["sent_back", "missing_review"], ["look_again", "review_objection"], ["look_again"]]) {
+    expect(judged(...rules).state).toBe("not_critical");
+    expect(criticalRefusal(judged(...rules))).toMatchObject({ code: "approval_asks_you" });
+  }
+  expect(judged("look_again", "stored_data").state).toBe("unknown");
 });

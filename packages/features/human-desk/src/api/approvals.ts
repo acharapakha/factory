@@ -715,7 +715,8 @@ export function approvalApi(deps: ApprovalApiDeps) {
         const { ctx, stored } = found;
         const { principal } = caller;
         const { commandId, payload } = command;
-        const { expectedDigest, note } = payload;
+        const { expectedDigest, note, showNext } = payload;
+        if (!found.owner && showNext) return err("invalid_request");
         const { request, identity, resultingRef } = commandOf(caller, SEND_BACK, approvalId, command);
         if (!(await mayAskReturns(found)) && !(await answeredBefore(ctx, request))) return err("access_denied");
         await command.check?.();
@@ -736,6 +737,7 @@ export function approvalApi(deps: ApprovalApiDeps) {
               { commandId, approvalId, expectedDigest, decision: "deny", citationRef },
               mayReturn,
               programMay(deps.criticalPaths(ctx.projectId)),
+              showNext,
             );
             if (!found.owner && deps.approvalCode(ctx.projectId)) throw new StorageRefusal("step_up_required");
             await area.apply(request, resultingRef);

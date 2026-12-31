@@ -14,7 +14,14 @@ const text = digest({ head: branch, base: baseBranch, ...rendered });
 const diffDigest = digest("diff");
 const bindingDigest = digest("binding");
 
-function card(actions: string[], openPr: number | null, effectClass: string, critical = false) {
+function card(
+  actions: string[],
+  openPr: number | null,
+  effectClass: string,
+  critical = false,
+  rule = "stored_data",
+  more: { rule: string; reason: string; subjects: string[]; subjectCount: number }[] = [],
+) {
   const operationKey = "operation";
   const requiredChecks = ["test"];
   const steps = actions.map((action) => {
@@ -70,7 +77,8 @@ function card(actions: string[], openPr: number | null, effectClass: string, cri
     })),
   };
   const effect = { bindingDigest, steps, proposal, body };
-  const mark = { hits: [{ rule: "stored_data", reason: "Data may be lost.", subjects: [], subjectCount: 0 }] };
+  const reason = rule === "stored_data" ? "Data may be lost." : "You asked to see the next version yourself.";
+  const mark = { hits: [{ rule, reason, subjects: [], subjectCount: 0 }, ...more] };
   const stored = {
     waiter: { kind: "item", itemId: "item" },
     state: { tag: "pending", scope: { approvalId: "approval", steps } },
@@ -97,7 +105,8 @@ function card(actions: string[], openPr: number | null, effectClass: string, cri
       effect: async () => effect,
       changeSummary: async () => summary,
       shipRecords: async (kind: string) => (kind === "assessment" ? [{ mark }] : []),
-      returns: async () => [],
+      returns: async () => (rule === "stored_data" ? [] : [{ kind: "sent_back" }]),
+      ownerReturn: async () => "look",
       openQuestions: async () => [],
       ownerInput: async () => [],
       review: async () => null,
@@ -136,7 +145,9 @@ function card(actions: string[], openPr: number | null, effectClass: string, cri
     const result = await api.get(caller, "approval");
     if (!result.ok) expect.unreachable(result.error);
     const { title, consequences, actions } = result.value;
-    return { title, text: consequences.approve, shown: actions.length > 0 };
+    const judged = await api.readMark(caller, "approval");
+    if (!judged.ok) expect.unreachable(judged.error);
+    return { title, text: consequences.approve, shown: actions.length > 0, state: judged.value.state };
   }
   return { source, effect, show };
 }
@@ -252,6 +263,32 @@ describe("card", () => {
       "Specifically, it would:",
       `merge the open pull request #7 of org/repo at commit ${headRevision}.`,
     ]);
+  });
+
+  // Why: the question is of the owner's own making and says nothing about the change.
+  it("a version that the owner wants to see names this reason and is not called critical", async () => {
+    const view = await card(["merge"], 7, "merge", true, "look_again").show();
+    if (!view.shown) expect.unreachable();
+    expect(view.state).toBe("not_critical");
+    expect(view.text.split("\n").slice(0, 4)).toStrictEqual([
+      "You decide on this version, because you asked to see it yourself.",
+      "THIS WAITS FOR YOUR ANSWER.",
+      "  owner look_again: You asked to see the next version yourself.",
+      "It would also:",
+    ]);
+    expect(view.title + view.text).not.toMatch(/critical/i);
+    expect((await card(["merge"], 7, "merge", true).show()).state).toBe("critical");
+    // Neither a review that stopped nor its objection says that the change is hard to undo.
+    for (const [rule, reason, subjects] of [
+      ["missing_review", "The spending limit stopped the review of this change.", ["spend_limit"]],
+      ["review_objection", "The reviewer asks you to look at this change.", ["not_the_ticket"]],
+    ] as const) {
+      const hit = { rule, reason, subjects: [...subjects], subjectCount: 1 };
+      const asked = await card(["merge"], 7, "merge", true, "look_again", [hit]).show();
+      expect(asked.state).toBe("not_critical");
+      expect(asked.text).toContain(`check ${rule}: ${reason}`);
+      expect(asked.title + asked.text).not.toMatch(/critical/i);
+    }
   });
 
   it("a merge does not claim that a draft title is published or that the title is already in a commit", async () => {

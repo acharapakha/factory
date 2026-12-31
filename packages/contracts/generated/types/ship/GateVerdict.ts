@@ -33,4 +33,8 @@ export type GateVerdict =
        * The objection to this version can be checked again before merge approval.
        */
       secondLook?: boolean;
+      /**
+       * The owner asked to see this version. An objection must not end the round before they did.
+       */
+      ownerLook?: boolean;
     };

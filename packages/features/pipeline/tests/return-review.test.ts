@@ -125,6 +125,70 @@ describe("a review before approval", () => {
     });
   });
 
+  // Why: a remark that was followed must not hold the change. The desk gives the review's yes without a person.
+  it("sent back with a remark and followed, the change is delivered without another question", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const open = fakes["approval.request.v1"];
+    if (!open) expect.unreachable();
+    let asked = 0;
+    const desk: Fakes = {
+      ...fakes,
+      ...finishedCommit(() => host.head - 1),
+      "approval.request.v1": async (request) => {
+        const result = await open(request);
+        if (request.variant !== "open") expect.unreachable();
+        if (++asked === 1) return result;
+        const { approvalId, scopeDigest } = request.approvalScope;
+        await lab.env.client.workflow
+          .getHandle(`wi/${request.scope.itemId}`)
+          .signal("pipeline.approvalResolved.v1", { projectId: PROJECT, approvalId, scopeDigest, state: "approved" });
+        return result;
+      },
+    };
+    await lab.item(ticket, desk, async (item) => {
+      await item.called("approval.request.v1");
+      const { approval } = await item.state();
+      if (!approval) expect.unreachable();
+      host.head++;
+      const { approvalId, scopeDigest } = approval;
+      await item.resolveApproval("denied", { approvalId, scopeDigest, sentBack: true });
+      const end = await item.result();
+      expect(end.item.tag).toBe("closed");
+      expect(end.edgeCounters).toMatchObject({ impl_passed: 2, review_passed: 2, ship_sent_back: 1, ship_passed: 1 });
+      expect(host.sent.filter((sent) => sent.endsWith(" merge"))).toHaveLength(1);
+    });
+  });
+
+  // Why: a remark that was not followed is work for the agent, not a question to its owner.
+  it("when the review finds an owner's remark not followed, the change goes back to the agent", async () => {
+    const { host, fakes } = codeHost(["green"]);
+    const gate: Fakes = {
+      ...fakes,
+      ...finishedCommit(() => host.head - 1),
+      "gate.returnReview.v1": async () => {
+        if (host.head !== 2) return { variant: "not_needed" };
+        host.head++;
+        return { ...returned, number: 2 };
+      },
+    };
+    await lab.item(ticket, gate, async (item) => {
+      await item.called("approval.request.v1");
+      const { approval } = await item.state();
+      if (!approval) expect.unreachable();
+      host.head++;
+      const { approvalId, scopeDigest } = approval;
+      await item.resolveApproval("denied", { approvalId, scopeDigest, sentBack: true });
+      await item.called("approval.request.v1", 2);
+      const asked = (await item.state()).approval;
+      if (!asked) expect.unreachable();
+      await approve(item, asked.approvalId);
+      const { edgeCounters } = await item.result();
+      expect(edgeCounters).toMatchObject({ impl_passed: 3, review_passed: 3, ship_sent_back: 2 });
+      // The version that missed the remark asked nobody.
+      expect(item.inputs("approval.request.v1")).toHaveLength(2);
+    });
+  });
+
   // Why: the writer must receive both objections together.
   it("two reviewers look at a big change at once, and their objection uses one return", async () => {
     const { host, fakes } = codeHost(["green"]);

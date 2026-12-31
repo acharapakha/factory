@@ -1142,7 +1142,8 @@ describe("ship", () => {
       [{ critical: { ...critical, ownSources: [] } }, "open_finding"],
       [{ critical: { ...critical, ticketNamed: ["title: x"] } }, "private_text"],
       [{ critical: { ...critical, takenBack: true } }, "taken_back"],
-      [{ critical: { ...critical, sentBack: true } }, "sent_back"],
+      [{ critical: { ...critical, sentBack: "unread" } }, "sent_back"],
+      [{ critical: { ...critical, sentBack: "look" } }, "look_again"],
       // A question still waiting for its owner must be covered by the same digest as the change.
       [{ critical: { ...critical, unanswered: ["ask"] } }, "open_question"],
       [{ critical: { ...critical, commands: [{ command: "pnpm test" }] } }, "ticket_command"],
@@ -1152,6 +1153,8 @@ describe("ship", () => {
     for (const [change, rule] of changes) {
       store.snapshot = { ...snapshot, ...change };
       expect(await marked()).toStrictEqual([rule]);
+      expect(await assess()).toMatchObject({ variant: "owner_required" });
+      expect("ownerLook" in (await assess())).toBe(rule === "look_again");
     }
   });
 

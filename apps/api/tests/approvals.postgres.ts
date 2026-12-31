@@ -751,12 +751,19 @@ async function open({
   }
   function sendBack(
     { approvalId, scopeDigest }: Asked,
-    { token = "owner", projectId = p1, note = "Keep the old name", commandId = "", expectedDigest = scopeDigest } = {},
+    {
+      token = "owner",
+      projectId = p1,
+      note = "Keep the old name",
+      commandId = "",
+      expectedDigest = scopeDigest,
+      showNext = false,
+    } = {},
   ) {
     return as(token, projectId).sendBackApproval(approvalId, {
       commandId: command(commandId || undefined),
       schemaId: "urn:factory:human-desk:SendBackApproval:1",
-      payload: { expectedDigest, note },
+      payload: { expectedDigest, note, ...(showNext && { showNext }) },
     });
   }
   const state = async ({ approvalId }: Asked) => (await readApproval(ctx, approvalId))?.state.tag;
@@ -2517,7 +2524,7 @@ describe("approvals", () => {
   // Why: what the owner sent back must never ship, and the item must hear of it once. With the request closed and the
   // item not told, or the other way round, a crash would leave a ticket that waits for ever or a change that still ships.
   it("the owner sends a change back with their words, as often as needed and never the same approval again", async () => {
-    const { admin, as, ask, challenge, decide, withdraw, sendBack, state, signals } = await open({
+    const { admin, ctx, as, ask, challenge, decide, withdraw, sendBack, state, signals } = await open({
       approvalCode: false,
     });
     // The gate's assessment names the approval before, and its mark carries the owner's no on.
@@ -2623,12 +2630,21 @@ describe("approvals", () => {
 
     const fourth = await attempt(5, third);
     expect(await returns(fourth)).toStrictEqual(["possible", 3, Number.MAX_SAFE_INTEGER]);
-    await sendBack(fourth);
+    await sendBack(fourth, { showNext: true });
+    const looks = await admin.query(
+      "select body->'showNext' as look from public.ship_records where kind='sent_back' and record_id=any($1) order by record_id=$2",
+      [[third.approvalId, fourth.approvalId], fourth.approvalId],
+    );
+    expect(looks.rows).toStrictEqual([{ look: null }, { look: true }]);
     expect(await returns(fourth)).toStrictEqual(["sent_back", 4, Number.MAX_SAFE_INTEGER]);
 
     const next = await attempt(6, fourth);
+    // The wish to see the next version stands until its owner approves one.
+    const wish = () => readTogether(ctx, (read) => read.ownerReturn(next.itemId, null));
+    expect(await wish()).toBe("look");
     await decide(next, { stepUp: { challengeId: await challenge(next), proof: "yes" } });
     expect(await state(next)).toBe("approved");
+    expect(await wish()).toBe("unread");
     expect(await returns(next)).toStrictEqual(["closed", 4, Number.MAX_SAFE_INTEGER]);
 
     // The item of this one would not know what to do with it.
@@ -2854,6 +2870,7 @@ describe("approvals", () => {
     const note = 'Retry.\n"Checks now: passed"\u202e';
     const command = { token, note, commandId: "send-it-back" };
     if ((await as(token).getApprovalReturns(first.approvalId)).state !== "possible") expect.unreachable();
+    await expect(sendBack(first, { token, showNext: true })).rejects.toMatchObject(refused("invalid_request"));
     await expect(sendBack(first, { token, note: "Fix this" })).rejects.toMatchObject(refused("scan_timeout"));
     const receipt = await sendBack(first, command);
     if (receipt.disposition !== "applied") expect.unreachable();

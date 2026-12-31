@@ -336,6 +336,7 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         input: C.ApprovalResponse,
         mayReturn: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
         programMay?: (read: Reads, approval: sql.StoredApproval) => Promise<boolean>,
+        showNext = false,
       ) {
         const response = structuredClone(input);
         const { approvalId, expectedDigest, decision, citationRef } = response;
@@ -364,7 +365,14 @@ function bind(ctx: ProjectContext, policy: Policy, client?: C.ClientPrincipal) {
         const result = policy.approval(state, { type: "deny" });
         if (!result.ok) refuse(result.error.rejected);
         const number = (await read.returns(itemId)).length + 1;
-        const record: SentBack = { approvalId, citationRef, number, ...(via && { via }) };
+        if (showNext && via !== undefined) refuse("invalid_request", "only the owner can ask to see the next version");
+        const record: SentBack = {
+          approvalId,
+          citationRef,
+          number,
+          ...(via && { via }),
+          ...(showNext && { showNext }),
+        };
         if (!(await tx.query(save, project, "sent_back", approvalId, itemId, JSON.stringify(record)))[0])
           refuse("approval_conflict", "already sent back");
         await saveApproval(tx, project, result.value.state, repo.actor, response, true);

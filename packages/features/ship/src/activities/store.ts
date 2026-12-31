@@ -235,13 +235,12 @@ export function shipStore(
   /** The lease moves with each push. The comparison for the owner always starts at the first failure. */
   async function returnHistory(read: Reads, itemId: string) {
     const history = await read.returns(itemId);
-    const sentBack = history.some(({ kind, program }) => kind === "sent_back" && !program);
     const programs = history.flatMap(({ approvalId, program }) =>
       program ? [{ approvalId, citationRef: program.citationRef }] : [],
     );
     const first = history.find(({ kind }) => kind === "automatic_return");
     const returned = history.flatMap(({ kind, approvalId }) => (kind === "sent_back" ? [approvalId] : []));
-    if (!first) return { sentBack, returned, programs, firstFailed: undefined };
+    if (!first) return { returned, programs, firstFailed: undefined };
     const body = (await read.shipRecord(first.kind, first.recordId))?.body;
     if (
       !record(body) ||
@@ -254,7 +253,6 @@ export function shipStore(
     )
       refuse("gate.assess.v1", "automatic_return");
     return {
-      sentBack,
       returned,
       programs,
       firstFailed: { headRevision: body.headRevision, baseRevision: body.baseRevision },
@@ -294,7 +292,7 @@ export function shipStore(
       );
       if (original) reviewer.original = original;
     }
-    const { firstFailed, sentBack, returned, programs } = await returnHistory(read, itemId);
+    const { firstFailed, returned, programs } = await returnHistory(read, itemId);
     const { critical: observed, ...facts } = await resolver.facts(input, source, read, firstFailed, reviewer);
     const critical = observed?.afterRed?.headRevision === firstFailed?.headRevision ? observed : null;
     return {
@@ -307,7 +305,7 @@ export function shipStore(
         // A program note is untrusted ticket input. Only its own citation is accounted for here.
         ownSources: [...critical.ownSources, ...programs.map((p) => p.citationRef)],
         takenBack: await takenBack(read, input.previousApprovalId, returned),
-        sentBack,
+        sentBack: await read.ownerReturn(itemId, reviewer?.run ?? null),
       },
       source,
       reviewer,

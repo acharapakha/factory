@@ -56,6 +56,10 @@ describe("publication gate", () => {
     snapshot.critical.takenBack = "unknown";
     expect<unknown>(await plan("history")).toStrictEqual(no);
     snapshot.critical.takenBack = false;
+    // The owner asked to see this version, so nothing of it goes out before their answer.
+    snapshot.critical.sentBack = "look";
+    expect<unknown>(await plan("look")).toStrictEqual(no);
+    snapshot.critical.sentBack = false;
     const before = store.live;
     store.live = { ...store.live, checks_on_head: { status: "unknown", reason: "missing_permission" } };
     expect<unknown>(await plan("unreadable")).toStrictEqual(no);

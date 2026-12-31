@@ -142,6 +142,24 @@ describe("the shipped type with a review, beside a join and a return", () => {
     });
   });
 
+  // Why: the round would end, and the owner who asked to see this version would never get it.
+  it("an objection to the joined change waits for an owner who asked to see this version", async () => {
+    const { calls } = moving(1, "doubt");
+    const assess = calls["gate.assess.v1"];
+    if (!assess) expect.unreachable();
+    const gate: Fakes = {
+      ...calls,
+      "gate.assess.v1": async (request) => {
+        const verdict = await assess(request);
+        return verdict.variant === "owner_required" ? { ...verdict, ownerLook: true } : verdict;
+      },
+    };
+    await lab.item(reviewed(), gate, async (item) => {
+      await item.until("the owner is asked", approvalPending);
+      expect((await item.state()).edgeCounters.review_passed).toBe(2);
+    });
+  });
+
   // Why: an old definition and a spent allowance must both leave a live request for a person.
   for (const [why, moves, returns] of [
     ["old definition", 1, 0],

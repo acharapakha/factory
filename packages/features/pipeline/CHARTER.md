@@ -279,6 +279,7 @@ with fixed kinds and carry no turn content or decision evidence.
   Before merge approval, the gate can ask for one `second_look` per review when the writer cannot correct the objection.
   One reviewer checks the earlier reasons on the same change, even for a big change.
   Its answer goes straight to the ordinary approval process without another automatic return to the writer.
+  An owner who asked to see this version gets it with the objection: the app returns nothing, and with `ownerLook` an objection to a joined change doesn't end the round.
 - **A merge refused for a failed check** can go back on the same route as an owner's return.
   Only the broker's denial identifies the attempt.
   The workflow asks for the return immediately, recording the CI wait first if the first poll already found the failure.

@@ -25,6 +25,7 @@ function given({
   marked = true,
   ownerInput = [],
   returns = [],
+  ownerReturn = false,
   questions = [],
   sensitive = false,
   revoked = false,
@@ -55,6 +56,7 @@ function given({
   attempts?: { runId: string; review: boolean; provider: string }[];
   ownerInput?: object[];
   returns?: object[];
+  ownerReturn?: Awaited<ReturnType<Reads["ownerReturn"]>>;
   other?: { runId: string; answer: object };
   questions?: string[];
 } = {}) {
@@ -80,6 +82,7 @@ function given({
     ownerInput: async () => ownerInput,
     openQuestions: async () => questions,
     returns: async () => returns,
+    ownerReturn: async () => ownerReturn,
   } as unknown as Reads;
   const stored = {
     waiter: { kind: "item", itemId: "item" },
@@ -157,7 +160,9 @@ describe("review may", () => {
 
   it("polling a pending approval records the sole provider's review", async () => {
     const attempts = [writer, { ...reviewer, provider: writer.provider }];
-    const [read, stored] = given({ attempts, available: [writer.provider] });
+    // The owner had sent it back, and the review was given their words.
+    const back = { returns: [{ kind: "sent_back" }], ownerReturn: "read" } as const;
+    const [read, stored] = given({ attempts, available: [writer.provider], ...back, returns: [...back.returns] });
     const input = { projectId: "project", itemId: "item", approvalId: "gate" } as ApprovalAnswerRequest;
     const scopeDigest = digest("scope");
     const scope = { ...stored.state.scope, scopeDigest };
@@ -216,6 +221,23 @@ describe("review may", () => {
       { questions: ["open"] },
     ])
       expect(await judge(change), JSON.stringify(change)).toBe(null);
+  });
+
+  // Why: a remark that was followed must not hold every later version. One that nobody checked, or a wish to look, must.
+  it("a change sent back with a remark goes on by itself only after a review's yes to that remark", async () => {
+    const returns = [{ kind: "sent_back" }];
+    for (const holds of [false, true]) {
+      expect(await judge({ returns, ownerReturn: "read", holds })).toBeTruthy();
+      for (const change of [
+        { ownerReturn: "unread" },
+        { ownerReturn: "look" },
+        { ownerReturn: "read", answer: "ask_owner", rules: ["review_objection"] },
+        { ownerReturn: "read", evidence: false, rules: ["missing_review"] },
+      ] as const)
+        expect(!(await judge({ ...change, rules: [...(change.rules ?? [])], returns, holds }))).toBe(true);
+    }
+    expect(await programHolds({ returns, ownerReturn: "read" })).toBe(true);
+    expect(await programHolds({ returns, ownerReturn: "look" })).toBe(false);
   });
 
   // The machine requires each distinct check once, including a change to the approval rules themselves.
