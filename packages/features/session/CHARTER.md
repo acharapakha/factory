@@ -375,6 +375,7 @@ A sensitive ticket still counts in the numbers, but its key and objections are n
 If every ticket of the two weeks is sensitive, the answer has `nothingReadable`, and intake ends the retro.
 A daily retro needs a ticket that ended after the last retro began.
 A retro that failed or was cancelled before its agent reported any use doesn't count as one, so the next day's retro looks at the same tickets.
+`readRetroObjective` takes another builder only for a test, which shows on stored tickets what the builder before 6de73699b caused.
 
 ### Retro numbers
 

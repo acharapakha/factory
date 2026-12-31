@@ -486,7 +486,7 @@ async function neverBegan(read: Reads, { itemId, work: { item } }: Started) {
 
 /**
  * A daily objective needs a ticket end after the last retro that began, and can be offered only if the day's intake is
- * absent.
+ * absent. Only a test passes another `build`, to show what an earlier one made of the same stored tickets.
  */
 export function readRetroObjective(
   context: ProjectContext,
@@ -494,6 +494,7 @@ export function readRetroObjective(
   now: number,
   suggestions: readonly SuggestionEntry[] = [],
   own?: RetroOwn & { readonly times?: ReadonlyMap<string, number> },
+  build: typeof retroObjective = retroObjective,
 ) {
   return readTogether(context, async (read) => {
     let lastRetro = -Infinity;
@@ -518,7 +519,7 @@ export function readRetroObjective(
     const items = [];
     for (const { start, endMs } of period) items.push(await facts(read, context.projectId, start, endMs));
     const entries = await suggestionWork(read, context.projectId, suggestions, now, own?.times);
-    return retroObjective(
+    return build(
       items,
       now,
       async (itemId) => {
