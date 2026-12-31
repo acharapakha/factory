@@ -649,10 +649,11 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
         })
       : manifest.skills;
     const held = [...shipped, ...own.skills].filter(({ family }) => !deniesSkill(family));
-    for (const [i, { family, digest }] of held.entries()) {
+    for (const [i, { digest }] of held.entries()) {
       const same = held.slice(0, i).find((skill) => skill.digest === digest);
       if (!same || !result.error.some(({ rejected }) => rejected === "invalid_assembly")) continue;
-      host.report?.(`The skills "${same.family}" and "${family}" have the same files: change or remove one.`);
+      // Their names can be private, like the reason of any other refused preparation.
+      host.report?.("Two skills of the run have the same files. Compare those in skills/, then change or remove one.");
       return refusal([{ rejected: "own_text_unusable" }]);
     }
     return refusal(result.error);

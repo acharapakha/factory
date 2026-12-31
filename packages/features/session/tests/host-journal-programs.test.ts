@@ -101,7 +101,7 @@ describe("host journal programs", () => {
     Object.assign(original.receipt, lookup.fence);
     const refused = await host.calls["session.provision.v1"](original.receipt);
     expect(refused.variant).toBe("provision_failed");
-    expect(original.errors).toStrictEqual(["container_remove_failed", "container_remove_failed"]);
+    expect(original.errors).toStrictEqual(["container_remove_failed", "container_remove_failed", "preparation_failed"]);
     expect(original.steps).toStrictEqual(["sandbox"]);
 
     const f = fixtureHost(original.root);

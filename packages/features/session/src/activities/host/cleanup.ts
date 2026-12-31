@@ -15,7 +15,7 @@ import type { NetworkHandle, SandboxCreateSpec } from "@acharapakha/factory-port
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import type { HostAgent } from "./agent-comparison.ts";
 import type { SessionHostOptions } from "./bindings.ts";
-import { hash, read, replace, requireHost, take } from "./private.ts";
+import { ENGINE_UNAVAILABLE, fromEngine, hash, Refusal, read, replace, requireHost, take } from "./private.ts";
 import { publish } from "./proxy.ts";
 import { directoryIdentity, parkWork, setWorkAside, workLocation, workMember } from "./unfinished.ts";
 import { EMPTY_FOLDERS } from "./workspace-tools/empty.ts";
@@ -134,6 +134,8 @@ export class Resources {
   local: { closeProgram?: () => Promise<void>; unsaved?: string } = {};
   state: SessionPreparationTag = "preparing";
   readonly errors: string[] = [];
+  /** An outage of the container engine kept a step from its end. */
+  engineAway = false;
   private readonly redactions = new DisposableStack();
   private tracing: SessionHostOptions["tracing"];
   trace<T>(action: (tracing: NonNullable<SessionHostOptions["tracing"]>) => T) {
@@ -217,7 +219,8 @@ export class Resources {
     }, 120_000).unref();
     try {
       await action();
-    } catch {
+    } catch (error) {
+      if (error instanceof Refusal && error.message === ENGINE_UNAVAILABLE) this.engineAway = true;
       this.errors.push(code);
       this.#report(code);
     } finally {
@@ -272,7 +275,7 @@ export class Resources {
     // A failed create may have reached the engine. A restarted worker has no handles.
     if (!this.network || !this.containerId)
       await this.step("inventory_failed", async () => {
-        const items = take(await containers.listManaged({ projectId: scope.projectId }), "inventory_failed");
+        const items = fromEngine(await containers.listManaged({ projectId: scope.projectId }), "inventory_failed");
         const found = items.containers.find(
           (i) =>
             i.kind === "sandbox" &&
@@ -298,14 +301,14 @@ export class Resources {
       await this.step("network_failed", async () => {
         const owner = { kind: "sandbox-network", projectId: scope.projectId, runId: scope.runId } as const;
         const made = await containers.createNetwork({ operationId: this.operationId, scope: owner });
-        this.network = take(made, "network_failed");
+        this.network = fromEngine(made, "network_failed");
       });
     const { containerId } = this;
     if (containerId)
       await this.step("container_remove_failed", async () => {
         const result = await containers.remove(containerId, scope, { force: true });
         if (result.ok || result.error.kind === "not_found") return;
-        take(result, "remove_failed");
+        fromEngine(result, "remove_failed");
       });
   }
   async cleanup(recovery?: "disk" | "memory") {
@@ -373,7 +376,7 @@ export class Resources {
         if (plan.machine) {
           if (!kept && plan.machine.workspace) await restoreAccess(plan.machine.workspace);
         } else if (network) {
-          take(
+          fromEngine(
             await emptyRunFolders(containers, {
               ...this.base,
               workspace: kept || (restoring && directory === undefined) ? "none" : plan.workspace,
@@ -390,7 +393,7 @@ export class Resources {
       const proxy = host.proxy;
       if (key && proxy && "containerId" in proxy)
         await this.step("proxy_disconnect_failed", async () => {
-          take(
+          fromEngine(
             await containers.disconnectNetwork(
               network.id,
               network.scope,
@@ -403,7 +406,7 @@ export class Resources {
       // The next try to empty the folders needs the network.
       if (!uncertain && !this.errors.includes("empty_folders_failed"))
         await this.step("network_remove_failed", async () => {
-          take(await containers.removeNetwork(network.id, network.scope, { force: true }), "network_failed");
+          fromEngine(await containers.removeNetwork(network.id, network.scope, { force: true }), "network_failed");
         });
     }
     // The host could delete some of the folders and fail on a private one. The next try then couldn't mount them.
@@ -482,7 +485,7 @@ async function recoverOne(host: SessionHostOptions, name: string, pending?: Reso
 
 export async function retryCleanup(pending: Resources) {
   const resources = await recoverOne(pending.host, markerName(pending.plan.receipt), pending);
-  requireHost(!resources.errors.length, "cleanup_failed");
+  requireHost(!resources.errors.length, resources.engineAway ? ENGINE_UNAVAILABLE : "cleanup_failed");
 }
 
 export async function recover(host: SessionHostOptions) {

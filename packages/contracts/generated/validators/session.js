@@ -19222,6 +19222,11 @@ const schema201 = {
       properties: {
         variant: { const: "provision_failed" },
         failingCheck: { type: "string", pattern: "^[a-z][a-z0-9_]{0,63}$" },
+        step: {
+          description: "Where the preparation stood. An earlier host doesn't say.",
+          type: "string",
+          pattern: "^[a-z][a-z_]{0,15}$",
+        },
         problem: { $ref: "urn:factory:common:Problem:1" },
       },
     },
@@ -19311,7 +19316,7 @@ const schema212 = {
   ],
 };
 const formats16 = req0.uri;
-const pattern180 = new RegExp("^urn:factory:problem:[A-Za-z][A-Za-z0-9_]{0,63}$", "u");
+const pattern181 = new RegExp("^urn:factory:problem:[A-Za-z][A-Za-z0-9_]{0,63}$", "u");
 const schema214 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:ContentOfText:1",
@@ -20399,7 +20404,7 @@ function validate79(
     if (data.type !== undefined) {
       let data0 = data.type;
       if (typeof data0 === "string") {
-        if (!pattern180.test(data0)) {
+        if (!pattern181.test(data0)) {
           const err7 = {
             instancePath: instancePath + "/type",
             schemaPath: "#/properties/type/pattern",
@@ -20927,6 +20932,7 @@ function validate79(
   return errors === 0;
 }
 validate79.evaluated = { props: true, dynamicProps: false, dynamicItems: false };
+const pattern180 = new RegExp("^[a-z][a-z_]{0,15}$", "u");
 function validate77(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -21848,7 +21854,7 @@ function validate77(
             errors++;
           }
           for (const key4 in data) {
-            if (!(key4 === "variant" || key4 === "failingCheck" || key4 === "problem")) {
+            if (!(key4 === "variant" || key4 === "failingCheck" || key4 === "step" || key4 === "problem")) {
               const err53 = {
                 instancePath,
                 schemaPath: "#/oneOf/2/additionalProperties",
@@ -21915,6 +21921,40 @@ function validate77(
               errors++;
             }
           }
+          if (data.step !== undefined) {
+            let data19 = data.step;
+            if (typeof data19 === "string") {
+              if (!pattern180.test(data19)) {
+                const err57 = {
+                  instancePath: instancePath + "/step",
+                  schemaPath: "#/oneOf/2/properties/step/pattern",
+                  keyword: "pattern",
+                  params: { pattern: "^[a-z][a-z_]{0,15}$" },
+                  message: 'must match pattern "' + "^[a-z][a-z_]{0,15}$" + '"',
+                };
+                if (vErrors === null) {
+                  vErrors = [err57];
+                } else {
+                  vErrors.push(err57);
+                }
+                errors++;
+              }
+            } else {
+              const err58 = {
+                instancePath: instancePath + "/step",
+                schemaPath: "#/oneOf/2/properties/step/type",
+                keyword: "type",
+                params: { type: "string" },
+                message: "must be string",
+              };
+              if (vErrors === null) {
+                vErrors = [err58];
+              } else {
+                vErrors.push(err58);
+              }
+              errors++;
+            }
+          }
           if (data.problem !== undefined) {
             if (
               !validate79(data.problem, {
@@ -21930,7 +21970,7 @@ function validate77(
             }
           }
         } else {
-          const err57 = {
+          const err59 = {
             instancePath,
             schemaPath: "#/oneOf/2/type",
             keyword: "type",
@@ -21938,9 +21978,9 @@ function validate77(
             message: "must be object",
           };
           if (vErrors === null) {
-            vErrors = [err57];
+            vErrors = [err59];
           } else {
-            vErrors.push(err57);
+            vErrors.push(err59);
           }
           errors++;
         }
@@ -21948,7 +21988,7 @@ function validate77(
           props1 = true;
         }
       } else {
-        const err58 = {
+        const err60 = {
           instancePath,
           schemaPath: "#/discriminator",
           keyword: "discriminator",
@@ -21956,14 +21996,14 @@ function validate77(
           message: 'value of tag "variant" must be in oneOf',
         };
         if (vErrors === null) {
-          vErrors = [err58];
+          vErrors = [err60];
         } else {
-          vErrors.push(err58);
+          vErrors.push(err60);
         }
         errors++;
       }
     } else {
-      const err59 = {
+      const err61 = {
         instancePath,
         schemaPath: "#/discriminator",
         keyword: "discriminator",
@@ -21971,14 +22011,14 @@ function validate77(
         message: 'tag "variant" must be string',
       };
       if (vErrors === null) {
-        vErrors = [err59];
+        vErrors = [err61];
       } else {
-        vErrors.push(err59);
+        vErrors.push(err61);
       }
       errors++;
     }
   } else {
-    const err60 = {
+    const err62 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -21986,9 +22026,9 @@ function validate77(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err60];
+      vErrors = [err62];
     } else {
-      vErrors.push(err60);
+      vErrors.push(err62);
     }
     errors++;
   }
@@ -22376,7 +22416,7 @@ const schema232 = {
     resultDigest: { $ref: "urn:factory:common:Digest:1", "x-factory-digest": "canonical" },
   },
 };
-const pattern204 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", "u");
+const pattern205 = new RegExp("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", "u");
 function validate88(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -22647,7 +22687,7 @@ function validate88(
     if (data.repository !== undefined) {
       let data4 = data.repository;
       if (typeof data4 === "string") {
-        if (!pattern204.test(data4)) {
+        if (!pattern205.test(data4)) {
           const err15 = {
             instancePath: instancePath + "/repository",
             schemaPath: "#/properties/repository/pattern",
@@ -25014,7 +25054,7 @@ const schema249 = {
     },
   },
 };
-const pattern221 = new RegExp(
+const pattern222 = new RegExp(
   "^[^\\x00-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]*$",
   "u",
 );
@@ -25685,7 +25725,7 @@ function validate92(
                         }
                         errors++;
                       }
-                      if (!pattern221.test(data10)) {
+                      if (!pattern222.test(data10)) {
                         const err39 = {
                           instancePath: instancePath + "/snapshot/view/command",
                           schemaPath: "#/properties/snapshot/properties/view/oneOf/2/properties/command/pattern",
@@ -25760,7 +25800,7 @@ function validate92(
                             }
                             errors++;
                           }
-                          if (!pattern221.test(data12)) {
+                          if (!pattern222.test(data12)) {
                             const err43 = {
                               instancePath: instancePath + "/snapshot/view/lines/" + i0,
                               schemaPath:
@@ -30130,7 +30170,7 @@ const schema296 = {
     causeRef: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const pattern262 = new RegExp("^run/[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
+const pattern263 = new RegExp("^run/[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$", "u");
 const schema299 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "urn:factory:common:Causation:1",
@@ -31241,7 +31281,7 @@ function validate101(
     if (data.workflowId !== undefined) {
       let data2 = data.workflowId;
       if (typeof data2 === "string") {
-        if (!pattern262.test(data2)) {
+        if (!pattern263.test(data2)) {
           const err11 = {
             instancePath: instancePath + "/workflowId",
             schemaPath: "#/properties/workflowId/pattern",
@@ -35472,7 +35512,7 @@ const schema360 = {
     released: { $ref: "urn:factory:common:Id:1" },
   },
 };
-const pattern314 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
+const pattern315 = new RegExp("^urn:factory:[a-z][a-z0-9-]*:[A-Z][A-Za-z0-9]*:[1-9][0-9]*$", "u");
 function validate129(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -35768,7 +35808,7 @@ function validate129(
     if (data.schemaId !== undefined) {
       let data5 = data.schemaId;
       if (typeof data5 === "string") {
-        if (!pattern314.test(data5)) {
+        if (!pattern315.test(data5)) {
           const err17 = {
             instancePath: instancePath + "/schemaId",
             schemaPath: "#/properties/schemaId/pattern",
@@ -36952,7 +36992,7 @@ const schema373 = {
     },
   },
 };
-const pattern325 = new RegExp("^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,95}$", "u");
+const pattern326 = new RegExp("^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,95}$", "u");
 function validate141(
   data,
   { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {},
@@ -37505,7 +37545,7 @@ function validate141(
               if (data1.name !== undefined) {
                 let data9 = data1.name;
                 if (typeof data9 === "string") {
-                  if (!pattern325.test(data9)) {
+                  if (!pattern326.test(data9)) {
                     const err31 = {
                       instancePath: instancePath + "/outcome/name",
                       schemaPath: "#/properties/outcome/oneOf/1/properties/name/pattern",

@@ -679,8 +679,8 @@ describe("assembly", () => {
     expect<unknown>(await recordAssembly(host).run(request)).toStrictEqual(refused);
   });
 
-  // Why: an assembly takes each digest once, and without this line the user would never learn which skills to change.
-  it("two skills with the same files refuse the session and are named", async () => {
+  // Why: an assembly takes each digest once, and without this line the user would never learn what to change.
+  it("two skills with the same files refuse the session, and the log doesn't name them", async () => {
     const { attempt, host } = await setup();
     const [shipped] = aRelease({ skills: { implement: "first" } }).manifest.skills;
     if (!shipped) expect.unreachable();
@@ -694,7 +694,9 @@ describe("assembly", () => {
       const { run } = recordAssembly({ ...host, ownSkills: async () => own, report: (line) => void lines.push(line) });
       const refused = { refused: true, errors: [{ variant: "own_text_unusable" }] };
       expect<unknown>(await run(await attempt(name))).toStrictEqual(refused);
-      expect(lines).toStrictEqual([`The skills "${other}" and "${name}" have the same files: change or remove one.`]);
+      expect(lines).toStrictEqual([
+        "Two skills of the run have the same files. Compare those in skills/, then change or remove one.",
+      ]);
     }
   });
 

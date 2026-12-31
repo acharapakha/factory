@@ -214,14 +214,38 @@ export function approvalDeps({
   };
 }
 
+/** What a run gets of the user's own folder. The error of a skill or tool can name it, so the log gets fixed words. */
+export function ownParts(ownRoot: string, report: (line: string) => void) {
+  const told = (line: string) => (error: unknown) => {
+    report(line);
+    throw error;
+  };
+  return {
+    ownText: async (scope) => {
+      // The names of instructions are the factory's own.
+      const instructions = await readOwnText(ownRoot, scope).catch((error: Error) => told(error.message)(error));
+      const tools = scope.ownTools
+        ? await readOwnToolText(ownRoot).catch(
+            told(
+              "The own tools can't be used. Check that the own folder and its Git history can be read, and that each folder in tools/ has a valid tool.yaml and no links.",
+            ),
+          )
+        : undefined;
+      return [instructions, tools].filter(Boolean).join("\n\n") || undefined;
+    },
+    ownSkills: (denied) =>
+      listOwnSkills(pathToFileURL(join(ownRoot, "skills")), denied).catch(
+        told(
+          "An own skill can't be used. Check that each folder in skills/ can be read, has a SKILL.md and a name of small letters, digits, hyphens, dots and _ that no shipped skill has, and that no link leads out of it.",
+        ),
+      ),
+  } satisfies Pick<AssemblyHost, "ownText" | "ownSkills">;
+}
+
 /** Every control activity of one project, bound to its storage, its files and its code host. */
 export function controlActivities(options: ControlOptions): readonly ImplementedActivity[] {
   const { context, brokerContext, machineId, build, packs, defaults, files, host, repository, service } = options;
   const { helpers = false, ownRoot, report } = options;
-  const logged = (error: Error) => {
-    report(error.message);
-    throw error;
-  };
   const { catalogue, common, roles, workTypes } = packs;
   const settings = { context, machineId, workTypes, defaults };
   const snapshot: AssemblyHost["snapshot"] = (identity, request) => takeSnapshot(settings, identity, request);
@@ -288,19 +312,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
       snapshot,
       workspace: (scope) => readTogether(context, (read) => resolver.workspace(scope, read)),
       reviewed: (itemId, traversalId) => readTogether(context, (read) => resolver.reviewed(itemId, traversalId, read)),
-      ...(ownRoot && {
-        ownText: async (scope) => {
-          try {
-            const instructions = await readOwnText(ownRoot, scope);
-            const tools = scope.ownTools ? await readOwnToolText(ownRoot) : undefined;
-            return [instructions, tools].filter(Boolean).join("\n\n") || undefined;
-          } catch (error) {
-            if (error instanceof Error) report(error.message);
-            throw error;
-          }
-        },
-        ownSkills: (denied) => listOwnSkills(pathToFileURL(join(ownRoot, "skills")), denied).catch(logged),
-      }),
+      ...(ownRoot && ownParts(ownRoot, report)),
       report,
       artifacts: files,
     }),

@@ -351,12 +351,7 @@ export async function openSessionHost(
       });
       return { path: join(dataRoot, "sources", projectId, id), ...network };
     },
-    skill: (id, digest) =>
-      readSkill(id, digest, ownRoot ? pathToFileURL(join(ownRoot, "skills")) : undefined).catch((error: Error) => {
-        // The host keeps the text of an error to itself.
-        report(error.message);
-        throw error;
-      }),
+    skill: (id, digest) => readSkill(id, digest, ownRoot ? pathToFileURL(join(ownRoot, "skills")) : undefined),
     readLaunch: images.readLaunch,
     async readTurn(execution) {
       // The host compares this with what it was told to run. A file can't tell what was reserved for this attempt.

@@ -26,6 +26,7 @@ import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
   ENVIRONMENT_FAILURE_HEADER,
+  isFailedPreparation,
   isTaskRefusal,
   notMoving,
   readRoundRetry,
@@ -256,7 +257,7 @@ export function reasonOf(
   const stored = work.item?.endReason;
   let endReason = retry
     ? roundRetryReason({ ...retry, reason: retryReason(retry.reason, returned) })
-    : work.item?.status === "paused" && isTaskRefusal(stored)
+    : work.item?.status === "paused" && (isTaskRefusal(stored) || isFailedPreparation(stored))
       ? stored
       : (returned ?? stored ?? neverBegan(work));
   if (!work.item && !endReason && work.intake) {

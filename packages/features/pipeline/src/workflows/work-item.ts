@@ -64,6 +64,11 @@ import {
   type WorkItemState,
 } from "./types.ts";
 
+const MAX_FAILED_PREPARATIONS = 5;
+/** The host was away or nothing was free, the runner was full, or its container engine didn't answer. All of that passes. */
+const PASSING_CHECKS = [undefined, "host_busy", "engine_unavailable"];
+const isUnprepared = (reason: EndReason) => reason.split(":")[0] === "preparation_failed";
+
 function validWorkType(definition: WorkDefinition): ValidWorkType {
   const result = validateWorkType(definition);
   if (result.ok) return result.value;
@@ -477,7 +482,9 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   const refusedAt =
     reason === "task_text_unsafe" || reason === "task_text_unusable" ? state.stage?.traversal.stageId : undefined;
   // A plan review that never began says nothing about the report. Only the review is due again, on the same base.
-  const reviewAgain = refusedAt === "review" && state.workDefinition.typeId === "research";
+  const reviewAgain =
+    state.workDefinition.typeId === "research" &&
+    (refusedAt === "review" || (isUnprepared(reason) && state.stage?.traversal.stageId === "review"));
   if (!reviewAgain) state.enteringRound = true;
   if (refusedAt !== undefined) state.refreshTicket = true;
   state.nextStageId = reviewAgain
@@ -514,12 +521,25 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
 /**
  * `refusedAt` is the stage whose task was refused before its agent began. The next round puts that task together anew.
  * If the same refusal follows, no further try can help by itself, so the item stands still until somebody resumes it.
+ * A failed preparation in between says nothing about the task, so the refusal still counts. The same failed preparation
+ * can pass by itself, so the item stands still only once it came `MAX_FAILED_PREPARATIONS` times in a row.
  */
 async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: string, refusedAt?: string) {
   const { state } = run;
-  const again = refusedAt !== undefined && state.round?.refusedAt === refusedAt && state.round.reason === reason;
-  state.round = { ...nextRound(state.round, reason, headRevision), ...(refusedAt !== undefined && { refusedAt }) };
-  if (!again) return pauseForRetry(run, reason, state.round.delayMs);
+  const last = state.round;
+  const again = refusedAt !== undefined && last?.refusedAt === refusedAt && (last.refusal ?? last.reason) === reason;
+  const unprepared = isUnprepared(reason);
+  const counts = unprepared && !PASSING_CHECKS.includes(reason.split(":")[1]);
+  const failures = counts ? (last?.reason === reason ? (last.failures ?? 0) : 0) + 1 : undefined;
+  const round = {
+    ...nextRound(last, reason, headRevision),
+    ...(refusedAt !== undefined && { refusedAt }),
+    ...(unprepared &&
+      last?.refusedAt !== undefined && { refusedAt: last.refusedAt, refusal: last.refusal ?? last.reason }),
+    ...(failures !== undefined && { failures }),
+  };
+  state.round = round;
+  if (!again && (failures ?? 0) < MAX_FAILED_PREPARATIONS) return pauseForRetry(run, reason, round.delayMs);
   if (state.item.tag === "running") await run.item({ type: "human_pause" }, undefined, undefined, reason);
   await run.settle(allHandlersFinished);
 }

@@ -161,6 +161,8 @@ describe("work retry reads", () => {
     // The round before was refused, too, but only the stored reason says why the item stands still.
     item = { ...item, status: "paused", endReason: "task_text_unsafe" };
     expect(await code({ kind: "round", reason: "task_text_unsafe" })).toBe("task_text_unsafe");
+    item = { ...item, endReason: "preparation_failed:image_missing" };
+    expect(await code({ kind: "review_return" })).toBe("preparation_failed:image_missing");
     item = { ...item, status: "running", endReason: null };
 
     // The code host chose the check's name, so a member and a chat only get one that is public and passed the scan.

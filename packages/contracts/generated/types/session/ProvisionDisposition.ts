@@ -29,5 +29,9 @@ export type ProvisionDisposition =
   | {
       variant: "provision_failed";
       failingCheck: string;
+      /**
+       * Where the preparation stood. An earlier host doesn't say.
+       */
+      step?: string;
       problem: Problem;
     };

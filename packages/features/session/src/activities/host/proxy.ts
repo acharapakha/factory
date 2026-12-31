@@ -2,7 +2,7 @@ import { isIPv4 } from "node:net";
 import { resolve } from "node:path";
 import type { NetworkHandle } from "@acharapakha/factory-ports/container-runtime";
 import type { NpmRegistry, SandboxHosts, SessionHostOptions } from "./bindings.ts";
-import { hash, Refusal, read, replace, requireHost, take } from "./private.ts";
+import { fromEngine, hash, Refusal, read, replace, requireHost } from "./private.ts";
 
 type Entry = { tokenSha256: string; proxyAddress: string; hosts: SandboxHosts; npmRegistry?: NpmRegistry };
 const loopback = "localhost,127.0.0.1,::1,[::1]";
@@ -103,11 +103,11 @@ async function connect(
   containerId: string,
 ) {
   requireHost(network, "network_unavailable");
-  take(
+  fromEngine(
     await containers.connectNetwork(network.id, network.scope, { role: "proxy", containerId }),
     "proxy_connection_failed",
   );
-  const info = take(await containers.inspectNetwork(network.id, network.scope), "network_unavailable");
+  const info = fromEngine(await containers.inspectNetwork(network.id, network.scope), "network_unavailable");
   const proxyAddress = info.endpoints.find((e) => e.containerId === containerId)?.ipv4;
   requireHost(info.internal && proxyAddress && isIPv4(proxyAddress), "proxy_address_missing");
   return { proxyAddress, port: 8080 };

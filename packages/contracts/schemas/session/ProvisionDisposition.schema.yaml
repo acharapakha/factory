@@ -49,4 +49,8 @@ oneOf:
     properties:
       variant: { const: provision_failed }
       failingCheck: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
+      step:
+        description: Where the preparation stood. An earlier host doesn't say.
+        type: string
+        pattern: "^[a-z][a-z_]{0,15}$"
       problem: { $ref: "urn:factory:common:Problem:1" }

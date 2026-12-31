@@ -333,6 +333,51 @@ describe("the whole path", () => {
     });
   }
 
+  // Why: a restart between two tries said nothing about the text, but it gave the refused task its tries anew.
+  for (const failure of ["refused by its host", "without a host"])
+    it(`a preparation ${failure} between two refusals of a task doesn't reset their count`, async () => {
+      const refuse = standIn("messaging.bindBatch.v1", () => async () => {
+        throw ApplicationFailure.nonRetryable("Refused words", "invalid_request", "unsafe");
+      });
+      let preparations = 0;
+      const provision = standIn("session.provision.v1", (world) => async (input) => {
+        if (++preparations !== 2) return run.provision(world)(input);
+        if (failure === "without a host") throw ApplicationFailure.nonRetryable("away", "unavailable");
+        return {
+          variant: "provision_failed",
+          failingCheck: "network_failed",
+          step: "network",
+          problem: {
+            type: "urn:factory:problem:invalid_request",
+            title: "Refused",
+            status: 400,
+            code: "invalid_request",
+            retryable: false,
+            correlationId: "refused",
+          },
+        };
+      });
+      const stands = Promise.withResolvers<{ reasonRef?: string }>();
+      const record = standIn("pipeline.recordTransition.v1", (world) => async (input) => {
+        const receipt = await recordTransition(world)(input);
+        if (input.toState === "paused") stands.resolve(input);
+        return receipt;
+      });
+      const lines = [refuse, provision, record];
+      await lab.ticket(
+        TABLE.map((line) => lines.find(({ name }) => name === line.name) ?? line),
+        async (ticket) => {
+          await ticket.start();
+          expect((await ticket.skipping(stands.promise)).reasonRef).toBe("task_text_unsafe");
+          expect(await ticket.world.roundStarted.next()).toBe("task_text_unsafe");
+          expect(await ticket.world.roundStarted.next()).toBe(
+            failure === "without a host" ? "preparation_failed" : "preparation_failed:network_failed:network",
+          );
+          expect(preparations).toBe(3);
+        },
+      );
+    });
+
   // Why: an update doesn't wait for a ticket between two tries, so the next try has to outlive the restart.
   it("a ticket that waits for its next try goes on after the workers restart", async () => {
     let checks = 0;

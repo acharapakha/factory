@@ -86,7 +86,8 @@ Owns host-runner process startup, the check of its environment, and binding host
 - **Skills.** A session gets the files of its skills from `platform-skills`, by name and pinned digest.
   The runner looks among the shipped ones first and then in `skills/` of the user's own folder.
   So a shipped name that is taken there later doesn't stop a run that has begun.
-  An unknown skill, or an own one whose files changed since the assembly, fails the preparation, and the runner prints which.
+  An unknown skill, or an own one whose files changed since the assembly, fails the preparation with `skill_unreadable`.
+  The log doesn't name the skill.
 - **Agent places.** The launcher passes the installed number of places in `FACTORY_AGENT_PLACES`. Each project host in the process gets that many sessions. The default is two. An invalid count stops startup before readiness.
 - **Available profiles.** At startup the runner reads each installed program. An unreadable program rules out that profile. So does Antigravity while its user has hooks or tool servers. If no profile is available across the projects or no host recovers, the runner asks about open work in every configured project. It exits with 1 only when all say no. An open ticket or three unanswered attempts for a project give exit code 75, so the factory stays up without the runner. The last line says what the owner can do.
 - **Own providers.** At startup the runner loads accepted worker-runtime connectors from `FACTORY_OWN_ROOT` and reports why any are refused.

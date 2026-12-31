@@ -2423,7 +2423,7 @@
       "family": "session",
       "name": "ProvisionDisposition",
       "major": 1,
-      "digest": "sha256:84fc3b30ef5eca6d117c403376d24462b5cfcfc9293bed0c198f8b3d52b761b2"
+      "digest": "sha256:8c991fb8ec264f52d15aa6c8206c7fa9d567cd1c9c7a8dbe5e9a1ebe3eb986f3"
     },
     "urn:factory:session:QuotaPollRequest:1": {
       "family": "session",
@@ -6002,7 +6002,7 @@
       "inputDigest": "sha256:38b065e0e967731220732da2f8cf0b99e342ffee57349b4acc4ac5a2816f32e4",
       "output": ["urn:factory:session:ProvisionDisposition:1"],
       "outputDigests": {
-        "urn:factory:session:ProvisionDisposition:1": "sha256:84fc3b30ef5eca6d117c403376d24462b5cfcfc9293bed0c198f8b3d52b761b2"
+        "urn:factory:session:ProvisionDisposition:1": "sha256:8c991fb8ec264f52d15aa6c8206c7fa9d567cd1c9c7a8dbe5e9a1ebe3eb986f3"
       },
       "identity": "fence",
       "authority": "activeAttempt",
