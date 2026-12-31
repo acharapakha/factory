@@ -634,6 +634,11 @@ export class ItemRun {
     this.#notStopped(runId);
     // The owner has to find out how the value got there, so the item says it. `follow` has noted it.
     if (endedBy(error, SHOWN)) return;
+    const secret = endedBy(error, "secret_detected");
+    if (secret) {
+      const detail = secret.details?.[0];
+      return this.#endsWith(typeof detail === "string" ? `secret_detected:${detail}` : "secret_detected");
+    }
     for (const reason of [
       "brief_withheld",
       "report_withheld",

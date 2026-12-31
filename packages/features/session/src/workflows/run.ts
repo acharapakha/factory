@@ -976,7 +976,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return exhausted();
   }
 
-  function withheld(reason: string | undefined) {
+  function withheld(reason: string | undefined, scanDetail?: string) {
+    if (reason === "secret_detected" && patched("end-held-change-on-secret"))
+      return ApplicationFailure.nonRetryable("The change did not pass the secret scan", reason, scanDetail ?? null);
     if (reason === "out_of_scope" && start.delegation?.variant === "helper")
       return ApplicationFailure.nonRetryable("The helper wrote outside its declared paths", reason);
     if (reason === "brief_withheld")
@@ -1026,7 +1028,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       turn.notLaunched = false;
     if (handed && matches(handed.attemptId, handed.logicalTurn)) handed = undefined;
     unread = unread.filter(({ attemptId, logicalTurn }) => !matches(attemptId, logicalTurn));
-    const refusal = journal?.variant === "found" && withheld(journal.loss?.reason);
+    const refusal = journal?.variant === "found" && withheld(journal.loss?.reason, journal.loss?.scanDetail);
     if (refusal) told = refusal;
     // A file that says only that the turn began was cut off before the host could write down what it saw.
     else if (journal?.variant !== "found" || journal.phase === "started") unread = [...unread, lost];
@@ -1323,7 +1325,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           await report(session.hostId, invocation, "outage");
         }
       }
-      const refusal = withheld(loss.reason);
+      const refusal = withheld(loss.reason, loss.scanDetail);
       if (refusal) {
         // Noted first: whatever fails from here on, this stays the reason.
         handed = undefined;

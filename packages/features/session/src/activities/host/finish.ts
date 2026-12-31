@@ -197,9 +197,15 @@ async function freeze(
   );
   const { repository, baseRevision } = content.workspace;
   let summaryDigest: Digest | undefined;
+  let rule: string | undefined;
+  let path: string | undefined;
   const checked = await checkPush(
     {
       ...p.output,
+      finding(id, file) {
+        rule = id;
+        path = file;
+      },
       stage: async (checked, diff) => {
         const summary = { ...checked, ...(checks && { checks }) };
         summaryDigest = hash(canonicalJson(JSON.parse(JSON.stringify(summary))));
@@ -219,7 +225,16 @@ async function freeze(
     (code) => host.report(code),
     signal,
   );
-  if (!checked.ok) throw new Refusal(checked.error.kind);
+  if (!checked.ok) {
+    if (checked.error.kind !== "secret_detected" || !rule) throw new Refusal(checked.error.kind);
+    if (path && (await findingIn(p.output, path, signal).catch(() => "unavailable"))) path = undefined;
+    host.report("secret_detected", path ? `${rule} ${JSON.stringify(path)}` : rule);
+    // Round reasons are ASCII identifiers. Reserve room for the retry timestamp and code.
+    const detail = path && /^[A-Za-z0-9._/-]+$/.test(path) ? `${rule}:${path.replaceAll("/", "~")}` : rule;
+    throw new Refusal("secret_detected", {
+      cause: detail.length <= 85 ? detail : rule.length <= 85 ? rule : undefined,
+    });
+  }
   requireHost(summaryDigest, "summary_missing");
   return summaryDigest;
 }

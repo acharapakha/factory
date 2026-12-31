@@ -15,5 +15,9 @@ export function reasonText(code: string): string {
     REASONS.get(code) ??
     REASONS.get(code.split(":")[0] ?? code) ??
     FAMILIES.find(([start]) => code.startsWith(start))?.[1];
+  if (code.startsWith("secret_detected:")) {
+    const [, rule, path] = code.split(":");
+    return `${text} Rule ${rule}${path ? ` in ${path.replaceAll("~", "/")}` : ""}`;
+  }
   return text === undefined ? code : `${text} (${code})`;
 }
