@@ -13,7 +13,7 @@ export function checkLines(
     time_limit: "time limit",
     output_limit: "output limit",
     sandbox_failed: "sandbox failed",
-    files_changed: "files changed",
+    commit_changed: "commit changed",
   } as const;
   const lines = checks.flatMap(({ command, end, oldCode, output }) => {
     const shown = quoted(command);

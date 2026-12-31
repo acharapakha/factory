@@ -196,6 +196,7 @@ Before shipping, the factory runs `pnpm run check:changed` if the pinned base re
 Then it runs the `build` and `test` commands of `environment.commands` in the project file, where the project's agents work: in the sandbox or on this Mac.
 They must pass there without your logins, or no change of the project is shipped.
 They must also leave the committed files as they are: a command that rewrites one, such as generated code or a lockfile, counts as failed.
+The same goes for a command that leaves another commit checked out, for example by amending the last one.
 The pull request names each command, the place and the outcome.
 If a check exits nonzero, or a `build` or `test` command can't finish, the writer gets a correction turn.
 A result that is still red starts another round of the same ticket with the scanned output.

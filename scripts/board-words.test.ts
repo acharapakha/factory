@@ -221,7 +221,7 @@ describe("board words", () => {
       "time limit",
       "output limit",
       "sandbox failed",
-      "files changed",
+      "commit changed",
       "commit message",
       "file name",
     ];

@@ -2098,7 +2098,7 @@ const schema59 = {
   title: "CheckEnd",
   $comment: "lifecycle: draft.",
   description:
-    "How a command that the host ran where the writer worked ended. files_changed means that it changed committed files, so its success says nothing about the commit.",
+    "How a command that the host ran where the writer worked ended. commit_changed means that it changed committed files or left another commit checked out, so its success says nothing about the finished commit.",
   type: "object",
   discriminator: { propertyName: "variant" },
   oneOf: [
@@ -2114,7 +2114,7 @@ const schema59 = {
       required: ["variant", "reason"],
       properties: {
         variant: { const: "not_finished" },
-        reason: { type: "string", enum: ["time_limit", "output_limit", "sandbox_failed", "files_changed"] },
+        reason: { type: "string", enum: ["time_limit", "output_limit", "sandbox_failed", "commit_changed"] },
       },
     },
   ],
@@ -3560,7 +3560,7 @@ function validate24(
                             data22 === "time_limit" ||
                             data22 === "output_limit" ||
                             data22 === "sandbox_failed" ||
-                            data22 === "files_changed"
+                            data22 === "commit_changed"
                           )
                         ) {
                           const err64 = {
@@ -3917,7 +3917,7 @@ function validate24(
                             data29 === "time_limit" ||
                             data29 === "output_limit" ||
                             data29 === "sandbox_failed" ||
-                            data29 === "files_changed"
+                            data29 === "commit_changed"
                           )
                         ) {
                           const err85 = {
@@ -4322,7 +4322,7 @@ function validate27(
                 data3 === "time_limit" ||
                 data3 === "output_limit" ||
                 data3 === "sandbox_failed" ||
-                data3 === "files_changed"
+                data3 === "commit_changed"
               )
             ) {
               const err13 = {

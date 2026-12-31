@@ -1443,8 +1443,9 @@ describe("repository change checks", () => {
   );
 
   // Why: a build can correct a stale file and build from it. The commit would pass although it holds the stale one.
+  // An amended commit can have the same files and still pass a test that the submitted one would fail.
   // A command that the deadline ends is often a test that hangs, and only its output names that test.
-  it.each(["changes a committed file", "is ended by the deadline"])(
+  it.each(["changes a committed file", "amends the commit", "is ended by the deadline"])(
     "stores why a command of the settings that %s is no pass",
     async (kind) => {
       const late = kind === "is ended by the deadline";
@@ -1457,10 +1458,15 @@ describe("repository change checks", () => {
       f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), checkCommands: ["make", "make test"] });
       const plain = f.options.containers.exec;
       const ran: string[] = [];
+      let amended = "";
       f.options.containers.exec = async (id, scope, command) => {
         if (command.argv.at(-2) !== "--" || command.argv.at(-3) !== "-c") return plain(id, scope, command);
         ran.push(command.argv.at(-1) ?? "");
-        if (!late) w.write("value.mjs", "generated again\n");
+        if (kind === "changes a committed file") w.write("value.mjs", "generated again\n");
+        if (kind === "amends the commit") {
+          git(f.workspace, "commit", "--amend", "-qm", "change\n\nSigned-off-by: Build");
+          amended = git(f.workspace, "rev-parse", "HEAD");
+        }
         return ok({
           id: "exec",
           stdout: (async function* () {
@@ -1475,8 +1481,8 @@ describe("repository change checks", () => {
       const { checks, head } = await w.finish(late ? 5 * 60_000 + 5000 : undefined);
       expect<unknown>(head).toBe(f.state.head);
       expect(ran).toEqual(["make"]);
-      const reason = late ? "time_limit" : "files_changed";
-      const output = late ? "testValue started" : "value.mjs";
+      const reason = late ? "time_limit" : "commit_changed";
+      const output = late ? "testValue started" : amended ? `The current commit is now ${amended}.` : "value.mjs";
       expect<unknown>(checks).toStrictEqual([
         { command: "make", end: { variant: "not_finished", reason }, place: "sandbox", fromSettings: true, output },
       ]);
@@ -1500,6 +1506,7 @@ describe("repository change checks", () => {
         let exitCode = 0;
         if (program.includes("ls-tree")) result = "100644 blob 123\tpackage.json";
         else if (program.includes("show")) result = JSON.stringify({ scripts: BASE_SCRIPTS });
+        else if (program.includes("rev-parse")) result = "b".repeat(40);
         else if (last === "check:changed" || last.startsWith("make")) {
           seen.push(last);
           if (last === "check:changed") exitCode = checkExit;

@@ -34,8 +34,8 @@ export const isFailedCheck = ({ command, end, fromSettings }: NonNullable<Change
 
 /** Why a check without an exit code gave no result for the commit. */
 export const unfinishedCheckText = (reason: Extract<CheckEnd, { variant: "not_finished" }>["reason"]) =>
-  reason === "files_changed"
-    ? "changed committed files, so its result does not count for the commit. Commit those changes, or keep the command from making them"
+  reason === "commit_changed"
+    ? "changed committed files or the current commit, so its result does not count for the finished commit. Commit changed files, or keep the command from changing either"
     : `did not finish (${reason.replace("_", " ")})`;
 
 /** A failed factory check in the status. The host scans exactly this text before it stores the output. */

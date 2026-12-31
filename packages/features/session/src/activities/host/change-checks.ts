@@ -149,8 +149,9 @@ fs.writeFileSync(path, JSON.stringify({ ...manifest, scripts }, null, 2) + "\\n"
 /**
  * Check the finished commit with the root scripts from its pinned base, then with the commands of the project's settings.
  * The first command that fails ends the checks. The repository check has no verdict if it could not finish, so the
- * others still run. A command of the settings must pass and leave the committed files as they are, so one that could
- * not finish or changed them counts as failed. The scan must still work after the signal, which ends only the commands.
+ * others still run. A command of the settings must pass and leave the commit and its files as they are, so one that
+ * could not finish or changed them counts as failed. The scan must still work after the signal, which ends only the
+ * commands.
  */
 export async function runChangeChecks(
   box: Sandbox,
@@ -232,13 +233,20 @@ export async function runChangeChecks(
         : exec(program, left, keepAll, undefined, own));
       check.end = endOf(result);
       let changed: Buffer | undefined;
-      // What it built or tested then differs from the commit, and a later restore would hide that.
+      // It must leave the submitted commit checked out with the same files. What it built or tested can differ from that
+      // commit otherwise, and a later restore would hide it.
       if (own !== undefined && passed(result)) {
         const files = await git("diff", "--no-ext-diff", "--name-only", revision, "--");
-        if (files.kind !== "exited" || !passed(files)) check.end = uncleanEnd();
-        else if (files.output.head.length) {
-          changed = files.output.head;
-          check.end = { variant: "not_finished", reason: "files_changed" };
+        const now = await git("rev-parse", "--verify", "HEAD^{commit}");
+        if (files.kind !== "exited" || !passed(files) || now.kind !== "exited" || !passed(now))
+          check.end = uncleanEnd();
+        else {
+          const at = now.output.head.toString().trim();
+          const moved = at === revision ? "" : `The current commit is now ${at}.\n`;
+          if (moved || files.output.head.length) {
+            changed = Buffer.concat([files.output.head, Buffer.from(moved)]);
+            check.end = { variant: "not_finished", reason: "commit_changed" };
+          }
         }
       }
       if (result.kind !== "container_lost" && isFailedCheck(check)) {

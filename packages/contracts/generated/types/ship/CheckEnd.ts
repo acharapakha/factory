@@ -1,5 +1,5 @@
 /**
- * How a command that the host ran where the writer worked ended. files_changed means that it changed committed files, so its success says nothing about the commit.
+ * How a command that the host ran where the writer worked ended. commit_changed means that it changed committed files or left another commit checked out, so its success says nothing about the finished commit.
  */
 export type CheckEnd =
   | {
@@ -8,5 +8,5 @@ export type CheckEnd =
     }
   | {
       variant: "not_finished";
-      reason: "time_limit" | "output_limit" | "sandbox_failed" | "files_changed";
+      reason: "time_limit" | "output_limit" | "sandbox_failed" | "commit_changed";
     };
