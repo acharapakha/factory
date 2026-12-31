@@ -111,6 +111,52 @@ describe("terminal", () => {
     expect(stdout).not.toMatch(/other|codex|echo/);
   });
 
+  it("takes over without a terminal using a scoped login and prints the handoff as JSON", async () => {
+    const { run, observed } = await setup("delegated-takeover");
+    const result = await run("take-over", "item-1", "--json");
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "applied",
+      takeover: {
+        actor: { kind: "agent", name: "outside-agent" },
+        branch: "work/branch",
+        pullRequest: { number: 42 },
+        review: { review: { variant: "answered", summary: "Review ".repeat(200) } },
+        folders: [{ path: "/kept", resumeCommand: expect.stringContaining("cd '/kept' && codex resume ") }],
+      },
+    });
+    const printed = JSON.parse(result.stdout).takeover.review.review;
+    expect(printed.reasons).toHaveLength(3);
+    expect(printed.lookedAt).toHaveLength(25);
+    expect(Buffer.byteLength(JSON.stringify(printed))).toBeGreaterThan(10_752);
+    const { writes, takeovers, requests } = await observed();
+    expect(writes.map(({ operationName }) => operationName)).toEqual(["TakeOverWork", "TakeOverWork"]);
+    expect(new Set(takeovers).size).toBe(1);
+    expect(requests.some((url) => url.includes("/commands/"))).toBe(true);
+  });
+
+  it.each([true, false])("gives a same-ID handoff retry after losing the receipt lookup (json=%s)", async (json) => {
+    const { run, observed } = await setup("delegated-takeover-lost-poll");
+    const flags = json ? ["--json"] : [];
+    const result = await run("take-over", "item-1", ...flags);
+    expect(result.status, result.stderr).toBe(3);
+    const [commandId] = (await observed()).takeovers;
+    if (!commandId) throw new Error("Missing takeover command ID");
+    const retry = `--project proj-1 take-over item-1 --command-id ${commandId}`;
+    if (json)
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        status: "pending",
+        commandId,
+        retry: expect.stringContaining(`${retry} --json`),
+      });
+    else expect(result.stdout).toContain(retry);
+
+    const replay = await run("--project", "proj-1", "take-over", "item-1", "--command-id", commandId, "--json");
+    expect(replay.status, replay.stderr).toBe(0);
+    expect(JSON.parse(replay.stdout).takeover.folders[0].path).toBe("/kept");
+    expect((await observed()).takeovers).toEqual([commandId, commandId]);
+  });
+
   // Why: A pipe or a mistyped answer must never stop an agent.
   it("take-over leaves running work alone without a typed yes", async () => {
     const { run, terminal, observed } = await setup("still-running");

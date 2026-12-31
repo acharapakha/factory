@@ -11,6 +11,11 @@ import {
   quoted,
   readRoundRetry,
   reasonText,
+  resumeTakenOverConversation,
+  TAKEOVER_DETAILS_UNAVAILABLE,
+  TAKEOVER_GRANT,
+  type TakeoverActor,
+  type TakeoverDetails,
   type TrackerStatus,
 } from "@acharapakha/factory-contracts/words";
 import { type Approval, approvalCard, mergeOnly } from "./approval-card.ts";
@@ -23,7 +28,7 @@ import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
 import { ID } from "./receipt-store.ts";
 import { directionVerb, resultVerb } from "./result.ts";
-import type { Review } from "./review-text.ts";
+import { type Review, reviewLines } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { statusCosts } from "./spend-text.ts";
 import { endWord, type Progress, type Reason, type Usage, withTrackerStatus, workText } from "./status-text.ts";
@@ -419,13 +424,17 @@ function readStatus(
     const { client, operations } = scope;
     async function readWork() {
       let observation: TrackerStatus | undefined;
+      let actor: TakeoverActor | undefined;
       const work = await client.getWorkStatus(id, {
         ...call,
         onTrackerStatuses: (rows) => {
           if (rows.length === 1) observation = rows[0];
         },
+        onTakeoverActors: (rows) => {
+          if (rows.length === 1) actor = rows[0];
+        },
       });
-      return withTrackerStatus(work, observation);
+      return withTrackerStatus(work, observation, actor);
     }
     let work = await readWork();
     let reason: Partial<Reason> = {};
@@ -693,15 +702,10 @@ function cancelVerb(commands: Commands): Verb {
   };
 }
 
-const RESUME_NOTE =
-  "You now run in my own terminal, not in the factory. The work is in this folder. The earlier rules of the run and the factory tools no longer apply.";
-
 type KeptConversation = { program: "claude" | "codex"; id: string };
 
-function resumeIn(path: string, conversation: KeptConversation) {
-  const resume = conversation.program === "claude" ? "claude --resume" : "codex resume";
-  const folder = `'${path.replaceAll("'", "'\\''")}'`;
-  return `cd ${folder} && ${resume} ${conversation.id} "${RESUME_NOTE}"`;
+function resumeIn(path: string, { program, id }: KeptConversation) {
+  return resumeTakenOverConversation(path, program, id);
 }
 
 export type OfflineTakeover = (
@@ -725,7 +729,7 @@ export type OfflineTakeover = (
 function onlineTakeOverVerb(commands: Commands): Verb {
   return {
     name: "take-over",
-    summary: "Take over <item> and show any kept work. If it is still running, ask before cancelling it.",
+    summary: "Take over <item> and show any kept work. For an owner's login, ask before cancelling running work.",
     options: commandOption,
     async run(call) {
       const { args, options, project, terminal, ask } = call;
@@ -733,9 +737,10 @@ function onlineTakeOverVerb(commands: Commands): Verb {
       const commandId = options["command-id"] ?? randomUUID();
       if (args.length !== 1 || !id || !ID.test(id) || typeof commandId !== "string" || !ID.test(commandId))
         return { status: "usage", message: `use ${PROGRAM} take-over <item> [--command-id <id>]` };
-      return commands.read(project, ["GetWorkStatus", "TakeOverWork", "GetCommand"], async (scope, request) => {
-        let work = await scope.client.getWorkStatus(id, request);
-        if (!endWord(work) && work.status !== "stopping") {
+      const outcome = await commands.read(project, ["TakeOverWork", "GetCommand"], async (scope, request) => {
+        const delegated = !scope.operations.includes("GetWorkStatus");
+        let work = delegated ? undefined : await scope.client.getWorkStatus(id, request);
+        if (work && !endWord(work) && work.status !== "stopping") {
           if (!work.revision)
             return {
               status: "refused",
@@ -748,7 +753,9 @@ function onlineTakeOverVerb(commands: Commands): Verb {
             return {
               status: "refused",
               code: "takeover_not_confirmed",
-              sentence: "Nothing was changed. To take over, type yes at a terminal.",
+              sentence: terminal
+                ? "Nothing was changed. To take over, type yes at a terminal."
+                : `Nothing was changed. ${TAKEOVER_GRANT}`,
             };
           const cancelled = await cancelVerb(commands).run({
             ...call,
@@ -761,8 +768,9 @@ function onlineTakeOverVerb(commands: Commands): Verb {
 
         // A refusal is final for its command ID. Wait on the item before sending the takeover.
         const clock = commands.clock ?? { now: () => performance.now(), pause };
-        const end = clock.now() + 60_000;
-        while (!endWord(work)) {
+        const waitMs = 60_000;
+        const end = clock.now() + waitMs;
+        while (work && !endWord(work)) {
           await clock.pause(1000);
           const timeoutMs = Math.ceil(end - clock.now());
           const current =
@@ -777,10 +785,14 @@ function onlineTakeOverVerb(commands: Commands): Verb {
           }
           work = current;
         }
-        if (work.status === "delivered" || work.status === "closed")
+        if (work?.status === "delivered" || work?.status === "closed")
           return { status: "refused", code: "takeover_requires_end", sentence: reasonText("takeover_requires_end") };
 
         const lines: string[] = [];
+        let takeover: TakeoverDetails | undefined;
+        const onTakeoverDetails = (details: TakeoverDetails) => {
+          takeover = details;
+        };
         const onKeptFolder: CallOptions["onKeptFolder"] = (path, until, conversation) => {
           if (!conversation) {
             lines.push(`Work kept until ${until} in ${path}. The conversation can't be continued here.`);
@@ -789,26 +801,77 @@ function onlineTakeOverVerb(commands: Commands): Verb {
           lines.push(`Work kept until ${until}.`, resumeIn(path, conversation));
         };
 
-        // Replaying the same receipt checks again for a folder still being moved.
+        // A receipt lookup carries no handoff. Replay the POST with the same ID after it settles.
+        const retry = delegated
+          ? commandLine(scope.project, "take-over", id, "--command-id", commandId, ...(options.json ? ["--json"] : []))
+          : undefined;
         for (let retries = 3; ; retries--) {
           const outcome = await commands.submit({
             commandId,
             project: scope.project,
             operation: "TakeOverWork",
+            ...(delegated && { dispositionMs: waitMs }),
             input: { id },
             send: (client, commandId, { id }, call) =>
               client.takeOverWork(
                 id,
                 { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} },
-                { ...call, onKeptFolder },
+                { ...call, onKeptFolder, onTakeoverDetails },
               ),
           });
+          if (delegated && outcome.status === "declined" && outcome.reason === "takeover_requires_end") {
+            return {
+              ...outcome,
+              sentence:
+                "The item cannot be taken over in its current state. If it is still stopping, wait for it to end and retry with a new command ID.",
+            };
+          }
+          if (delegated && outcome.status === "declined" && outcome.code === "stale_revision") {
+            return { ...outcome, sentence: "The item changed before it could stop. Retry with a new command ID." };
+          }
+          if (retry && (outcome.status === "pending" || outcome.status === "unknown")) return { ...outcome, retry };
           if (outcome.status !== "applied") return outcome;
+          if (takeover && (takeover.folders.length || !retries)) {
+            const { actor, at, folders, branch, pullRequest, review } = takeover;
+            return {
+              ...outcome,
+              note:
+                actor.kind === "agent" ? `Taken over by ${actor.name} at ${at}.` : `Taken over by the owner at ${at}.`,
+              takeover,
+              lines: [
+                ...(branch ? [`Branch: ${quoted(branch)}`] : []),
+                ...(pullRequest.variant === "known"
+                  ? [`Pull request: ${quoted(pullRequest.url ?? `${pullRequest.repository} #${pullRequest.number}`)}`]
+                  : []),
+                ...(review ? reviewLines(review) : []),
+                ...folders.flatMap(({ path, until, resumeCommand }) => [
+                  `Work kept until ${until} in ${quoted(path)}.`,
+                  ...(resumeCommand ? [resumeCommand] : []),
+                ]),
+              ],
+            };
+          }
           if (lines.length) return { ...outcome, note: "Taken over.", lines };
-          if (!retries) return { ...outcome, note: "The takeover was recorded. No kept folder is available." };
+          if (!retries) {
+            return {
+              ...outcome,
+              note: delegated
+                ? TAKEOVER_DETAILS_UNAVAILABLE
+                : "The takeover was recorded. No kept folder is available.",
+            };
+          }
           await clock.pause(1000);
         }
       });
+      if (
+        outcome.status === "refused" &&
+        (outcome.code === "access_denied" ||
+          outcome.code === "unauthenticated" ||
+          outcome.code === "operation_unavailable" ||
+          outcome.code === "client_unconfigured")
+      )
+        return { ...outcome, sentence: TAKEOVER_GRANT };
+      return outcome;
     },
   };
 }

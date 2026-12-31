@@ -10,6 +10,7 @@ import {
   readRoundRetry,
   span,
   statusSentence,
+  type TakeoverActor,
   type TrackerStatus,
   usageLines,
   type Work,
@@ -21,10 +22,23 @@ import { type Timing, timingLines } from "./timing-text.ts";
 
 export type { Progress, Reason, Work };
 
-type WorkWithTracker = Work & { trackerStatus?: TrackerStatus | { state: "unknown" } };
+type WorkWithTracker = Work & {
+  trackerStatus?: TrackerStatus | { state: "unknown" };
+  takeoverActor?: TakeoverActor;
+};
 
-export function withTrackerStatus<T extends Work>(work: T, trackerStatus?: TrackerStatus): T & WorkWithTracker {
-  return work.status === "taken_over" ? { ...work, trackerStatus: trackerStatus ?? { state: "unknown" } } : work;
+export function withTrackerStatus<T extends Work>(
+  work: T,
+  trackerStatus?: TrackerStatus,
+  takeoverActor?: TakeoverActor,
+): T & WorkWithTracker {
+  return work.status === "taken_over"
+    ? { ...work, trackerStatus: trackerStatus ?? { state: "unknown" }, ...(takeoverActor && { takeoverActor }) }
+    : work;
+}
+
+export function takeoverBy(actor?: TakeoverActor): string {
+  return actor ? ` by ${actor.kind === "agent" ? actor.name : "the owner"}` : "";
 }
 export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
 /** An approval that an item waits for, and since when. */
@@ -211,7 +225,7 @@ export function workText(facts: Facts, clock = Date.now()): string {
     ...(at === undefined
       ? []
       : [
-          `${work.status === "taken_over" ? "Taken over" : end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`,
+          `${work.status === "taken_over" ? `Taken over${takeoverBy(work.takeoverActor)}` : end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`,
         ]),
     ...(facts.usage ? usageLines(facts.usage) : []),
     ...(facts.timing ? timingLines(facts.timing) : []),

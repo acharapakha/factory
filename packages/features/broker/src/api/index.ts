@@ -77,10 +77,14 @@ function waitOf(op: BrokerOperation): StoredWait | undefined {
 }
 
 /** What the owner is told of a stored operation. A body that can't be read says so, and never passes for "none". */
-export function readChange(body: unknown): { readonly pullRequest: StoredPullRequest; readonly wait?: StoredWait } {
+export function readChange(body: unknown): {
+  readonly pullRequest: StoredPullRequest;
+  readonly wait?: StoredWait;
+  readonly branch?: string;
+} {
   if (!isOperation(body)) return { pullRequest: { variant: "unknown" } };
   const wait = waitOf(body);
-  return { pullRequest: pullRequestOf(body), ...(wait && { wait }) };
+  return { pullRequest: pullRequestOf(body), branch: body.source.branch, ...(wait && { wait }) };
 }
 
 export interface StoredFailedCheck {

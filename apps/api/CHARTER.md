@@ -143,7 +143,15 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
 - For a start refused with `environment_refused`, `GetWorkReason` can include a `Factory-Environment-Failure` header only for the verified owner and the owner's chats.
   The API checks the private build report again before sending its bounded untrusted text and forbids caching the response.
   Missing or withheld reports leave the reason intact.
-- A verified owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
+- A verified owner or an external agent with a takeover login can use `TakeOverWork` once any shipment has settled.
+  An agent can also take over active work, which uses the item's cancellation workflow and leaves the receipt accepted until the cancellation finishes.
+  Poll `GetCommand` with that command ID, then replay `TakeOverWork` with the same ID to read the handoff.
+  If the workflow is missing, the owner must check the item before it can be handed over.
+  A takeover login reaches the installation owner's projects and may only discover capabilities, submit takeovers and read its own command receipts.
+  Other automated callers are refused before the command is read.
+  An applied answer for an agent is a private JSON body with `receipt` and `handoff` fields.
+  The scanned `handoff` has `folders` with resume commands when available, `branch`, `pullRequest`, `review`, `actor` and `at`.
+  Status and list include `Factory-Takeover-Actors` in row order, with a single row for status and null for a row without an actor.
   For an instance owner each applied answer, including a repeat, lists the cancelled item's available kept folders.
   Only the folder matching a writer's saved workspace can include its Claude or Codex conversation ID.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
@@ -254,7 +262,12 @@ For an owner login, `--channel` accepts `api` (the default), `web`, `macos` or `
 
 `login create chats --chats` makes the login for the chats of the owner. It needs the owner's own login in `FACTORY_TOKEN`. With anything else in `FACTORY_TOKEN`, also a login that has ended, every command that creates or revokes a login or enrolls an authenticator is refused. Without `FACTORY_TOKEN` the other commands work, so the owner whose own login has ended unsets it first. This stops a program that uses its token by mistake. It is no barrier against one that can write the login folder itself.
 
+With the owner's login in `FACTORY_TOKEN`, use `login create <agent> --takeover` to issue the agent's login and `login revoke <agent> --takeover` to withdraw it.
+Use the credential as the HTTP bearer or as `FACTORY_TOKEN` or `FACTORY_TOKEN_FILE` for `factory take-over <item> --json`.
+The grant expires after the same 30 days as a device login.
+
 `login list` returns JSON with device names, expiry in epoch milliseconds, revocation status and either the owner's `channel` or the intermediary's name in `via`. A login for chats also has `chats`.
+A takeover login has `takeover`.
 
 The first creation initializes the store. A presented credential gets `login_unavailable` when the service cannot check the store within one second, including when the root or file is missing or unsafe. If the file goes missing after setup, restore it before issuing more logins.
 

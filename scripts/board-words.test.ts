@@ -263,7 +263,8 @@ describe("board words", () => {
     };
     // The contract's list is open, so the server can give one that the contract doesn't name.
     const named = /^\s+enum: \[(.*)\]$/m.exec(read("packages/contracts/schemas/work/WorkProgress.schema.yaml"))?.[1];
-    const given = [...read("apps/api/src/bindings/work.ts").matchAll(/\bkind: "(\w+)"/g)].map(([, kind]) => kind ?? "");
+    const progress = read("apps/api/src/bindings/work.ts").split("export function progressOf(")[1]?.split("\n}\n")[0];
+    const given = [...(progress ?? "").matchAll(/\bkind: "(\w+)"/g)].map(([, kind]) => kind ?? "");
     if (!(named && given.length > 0)) expect.unreachable();
     for (const kind of new Set([...named.split(", "), ...given])) expect(saysFor(kind), kind).toBe(words[kind]);
     expect(saysFor("from_a_newer_server")).toBe(

@@ -12,6 +12,7 @@ import {
   validateId,
 } from "@acharapakha/factory-contracts";
 import { type HttpOperation, operations } from "@acharapakha/factory-contracts/operations";
+import { TAKEOVER_GRANT } from "@acharapakha/factory-contracts/words";
 import { type GatewayOptions, scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
@@ -288,14 +289,25 @@ export function httpHandler(
 
     const principal = await login(request, clientAuth, loginTimeout);
     if (response.destroyed) return;
-    if (typeof principal === "string") return problem(request, response, principal);
+    if (typeof principal === "string") {
+      const segments = principal === "unauthenticated" ? decodePath(path) : undefined;
+      const takeover = segments && match(request.method ?? "", segments)?.operationId === "TakeOverWork";
+      return problem(request, response, principal, takeover ? TAKEOVER_GRANT : undefined);
+    }
     const unsupported = versionProblem(path);
     if (unsupported) return problem(request, response, unsupported);
 
     const segments = decodePath(path);
     if (!segments) return problem(request, response, "invalid_request");
     const route = match(request.method ?? "", segments);
-    if (!route || !mayCall(principal, route.operationId)) return problem(request, response, "access_denied");
+    if (!route || !mayCall(principal, route.operationId)) {
+      return problem(
+        request,
+        response,
+        "access_denied",
+        route?.operationId === "TakeOverWork" ? TAKEOVER_GRANT : undefined,
+      );
+    }
     if (route.operationId === "GetRunActions" || route.operationId === "OpenRunFolder") {
       const peer = request.socket.remoteAddress?.replace(/^::ffff:/, "");
       if (peer !== "127.0.0.1" && peer !== "::1") return problem(request, response, "access_denied");
@@ -348,6 +360,11 @@ export function httpHandler(
     const checkLogin: CheckCommand = async () => {
       const again = await login(request, clientAuth, loginTimeout);
       if (typeof again === "string") throw new OperationProblem(again);
+      if (
+        principal.origin === "takeover" &&
+        (again.sessionId !== principal.sessionId || again.origin !== principal.origin)
+      )
+        throw new OperationProblem("unauthenticated");
     };
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const scansResult =

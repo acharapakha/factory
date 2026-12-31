@@ -180,6 +180,11 @@ export class ItemStartStore {
       rows([...this.#receipts.values()].find((r) => r.principalScopeId === scope && r.commandId === id)),
     );
     this.#on(delivery.receiptByKey, (key) => rows(this.#receipts.get(key)));
+    this.#raw(delivery.deliveredCommand, (key) => {
+      const receipt = this.#receipts.get(key);
+      const dispatch = [...this.#outbox.values()].find((row) => row.kind === 1 && row.receipt_key === key);
+      return receipt && dispatch ? [{ receipt, target_ref: dispatch.target_ref, payload: dispatch.payload }] : [];
+    });
     this.#on(delivery.recordChannel, () => []);
     this.#raw(delivery.accept, (_project, _scope, _id, key, _digest, proposed) => {
       this.#receipts.set(key, JSON.parse(proposed));

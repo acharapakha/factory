@@ -133,6 +133,15 @@ export const lockEndedItem = declare<[string], boolean>(
     and not exists(select from public.takeover_resolutions r where r.item_id=i.item_id) for update`,
   () => true,
 );
+export const lockActiveTakeoverItem = declare<[string], string>(
+  "callback",
+  `select revision::text as revision from public.items_projection
+    where item_id=$1 and status not in ('stopping','failed','cancelled','delivered','closed') for update`,
+  ({ revision }) => {
+    if (typeof revision !== "string" || !/^\d+$/.test(revision)) throw new Error("Invalid item revision");
+    return revision;
+  },
+);
 export const takeOver = declare<[string, string, string], void>(
   "callback",
   `insert into public.item_takeovers (project_id,item_id,command_key,taken_at)
