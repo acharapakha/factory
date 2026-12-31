@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:TicketRefresh:1
+title: TicketRefresh
+$comment: "lifecycle: draft."
+description: >-
+  Whether the current text of the ticket is stored. Work that the factory started by itself has no ticket in a tracker and keeps its text.
+type: string
+enum: [stored, no_ticket]

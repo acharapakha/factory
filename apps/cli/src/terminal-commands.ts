@@ -307,10 +307,14 @@ function openVerb(commands: Commands): Verb {
   };
 }
 
+/** No run can exist yet. */
+const STARTING: readonly string[] = ["received", "triaging", "awaiting_type", "ready"];
+
 function stopVerb(commands: Commands): Verb {
   return {
     name: "stop",
-    summary: "Stop the open run of <item>, or the named one: stop <item> [<run>].",
+    summary:
+      "Stop the open run of <item>, or the named one: stop <item> [<run>]. A waiting item without a run is paused.",
     options: commandOption,
     async run({ args, options, project }) {
       const [id, named] = args;
@@ -318,8 +322,31 @@ function stopVerb(commands: Commands): Verb {
       if (args.length < 1 || args.length > 2 || !id || !ID.test(id) || typeof commandId !== "string")
         return { status: "usage", message: `use ${PROGRAM} stop <item> [<run>] [--command-id <id>]` };
       return commands.read(project, ["GetWorkStatus", "StopWork", "GetCommand"], async (scope, request) => {
-        const { tasks } = await scope.client.getWorkStatus(id, request);
+        const { status, revision, tasks } = await scope.client.getWorkStatus(id, request);
         const runs = tasks.variant === "known" ? tasks.items.flatMap(({ run }) => run ?? []) : [];
+        const waits =
+          named === undefined &&
+          (status === "running" || STARTING.includes(status)) &&
+          runs.every(({ phase }) => phase !== "stopped" && OVER.includes(phase));
+        if (waits && revision !== undefined && scope.operations.includes("PauseWork")) {
+          const outcome = await commands.submit({
+            commandId,
+            project: scope.project,
+            operation: "PauseWork",
+            input: { id, expectedRevision: revision },
+            send: (client, command, { id, expectedRevision }, call) =>
+              client.pauseWork(
+                id,
+                { commandId: command, schemaId: "urn:factory:work:PauseWork:1", expectedRevision, payload: {} },
+                call,
+              ),
+          });
+          if (outcome.status !== "applied") return outcome;
+          return {
+            ...outcome,
+            note: `No run was open, so the item itself was stopped. It starts nothing new until you let it go on with: ${commandLine(project, "resume", id)} or see how to cancel it with: ${commandLine(project, "status", id)}`,
+          };
+        }
         const chosen = runs.filter(({ runId, phase }) =>
           named === undefined ? !OVER.includes(phase) : runId === named,
         );
@@ -364,7 +391,8 @@ function resumeVerb(commands: Commands): Verb {
           status === "running" &&
           scope.operations.includes("GetWorkReason") &&
           readRoundRetry(await scope.client.getWorkReason(id, request));
-        const item = named === undefined && (status === "paused" || retry);
+        // An item stopped before its start is over shows no pause yet. Its workflow decides.
+        const item = named === undefined && (status === "paused" || retry || STARTING.includes(status));
         const runs = !item && tasks.variant === "known" ? tasks.items.flatMap(({ run }) => run ?? []) : [];
         // A stop can hold up the replacement of a superseded run. Its ID still names that wait.
         const [run, ...others] = runs.filter(

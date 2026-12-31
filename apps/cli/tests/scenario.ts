@@ -669,6 +669,7 @@ function replies(scenario: string) {
         };
       },
     ],
+    write("PauseWork"),
     write("StopWork"),
     write("SubmitSteer"),
     write("AnswerAsk"),

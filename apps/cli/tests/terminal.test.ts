@@ -570,6 +570,23 @@ describe("terminal", () => {
     ]);
   });
 
+  it("stop pauses a waiting item that has no open run, and leaves a named run alone", async () => {
+    const { run, observed } = await setup("round-retry");
+    expect((await run("stop", "item-1", "run-other")).stderr).toMatch(/no_open_run/);
+    const { status, stdout, stderr } = await run("--project", "proj-1", "stop", "item-1");
+    expect(status, stderr).toBe(0);
+    expect(stdout).toMatch(/No run was open, so the item itself was stopped\..* --project proj-1 resume item-1 /);
+    expect((await observed()).writes).toEqual([{ operationName: "PauseWork", expectedRevision: "rev-4", payload: {} }]);
+  });
+
+  it("stop and resume reach an item that is still starting", async () => {
+    const { run, observed } = await setup("received");
+    const stopped = await run("stop", "item-1");
+    expect(stopped.status, stopped.stderr).toBe(0);
+    expect((await run("resume", "item-1")).status).toBe(0);
+    expect((await observed()).writes.map(({ operationName }) => operationName)).toEqual(["PauseWork", "ResumeWork"]);
+  });
+
   it("a delivered item warns when its workflows may still be running", async () => {
     const { run } = await setup("closed-unproven");
     expect((await run("status", "item-1")).stdout).toMatch(/^Delivered\..*may still run.*op-1/);

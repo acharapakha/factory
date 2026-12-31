@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:intake:TicketRefreshRequest:1
+title: TicketRefreshRequest
+$comment: "lifecycle: draft."
+description: >-
+  Read the text of the item's ticket from its tracker as it is now and store it for the next task.
+  Each (projectId, workflowId, effectSeq) stores at most one text.
+type: object
+additionalProperties: false
+required: [projectId, itemId, workflowId, effectSeq]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  workflowId: { type: string, pattern: "^wi/[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
+  effectSeq: { type: integer, minimum: 0, maximum: 9007199254740991 }

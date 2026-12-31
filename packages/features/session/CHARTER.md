@@ -180,6 +180,7 @@ Other run activities that exhaust their retries with `WorkerShutdown` are schedu
 An interrupted preparation gets up to five reschedules in all, including any that time out waiting for the host to return.
 When the host has already issued or closed the attempt and cannot repeat preparation, the workflow tries once with a fresh fence.
 A new turn that meets a stranded reservation waits up to sixty times for five seconds before returning the conflict.
+When control finally refuses the text of a turn, the run gives the turn back and fails with `task_text_unsafe` or `task_text_unusable`.
 Patch markers preserve the previous behaviour when replaying earlier history.
 
 `compareAgents` compares the latest inventory with run records and the preceding look.
@@ -396,6 +397,9 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
   Writers and reviewers get the current decision verbatim from the tracker-backed reader.
   A later owner decision takes precedence, and reviewers still block on real harm.
   If the current decision cannot be read safely, the affected turn stops before sending its objective.
+- `ticket` gives the control worker the task text of one item's ticket as its tracker has it now, or `null` for work without a ticket.
+  It names no turn, because it is asked before the next one exists.
+  A ticket that can't be read gives no answer.
 - `split` sends a bounded ticket list from the private runner to the API after checking the live turn and its labels.
   The API allows up to 110 seconds for the tracker operation.
 - `timing` stores the final counts and times against the executed turn's lineage, even after replacement. The app can pass separate repositories as `observations` to isolate these questions from the other calls.

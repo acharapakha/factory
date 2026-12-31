@@ -10,6 +10,7 @@ import {
   validateCancelWork,
   validateId,
   validateItemId,
+  validatePauseWork,
   validateResumeWork,
   validateStopWork,
   validateTakeOverWork,
@@ -25,6 +26,7 @@ import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
   ENVIRONMENT_FAILURE_HEADER,
+  isTaskRefusal,
   notMoving,
   readRoundRetry,
   resumeTakenOverConversation,
@@ -251,9 +253,12 @@ export function reasonOf(
 ): WorkReason {
   if (work.item?.takenOverAt) return { projectId, itemId };
   const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
+  const stored = work.item?.endReason;
   let endReason = retry
     ? roundRetryReason({ ...retry, reason: retryReason(retry.reason, returned) })
-    : (returned ?? work.item?.endReason ?? neverBegan(work));
+    : work.item?.status === "paused" && isTaskRefusal(stored)
+      ? stored
+      : (returned ?? stored ?? neverBegan(work));
   if (!work.item && !endReason && work.intake) {
     const { record, delayed } = work.intake;
     endReason = record.rejectionRef ?? (delayed ? START_NOT_DELIVERED : undefined);
@@ -688,7 +693,10 @@ export function workBindings(
 
   /** Stores the command with its delivery to the item's workflow, which decides. */
   const control =
-    (operation: "StopWork" | "ResumeWork" | "CancelWork", variant: "stop" | "resume" | "cancel"): Handler =>
+    (
+      operation: "PauseWork" | "StopWork" | "ResumeWork" | "CancelWork",
+      variant: "pause" | "stop" | "resume" | "cancel",
+    ): Handler =>
     async (caller, input, { projectId, id }, _stepUp, check) => {
       const context = await openForOwner(db, caller, projectId);
       if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
@@ -696,7 +704,10 @@ export function workBindings(
       const { payload, expectedRevision } = command;
       let runId: RunId | undefined;
       let content: { readonly [field: string]: JsonValue };
-      if (variant === "stop") {
+      if (variant === "pause") {
+        if (!validatePauseWork(payload)) throw new Error("Invalid command");
+        content = {};
+      } else if (variant === "stop") {
         if (!validateStopWork(payload)) throw new Error("Invalid command");
         ({ runId } = payload);
         content = { runId };
@@ -805,6 +816,7 @@ export function workBindings(
         return reviewOf(context, id, clean, plan?.reviewDigest);
       },
     ],
+    ["PauseWork", control("PauseWork", "pause")],
     ["StopWork", control("StopWork", "stop")],
     ["ResumeWork", control("ResumeWork", "resume")],
     ["CancelWork", control("CancelWork", "cancel")],

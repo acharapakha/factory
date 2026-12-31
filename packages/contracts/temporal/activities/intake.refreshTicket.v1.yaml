@@ -1,0 +1,17 @@
+id: intake.refreshTicket.v1
+kind: activity
+execution: control
+owner: intake
+callers:
+  - pipeline.WorkItemWorkflow
+input: urn:factory:intake:TicketRefreshRequest:1
+output: urn:factory:intake:TicketRefresh:1
+identity: workflowEffectSeq
+authority: workflowControl
+evidence:
+  - TicketTextStored
+failures:
+  - invalid_request
+  - access_denied
+lifecycle: draft
+version: 1.0.0

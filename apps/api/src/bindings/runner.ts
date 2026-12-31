@@ -29,6 +29,7 @@ export async function startRunnerAnswers(
   settings = runnerSettings(env),
   split?: Parameters<typeof hostStore>[0]["split"],
   roundScope?: Parameters<typeof hostStore>[0]["roundScope"],
+  ticket?: Parameters<typeof hostStore>[0]["ticket"],
 ) {
   if (!settings) return undefined;
   if (!served) throw new StartError("FACTORY_PROJECTS must name at least one project");
@@ -57,6 +58,7 @@ export async function startRunnerAnswers(
             checked,
             ...(split && { split }),
             ...(roundScope && { roundScope }),
+            ...(ticket && { ticket }),
             activity,
             output,
             observations,

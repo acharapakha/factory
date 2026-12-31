@@ -1358,6 +1358,8 @@ describe("factory", () => {
     expect(board.FACTORY_API_URL).toBe(`http://127.0.0.1:${api.FACTORY_API_PORT}`);
     expect(runner.FACTORY_MCP_URL).toBe(`http://127.0.0.1:${api.FACTORY_MCP_PORT}/mcp/v1`);
     expect(runner.FACTORY_RUNNER_URL).toBe(`http://127.0.0.1:${api.FACTORY_RUNNER_PORT}`);
+    const worker = programs.find(({ name }) => name === "worker")?.env ?? {};
+    expect(worker.FACTORY_RUNNER_URL).toBe(runner.FACTORY_RUNNER_URL);
   });
 
   // Only the stack chooses the port. An ambient exporter URL must not redirect traces.

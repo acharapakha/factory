@@ -62,6 +62,8 @@ const RETURN_CI: ActivityOptions = {
   scheduleToCloseTimeout: "5m",
   retry: { ...CONTROL.retry, maximumAttempts: 2 },
 };
+/** The tracker may take two minutes. The item waits by itself before it asks again, and its status says so. */
+const REFRESH_TICKET: ActivityOptions = { startToCloseTimeout: "3m", retry: { maximumAttempts: 1 } };
 /**
  * What a step needs once it may be sent: a few tries, then the item goes on without an answer. A try repeats the same
  * request, so a dispatch keeps its attempt ID and the broker gives the answer it recorded instead of sending again.
@@ -140,6 +142,8 @@ export function declaredCalls(workflowId: string, count: () => number) {
       callActivity("intake.dismissAdmission.v1", CONTROL, i)) as Activity<"intake.dismissAdmission.v1">),
     prepareAdmission: counted(((i) =>
       callActivity("intake.prepareAdmission.v1", ADMISSION, i)) as Activity<"intake.prepareAdmission.v1">),
+    refreshTicket: sequenced(((i) =>
+      callActivity("intake.refreshTicket.v1", REFRESH_TICKET, i)) as Activity<"intake.refreshTicket.v1">),
     assessCheckIn: counted(((i) => callActivity("checkIn.assess.v1", CONTROL, i)) as Activity<"checkIn.assess.v1">),
     resolveManifest: counted(((i) =>
       callActivity("releases.resolveItemManifest.v1", CONTROL, i)) as Activity<"releases.resolveItemManifest.v1">),

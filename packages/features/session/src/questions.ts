@@ -1,6 +1,7 @@
 import {
   type BindRunTokenRequest,
   type Digest,
+  type ItemId,
   type JournalRequest,
   type Labels,
   MAX_TURN_USAGE_COUNT,
@@ -12,6 +13,7 @@ import {
   validateBindRunTokenRequest,
   validateContract,
   validateDigest,
+  validateItemId,
   validateJournalRequest,
   validateLabels,
   validateProjectId,
@@ -60,6 +62,13 @@ export interface RunsQuestion {
 }
 export interface ProjectQuestion {
   readonly projectId: ProjectId;
+}
+export interface ItemQuestion extends ProjectQuestion {
+  readonly itemId: ItemId;
+}
+interface CurrentTicket {
+  readonly text: string;
+  readonly labels: Labels;
 }
 /** Numbers and the run's ID. Nothing of what was said or done in the turn. */
 export interface TurnUsed {
@@ -139,6 +148,8 @@ export interface HostQuestions {
   staged(execution: TurnExecution): Promise<RequestIdentity[] | { question: RequestIdentity }>;
   split?(question: RoundSplit): Promise<boolean[]>;
   roundScope?(question: { execution: TurnExecution; decision?: string }): Promise<string | null>;
+  /** The task text of the item's ticket as its tracker has it now, or null for work without a ticket. */
+  ticket?(question: ItemQuestion): Promise<CurrentTicket | null>;
   output?(question: OutputSample): Promise<true>;
   activity?(question: ActivityBatch): Promise<true>;
   timing?(question: TimingSample): Promise<true>;
@@ -158,6 +169,8 @@ export const hostProjectPath = (projectId: string) => `${HOST_PATH}projects/${pr
 /** For a question and for an answer. A turn's execution lists its deliveries, which is the largest part of one. */
 export const MAX_BYTES = 256 * 1024;
 export const SPLIT_ANSWER_MS = 110_000;
+/** These wait for the tracker. */
+export const asksTracker = (name: string) => name === "split" || name === "roundScope" || name === "ticket";
 
 /** The JSON of a body, or `undefined` when it is too long, no UTF-8 or no JSON. */
 export async function readJson(body: AsyncIterable<unknown>): Promise<unknown> {
@@ -193,6 +206,14 @@ const asksForRuns = (value: unknown): value is RunsQuestion =>
 
 const asksForProject = (value: unknown): value is ProjectQuestion =>
   isObject(value) && Object.keys(value).length === 1 && "projectId" in value && validateProjectId(value.projectId);
+
+const asksForItem = (value: unknown): value is ItemQuestion =>
+  isObject(value) &&
+  Object.keys(value).length === 2 &&
+  "projectId" in value &&
+  validateProjectId(value.projectId) &&
+  "itemId" in value &&
+  validateItemId(value.itemId);
 
 const positiveInteger = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const reportsChecks = (value: unknown): value is ProfileChecks =>
@@ -255,6 +276,15 @@ export const answers = {
   open: (value: unknown): value is boolean => typeof value === "boolean",
   split: (value: unknown): value is boolean[] => isList(value) && value.every((part) => typeof part === "boolean"),
   roundScope: (value: unknown): value is string | null => value === null || isRoundScopeDecision(value),
+  ticket: (value: unknown): value is CurrentTicket | null =>
+    value === null ||
+    (isObject(value) &&
+      "text" in value &&
+      typeof value.text === "string" &&
+      value.text.trim() !== "" &&
+      "labels" in value &&
+      validateLabels(value.labels) &&
+      value.labels.untrusted),
   accepted: (value: unknown): value is true => value === true,
 };
 
@@ -278,6 +308,8 @@ export function ask(
   if (name === "checked")
     return reportsChecks(question) && matches(question.projectId) ? host.checked?.(question) : undefined;
   if (name === "open") return asksForProject(question) && matches(question.projectId) ? host.open(question) : undefined;
+  if (name === "ticket")
+    return asksForItem(question) && matches(question.projectId) ? host.ticket?.(question) : undefined;
   if (name === "output")
     return isOutput(question) && matches(question.logicalTurn.projectId) ? host.output?.(question) : undefined;
   if (name === "activity")

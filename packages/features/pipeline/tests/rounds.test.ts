@@ -731,6 +731,108 @@ describe("ticket rounds", () => {
     });
   });
 
+  // Why: an owner corrects the refused ticket and expects the one new try to use the correction. A try on the earlier
+  // text would be refused again and use up the only one.
+  it("the try after a refused task waits for the ticket's current text, also across an outage and a pause", async () => {
+    let ticket = "refused words";
+    const read: string[] = [];
+    let reachable = false;
+    let hold: Promise<void> | undefined;
+    const refresh = {
+      ...healthy(),
+      "intake.refreshTicket.v1": async () => {
+        if (!reachable) throw new Error("The tracker doesn't answer");
+        read.push(ticket);
+        await hold;
+        return "stored";
+      },
+    } satisfies Fakes;
+    await lab.item({ stagePlans: { implement: stage(task("writer", "task_text_unsafe")) } }, refresh, async (item) => {
+      const entered = () =>
+        (item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[]).filter((r) => r.enteredStage).length;
+      const waiting = await item.until("wait for the tracker", (s) => s.roundRetry?.reason === "ticket_unread");
+      expect(waiting.runs).toEqual({});
+      expect(entered()).toBe(1);
+      // A second failure is no second refusal, so the item neither starts an agent nor stands still for it.
+      const calls = item.inputs("intake.refreshTicket.v1").length;
+      await item.sleep("3 hours");
+      expect(item.inputs("intake.refreshTicket.v1").length).toBeGreaterThan(calls);
+      expect((await item.state()).item.tag).toBe("running");
+      expect(entered()).toBe(1);
+
+      ticket = "words of the first edit";
+      const answer = Promise.withResolvers<void>();
+      hold = answer.promise;
+      reachable = true;
+      expect((await item.command({ variant: "resume" })).variant).toBe("applied");
+      await item.until("read", () => read.length === 1);
+      expect((await item.command({ variant: "pause" })).variant).toBe("applied");
+      ticket = "words of the last edit";
+      answer.resolve();
+      await item.sleep("2 days");
+      expect(entered()).toBe(1);
+      expect((await item.command({ variant: "resume" })).variant).toBe("applied");
+
+      await item.until("standstill", (s) => s.item.tag === "paused");
+      expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({ reasonRef: "task_text_unsafe" });
+      expect(entered()).toBe(2);
+      expect(read).toEqual(["words of the first edit", "words of the last edit"]);
+      await item.sleep("2 days");
+      expect(read).toHaveLength(2);
+    });
+  });
+
+  for (const variant of ["pause", "stop"] as const)
+    it(`a ${variant} without a run holds a waiting ticket until its resume`, async () => {
+      const times: number[] = [];
+      await lab.item({ stagePlans: { implement: writer } }, changingHeads(3, times, true), async (item) => {
+        const waiting = await item.until("scheduled retry", (state) => state.roundRetry !== undefined);
+        expect(waiting.runs).toEqual({});
+        const commandKey = crypto.randomUUID();
+        expect((await item.command({ variant }, commandKey)).variant).toBe("applied");
+        expect(item.inputs("pipeline.recordTransition.v1")).toContainEqual(
+          expect.objectContaining({ commandKey, fromState: "running", toState: "paused" }),
+        );
+        await item.sleep("2 days");
+        expect((await item.state()).item.tag).toBe("paused");
+        expect(times).toHaveLength(3);
+        expect((await item.command({ variant: "resume" })).variant).toBe("applied");
+        expect((await item.result()).item.tag).toBe("closed");
+        expect(times).toHaveLength(4);
+      });
+    });
+
+  for (const variant of ["pause", "stop"] as const)
+    it(`a ${variant} during admission holds the item before its first agent until a resume`, async () => {
+      const admission = Promise.withResolvers<void>();
+      const admit = {
+        ...healthy(),
+        "intake.prepareAdmission.v1": async () => {
+          await admission.promise;
+          return { variant: "admit" } as const;
+        },
+      };
+      await lab.item({ stagePlans: { implement: writer } }, admit, async (item) => {
+        await item.called("intake.prepareAdmission.v1");
+        await expect(item.command({ variant: "resume" })).rejects.toThrow();
+        const commandKey = crypto.randomUUID();
+        try {
+          expect((await item.command({ variant })).variant).toBe("applied");
+          expect((await item.command({ variant: "resume" })).variant).toBe("applied");
+          expect((await item.command({ variant }, commandKey)).variant).toBe("applied");
+        } finally {
+          admission.resolve();
+        }
+        await item.until("held start", (state) => state.item.tag === "paused");
+        await item.sleep("2 days");
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        expect(records.at(-1)).toMatchObject({ commandKey, toState: "paused" });
+        expect(records.some(({ enteredStage }) => enteredStage)).toBe(false);
+        expect((await item.command({ variant: "resume" })).variant).toBe("applied");
+        expect((await item.result()).item.tag).toBe("closed");
+      });
+    });
+
   it("replays old round histories with three returns and no cross-commit timer", async () => {
     const legacy = await Lab.legacy("pre-round-thinking.ts");
     try {

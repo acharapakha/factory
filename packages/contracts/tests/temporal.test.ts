@@ -361,6 +361,13 @@ const EXPECTED_DECLARATIONS: readonly ExpectedDeclaration[] = [
     identity: "commandId",
   },
   {
+    id: "intake.refreshTicket.v1",
+    kind: "activity",
+    execution: "control",
+    callers: ["pipeline.WorkItemWorkflow"],
+    identity: "workflowEffectSeq",
+  },
+  {
     id: "intake.startRepair.v1",
     kind: "activity",
     execution: "control",

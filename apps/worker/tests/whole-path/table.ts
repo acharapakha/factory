@@ -55,6 +55,7 @@ export const TABLE: readonly Line[] = [
   offThePath("pipeline.startWait.v1"),
   offThePath("pipeline.endWait.v1"),
   offThePath("gate.joinBase.v1"),
+  standIn("intake.refreshTicket.v1", () => async () => "stored"),
   offThePath("intake.startRepair.v1"),
   offThePath("gate.verifyRepair.v1"),
   offThePath("gate.returnCi.v1"),

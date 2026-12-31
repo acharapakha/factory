@@ -74,6 +74,7 @@ const ACTIVITIES: Readonly<Record<ActivityName, ContractPlaces>> = {
   "intake.admitLinked.v1": { ...itemOnly, project: PROJECT },
   "intake.dismissAdmission.v1": { ...itemOnly, project: PROJECT },
   "intake.prepareAdmission.v1": { ...itemOnly, project: PROJECT },
+  "intake.refreshTicket.v1": { ...itemOnly, project: PROJECT, item: ITEM, workflowId: "workflowId" },
   "intake.startRepair.v1": { ...itemOnly, project: PROJECT, item: ITEM },
   "knowledge.recordAdr.v1": { ...itemOnly, project: [], item: ["itemId", "outcome.itemId"] },
   "lease.acquire.v1": { ...itemOnly, project: [] },

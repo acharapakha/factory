@@ -1,5 +1,10 @@
 # Client contract changes
 
+## 1.8.0
+
+- Owners can call `pauseWork` for an item that waits without an open run or is still starting. Check first that the project's capabilities list `PauseWork`. An item that is still starting shows the pause once its start is over, and `resumeWork` also lifts it before that. The call can now be refused with `quarantined` or `scan_timeout`.
+- An item whose task was refused before its agent began has the reason `task_text_unsafe` or `task_text_unusable`. It gets one new attempt with the ticket's current text. If the same refusal follows, it is `paused` with that reason. While the ticket can't be read, the reason is `ticket_unread`, and the factory asks again by itself. The shared words explain all three.
+
 ## 1.7.0
 
 1.6.0 was never released. This section says what is new since 1.5.0.

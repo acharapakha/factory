@@ -28,13 +28,15 @@ import {
   declineCommand,
   isProjectActive,
   type ProjectContext,
-  type RETRO_SOURCE,
+  REPAIR_SOURCE,
+  RETRO_SOURCE,
   readCapacityPools,
+  readItemIntake,
   readRuntimeRelease,
   readTogether,
   readTrackerVersion,
   replayCommand,
-  type SUGGESTION_SOURCE,
+  SUGGESTION_SOURCE,
   submitIntake,
   TransactionError,
   WORK_TYPE_MISMATCH,
@@ -186,6 +188,37 @@ function prepare(
         : start;
     },
   };
+}
+
+/** These starts are the factory's own, and no tracker has a ticket for them. */
+const WITHOUT_TICKET: readonly string[] = [RETRO_SOURCE, SUGGESTION_SOURCE, REPAIR_SOURCE];
+
+/**
+ * The task text of the item's ticket as its tracker has it now, or null for work without a ticket. It passes the same
+ * checks as at a start. Throws when the ticket can't be read, so nobody takes the earlier text for the current one.
+ */
+export async function currentTicket(
+  context: ProjectContext,
+  itemId: string,
+  source: Options["source"],
+  read = readItemIntake,
+) {
+  const intake = await read(context, itemId);
+  if (!intake) throw new Error("The item has no start");
+  const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
+  if (WITHOUT_TICKET.includes(connectorInstanceId)) return null;
+  const setup = await source(context);
+  if (setup?.project.connectorInstanceId !== connectorInstanceId)
+    throw new Error("The project no longer uses the ticket's tracker");
+  const workType = setup.workTypes.find(({ definition }) => definition.typeId === intake.workType);
+  if (!workType) throw new Error("The kind of work of the item is not available");
+  // A ticket that moves to another team gets a new key, so only its ID finds it for certain.
+  const issue = await setup.reader.getIssue({ kind: "id", id: sourceObjectId });
+  if (!issue.ok) throw new Error(`The ticket could not be read: ${issue.error.kind}`);
+  if (issue.value.id !== sourceObjectId) throw new Error("The tracker answered with another ticket");
+  const ticket = await readTicket({ getIssue: async () => issue }, setup.project, issue.value.identifier);
+  if (!ticket.ok) throw new Error(`The ticket could not be read: ${ticket.error}`);
+  return ticket.value.objective(workType);
 }
 
 interface RoleAccount {

@@ -32,7 +32,7 @@ import {
   type StepOptions,
   stepActivities,
 } from "@acharapakha/factory-features/human-desk/activities";
-import { intakeActivities } from "@acharapakha/factory-features/intake/activities";
+import { type IntakeOptions, intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
 import { pipelineActivities, readInterruption } from "@acharapakha/factory-features/pipeline/activities";
 import { servedTools } from "@acharapakha/factory-features/projects/api";
@@ -83,6 +83,7 @@ export interface ControlOptions extends Omit<ShippingOptions, "workTypes" | "wri
   /** The user's own folder. Without it no run gets own instructions or skills. */
   readonly ownRoot?: string | undefined;
   readonly packs: Packs;
+  readonly currentTicket: IntakeOptions["currentTicket"];
   readonly defaults: Parameters<typeof takeSnapshot>[0]["defaults"];
   readonly files: ArtifactStore;
   readonly host: BrokerDependencies["host"] & GateHost & CheckLogHost & Pick<CodeHost, "getChecks">;
@@ -320,6 +321,7 @@ export function controlActivities(options: ControlOptions): readonly Implemented
         producer: service,
         files,
         updateSource: options.updateSource,
+        currentTicket: options.currentTicket,
         readFailure: (target) => repairFailure(options, target),
       }),
     ),
@@ -412,6 +414,7 @@ export const calledActivities: readonly ActivityName[] = [
   "humanDesk.withdrawWaiter.v1",
   "intake.dismissAdmission.v1",
   "intake.prepareAdmission.v1",
+  "intake.refreshTicket.v1",
   "intake.startRepair.v1",
   "lease.release.v1",
   "messaging.bindBatch.v1",

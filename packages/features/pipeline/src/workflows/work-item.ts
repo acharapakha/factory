@@ -29,6 +29,7 @@ import {
   hasEnded,
   intakeEvaluation,
   isOver,
+  isStarting,
   legacyNextRound,
   migrationTarget,
   type NextStage,
@@ -473,8 +474,17 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     state.roundHistory = endedRound(state, reason, stored.headRevision, stored.finishedRevision);
     count = pausingCount(state, state.roundHistory);
   }
-  state.enteringRound = true;
-  state.nextStageId = stored.implemented ? "implement" : (state.resumeAt ?? state.workDefinition.initialStage);
+  const refusedAt =
+    reason === "task_text_unsafe" || reason === "task_text_unusable" ? state.stage?.traversal.stageId : undefined;
+  // A plan review that never began says nothing about the report. Only the review is due again, on the same base.
+  const reviewAgain = refusedAt === "review" && state.workDefinition.typeId === "research";
+  if (!reviewAgain) state.enteringRound = true;
+  if (refusedAt !== undefined) state.refreshTicket = true;
+  state.nextStageId = reviewAgain
+    ? "review"
+    : stored.implemented
+      ? "implement"
+      : (state.resumeAt ?? state.workDefinition.initialStage);
   state.stage = null;
   state.tasks = {};
   state.setups = {};
@@ -493,7 +503,7 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   state.joinsBeforeRound = state.joins;
   state.replacements = 0;
   state.usedApprovals = state.usedApprovals.slice(-1);
-  if (progressBackoff) await waitForRound(run, reason, stored.finishedRevision);
+  if (progressBackoff) await waitForRound(run, reason, stored.finishedRevision, refusedAt);
   else if (!waited || stored.headRevision !== state.round?.headRevision)
     await legacyWaitForRound(run, reason, stored.headRevision, count);
   else if (count >= 3) await legacyPauseBeforeRound(run, 0, count);
@@ -501,10 +511,17 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   return true;
 }
 
-async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: string) {
+/**
+ * `refusedAt` is the stage whose task was refused before its agent began. The next round puts that task together anew.
+ * If the same refusal follows, no further try can help by itself, so the item stands still until somebody resumes it.
+ */
+async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: string, refusedAt?: string) {
   const { state } = run;
-  state.round = nextRound(state.round, reason, headRevision);
-  await pauseForRetry(run, reason, state.round.delayMs);
+  const again = refusedAt !== undefined && state.round?.refusedAt === refusedAt && state.round.reason === reason;
+  state.round = { ...nextRound(state.round, reason, headRevision), ...(refusedAt !== undefined && { refusedAt }) };
+  if (!again) return pauseForRetry(run, reason, state.round.delayMs);
+  if (state.item.tag === "running") await run.item({ type: "human_pause" }, undefined, undefined, reason);
+  await run.settle(allHandlersFinished);
 }
 
 async function pauseForRetry(run: ItemRun, reason: EndReason, delayMs: number) {
@@ -583,12 +600,18 @@ async function legacyPauseBeforeRound(run: ItemRun, delayMs: number, count: numb
 /** Takes the item through its stages. True when its history is long enough to go on as a new run, which holds no run. */
 async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
   const { state } = run;
-  if (["received", "triaging", "ready", "awaiting_type"].includes(state.item.tag) && !(await admit(run, def)))
-    return false;
+  if (isStarting(state.item) && !(await admit(run, def))) return false;
+  if (state.pauseAtStart) {
+    if (state.item.tag === "running") await run.item({ type: "human_pause" }, { commandKey: state.pauseAtStart });
+    delete state.pauseAtStart;
+  }
   for (;;) {
     const publishingPlan = state.planPublicationTraversalId;
     const chosenBrief = state.chosenBriefTraversalId;
-    if (!publishingPlan && !chosenBrief) await migrate(run);
+    if (!publishingPlan && !chosenBrief) {
+      await migrate(run);
+      await refreshTicket(run);
+    }
     const next = publishingPlan
       ? await resumePlanTickets(run, def, publishingPlan)
       : chosenBrief
@@ -604,6 +627,25 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     // No run is open here; with every handler answered, `state` is all there is to carry.
     await run.waitUntil(allHandlersFinished);
     return true;
+  }
+}
+
+/**
+ * After a refused task, stores the ticket as the tracker has it at the start of the next try. No agent starts on the
+ * earlier text, so the item waits while the ticket can't be read.
+ */
+async function refreshTicket(run: ItemRun) {
+  const { state } = run;
+  const { projectId, itemId } = state;
+  let delay = 0;
+  while (state.refreshTicket) {
+    await run.running();
+    const { pauses } = run;
+    const answer = await run.during(orNull(run.call.refreshTicket({ projectId, itemId })));
+    if (!answer) {
+      delay = retryDelay(delay);
+      await pauseForRetry(run, "ticket_unread", delay);
+    } else if (run.pauses === pauses) delete state.refreshTicket;
   }
 }
 

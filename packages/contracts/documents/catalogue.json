@@ -1099,6 +1099,18 @@
       "major": 1,
       "digest": "sha256:99df889a50b488986d027d9c042e11cbce2907c43b703e82b9f12debc253f9f2"
     },
+    "urn:factory:intake:TicketRefresh:1": {
+      "family": "intake",
+      "name": "TicketRefresh",
+      "major": 1,
+      "digest": "sha256:a10ba63f99a55a89f6c23a08d250761c8179c96497c22a1a02b9a655cabdb8cd"
+    },
+    "urn:factory:intake:TicketRefreshRequest:1": {
+      "family": "intake",
+      "name": "TicketRefreshRequest",
+      "major": 1,
+      "digest": "sha256:715a1d33a165001621c3cdce0e3855d32b4d0a93ce002272cd5a71af2c858477"
+    },
     "urn:factory:intake:TicketText:1": {
       "family": "intake",
       "name": "TicketText",
@@ -4343,6 +4355,26 @@
       "authority": "workflowControl",
       "evidence": ["IntakePrepared"],
       "failures": ["invalid_request", "access_denied", "project_required", "unroutable"],
+      "lifecycle": "draft",
+      "version": "1.0.0"
+    },
+    {
+      "id": "intake.refreshTicket.v1",
+      "kind": "activity",
+      "execution": "control",
+      "owner": "intake",
+      "callers": ["pipeline.WorkItemWorkflow"],
+      "receivers": [],
+      "input": "urn:factory:intake:TicketRefreshRequest:1",
+      "inputDigest": "sha256:715a1d33a165001621c3cdce0e3855d32b4d0a93ce002272cd5a71af2c858477",
+      "output": ["urn:factory:intake:TicketRefresh:1"],
+      "outputDigests": {
+        "urn:factory:intake:TicketRefresh:1": "sha256:a10ba63f99a55a89f6c23a08d250761c8179c96497c22a1a02b9a655cabdb8cd"
+      },
+      "identity": "workflowEffectSeq",
+      "authority": "workflowControl",
+      "evidence": ["TicketTextStored"],
+      "failures": ["invalid_request", "access_denied"],
       "lifecycle": "draft",
       "version": "1.0.0"
     },
@@ -8600,6 +8632,8 @@
         "attempt_superseded",
         "MIGRATION_REQUIRED",
         "runtime_revoked",
+        "quarantined",
+        "scan_timeout",
         "login_unavailable"
       ],
       "status": 202,

@@ -2089,7 +2089,7 @@ describe("objective", () => {
         labels: { ...clean, sensitive: true, sSources: ["secret"] },
       }),
     ]);
-    await expect(show()).rejects.toMatchObject(refusal("access_denied"));
+    await expect(show()).rejects.toMatchObject({ ...refusal("access_denied"), details: ["unsafe"] });
     await expect(readPresentation(s.context, input)).rejects.toThrow(/Unsafe turn content/);
   });
 
@@ -2693,9 +2693,10 @@ describe("objective", () => {
       s.activities["messaging.bindBatch.v1"]({ logicalTurn: closing3.logicalTurn, fence: closing3.fence }),
     ).rejects.toThrow(
       expect.toSatisfy(
-        (error: { nonRetryable?: boolean; type?: string; message?: string }) =>
+        (error: { nonRetryable?: boolean; type?: string; message?: string; details?: unknown[] | null }) =>
           error.nonRetryable === true &&
           error.type === "invalid_request" &&
+          error.details?.[0] === "unsafe" &&
           /Unsafe turn content/.test(error.message ?? ""),
       ),
     );

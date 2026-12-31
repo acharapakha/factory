@@ -141,6 +141,10 @@ export const ACTIVITY_VALIDATORS: Readonly<Record<ActivityName, ActivityValidato
     validateInput: (v) => contractErrors(["urn:factory:intake:IntakeRef:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:intake:AdmissionAssessment:1"], v),
   },
+  "intake.refreshTicket.v1": {
+    validateInput: (v) => contractErrors(["urn:factory:intake:TicketRefreshRequest:1"], v),
+    validateOutput: (v) => contractResultErrors(["urn:factory:intake:TicketRefresh:1"], v),
+  },
   "intake.startRepair.v1": {
     validateInput: (v) => contractErrors(["urn:factory:ship:MainVerificationRequest:1"], v),
     validateOutput: (v) => contractResultErrors(["urn:factory:ship:RepairStart:1"], v),

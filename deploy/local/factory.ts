@@ -506,6 +506,7 @@ export function programs(
         FACTORY_REVIEW_APPROVAL: project.reviewApproval ? project.projectId : "false",
         ...(project.environment && { FACTORY_ENVIRONMENT: "on" }),
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
+        FACTORY_RUNNER_URL: `http://${LOOPBACK}:${own.runner}`,
         ...ownEnv(at),
         FACTORY_ACCOUNT_FILE: accountFile(at),
         FACTORY_SCANNER: machine.scanner,

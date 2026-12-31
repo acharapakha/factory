@@ -168,6 +168,9 @@ const ENDED: readonly ItemState["tag"][] = ["delivered", "failed", "closed", "ca
 export const hasEnded = (item: ItemState): boolean => ENDED.includes(item.tag);
 /** Nothing new starts for the item: it ended, or it was cancelled and what it had started is still being ended. */
 export const isOver = (item: ItemState): boolean => item.tag === "stopping" || hasEnded(item);
+const STARTING: readonly ItemState["tag"][] = ["received", "triaging", "awaiting_type", "ready"];
+/** The item has not reached its first stage, so it has no run and nothing to pause yet. */
+export const isStarting = (item: ItemState): boolean => STARTING.includes(item.tag);
 
 /** Why the item refuses a command now, or null. A command this workflow cannot carry out is refused, never faked. */
 export function commandRefusal(
@@ -182,6 +185,7 @@ export function commandRefusal(
     readonly runsStopped: boolean;
     readonly stoppedRuns: readonly RunId[];
     readonly roundRetry?: WorkItemState["roundRetry"];
+    readonly pauseAtStart?: string;
   },
 ): CommandRefusal | null {
   const refuse = (message: string, code: ProblemCode = "invalid_request"): CommandRefusal => ({ code, message });
@@ -205,9 +209,11 @@ export function commandRefusal(
   switch (command.variant) {
     case "pause":
     case "stop":
-      return tag === "running" ? null : notNow;
+      return tag === "running" || isStarting(now.item) ? null : notNow;
     case "resume":
-      return tag === "paused" || (tag === "running" && now.roundRetry) ? null : notNow;
+      return tag === "paused" || (tag === "running" && now.roundRetry) || (isStarting(now.item) && now.pauseAtStart)
+        ? null
+        : notNow;
     case "cancel":
     case "request_migration":
       return isOver(now.item) ? notNow : null;

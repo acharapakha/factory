@@ -424,7 +424,9 @@ export const itemArea = (tx: Tx, project: string) => ({
       (manifest !== null && !validateId(manifest))
     )
       throw new Error("Invalid item selection");
-    const endReason = (change.round ? undefined : request.reasonRef) ?? prior?.endReason ?? null;
+    // A resume answers the reason that the item stood still for.
+    const kept = fromState === "paused" && toState === "running" ? undefined : prior?.endReason;
+    const endReason = (change.round ? undefined : request.reasonRef) ?? kept ?? null;
     await tx.query(
       sql.saveItem,
       project,
@@ -575,6 +577,8 @@ const OUTLINE_REASONS = new Set([
   "successful_end_without_a_pass",
   "systemic_redesign",
   "task_failed_after_retries",
+  "task_text_unsafe",
+  "task_text_unusable",
   "triage_duplicate",
   "triage_feature_request",
   "triage_insufficient_information",

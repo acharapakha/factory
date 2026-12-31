@@ -236,13 +236,15 @@ const ROWS: readonly Row[] = [
       "session.bindRunToken.v1",
       "session.recordTransition.v1",
       "session.reserveTurn.v1",
-      "messaging.bindBatch.v1",
-      "messaging.present.v1",
       "session.prepareCommit.v1",
       "session.commitTurn.v1",
       "session.readTurn.v1",
     ] as const
   ).map((name): Row => [`${name} failing`, [fails(name)], UNPROVEN]),
+  // The refused text says why the review never began.
+  ...(["messaging.bindBatch.v1", "messaging.present.v1"] as const).map(
+    (name): Row => [`${name} failing`, [fails(name)], "task_text_unusable"],
+  ),
   ["session.abandonTurn.v1 failing", [...turn(["lost"]), fails("session.abandonTurn.v1")], UNPROVEN],
 ];
 /** The run has to wait for its own limits here. */
@@ -265,7 +267,7 @@ const ENDLESS: readonly Row[] = [
   [
     "a call that fails, and a release without an end",
     [fails("messaging.present.v1"), fails("scheduling.release.v1", "for ever", atEnd)],
-    UNPROVEN,
+    "task_text_unusable",
   ],
   ["a call without an end", [...turn(["lost"]), fails("session.abandonTurn.v1", "for ever")], UNPROVEN],
 ];

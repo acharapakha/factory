@@ -9,7 +9,7 @@ api:
   imports: [contracts, kernel, domain-work, platform-db, ports/work-source]
 activities:
   imports: [contracts, kernel, domain-policy, platform-db, ports/artifact-store]
-  implements: [intake.dismissAdmission.v1, intake.prepareAdmission.v1, intake.startRepair.v1]
+  implements: [intake.dismissAdmission.v1, intake.prepareAdmission.v1, intake.refreshTicket.v1, intake.startRepair.v1]
 tables:
   owns: [intakes, tracker_updates, admission_policy]
 external:
@@ -70,7 +70,7 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   Item identity stays stable across ticket edits within a try.
   The owner can explicitly start another item after the preceding one has ended.
 
-- `./activities` exports `intakeActivities({ context, producer, files, updateSource })` for one project's control worker.
+- `./activities` exports `intakeActivities({ context, producer, files, updateSource, currentTicket })` for one project's control worker.
   `intake.prepareAdmission.v1` brings the repository's copy up to date with `updateSource`, stores the ticket's text for the first turn with its untrusted labels, and admits the intake with the fetched revision as its base.
   An authentication or permission failure holds the intake for the owner.
   `intake.dismissAdmission.v1` ends that wait if the desk refuses or access fails again.
@@ -81,6 +81,10 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   The first admission or dismissal stays.
   Updates run one after another, so a try that Temporal gave up never works on the copy together with the next one, and a heartbeat every ten seconds shows that a long one is alive.
 
+- `intake.refreshTicket.v1` asks `currentTicket` for the ticket as its tracker has it now and stores the text beside the earlier ones with its untrusted labels.
+  Each later turn is built from the text that was read last.
+  Without an answer the call fails and stores nothing.
+  Work without a ticket in a tracker answers `no_ticket` and keeps its text.
 - `intake.startRepair.v1` calls `startRepair`, which reads the accepted merge and asks the worker for a fresh scanned finding. A repeated failure starts an independent item with the original plans and fresh task IDs. A synthetic source names the original item and has no tracker state. The quoted ticket keeps its top-level fields, with the finding under `repair`. If the worker withholds the log, the objective asks the agent to run the check. Admission keeps all original labels and adds the untrusted source of the check.
 - `settleDisabledUpdates(context, enabled)` handles switch-off before delivery. A pending update with zero claims and no target becomes superseded. Other pending updates, sending and verifying go to the owner with `status_updates_off`. Confirmed, superseded and owner decisions stay as they are. Only new owner decisions are returned.
 - `trackerUpdates(context, include?)` repairs the queue for the selected connectors and teams from admissions, item outcomes and accepted revisions.

@@ -48,6 +48,7 @@ async function setup() {
         },
       },
       updateSource: async () => ({ ok: true, value: { repository: "repo-1", baseRevision: "a".repeat(40) } }),
+      currentTicket: async () => null,
       ...change,
     });
   const admission = (change: Partial<IntakeOptions>) => {
