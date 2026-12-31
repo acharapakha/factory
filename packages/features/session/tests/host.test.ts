@@ -5,7 +5,12 @@ import fs from "node:fs/promises";
 import { join, posix, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
-import { validateAssemblyReceipt, validateFence, validateJournalRequest } from "@acharapakha/factory-contracts";
+import {
+  validateAssemblyReceipt,
+  validateFence,
+  validateItemId,
+  validateJournalRequest,
+} from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { createRunFolder, faultsOf, HostProblem, openTurn } from "@acharapakha/factory-platform/host-program";
@@ -380,7 +385,11 @@ describe("host", () => {
           diffDigest: hash("diff"),
           journalId: `journal-${"c".repeat(64)}`,
         };
-      else f.launch.research = { kind: "brief", itemId: "item", traversalId: "visit" };
+      else {
+        const itemId = "item";
+        if (!validateItemId(itemId)) expect.unreachable();
+        f.launch.research = { kind: "brief", itemId, traversalId: "visit" };
+      }
       f.options.repository = async () => ({
         path: f.workspace,
         hosts: ["packages.example.org"],
