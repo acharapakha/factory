@@ -207,11 +207,16 @@ describe("item start", () => {
     });
     const { ticket, workType, build } = await ticketSource(projectId);
     const { connectorInstanceId, id: sourceObjectId, identifier, objective } = ticket;
-    const start = (commandId: string) =>
+    const start = (commandId: string, nothingReadable = false) =>
       submitIntake(
         owner,
         request(commandId, "SubmitIntake", identifier),
-        { connectorInstanceId, sourceObjectId, ticket: { identifier, objective }, workType },
+        {
+          connectorInstanceId,
+          sourceObjectId,
+          ticket: { identifier, objective: { ...objective, ...(nothingReadable && { nothingReadable }) } },
+          workType,
+        },
         build,
         () => ({ code: "invalid_request", recovery: { variant: "none" } }),
       );
@@ -246,8 +251,8 @@ describe("item start", () => {
     expect(await endOf(itemId)).toStrictEqual(["cancelled", "owner_cancelled"]);
 
     // A new try is another item, so Temporal takes it though the first workflow has ended.
-    const next = async (commandId: string) => {
-      const ref = (await start(commandId)).resultingRef;
+    const next = async (commandId: string, nothingReadable = false) => {
+      const ref = (await start(commandId, nothingReadable)).resultingRef;
       if (!(ref?.kind === "item" && validateItemId(ref.id))) expect.unreachable();
       expect(await relay()).toBe("delivered");
       return ref.id;
@@ -345,5 +350,16 @@ describe("item start", () => {
     await working.promise;
     await cancel("end-restart", restarted);
     await result(restarted);
+
+    // A retro without readable work ends by itself, before a fetch and without an item that somebody has to cancel.
+    const fetched = copies;
+    const unreadable = await next("unreadable", true);
+    await result(unreadable);
+    expect((await readItemIntake(context, unreadable))?.record).toMatchObject({
+      disposition: "dismissed",
+      rejectionRef: "retro_nothing_readable",
+    });
+    expect(await endOf(unreadable)).toStrictEqual([undefined, undefined]);
+    expect(copies).toBe(fetched);
   });
 });

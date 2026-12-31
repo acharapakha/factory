@@ -1,5 +1,9 @@
 # Client contract changes
 
+## 1.10.0
+
+- A retrospective whose agent may read none of the finished work ends by itself as `failed` with the reason `retro_nothing_readable`. The shared words explain it.
+
 ## 1.9.0
 
 - An item whose run could not be prepared has the reason `preparation_failed`, or `preparation_failed:<check>:<step>` when a check failed. The shared words name the step and say in a sentence what could not be done there (`preparation` in the words file). The factory tries again by itself. After the same failed check five times in a row, the item is `paused` with that reason until somebody resumes it. A runner whose places are all taken (`host_busy`) or whose container engine has an outage (`engine_unavailable`) never pauses it. The shared words explain both, and `isFailedPreparation` recognizes a reason that names a check. Of the container engine's failures, only an engine that can't be reached, gives no complete answer in time or answers with HTTP 503 is tried again without being counted; every other failure counts, such as another status or a socket that the runner may not use, and five equal ones in a row let the item stand still until somebody resumes it.

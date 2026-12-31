@@ -364,8 +364,11 @@ function startIntake(
       const [now] = await tx.query(clock);
       if (now === undefined) throw new Error("Missing database time");
       const { limit, outage } = auto.deadlines(account);
-      if (limit > now) return refused("quota_limited");
-      if (outage > now) return refused("provider_unavailable");
+      // A retro without readable work ends at its admission, before any agent needs the account.
+      if (!ticket.objective.nothingReadable) {
+        if (limit > now) return refused("quota_limited");
+        if (outage > now) return refused("provider_unavailable");
+      }
     }
     // Reading the ticket takes a while. The setup can't change any more now, because this holds the project's row.
     const [setup] = await tx.query(readSetup);

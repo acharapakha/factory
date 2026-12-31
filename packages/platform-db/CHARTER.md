@@ -235,6 +235,7 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `submitIntake(context, automatic)` takes a service context and the verified candidate, blocker IDs, account, deadline rule and start builder.
   It checks automatic mode under the same lock as owner starts.
   Any earlier intake of the ticket rules out an automatic start with `earlier_try`.
+  An account's limit or outage doesn't refuse a retro marked `nothingReadable`, because it ends at its admission without an agent.
   The caller reads the tracker version before the ticket.
   The ticket records the policy revision.
   A pending intake occupies the agent until dismissal, proved non-delivery or handoff to a stage turn.

@@ -52,6 +52,9 @@ const HEARTBEAT_MS = 10_000;
 /** The ticket's text could not be stored. */
 export const TICKET_NOT_STORED = "ticket_not_stored";
 
+/** A retro has no finished work that its agent may read. */
+const NOTHING_READABLE = "retro_nothing_readable";
+
 const refuse = (message: string) => ApplicationFailure.nonRetryable(message, "invalid_request");
 
 export function intakeActivities({
@@ -126,6 +129,7 @@ export function intakeActivities({
     const dismiss = async (reason: string) =>
       answer(await recordAdmission(context, intakeId, { variant: "dismissed", reason }));
     if (dismissal !== undefined) return dismiss(dismissal);
+    if (intake.ticket.objective.nothingReadable) return dismiss(NOTHING_READABLE);
     const source = await update(intake.itemId);
     if (!source.ok) {
       if (source.error === "environment_refused") return dismiss(source.error);

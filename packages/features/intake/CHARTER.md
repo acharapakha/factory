@@ -72,6 +72,7 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
 
 - `./activities` exports `intakeActivities({ context, producer, files, updateSource, currentTicket })` for one project's control worker.
   `intake.prepareAdmission.v1` brings the repository's copy up to date with `updateSource`, stores the ticket's text for the first turn with its untrusted labels, and admits the intake with the fetched revision as its base.
+  A retro marked `nothingReadable` is dismissed with `retro_nothing_readable` before any fetch, so no agent gets its text.
   An authentication or permission failure holds the intake for the owner.
   `intake.dismissAdmission.v1` ends that wait if the desk refuses or access fails again.
   A failed fetch leaves the observed intake in place for the next round.

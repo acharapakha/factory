@@ -109,6 +109,20 @@ describe("admission", () => {
     expect<unknown>(await admission({})()).toStrictEqual(refused);
   });
 
+  it("a retro without readable work ends with its reason and stores no text for an agent", async () => {
+    const { admission, asOwner, context, projectId, texts } = await setup();
+    await asOwner(
+      "update public.intakes set ticket=jsonb_set(ticket,'{objective,nothingReadable}','true') where project_id=$1",
+      [projectId],
+    );
+    const updateSource = async () => expect.unreachable("Nothing may be fetched");
+    const ended = { variant: "dismissed", reasonRef: "retro_nothing_readable" };
+    expect<unknown>(await admission({ updateSource })()).toStrictEqual(ended);
+    expect<unknown>(await admission({ updateSource })()).toStrictEqual(ended);
+    expect((await readItemIntake(context, "item-1"))?.record.disposition).toBe("dismissed");
+    expect(await texts()).toStrictEqual([]);
+  });
+
   it("dismissal of a missing intake does not retry", async () => {
     const { dismiss } = await setup();
     await expect(dismiss("intake-unknown")).rejects.toMatchObject({ type: "invalid_request", nonRetryable: true });

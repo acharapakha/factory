@@ -85,11 +85,15 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
   let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
   const retroMode = mode?.startsWith("retro") === true;
   if (retroMode) tickets = [queued("EX-1", 1)];
+  // The last retro is of the day before, and no ticket has ended since.
+  const cancelled = mode === "retro-cancelled" || mode === "retro-cancelled-later";
+  const yesterday = mode === "retro-no-new-end" || cancelled;
+  const onlySensitive = mode.startsWith("retro-sensitive");
   const past = {
     itemId: "past",
     work: {
       item: { status: "failed", endReason: "spend_limit", route: [] },
-      movedAt: new Date(Date.now() - (mode === "retro-no-new-end" ? 24 : 1) * 3_600_000),
+      movedAt: new Date(Date.now() - (yesterday ? 24 : 1) * 3_600_000),
       intake: {
         workType: "ticket_without_validation",
         record: {
@@ -98,12 +102,17 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         },
         ticket: {
           identifier: "EX-0",
-          objective: { labels: { untrusted: true, sensitive: false, uSources: ["past"], sSources: [] } },
+          objective: {
+            labels: onlySensitive
+              ? { untrusted: true, sensitive: true, uSources: ["past"], sSources: ["past"] }
+              : { untrusted: true, sensitive: false, uSources: ["past"], sSources: [] },
+          },
         },
       },
     },
   };
-  let retroStarted = mode === "retro-existing" || mode === "retro-no-new-end";
+  let retroStarted = mode === "retro-existing" || yesterday;
+  let busyOnce = mode === "retro-sensitive-busy";
   const retryMode = mode === "retro-retry";
   let olderStarted = false;
   const width = mode === "four" ? 4 : mode === "retro-suggestion" || retryMode ? 3 : 2;
@@ -311,15 +320,16 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
             {
               itemId: "retro-item",
               work: {
+                ...(cancelled && { item: { status: "cancelled", endReason: "owner_cancelled", route: [] } }),
                 intake: {
                   workType: "retro",
                   record: {
                     sourceObject: {
                       connectorInstanceId: "factory-retro",
-                      sourceObjectId: mode === "retro-no-new-end" ? "retro-2026-01-04" : "retro-2026-01-05",
+                      sourceObjectId: yesterday ? "retro-2026-01-04" : "retro-2026-01-05",
                     },
                     sourceEvent: {
-                      observedAt: mode === "retro-no-new-end" ? "2026-01-04T23:59:00Z" : "2026-01-05T12:01:00Z",
+                      observedAt: yesterday ? "2026-01-04T23:59:00Z" : "2026-01-05T12:01:00Z",
                     },
                   },
                 },
@@ -330,10 +340,14 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         },
         itemTiming: async () => ({ intervals: [], turns: [] }),
         itemAttemptUsage: async (id: string) =>
-          measurementMode && id === "after"
+          (measurementMode && id === "after") || (mode === "retro-cancelled-later" && id === "retro-item")
             ? [{ counts: { newInputTokens: 3, cachedInputTokens: 0, outputTokens: 0 } }]
-            : [],
+            : // A refused turn is on record, but it never reported any use.
+              cancelled && id === "retro-item"
+              ? [{ counts: null }]
+              : [],
         returns: async () => [],
+        reviews: async () => [],
         shipRecords: async () => [],
         ticketsAtWork: async () => ({ working: new Map(atWork.get(projectId)), takenOver: new Map() }),
         // The first ticket's last try failed, the second's never became an item, and the third is at work.
@@ -418,7 +432,11 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
             account,
           }),
         );
-        if (mode === "retro-refused") return { variant: "refused", reason: "quota_limited" };
+        if (onlySensitive) record(JSON.stringify(ticket.objective));
+        if (mode === "retro-refused" || busyOnce) {
+          busyOnce = false;
+          return { variant: "refused", reason: onlySensitive ? "agent_busy" : "quota_limited" };
+        }
         retroStarted = true;
         return { variant: "applied", resultingRef: { id: "retro-item" } };
       }

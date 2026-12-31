@@ -45,6 +45,7 @@ export { activityBuffer, readRunActivity } from "./activity.ts";
 export { outputBuffer, readAgentStatus, readRunCommand, readRunOutput } from "./output.ts";
 export {
   quoteRetroData,
+  type Recorded,
   type RetroItem,
   type RetroNumbers,
   type RetroOwn,

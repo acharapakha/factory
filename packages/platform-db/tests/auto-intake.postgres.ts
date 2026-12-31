@@ -505,7 +505,7 @@ describe("auto intake", () => {
   });
 
   it("the first account limit during selection wins even when there was no account row", async () => {
-    const { enable, auto, gate, waiting, projectId } = project;
+    const { enable, auto, automatic, context, gate, waiting, projectId } = project;
     await enable();
     await gate.query("begin");
     const limit = {
@@ -524,6 +524,16 @@ describe("auto intake", () => {
       await gate.query("commit");
     }
     expect<unknown>(await result).toStrictEqual(refused("quota_limited"));
+
+    // A retro without readable work asks no agent, so the limit must not keep it from ending.
+    const start = automatic("unreadable");
+    const { ticket } = start.source;
+    const objective = { ...ticket.objective, nothingReadable: true };
+    const ended = await submitIntake(context, {
+      ...start,
+      source: { ...start.source, ticket: { ...ticket, objective } },
+    });
+    expect(ended.variant).toBe("applied");
   });
 
   it("an automatic start waits for a return from delivery to the agent", async () => {

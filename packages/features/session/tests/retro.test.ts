@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { openRepositories } from "@acharapakha/factory-platform-db";
+import { openRepositories, withheld } from "@acharapakha/factory-platform-db";
 import { Pool } from "pg";
 import {
   type RetroItem,
@@ -249,12 +249,12 @@ describe("retro", () => {
     });
   });
 
-  it("keeps numbers and keys without carrying sensitive text or sources into the retro", async () => {
+  it("keeps numbers without carrying sensitive text, keys or sources into the retro", async () => {
     const sensitive = { untrusted: true, sensitive: true, uSources: ["hidden"], sSources: ["hidden"] };
     const change = { ...summary(4), labels: sensitive } as RetroItem["summary"];
     const tried = item("try", { attempts: [{ counts }], summary: change });
     const { text, labels } = await retroObjective(
-      [{ ...tried, key: "example", labels: sensitive }],
+      [{ ...tried, key: "hidden-1", labels: sensitive }],
       MONDAY + WEEK,
       async () => ({ reasons: [{ code: "unsure", text: "hidden objection", paths: [] }], labels: sensitive }),
       [
@@ -281,8 +281,42 @@ describe("retro", () => {
     const data = JSON.parse(text.split("\n")[1] ?? "");
     expect(data.omittedSensitive).toEqual({ items: 1, summaries: 1, objections: 1, suggestionTitles: 1 });
     expect(data.lastWeek.addedLines).toEqual({ value: 5, tries: 1 });
-    expect(data.tickets).toEqual([{ key: "example", tokens: 123, endReason: null, objections: [] }]);
+    expect(data.tickets).toEqual([]);
     expect(data.suggestions).toEqual([{ id: "retro.1", state: "done", number: "returns", before: 2, after: 1 }]);
+  });
+
+  it("one sensitive ticket among several is left out and counted, and the text may be shown", async () => {
+    const marks = (name: string, sensitive: boolean) => ({
+      untrusted: true,
+      sensitive,
+      uSources: [name],
+      sSources: sensitive ? [name] : [],
+    });
+    const ended = (name: string, sensitive = false) => ({
+      ...item(name, { status: "failed", endReason: "spend_limit", attempts: [{ counts }] }),
+      key: name,
+      labels: marks(name, sensitive),
+    });
+    const objections = async (id: string) => ({
+      reasons: [{ code: "unsure" as const, text: `Objection to ${id}`, paths: [] }],
+      labels: marks(`review-${id}`, id !== "EX-1"),
+    });
+    const items = [ended("EX-1"), ended("EX-2"), ended("hidden-3", true)];
+    const objective = await retroObjective(items, MONDAY + WEEK, objections);
+    // The check that refuses a turn's text before its agent begins.
+    expect(withheld({ checks: [] }, objective.labels)).toBe(false);
+    expect(objective.labels).toStrictEqual({ ...marks("EX-1", false), uSources: ["EX-1", "EX-2", "review-EX-1"] });
+    expect(objective.text).not.toMatch(/hidden|Objection to EX-2/);
+    expect(objective.nothingReadable).toBeUndefined();
+    const data = JSON.parse(objective.text.split("\n")[1] ?? "");
+    expect(data.omittedSensitive).toEqual({ items: 1, summaries: 0, objections: 2, suggestionTitles: 0 });
+    expect(data.tickets.map(({ key }: { key: string }) => key)).toEqual(["EX-1", "EX-2"]);
+    expect(data.lastWeek.tries).toBe(3);
+
+    const none = await retroObjective([ended("hidden-3", true), ended("hidden-4", true)], MONDAY + WEEK, objections);
+    expect(none.nothingReadable).toBe(true);
+    expect(none.text).not.toContain("hidden");
+    expect(withheld({ checks: [] }, none.labels)).toBe(false);
   });
 
   it("a retro includes answered suggestions with their latest state and measurement", async () => {
