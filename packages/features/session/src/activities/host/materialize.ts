@@ -6,7 +6,7 @@ import { SAFE_ID } from "@acharapakha/factory-ports/container-runtime";
 import type { NpmRegistry, SandboxHosts, SessionHostOptions } from "./bindings.ts";
 import { mirror, objectId } from "./git.ts";
 import { mirrorPath } from "./mirrors.ts";
-import { requireHost } from "./private.ts";
+import { Refusal, requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 import { defaultSkills } from "./workspace-tools/tools.ts";
 
@@ -111,7 +111,10 @@ export async function stageSkills(host: SessionHostOptions, root: string, { skil
     requireHost(SAFE_ID.test(skillId), "invalid_skill");
     const folder = join(root, skillId);
     await mkdir(folder, { mode: 0o755 });
-    const files = await host.skill(skillId, digest);
+    // The text of the error can name a private skill.
+    const files = await host.skill(skillId, digest).catch(() => {
+      throw new Refusal("skill_unreadable");
+    });
     for (const file of files) {
       const { path, executable } = file;
       requireHost(

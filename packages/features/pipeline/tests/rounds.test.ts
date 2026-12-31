@@ -782,6 +782,43 @@ describe("ticket rounds", () => {
     });
   });
 
+  // Why: such a ticket took a slot every ten minutes for ever, and nobody learned what to correct.
+  it("the same failed preparation five times in a row lets the ticket stand still with its reason", async () => {
+    const reason = "preparation_failed:image_missing:image";
+    await lab.item({ stagePlans: { implement: stage(task("writer", "unprepared")) } }, healthy(), async (item) => {
+      const records = () => item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+      const entered = () => records().filter((record) => record.enteredStage).length;
+      expect((await item.until("retry", (s) => s.roundRetry !== undefined)).roundRetry?.reason).toBe(reason);
+      await item.sleep("3 hours");
+      await item.until("standstill", (s) => s.item.tag === "paused");
+      expect(records().at(-1)).toMatchObject({ toState: "paused", reasonRef: reason });
+      expect(entered()).toBe(5);
+      await item.sleep("2 days");
+      expect(entered()).toBe(5);
+
+      // A resume allows one more try.
+      expect((await item.command({ variant: "resume" })).variant).toBe("applied");
+      await item.until("second standstill", (s) => s.item.tag === "paused" && s.round?.failures === 6);
+      expect(entered()).toBe(6);
+    });
+  });
+
+  // Why: both pass without anybody's help, so a ticket that stood still would miss it.
+  for (const [title, profile, reason] of [
+    ["without a free place", "crowded_out", "preparation_failed:host_busy:place"],
+    ["whose container engine is away", "engine_away", "preparation_failed:engine_unavailable:network"],
+  ] as const)
+    it(`a runner ${title} never lets the ticket stand still`, async () => {
+      await lab.item({ stagePlans: { implement: stage(task("writer", profile)) } }, healthy(), async (item) => {
+        const records = () => item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        await item.sleep("3 hours");
+        const { roundRetry } = await item.until("another retry", (s) => s.roundRetry !== undefined);
+        expect(roundRetry?.reason).toBe(reason);
+        expect(records().filter((record) => record.enteredStage).length).toBeGreaterThan(6);
+        expect(records().some(({ toState }) => toState === "paused")).toBe(false);
+      });
+    });
+
   for (const variant of ["pause", "stop"] as const)
     it(`a ${variant} without a run holds a waiting ticket until its resume`, async () => {
       const times: number[] = [];

@@ -551,6 +551,7 @@ const OUTLINE_REASONS = new Set([
   "owner_cancelled",
   "owner_clearance_required",
   "policy_changed",
+  "preparation_failed",
   "program_mismatch",
   "progress_loop",
   "progress_silent",

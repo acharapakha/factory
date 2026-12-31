@@ -53,6 +53,10 @@ export function readRoundRetry({ endReason }: Partial<Reason>) {
 export const isTaskRefusal = (code: string | null | undefined): code is string =>
   code === "task_text_unsafe" || code === "task_text_unusable";
 
+/** The item stands still, because its run could not be prepared several times in a row. */
+export const isFailedPreparation = (code: string | null | undefined): code is string =>
+  code?.startsWith("preparation_failed:") === true;
+
 type ReturnKind = "queue_check" | "check" | "unnamed_check" | "review" | "person" | "program" | "round" | "unknown";
 
 /** Why an open item went back travels in the same code. It leaves room for the time of a retry. */
@@ -404,10 +408,10 @@ function present(facts: Facts, at: number): Sentence {
     case "running":
       return running(facts, at, nobody);
     case "paused":
-      if (isTaskRefusal(endReason))
+      if (isTaskRefusal(endReason) || isFailedPreparation(endReason))
         return {
           now: fill(now.taskRefused, { reason: reasonText(endReason) }),
-          next: next.taskRefused,
+          next: isTaskRefusal(endReason) ? next.taskRefused : next.preparationFailed,
           action: "resume",
         };
       return { now: now.paused, next: next.paused, action: "resume" };

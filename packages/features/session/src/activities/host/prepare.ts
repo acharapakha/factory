@@ -13,7 +13,7 @@ import { mirror } from "./git.ts";
 import { liveCommands } from "./live-command.ts";
 import { author, keepFinished, keepPushed, localSource, stageSkills } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
-import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
+import { fromEngine, hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
 import type { checks } from "./probe.ts";
 import { attach } from "./proxy.ts";
 import { scan, withhold } from "./scan.ts";
@@ -41,21 +41,48 @@ function account(kind: string) {
   if (kind === "api_key") throw new Refusal("api_key_unsupported");
   throw new Refusal("account_kind_unsupported");
 }
-/** The run's outcome has room for the code alone, so what the container engine said goes to the owner here. */
+/** The run's outcome has room for the code alone, so the log gets the kind of the answer. Its words can quote a run. */
 function made<T>(host: SessionHostOptions, result: ContainerRuntimeResult<T>, code: string): T {
   if (!result.ok) {
     const { error } = result;
-    host.report(code, error.kind === "io" ? error.message : `The container engine's answer: ${error.kind}`);
+    const status = error.kind === "io" && error.statusCode !== null ? ` with status ${error.statusCode}` : "";
+    const advice = code === "network_failed" ? ". Check that it has room for another network" : "";
+    host.report(code, `The container engine's answer: ${error.kind}${status}${advice}`);
   }
-  return take(result, code);
+  return fromEngine(result, code);
 }
+/** The runner's image. Only the engine's own word shows that it is missing. */
+async function installed({ containers, image }: Pick<SessionHostOptions, "containers" | "image">) {
+  const result = await containers.inspectImage(image);
+  return fromEngine(
+    result,
+    !result.ok && result.error.kind === "image_not_found" ? "image_missing" : "image_unreadable",
+  );
+}
+/** Where a preparation stands, as the log and the run's reason name it. */
+export type PreparationStep =
+  | "place"
+  | "launch"
+  | "program"
+  | "image"
+  | "source"
+  | "token"
+  | "network"
+  | "workspace"
+  | "skills"
+  | "proxy"
+  | "sandbox"
+  | "earlier_work"
+  | "tools";
 export async function prepare(
   host: SessionHostOptions,
   profiles: ReadonlyMap<string, Checks>,
   receipt: AssemblyReceipt,
   fresh: ReturnType<typeof freshStarts>,
   cleanup: (resources: Resources) => Promise<string[]>,
+  begin: (step: PreparationStep) => void,
 ) {
+  begin("launch");
   const { projectId, runId, attemptId, generation, sessionId, assemblyDigest } = receipt;
   const fence = { runId, attemptId, generation };
   requireHost(projectId === host.projectId, "receipt_mismatch");
@@ -80,10 +107,12 @@ export async function prepare(
   requireHost(workspace || !review, "launch_content_mismatch");
   requireHost(model === check.profile.model && effort === check.profile.effort, "profile_mismatch");
   const { passed } = check;
+  begin("program");
   const { pins, evidence } = await check.launch(binding);
   let checked: ImageInfo | undefined;
+  begin("image");
   if (!machine) {
-    checked = take(await host.containers.inspectImage(host.image), "image_missing");
+    checked = await installed(host);
     requireHost(
       checked.id === sandboxImageDigest ||
         (checked.repoDigests.includes(host.image) && host.image.endsWith(`@${sandboxImageDigest}`)),
@@ -91,11 +120,12 @@ export async function prepare(
     );
     if (binding.environment) {
       host = { ...host, image: binding.environment.image, containers: binding.environment.containers };
-      checked = take(await host.containers.inspectImage(host.image), "image_missing");
+      checked = await installed(host);
       requireHost(checked.repoDigests.includes(host.image), "image_mismatch");
     }
   }
   const { containers, image, root } = host;
+  begin("source");
   requireHost((await read(attemptPath(root, receipt))) === undefined, "turn_lost");
   const found = await localSource(host, content);
   // A reader on this machine has no network. Its tools only read, so it gets no proxy.
@@ -120,6 +150,7 @@ export async function prepare(
   });
   const { scope, operationId } = resources;
   try {
+    begin("token");
     if (proxyToken) resources.protect(proxyToken);
     await resources.save();
     // The token is not bound yet, but control can already tell if recovery stopped this attempt.
@@ -128,6 +159,7 @@ export async function prepare(
     resources.protect(token, tokenHash.slice("sha256:".length));
     const bindingStatus = () => host.binding({ projectId, fence: { ...fence }, assemblyDigest, tokenHash });
     requireHost((await bindingStatus()) !== "attempt_superseded", "attempt_superseded");
+    begin("network");
     await privateParent(resources.scratch);
     if (!machine) {
       resources.network = made(
@@ -136,6 +168,7 @@ export async function prepare(
         "network_failed",
       );
     }
+    begin("workspace");
     await resources.folders("started");
     const prepared = await host.workspace.prepare({
       scope,
@@ -246,10 +279,13 @@ export async function prepare(
       } else restart = undefined;
       if (!restart) replacementReason = "workspace_missing";
     }
+    begin("skills");
     const skillPrompt = await stageSkills(host, folders.skills, content);
     const { network } = resources;
+    begin("proxy");
     const env = proxyToken ? await attach(host, network, source.hosts, proxyToken, source.npmRegistry) : {};
     let box: Sandbox;
+    begin("sandbox");
     if (machine) {
       requireHost(folders.workspace, "mount_mismatch");
       const { runtime, containerId } = await machine.open({
@@ -317,6 +353,7 @@ export async function prepare(
       projectId,
       activeValues: () => values(true),
     };
+    begin("earlier_work");
     if (writer && workspace?.start?.adoptable === false && !workspace.continueFrom && !restart)
       await fresh.checkReturnedChange({ box, output }, workspace.baseRevision);
     const oversizedReason = "The earlier workspace changes exceeded the handoff size limit.";
@@ -394,6 +431,7 @@ export async function prepare(
         .filter(Boolean)
         .join("\n\n") || undefined;
     const directory = writer && folders.workspace ? await directoryIdentity(folders.workspace) : undefined;
+    begin("tools");
     resources.move("materialize");
     await resources.issued();
     resources.move("issue");

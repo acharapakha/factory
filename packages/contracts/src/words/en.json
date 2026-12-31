@@ -167,6 +167,9 @@
     "progress_silent": "The agent stopped showing any activity. The factory started it again several times. Check that the provider is available, then start the ticket again.",
     "progress_loop": "The agent kept repeating the same failing call. The factory started it again several times. Check the ticket for missing instructions or tools, then start it again.",
     "protected_path": "The agent's commits were refused before the push, also after several corrections. A commit changes a protected file that the finished change doesn't show, or it holds an unsafe link or one that leads to a protected file. The runner's log names the files. Start the ticket again.",
+    "preparation_failed": "The factory could not prepare the agent's run. The log of the runner or of the worker names the kind of failure and the step. If neither has such a line, check that the runner runs and that the agent's program is signed in.",
+    "preparation_failed:engine_unavailable": "The container engine on the runner gave no usable answer, so the factory could not prepare the agent's run. The factory tries again by itself. If this goes on, check the container engine.",
+    "preparation_failed:host_busy": "All places on the runner are taken, so the factory could not prepare the agent's run. The factory tries again by itself.",
     "unknown_frame": "The agent's program printed something this factory doesn't know. Update the factory, then start the ticket again.",
     "program_mismatch": "The agent's program worked in a way this factory doesn't know. Update the factory, then start the ticket again.",
     "program_mismatch:hook_ran": "The agent's program started with something this factory switches off, such as a hook, a skill, a tool, a tool server or another permission mode. Settings that an organization manages can do that. Run `claude` and enter /status: the line \"Setting sources\" names them. If there are none, update the factory. Then start the ticket again.",
@@ -216,6 +219,26 @@
     "review_weakened": "This work type weakens the review that the project requires for a change.",
     "work_type_mismatch": "This ticket is already open under another work type. Wait for it to finish or cancel it.",
     "unsupported_work_type": "Choose a ticket type with or without a validator."
+  },
+  "preparation": {
+    "failed": "The factory could not prepare the agent's run. {what} The log of the runner or of the worker names the kind of failure.",
+    "steps": {
+      "assembly": "The run's instructions, skills or settings could not be put together.",
+      "provision": "The runner refused the preparation or didn't finish it in time.",
+      "token": "The run's access to the factory could not be set up.",
+      "place": "The runner could not finish the cleanup after earlier work.",
+      "launch": "The run's settings could not be read, or they don't fit the runner or its account.",
+      "program": "The agent's program could not be used. Check its installation and its login.",
+      "image": "The sandbox image is missing on the runner, could not be read or isn't the expected one.",
+      "source": "The repository or its network access could not be made ready on the runner.",
+      "network": "The runner could not create the sandbox's network. Check that the container engine works and has room for another network.",
+      "workspace": "The run's folders could not be made ready on the runner.",
+      "skills": "The files of the run's skills could not be used.",
+      "proxy": "The sandbox could not be connected to the proxy that gives it access to the network.",
+      "sandbox": "The agent's sandbox could not be created or started.",
+      "earlier_work": "The work of an earlier run could not be taken over.",
+      "tools": "The agent's tools could not be started."
+    }
   },
   "prefixes": [
     {
@@ -371,6 +394,7 @@
       "noStage": "Unknown. The records name nothing it waits for.",
       "ship": "an approval is asked for if there is none yet. Once approved, the change is merged when the checks are green.{nobody}",
       "roundRetry": "the next try starts at {time}.",
+      "preparationFailed": "the factory doesn't try again by itself, because the preparation failed several times in a row for the same reason. Somebody has to correct the cause and then let the item go on.",
       "taskRetry": "the next try starts at {time}. That try reads a ticket's text from the tracker again, so it uses an edit made before then.",
       "noAgent": "an agent starts on it.{nobody}",
       "preparing": "it starts.{nobody}",

@@ -29,7 +29,7 @@ import { roundDesign } from "./lean-look.ts";
 import { liveOutput } from "./live-output.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { observations } from "./observer.ts";
-import { type Checks, type Prepared, prepare } from "./prepare.ts";
+import { type Checks, type PreparationStep, type Prepared, prepare } from "./prepare.ts";
 import { hash, interruption, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
 import { forgetConversation } from "./unfinished.ts";
@@ -168,6 +168,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   }
   async function provision(run: Run, receipt: AssemblyReceipt): Promise<ProvisionDisposition> {
     const { active } = run;
+    let step: PreparationStep = active ? "program" : "place";
     try {
       if (active) {
         requireHost(isCurrent(active.receipt, receipt), "attempt_superseded");
@@ -193,11 +194,23 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (left && full()) throw left;
       requireHost(!full(), "host_busy");
       occupied.add(run);
-      run.active = await prepare(host, profiles, receipt, fresh, (resources) => cleanup(run, resources));
+      run.active = await prepare(
+        host,
+        profiles,
+        receipt,
+        fresh,
+        (resources) => cleanup(run, resources),
+        (next) => {
+          step = next;
+        },
+      );
       return run.active.ready;
     } catch (error) {
       if (active && (await active.resources.programFailed(error))) await cleanup(run, active.resources);
-      return failed(error);
+      const answer = failed(error, step);
+      const kind = error instanceof Refusal ? answer.failingCheck : kindOf(error);
+      host.report("preparation_failed", `Run ${receipt.runId}. The kind of failure: ${kind}. The step: ${step}`);
+      return answer;
     }
   }
   async function runTurn(

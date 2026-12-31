@@ -20,7 +20,8 @@ const finish = defineSignal("test.finish");
  * `profileId` picks the behaviour: `held` runs until told, `checks_in` until its check-in is released, `gives_up` and
  * `breaks` fail, `lingers` runs until told even when it is cancelled, `moves` needs another provider, `shows` met a
  * protected value, `shows_late` says so only when it is cancelled, `stays_down` got no session after a resume, and
- * `stays_down_late` says so only when it is cancelled. Any other completes. With `unproven_` before it, a
+ * `stays_down_late` says so only when it is cancelled. `refused_or_away` meets a refused text once it is told to finish,
+ * or else no host within two minutes. Any other completes. With `unproven_` before it, a
  * profile does the same but can't show that work may go on without the run.
  */
 async function run(start: RunStart): Promise<RunOutcome> {
@@ -60,6 +61,11 @@ async function ends({ runId, assignmentId }: RunStart, profileId: string, proof:
   if (profileId === "moves") return { variant: "superseded", runId, cause: "failover_decided" };
   if (profileId === "brief_withheld") throw ApplicationFailure.nonRetryable("withheld", "brief_withheld");
   if (profileId === "task_text_unsafe") throw ApplicationFailure.nonRetryable("refused", "task_text_unsafe");
+  if (profileId === "refused_or_away") {
+    if (!(await condition(() => told === "finish", "2 minutes")))
+      return { variant: "failed", runId, cause: "provision_failed" };
+    throw ApplicationFailure.nonRetryable("refused", "task_text_unsafe");
+  }
   if (profileId === "journal_unread") throw ApplicationFailure.nonRetryable("unread", "journal_unread");
   if (profileId === "breaks") throw ApplicationFailure.nonRetryable("the run broke");
   if (profileId === "shows") throw ApplicationFailure.nonRetryable("shown", "protected_value_shown");
@@ -68,6 +74,15 @@ async function ends({ runId, assignmentId }: RunStart, profileId: string, proof:
   if (["progress_silent", "progress_loop", "protected_path"].includes(profileId))
     throw ApplicationFailure.nonRetryable("stalled", profileId, null, proof);
   if (profileId === "misfits") throw ApplicationFailure.nonRetryable("unfit", "program_mismatch", "hook_ran", proof);
+  if (profileId === "unprepared" || profileId === "crowded_out" || profileId === "engine_away") {
+    const checks = {
+      unprepared: "image_missing:image",
+      crowded_out: "host_busy:place",
+      engine_away: "engine_unavailable:network",
+    };
+    const check = checks[profileId];
+    throw ApplicationFailure.nonRetryable("no session", "preparation_failed", check, proof);
+  }
   if (profileId === "stays_down_late") await condition(() => told === "cancel");
   if (profileId.startsWith("stays_down"))
     throw ApplicationFailure.nonRetryable("no session", "provision_failed", null, proof);

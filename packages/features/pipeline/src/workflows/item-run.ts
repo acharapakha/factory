@@ -45,7 +45,13 @@ import { commandRefusal, failureLeadsOn, isOver, isStarting, leaseRelease, runEn
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
 import { countsAsTry, type EndReason } from "./reasons.ts";
-import { itemEndEnabled, planReviewReturnsEnabled, roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
+import {
+  itemEndEnabled,
+  planReviewReturnsEnabled,
+  preparationReasonEnabled,
+  roundsEnabled,
+  unlimitedReturnsEnabled,
+} from "./round-patch.ts";
 import type { WorkItemState } from "./types.ts";
 
 /** Thrown at a wait once the item has ended or is being cancelled, to leave whatever was going on. */
@@ -680,6 +686,10 @@ export class ItemRun {
       else if (own) await this.task(assignmentId, { type: "task_cancelled" }, { causeRef: "unfinishable" });
       return;
     }
+    const unprepared = own && this.#unprepared(returned, error);
+    // A plan review waits for its preparation, too, unless the run can't show that work may go on without it.
+    if (unprepared && (!this.#mayFail() || (this.#reviewsPlan() && saysSafe(returned, error))))
+      return this.#endsWith(unprepared);
     if (own && !this.#mayFail()) {
       for (const reason of [...SPEND, ...STUCK]) if (endedBy(error, reason)) return this.#endsWith(reason);
       // The run cannot switch, or the item has used its last replacement.
@@ -724,13 +734,24 @@ export class ItemRun {
     return this.state.unfinishable === SHOWN ? SHOWN : null;
   }
 
+  /** Why no session could be prepared. Without the name of a check the host was away, or no account or slot was free. */
+  #unprepared(returned: RunOutcome | null, error: unknown): EndReason | undefined {
+    const check: unknown = endedBy(error, PREPARATION_FAILED)?.details?.[0];
+    if (typeof check === "string") return `${PREPARATION_FAILED}:${check}`;
+    if (returned?.variant !== "failed" || returned.cause === "recovery_exhausted" || !preparationReasonEnabled())
+      return;
+    return returned.cause === "provision_failed" ? PREPARATION_FAILED : `${PREPARATION_FAILED}:${returned.cause}`;
+  }
+
+  #reviewsPlan(): boolean {
+    return this.state.workDefinition.typeId === "research" && this.state.stage?.traversal.stageId === "review";
+  }
+
   /** The work type goes on to another stage when this one fails, so no run's failure ends the item. */
   #mayFail(): boolean {
     const stageId = this.state.stage?.traversal.stageId;
     return (
-      stageId !== undefined &&
-      ((this.state.workDefinition.typeId === "research" && stageId === "review") ||
-        failureLeadsOn(this.state.workDefinition, stageId) !== undefined)
+      stageId !== undefined && (this.#reviewsPlan() || failureLeadsOn(this.state.workDefinition, stageId) !== undefined)
     );
   }
 
@@ -1082,6 +1103,8 @@ function endedBy(error: unknown, type: string): ApplicationFailure | undefined {
 const SHOWN = "protected_value_shown";
 /** The agent's program isn't what the factory can work with. */
 const MISFITS = ["unknown_frame", "program_mismatch"] as const;
+/** No agent began, because the run's session could not be prepared. */
+const PREPARATION_FAILED = "preparation_failed";
 /** A run that the owner stopped got no new session. */
 const NOT_RESUMED = ["provision_failed", "auth_isolation_unsupported"] as const;
 /** What several fresh starts of the same run did not change. */
@@ -1098,6 +1121,7 @@ function saysSafe(returned: RunOutcome | null, error: unknown, helper = false): 
   return [
     ...(helper ? ["out_of_scope"] : []),
     ...MISFITS,
+    PREPARATION_FAILED,
     ...STUCK,
     ...NOT_RESUMED,
     ...SPEND,

@@ -765,18 +765,87 @@ describe("host", () => {
     ["createSandbox", "sandbox_failed"],
     ["start", "start_failed"],
   ] as const)
-    it(`a refused ${call} tells the owner the reason once`, async () => {
+    it(`a refused ${call} tells the owner the kind of the answer once, and none of its words`, async () => {
       const f = fixtureHost();
       f.options.containers = {
         ...f.options.containers,
-        [call]: async () => err({ kind: "io", statusCode: 400, message: "no room" }),
+        [call]: async () => err({ kind: "io", statusCode: 400, message: raw }),
       };
       const a = await f.open();
       const result = await a.calls["session.provision.v1"](f.receipt);
       if ((result.variant === "provision_failed" && result.failingCheck) !== code) expect.unreachable();
       const at = f.errors.indexOf(code);
-      if (f.advice[at] !== "no room") expect.unreachable();
+      expect(f.advice[at]).toStartWith("The container engine's answer: io with status 400");
       expect(f.errors.lastIndexOf(code)).toBe(at);
+      expect(JSON.stringify([result, f.advice])).not.toContain(raw);
+    });
+
+  // Why: an outage passes by itself, but a missing image has to be corrected. The first was named like the second.
+  for (const [call, error, code] of [
+    ["inspectImage", { kind: "image_not_found", image: "sandbox" }, "image_missing"],
+    ["inspectImage", { kind: "io", statusCode: 503, message: raw }, "engine_unavailable"],
+    ["inspectImage", { kind: "unavailable", reason: raw }, "engine_unavailable"],
+    ["createSandbox", { kind: "timeout", operation: "createContainer", timeoutMs: 1 }, "engine_unavailable"],
+    ...(["createNetwork", "connectNetwork", "inspectNetwork", "createSandbox", "start"] as const).map(
+      (call) => [call, { kind: "io", statusCode: 503, message: raw }, "engine_unavailable"] as const,
+    ),
+    ["start", { kind: "unavailable", reason: raw }, "engine_unavailable"],
+    // The runner may not use the engine's socket. That lasts until somebody changes the rights.
+    ["inspectImage", { kind: "unavailable", reason: "EACCES" }, "image_unreadable"],
+    ["createNetwork", { kind: "unavailable", reason: "EACCES" }, "network_failed"],
+    // Any other answer can last until somebody repairs the runner, so it counts under the name of its check.
+    ["createNetwork", { kind: "io", statusCode: 201, message: raw }, "network_failed"],
+    ["createNetwork", { kind: "io", statusCode: 502, message: raw }, "network_failed"],
+    ["createNetwork", { kind: "io", statusCode: 500, message: raw }, "network_failed"],
+    ["inspectImage", { kind: "io", statusCode: 500, message: raw }, "image_unreadable"],
+    ["connectNetwork", { kind: "io", statusCode: 400, message: raw }, "proxy_connection_failed"],
+  ] as const)
+    it(`${error.kind}${"statusCode" in error ? ` ${error.statusCode}` : ""} from ${call} is refused as ${code}`, async () => {
+      const f = fixtureHost();
+      // With a host to reach, the preparation connects the proxy, too.
+      f.options.proxy = { containerId: "proxy", settingsFile: join(f.root, "settings.json") };
+      f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
+      f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+      f.options.containers = { ...f.options.containers, [call]: async () => err(error) };
+      const a = await f.open();
+      const result = await a.calls["session.provision.v1"](f.receipt);
+      const steps = { inspectImage: "image", createNetwork: "network", createSandbox: "sandbox", start: "sandbox" };
+      const step = call in steps ? steps[call as keyof typeof steps] : "proxy";
+      expect(result).toMatchObject({ variant: "provision_failed", failingCheck: code, step });
+      expect(JSON.stringify([result, f.advice])).not.toContain(raw);
+    });
+
+  // Why: the text of such an error names the user's own skill.
+  it("a skill that can't be read is refused without the text of its error", async () => {
+    const f = fixtureHost();
+    f.launch.skills = [{ skillId: "sample", digest: hash("skill") }];
+    f.options.skill = async () => {
+      throw new Error(raw);
+    };
+    const a = await f.open();
+    const result = await a.calls["session.provision.v1"](f.receipt);
+    expect(result).toMatchObject({ variant: "provision_failed", failingCheck: "skill_unreadable" });
+    expect(f.advice.at(-1)).toEndWith("The kind of failure: skill_unreadable. The step: skills");
+    expect(JSON.stringify([result, f.advice])).not.toContain(raw);
+  });
+
+  // Why: after a restart nobody could say why a preparation had failed, and the error's own text can hold private data.
+  for (const [error, kind, code] of [
+    [Object.assign(new Error(raw), { code: "EACCES" }), "EACCES", "unexpected_workspace_eacces"],
+    [new TypeError(`${raw}\n    at secret (${email}:1:1)`), "TypeError", "unexpected_workspace_typeerror"],
+    [Object.assign(new Error(raw), { name: email }), "unknown", "unexpected_workspace_unknown"],
+  ] as const)
+    it(`an unexpected ${kind} in the preparation is logged with its kind and step, and none of its text`, async () => {
+      const f = fixtureHost();
+      f.options.workspace.prepare = async () => {
+        throw error;
+      };
+      const a = await f.open();
+      const result = await a.calls["session.provision.v1"](f.receipt);
+      expect(result).toMatchObject({ variant: "provision_failed", failingCheck: code });
+      expect(f.errors).toStrictEqual(["preparation_failed"]);
+      expect(f.advice).toStrictEqual([`Run ${f.receipt.runId}. The kind of failure: ${kind}. The step: workspace`]);
+      for (const text of [raw, email]) expect(JSON.stringify([result, f.advice])).not.toContain(text);
     });
 
   it("a host marker read error reaches recovery", async () => {
@@ -2443,7 +2512,7 @@ describe("host", () => {
     const a = await f.open();
     const result = await a.calls["session.provision.v1"](f.receipt);
     if ((result.variant === "provision_failed" && result.failingCheck) !== "proxy_missing") expect.unreachable();
-    expect([f.steps, f.errors]).toStrictEqual([[], []]);
+    expect([f.steps, f.errors]).toStrictEqual([[], ["preparation_failed"]]);
     if (existsSync(firstMarker(f.root))) expect.unreachable();
   });
 

@@ -331,6 +331,7 @@ with fixed kinds and carry no turn content or decision evidence.
   A run that failed with `protected_value_shown` ends the round with that reason.
   One that failed with `unknown_frame` ends the round with `unknown_frame:<line>`, which names the line of the agent's program that the factory doesn't know.
   Any other mismatch with that program ends the round with `program_mismatch:<detail>`.
+  A run whose session could not be prepared ends the round with `preparation_failed:<check>:<step>`, or with `preparation_failed` alone if its host was away or no account or slot was free.
   A run that runs out of fresh starts after a stall reports `progress_silent` or `progress_loop`.
   One whose commits still break the rule for protected files after its last fresh start ends the round with `protected_path`.
 - **A task with a role binding can change providers.** Only a normal `failover_decided` return from its current running child allows a replacement. The task releases its leases and waits in `waiting_quota` with that run's ID. The next start goes through `ready` and names the predecessor, with the same assignment, runtime, traversal and deadline. It spends no return or join and changes no approval.
@@ -341,7 +342,7 @@ with fixed kinds and carry no turn content or decision evidence.
 - **The item goes on without a run only on that run's own word.**
   A result that nobody cut short counts by itself, unless the run was stopped before and nobody knows what that turn showed.
   The run itself then fails.
-  Any other end counts only if the run returns its outcome, which it does only when its fence is stored and the journals of its turns were read and name no protected value, or if it says so in the details of a program mismatch, repeated stall, failed resume or exhausted, unreadable or distant quota reset.
+  Any other end counts only if the run returns its outcome, which it does only when its fence is stored and the journals of its turns were read and name no protected value, or if it says so in the details of a program mismatch, failed preparation, repeated stall, failed resume or exhausted, unreadable or distant quota reset.
   If recovery runs out of time waiting for the journal host, the round ends with `journal_unread`, even for a review.
   Other ends without that word, such as a refused fence, end the round with `run_end_unproven`.
   This also holds for a run that the owner cancelled alone.
@@ -384,6 +385,11 @@ with fixed kinds and carry no turn content or decision evidence.
   The owner can pause, resume or cancel during the wait.
   If the text of a stage's task is refused before its agent begins, the next round puts it together anew.
   If the same refusal of that stage follows, the item pauses itself with the reason and starts no further round.
+  A failed preparation in between keeps the count of the refusal.
+  If the preparation fails with the same check in five rounds in a row, the item pauses itself with that reason, too.
+  A host that is away names no check, and a runner whose places are all taken (`host_busy`) or whose container engine has an outage (`engine_unavailable`) isn't counted, so the item keeps trying as long as that lasts.
+  A plan review that could not be prepared is repeated alone, too, and counts the same way.
+  If its run can't show that work may go on without it, the round ends with `run_end_unproven` instead.
   A resume then allows one more try.
   A refused plan review is repeated alone, on the same report and base.
   Right before the new attempt, and before the try after a resume, `intake.refreshTicket.v1` reads the ticket from its tracker, so both use an edit made by then.

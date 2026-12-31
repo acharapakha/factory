@@ -69,6 +69,17 @@ function interruptedRole(
   return run;
 }
 
+/** What a run says of the preparation that failed. */
+async function unprepared(f: ReturnType<typeof fixture>) {
+  let details: unknown;
+  await expect(lab.run(f)).rejects.toSatisfy((error) => {
+    if (!(error instanceof Error && error.cause instanceof ApplicationFailure)) return false;
+    details = error.cause.details;
+    return error.cause.type === "preparation_failed";
+  });
+  return details;
+}
+
 describe("run workflow", () => {
   afterEach(closeOwnLabs);
   beforeAll(() => lab.open());
@@ -79,13 +90,44 @@ describe("run workflow", () => {
   it("an own text that can't be used ends the run safely before it starts", async () => {
     const f = fixture();
     f.fakes["session.recordAssembly.v1"] = async () => ({ refused: true, errors: [{ variant: "own_text_unusable" }] });
-    expect((await lab.run(f)).result).toStrictEqual({
-      variant: "failed",
-      cause: "provision_failed",
-      runId: f.start.runId,
-    });
+    expect(await unprepared(f)).toStrictEqual(["own_text_unusable:assembly", { safe: true }]);
     if (f.executions.length !== 0) expect.unreachable();
   });
+
+  // Why: the item can name the cause and count its repeats only if the run passes it on.
+  it("a preparation that the host refuses ends the run safely with the failed check", async () => {
+    const f = fixture();
+    f.fakes["session.provision.v1"] = async () => ({
+      variant: "provision_failed",
+      failingCheck: "image_missing",
+      step: "image",
+      problem: {
+        type: "urn:factory:problem:invalid_request",
+        title: "Refused",
+        status: 400,
+        code: "invalid_request",
+        retryable: false,
+        correlationId: "refused",
+      },
+    });
+    expect(await unprepared(f)).toStrictEqual(["image_missing:image", { safe: true }]);
+    expect(states(f)).toStrictEqual(["provisioning", "failed"]);
+  });
+
+  // Why: such a refusal has no answer that names a check, so the item would repeat it for ever.
+  for (const [name, step] of [
+    ["session.recordAssembly.v1", "assembly"],
+    ["session.provision.v1", "provision"],
+    ["session.bindRunToken.v1", "token"],
+  ] as const)
+    it(`a final refusal of ${name} ends the run safely with its step and kind`, async () => {
+      const f = fixture();
+      f.fakes[name] = async () => {
+        throw ApplicationFailure.nonRetryable("private words", "invalid_request");
+      };
+      expect(await unprepared(f)).toStrictEqual([`invalid_request:${step}`, { safe: true }]);
+      expect(states(f)).toStrictEqual(["provisioning", "failed"]);
+    });
 
   // Why: an accepted checkpoint is the only source of task completion.
   it("runs on the granted host and returns the committed result", async () => {

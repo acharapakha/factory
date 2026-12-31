@@ -203,6 +203,11 @@ A run whose agent was shown a protected value isn't recovered or tried again, wh
 It is stored as failed, gives up its turn, slot and sandbox, and then fails with the error type `protected_value_shown`, since `RunOutcome` has no such cause.
 A turn lost to a line of the program that the connector doesn't know (`unknown_frame`) ends the run the same way, with the error type `unknown_frame` and the line's name as its detail.
 So does every other loss of the class `adapter_incompatible`, with the error type `program_mismatch` and the lost turn's reason: another attempt would meet the same program.
+A run whose session control refused to assemble or the host failed to prepare ends the same way, with the error type `preparation_failed` and `<check>:<step>` as its detail.
+A preparation that ran out of time has the detail `timed_out:provision`.
+If the call for the assembly, the host or the run's token fails for good, the detail is the type of the error with the step `assembly`, `provision` or `token`.
+The worker's log has both.
+If the journal of an earlier turn is missing, the run ends with `run_end_unproven` instead.
 **The run returns its outcome only if work may go on without it:** its last fence is stored, so nothing of it can write any more, and the host gave the end of every turn it was handed, or a journal that tells of one, without a protected value.
 No journal, one that only says that the turn began, or one that can't be read within two minutes isn't enough.
 The journal is read before the turn or its fence is given up, at a stop, a cancel and every failure, because control doesn't answer for it later.
@@ -213,7 +218,7 @@ If that journal can't be read, or names no end, it is asked for once more before
 If it still says nothing, the run fails with `run_end_unproven`, also with a result.
 A run that goes on in a new history carries the list of the turns that no journal tells of (`unread`).
 Without that list, it counts as if a stopped turn had no journal.
-A run that ends with an error says nothing, except `safe` in the details of `unknown_frame`, `program_mismatch`, `progress_silent`, `progress_loop`, `protected_path`, a resume that got no sandbox, spending refusals `spend_limit` and `spend_unknown`, and the quota failures `quota_retries_exhausted` and `quota_reset_too_far`.
+A run that ends with an error says nothing, except `safe` in the details of `unknown_frame`, `program_mismatch`, `preparation_failed`, `progress_silent`, `progress_loop`, `protected_path`, a resume that got no sandbox, spending refusals `spend_limit` and `spend_unknown`, and the quota failures `quota_retries_exhausted` and `quota_reset_too_far`.
 **Every end has limits:** a run that is cancelled, has failed or has to leave its provider stops waiting for whatever it hangs on after five minutes and fails with `end_overdue`.
 Only a completed run waits on, so that an outage doesn't cost its result.
 Then each run has three minutes for the journal and the fence, and two for its sandbox.
@@ -328,7 +333,7 @@ If it can't be used, the assembly is refused, so the run ends before it starts a
 With `ownSkills`, the user's own skills join those of the release, except each one that a deny names: `report` gets one line about it.
 Their names and digests are read and stored once for each session, too.
 If one that no deny names can't be used, the assembly is refused in the same way.
-So it is when two skills of the run have the same files, because an assembly takes each digest once: `report` names both.
+So it is when two skills of the run have the same files, because an assembly takes each digest once: `report` says so without their names.
 A later attempt that resumes the session gets the first assembly, with the own skills of that time.
 Assembly uses the work type captured at intake when present, or the installed definition for an older start without a snapshot.
 Role definitions and common defaults come from the installed packs.
@@ -647,6 +652,14 @@ The read-only researcher can also return a triage finding or a single test for t
 - `report(code, next)` gives the owner fixed advice for an unreadable program, a failed probe, a missing or refused login, or a plan limit during a turn.
   It also names the fixed code of output that the connector doesn't know or can't read.
   It never includes program output.
+- `report` receives `preparation_failed` for every preparation that the host could not finish, with the run, the kind of failure and the step.
+  The kind is the code of a refusal, or the code or class of an unexpected error, never its text.
+  The answer names an unexpected error as `unexpected_<step>_<kind>`.
+  A container engine that can't be reached, doesn't answer in time or answers with status 503 gives `engine_unavailable`.
+  Every other failure gives the name of the failed check, also a socket that the runner may not use.
+  The text of the engine's answer never decides this, so a longer overload that it reports with another status counts, too.
+  That holds for the image, the network, the proxy's connection, the sandbox and the cleanup that a new run waits for.
+  Only its own word that it has no such image gives `image_missing`.
 - `report` also receives fixed cleanup and missing-commit codes. A cleanup step that takes more than two minutes reports `cleanup_pending` and keeps the host occupied. The host retries failed program and view closes with their original handles while the worker lives. It empties the folders only after the agent’s container is known to be gone. The network and folders stay for a retry if inventory, removal or emptying failed. If a restarted worker finds the network gone, it makes it again to empty the folders. A completed turn keeps its result when its cleanup fails: the next provision or teardown tries again. Startup retries interrupted cleanup by operation ID. An attempt whose worker was killed before its token existed can be provisioned again, after a new check. Once a token was issued or teardown confirmed absence, even a delayed provision needs a new fence. `turn_lost` names every loss of a turn, `attempt_superseded` as its reason included. A run keeps its slot on the host until its teardown, also while it waits. When all slots are taken, another run gets `host_busy`, and its teardown answers `absent`. A sealed turn can be read again without dispatch.
 
 ### Live text

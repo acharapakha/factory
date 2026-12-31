@@ -53,6 +53,7 @@ const revocation: ReleaseRevoked = {
 };
 
 const records = (item: Item) => item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+const visits = (item: Item, stageId: string) => records(item).filter((r) => r.enteredStage?.stageId === stageId).length;
 const NEVER_RAN = { fromState: "received", toState: "failed", reasonRef: "workflow_failed" };
 
 describe("WorkItemWorkflow", () => {
@@ -301,6 +302,115 @@ describe("WorkItemWorkflow", () => {
       await current.env.teardown();
     }
   });
+
+  // Why: the plan would otherwise be delivered without its review, or ask for one for ever without naming the cause.
+  it("a plan review that can't be prepared is repeated alone, then the plan stands still with the reason", async () => {
+    const current = await Lab.open();
+    const { definition: workDefinition } = shippedType("research").entry;
+    const researcher = (id: string) => stage({ ...task(id), roleMode: "code" });
+    try {
+      await current.item(
+        {
+          workDefinition,
+          stagePlans: {
+            brief: researcher("brief"),
+            investigate: researcher("planner"),
+            review: stage(task("reviewer", "unprepared")),
+          },
+        },
+        {
+          "pipeline.assessStage.v1": async ({ requestId, planCheck: _, ...scope }) => ({
+            variant: "passed",
+            evidence: {
+              ...scope,
+              assessmentRef: requestId,
+              outputs: [{ outputId: scope.stageId === "brief" ? "brief" : "report", outputRef: requestId }],
+              checkpoints: [],
+            },
+          }),
+        },
+        async (item) => {
+          await item.sleep("3 hours");
+          await item.until("standstill", (s) => s.item.tag === "paused");
+          expect(records(item).at(-1)).toMatchObject({
+            toState: "paused",
+            reasonRef: "preparation_failed:image_missing:image",
+          });
+          expect(records(item).flatMap(({ enteredStage }) => enteredStage?.stageId ?? [])).toEqual([
+            "brief",
+            "investigate",
+            ...Array(5).fill("review"),
+          ]);
+        },
+      );
+    } finally {
+      await current.env.teardown();
+    }
+  });
+
+  for (const [title, reviewer, watch] of [
+    [
+      // Why: the round without a host replaced the refusal, so the refused plan review was repeated for ever.
+      "a plan review without a host between two refusals is repeated alone and keeps their count",
+      "refused_or_away",
+      async (item: Item) => {
+        const reviews = async (count: number) =>
+          item.until(`review ${count}`, (s) => Object.keys(s.runs).length === 1 && visits(item, "review") === count);
+        await reviews(1);
+        await item.finishRun("reviewer");
+        await reviews(2);
+        // The run finds no host for two minutes. The next one starts before this sleep is over.
+        await item.sleep("3 minutes");
+        const away = await item.until("the round without a host", (s) => s.round?.reason === "preparation_failed");
+        expect(away.round).toMatchObject({ refusedAt: "review", refusal: "task_text_unsafe" });
+        await reviews(3);
+        await item.finishRun("reviewer");
+        await item.until("standstill", (s) => s.item.tag === "paused");
+        expect(records(item).at(-1)).toMatchObject({ toState: "paused", reasonRef: "task_text_unsafe" });
+        expect([visits(item, "investigate"), visits(item, "review")]).toEqual([1, 3]);
+      },
+    ],
+    [
+      // Why: what the failed start left behind may still run, so another review must not follow as if it were gone.
+      "a plan review whose failed preparation left something behind ends the round as unproven",
+      "unproven_unprepared",
+      async (item: Item) => {
+        const { roundRetry } = await item.until("retry", (s) => s.roundRetry !== undefined);
+        expect(roundRetry?.reason).toBe("run_end_unproven");
+      },
+    ],
+  ] as const)
+    it(title, async () => {
+      const current = await Lab.open();
+      const { definition: workDefinition } = shippedType("research").entry;
+      const researcher = (id: string) => stage({ ...task(id), roleMode: "code" });
+      try {
+        await current.item(
+          {
+            workDefinition,
+            stagePlans: {
+              brief: researcher("brief"),
+              investigate: researcher("planner"),
+              review: stage(task("reviewer", reviewer)),
+            },
+          },
+          {
+            "pipeline.assessStage.v1": async ({ requestId, planCheck: _, ...scope }) => ({
+              variant: "passed",
+              evidence: {
+                ...scope,
+                assessmentRef: requestId,
+                outputs: [{ outputId: scope.stageId === "brief" ? "brief" : "report", outputRef: requestId }],
+                checkpoints: [],
+              },
+            }),
+          },
+          watch,
+        );
+      } finally {
+        await current.env.teardown();
+      }
+    });
 
   // A stored choice belongs to the original brief, even across a failed assessment or a failed writer.
   for (const stageId of ["brief", "investigate", "review"])

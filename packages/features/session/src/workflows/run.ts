@@ -83,6 +83,16 @@ const PROTECTED_VALUE = "protected_value_shown";
 const UNKNOWN_FRAME = "unknown_frame";
 /** The agent's program is not what the factory can work with. The detail says what was seen. */
 const PROGRAM_MISMATCH = "program_mismatch";
+/** The session could not be prepared. The detail is the fixed code of the check that failed, then its step. */
+const PREPARATION_FAILED = "preparation_failed";
+/** The calls that prepare a session, and the name of each step. No turn has begun before the last one answers. */
+const PREPARATION_STEPS: Readonly<Record<string, string>> = {
+  "session.recordAssembly.v1": "assembly",
+  "session.provision.v1": "provision",
+  "session.bindRunToken.v1": "token",
+};
+/** Failures that pass by themselves, so nobody has to correct them. */
+const PASSING = ["unavailable", "WorkerShutdown", "stale_revision"];
 /** How long the run waits for what the host wrote down about a turn, before it gives the turn or its fence up. */
 const JOURNAL_READ_MS = 2 * 60_000;
 /** How long a run may take to come to its end by itself, once it has to. */
@@ -219,6 +229,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
   let unfinished = switching && start.predecessor?.reason === "failover" && !carried?.session;
   /** Why the run fails, when its outcome has no word for it. */
   let told: ApplicationFailure | undefined;
+  /** Why and where the last preparation failed. An unreachable host prepared nothing, so it gives no reason. */
+  let unprepared: { cause: string; step: string } | undefined;
   /** The turn that a host was asked to run and that nobody has the end of yet. */
   let handed: UnreadTurn | undefined;
   /** No journal says how these turns ended, so each may have shown a protected value. */
@@ -693,10 +705,13 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       ...(resume ? { resumeFromDigest: resume.assemblyDigest } : {}),
       ...(start.delegation ? { delegation: start.delegation } : {}),
     });
-    if ("refused" in receipt)
+    if ("refused" in receipt) {
+      const [refusal] = receipt.errors;
+      if (refusal) unprepared = { cause: refusal.variant, step: "assembly" };
       return receipt.errors.some((e) => e.variant === "auth_isolation_unsupported")
         ? "auth_isolation_unsupported"
         : "provision_failed";
+    }
     // The stored assembly binds even a run stopped before it could launch.
     chosen = profile;
     if (interrupted()) return;
@@ -711,11 +726,16 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       const cause = failure(error);
       if (cause instanceof ApplicationFailure && cause.type?.toLowerCase() === "auth_isolation_unsupported")
         return "auth_isolation_unsupported";
+      if (cause instanceof TimeoutFailure && cause.timeoutType === "START_TO_CLOSE")
+        unprepared = { cause: "timed_out", step: "provision" };
       throw error;
     } finally {
       finish();
     }
-    if (result.variant === "provision_failed" && result.failingCheck === "turn_lost") return "turn_lost";
+    if (result.variant === "provision_failed") {
+      unprepared = { cause: result.failingCheck, step: result.step ?? "provision" };
+      if (result.failingCheck === "turn_lost") return "turn_lost";
+    }
     if (result.variant !== "ready") return result.variant;
     if (interrupted()) return;
     restartHost = undefined;
@@ -728,6 +748,20 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       ...(result.earlierChangeResult && { earlierChangeResult: result.earlierChangeResult }),
     });
     return "sandbox_ready";
+  }
+  /** Lets the run fail with the reason. A turn that no journal tells of outranks it. */
+  function tellPreparation() {
+    if (!unprepared || unread.length || unknown || !patched("tell-failed-preparation")) return;
+    log.warn("The session could not be prepared", { runId, ...unprepared });
+    const detail = `${unprepared.cause}:${unprepared.step}`;
+    told = ApplicationFailure.nonRetryable("The session could not be prepared", PREPARATION_FAILED, detail);
+  }
+  /** Names a call that failed for good by its step and the type of its error. The error's text goes nowhere. */
+  function nameRefusal({ activityType, cause }: ActivityFailure) {
+    const step = PREPARATION_STEPS[activityType];
+    if (!step || !(cause instanceof ApplicationFailure) || PASSING.includes(cause.type ?? "")) return;
+    const kind = cause.type && /^\w{1,40}$/.test(cause.type) ? cause.type.toLowerCase() : "unknown";
+    unprepared = { cause: kind, step };
   }
   /**
    * Recovery retains its grant. All other paths acquire and release their own on retry. The host can restore a
@@ -752,6 +786,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     while (!interrupted()) {
       current ??= await attempt();
       if (interrupted()) return;
+      unprepared = undefined;
       try {
         const kept = previous?.native ? previous.receipt : undefined;
         const sessionId = kept?.sessionId ?? uuid4();
@@ -809,6 +844,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
           if (result !== "sandbox_ready") return notResumed(resume, result);
           return release("wait");
         }
+        if (result === "provision_failed") tellPreparation();
         if (!replacing) return move({ type: result });
         if (result === "sandbox_ready") return current;
         if (recovering) return exhausted();
@@ -816,13 +852,12 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       } catch (error) {
         const cause = failure(error);
         // An unavailable host at initial setup has seen no turn. close still has to prove the fence.
-        if (
-          !resume &&
-          !replacing &&
-          error instanceof ActivityFailure &&
-          (error.activityType === "session.workerStatus.v1" || error.activityType === "session.provision.v1")
-        )
-          return move({ type: "provision_failed" });
+        if (!resume && !replacing && error instanceof ActivityFailure) {
+          nameRefusal(error);
+          tellPreparation();
+          if (told || error.activityType === "session.workerStatus.v1" || error.activityType === "session.provision.v1")
+            return move({ type: "provision_failed" });
+        }
         if (!(cause instanceof ApplicationFailure && cause.type === "stale_revision")) throw error;
         if (++stale > MAX_STALE_RETRIES) throw error;
         if (!recovering) await release("interrupted");

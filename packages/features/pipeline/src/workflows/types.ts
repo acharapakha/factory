@@ -158,6 +158,10 @@ export interface WorkItemState extends ItemConfig {
     noProgress?: true;
     settling?: true;
     refusedAt?: string;
+    /** The reason of the refusal at `refusedAt`, once a failed preparation came after it. */
+    refusal?: EndReason;
+    /** How often in a row the preparation has failed for `reason`. */
+    failures?: number;
   };
   roundRetry?: { at: string; reason: EndReason };
   settlingRoundReason?: EndReason;

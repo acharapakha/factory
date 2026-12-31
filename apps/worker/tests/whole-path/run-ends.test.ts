@@ -218,22 +218,23 @@ const ROWS: readonly Row[] = [
   // The host saw no turn and the run proved its fence. Only the review can be skipped.
   ["session.provision.v1 failing", [fails("session.provision.v1")], WITHOUT],
   [
-    "the writer's session.provision.v1 failing",
+    "the writer's session.provision.v1 refused for good",
     [
       standIn("session.provision.v1", () => async () => {
         throw ApplicationFailure.nonRetryable("refused", "invalid_request");
       }),
     ],
-    "task_failed_after_retries",
+    "preparation_failed:invalid_request:provision",
   ],
+  // Nothing was handed to an agent yet, so these end like a host that refuses.
+  ["session.recordAssembly.v1 failing", [fails("session.recordAssembly.v1")], WITHOUT],
+  ["session.bindRunToken.v1 failing", [fails("session.bindRunToken.v1")], WITHOUT],
 
   // A call that the run needs fails for good. What it did before is not known then, so its end shows nothing.
   ...(
     [
       "scheduling.chooseProfile.v1",
       "scheduling.admit.v1",
-      "session.recordAssembly.v1",
-      "session.bindRunToken.v1",
       "session.recordTransition.v1",
       "session.reserveTurn.v1",
       "session.prepareCommit.v1",

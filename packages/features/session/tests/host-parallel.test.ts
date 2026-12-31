@@ -360,10 +360,17 @@ describe("host parallel", () => {
     workspace.remove = async () => err({ kind: "io", code: "EBUSY" });
     await expect(a.end()).rejects.toMatchObject({ type: "cleanup_failed" });
     await expect(a.endOther()).rejects.toMatchObject({ type: "cleanup_failed" });
-    workspace.remove = async (owner) =>
-      owner.runId === f.receipt.runId ? err({ kind: "io", code: "EBUSY" }) : remove(owner);
     const third = { ...f.receipt, ...aFence({ runId: "third" }) };
     if (!validateAssemblyReceipt(third)) expect.unreachable();
+    const { containers } = f.options;
+    const { listManaged } = containers;
+    // An outage of the engine is named as such, because it passes. Otherwise the cleanup is what failed.
+    containers.listManaged = async () => err({ kind: "io", statusCode: 503, message: "away" });
+    expect(await a.provision(third)).toMatchObject({ failingCheck: "engine_unavailable" });
+    containers.listManaged = listManaged;
+    expect(await a.provision(third)).toMatchObject({ failingCheck: "cleanup_failed" });
+    workspace.remove = async (owner) =>
+      owner.runId === f.receipt.runId ? err({ kind: "io", code: "EBUSY" }) : remove(owner);
     if ((await a.provision(third)).variant !== "ready") expect.unreachable();
     expect(await hostClean(f.root, [f.receipt.runId])).toBe(false);
     expect(await hostClean(f.root, [f.other.fence.runId])).toBe(true);

@@ -8,8 +8,10 @@ export function failure(code: string, ...details: unknown[]) {
   error.stack = code;
   return error;
 }
-export function failed(error: unknown): ProvisionDisposition {
-  const failingCheck = error instanceof Refusal ? error.message : "preparation_failed";
+/** An unforeseen error is named by the step where the preparation stood and by its kind. Its message goes nowhere. */
+export function failed(error: unknown, step: string) {
+  const known = error instanceof Refusal && /^[a-z][a-z0-9_]{0,63}$/.test(error.message);
+  const failingCheck = known ? error.message : `unexpected_${step}_${kindOf(error).toLowerCase()}`;
   const code =
     failingCheck === "attempt_superseded"
       ? "attempt_superseded"
@@ -19,6 +21,7 @@ export function failed(error: unknown): ProvisionDisposition {
   return {
     variant: "provision_failed",
     failingCheck,
+    step,
     problem: {
       type: problemType(code),
       code,
@@ -27,13 +30,13 @@ export function failed(error: unknown): ProvisionDisposition {
       retryable: false,
       correlationId: crypto.randomUUID(),
     },
-  };
+  } satisfies ProvisionDisposition;
 }
 /** What a log may say of an unforeseen error: its code or else its class. A message can quote what a run holds. */
 export function kindOf(error: unknown) {
   const code = (error as { code?: unknown } | null | undefined)?.code;
   if (typeof code === "string" && /^[A-Z0-9_]{2,40}$/.test(code)) return code;
-  return error instanceof Error ? error.name : "unknown";
+  return error instanceof Error && /^\w{1,40}$/.test(error.name) ? error.name : "unknown";
 }
 export function lossOf(error: unknown, started: boolean): TurnLoss {
   // Without a login the account is out of service like any other: the next profile works, and this one is tried again.

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { workText } from "../apps/cli/src/status-text.ts";
+import words from "../packages/contracts/src/words/en.json" with { type: "json" };
 import { returnReason, roundRetryReason } from "../packages/contracts/src/words/index.ts";
+import type { PreparationStep } from "../packages/features/session/src/activities/host/prepare.ts";
 import { statusFacts } from "./apple-words.ts";
 
 const now = Date.parse("2030-01-02T12:00:00Z");
@@ -47,6 +49,45 @@ describe("status text", () => {
     // An older reason says nothing about a pause of the owner.
     const paused = statusFacts({ status: "paused", endReason: "ci_failed", openApprovals: 0 });
     expect(workText(paused, now)).toStartWith("The work is paused.\n");
+  });
+
+  // Why: the owner would otherwise have to decode the code or read the runner's log to learn what the ticket waits for.
+  for (const [check, words, step] of [
+    ["engine_unavailable:network", "The container engine on the runner gave no usable answer", "network"],
+    ["engine_unavailable:image", "The container engine on the runner gave no usable answer", "image"],
+    ["host_busy:place", "All places on the runner are taken", "place"],
+  ] as const)
+    it(`status says in plain words that a run waits for its preparation after ${check}`, () => {
+      const endReason = roundRetryReason({ at: "2030-01-02T12:04:00.000Z", reason: `preparation_failed:${check}` });
+      const text = workText(statusFacts({ status: "running", endReason, openApprovals: 0 }), now);
+      expect(text).toContain(words);
+      expect(text).toContain(`The step: ${step}. (preparation_failed:${check})`);
+      expect(text).toContain("Next: the next try starts at 2030-01-02 12:04 UTC.");
+    });
+
+  // Why: a code such as network_failed says nothing to the owner. Each check has a step, so each step has words.
+  it("status says in plain words what each failed step of a preparation could not do", () => {
+    const paused = (code: string) =>
+      workText(statusFacts({ status: "paused", endReason: `preparation_failed:${code}`, openApprovals: 0 }), now);
+    expect(paused("network_failed:network")).toContain("The runner could not create the sandbox's network.");
+    expect(paused("start_failed:sandbox")).toContain("The agent's sandbox could not be created or started.");
+    const known: Record<PreparationStep | "assembly" | "provision", string> = words.preparation.steps;
+    for (const [step, what] of Object.entries(known)) expect(paused(`some_check:${step}`)).toContain(what);
+    expect(paused("some_check:new_step")).toContain("The factory could not prepare the agent's run. The log");
+  });
+
+  // Why: nobody can correct a cause that the status doesn't name, and the runner's log has the rest.
+  it("status names why an item stands still after failed preparations", () => {
+    const facts = statusFacts({
+      status: "paused",
+      endReason: "preparation_failed:unexpected_earlier_work_eacces:earlier_work",
+      openApprovals: 0,
+    });
+    const text = workText(facts, now);
+    expect(text).toStartWith("The work stands still. The factory could not prepare the agent's run.");
+    expect(text).toContain("The step: earlier work. (preparation_failed:unexpected_earlier_work_eacces:earlier_work)");
+    expect(text).toContain("several times in a row");
+    expect(text).toContain(" resume item\n");
   });
 
   // Why: a stopped run needs both commands, even when another agent is still working.

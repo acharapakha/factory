@@ -8,7 +8,7 @@ import { validateProjectId } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { type ActivityName, activities } from "@acharapakha/factory-contracts/temporal";
 import { parse } from "yaml";
-import { calledActivities, planPublication } from "../src/bindings/activities.ts";
+import { calledActivities, ownParts, planPublication } from "../src/bindings/activities.ts";
 import { stepReader } from "../src/bindings/service.ts";
 import { snapshot } from "./fixtures.ts";
 
@@ -37,6 +37,22 @@ function declared(): ActivityName[] {
 }
 
 describe("activities", () => {
+  // Why: anybody who reads the log would learn the name of a private skill.
+  it("an own skill that can't be used is reported without its name", async () => {
+    const root = await mkdtemp(join(tmpdir(), "own-parts-"));
+    try {
+      await mkdir(join(root, "skills", "secret-client"), { recursive: true });
+      const lines: string[] = [];
+      const own = ownParts(root, (line) => void lines.push(line));
+      await expect(own.ownSkills(() => false)).rejects.toThrow("secret-client");
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toStartWith("An own skill can't be used.");
+      expect(lines[0]).not.toContain("secret-client");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   // Why: a workflow that calls an activity nobody answers waits for ever and says nothing. The worker refuses to start
   // while a name on its list has no entry, so a call that the list doesn't have would be the one that is never noticed.
   it("the worker's list holds exactly what the features' workflows call", () => {

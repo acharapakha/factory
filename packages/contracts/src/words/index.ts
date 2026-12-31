@@ -29,6 +29,7 @@ export { acceptMissingReason, FAMILIES, REASONS, reasonText } from "./reason-tex
 export {
   agentTask,
   deliveryLine,
+  isFailedPreparation,
   isMerged,
   isTaskRefusal,
   lateStart,
