@@ -1141,6 +1141,7 @@ export interface StartSystem {
   tickets?: typeof startTickets;
   /** Tells the update that started this factory how far it is. Settles once that is sent. */
   progress?: (step: StartStep) => void | Promise<void>;
+  ipc?: NodeJS.EventEmitter & { readonly connected: boolean };
   now?: () => number;
 }
 
@@ -1574,7 +1575,11 @@ export async function up(
   newestBoard = false,
   system: StartSystem = {},
 ): Promise<number> {
-  const original = env;
+  // Only the updater's IPC child can be a trial. Never carry its mark into another launch.
+  const { FACTORY_HAND_BACK_TRIAL, ...original } = env;
+  const mark = kind === "start" && system.progress && FACTORY_HAND_BACK_TRIAL;
+  const trial = mark === "1" ? "candidate" : mark === "rollback" && mark;
+  env = original;
   const say = (line: string) => (system.output ?? console).log(line);
   const installed = await checkInstalledStart(system, env);
   const own = addresses(env);
@@ -1691,6 +1696,7 @@ export async function up(
     check,
     {
       room,
+      trial,
       managed: !!choice.pair,
       installed: installed !== undefined,
       refresh: (open) => (system.refreshModels ?? refreshModels)(at.home, open, { env, signal: stop.signal }, say),
@@ -1716,8 +1722,14 @@ export async function up(
   const cancel = () => interrupt("SIGINT");
   if (system.signal) system.signal.addEventListener("abort", cancel, { once: true });
   else for (const signal of signals) process.on(signal, interrupt);
+  const ipc = system.ipc ?? process;
+  if (trial) {
+    ipc.once("disconnect", ownerStop);
+    if (!ipc.connected) ownerStop();
+  }
   using _signals = {
     [Symbol.dispose]() {
+      if (trial) ipc.off("disconnect", ownerStop);
       system.signal?.removeEventListener("abort", cancel);
       for (const signal of signals) process.off(signal, interrupt);
     },
@@ -1866,7 +1878,7 @@ export async function up(
     await supervise(
       {
         programs: boot.programs,
-        onProjectFailure: boot.onProjectFailure,
+        onProjectFailure: trial === "candidate" ? () => false : boot.onProjectFailure,
         signal: stop.signal,
         report: say,
         running: save,
@@ -1889,14 +1901,14 @@ export async function up(
             publish();
           }
           ready = true;
-          if (resume || boot.apiOnly()) refuseAdditions();
+          if (trial || resume || boot.apiOnly()) refuseAdditions();
           else
             adding = takeAdditions(programs).catch((error) => {
               say(`This start takes no new projects. ${error instanceof Error ? error.message : ""}`);
               if (!stop.signal.aborted) refuseAdditions();
             });
           tellClosed();
-          if (machine.checkout && env.FACTORY_HAND_BACK_TRIAL !== "1") {
+          if (machine.checkout && !trial) {
             const end = (system.watch ?? watchPath)(version, look);
             stop.signal.addEventListener("abort", end, { once: true });
             stop.signal.addEventListener("abort", () => retry?.(), { once: true });
@@ -1915,7 +1927,7 @@ export async function up(
               `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
               `${boardStatus(logins.board, own.board, off)}\n`,
           );
-          if (kind === "start") {
+          if (kind === "start" && !trial) {
             const canAsk = process.stdin.isTTY && process.stdout.isTTY && !boot.added.missing().length;
             const answer = canAsk ? (question: string) => askLine(question, stop.signal) : undefined;
             void (system.tickets ?? startTickets)(at, env, REPOSITORY, system.run, answer, say).then(
@@ -2367,7 +2379,7 @@ export async function restartEnvironment(command: string | undefined, env: NodeJ
 
 if (import.meta.main) {
   // Only an update starts the factory with a channel. It gives a clean environment itself, because the channel doesn't
-  // outlive a replaced process. If the update has ended, this factory goes on without it.
+  // outlive a replaced process. Only a trial stops when the update disconnects.
   const send = process.send?.bind(process);
   const clean = send
     ? undefined

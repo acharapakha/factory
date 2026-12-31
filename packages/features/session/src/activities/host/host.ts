@@ -103,7 +103,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     requireHost(/^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/.test(host.hostId), "invalid_host_id");
     await privateParent(root);
     requireHost(Number.isSafeInteger(maxSessions) && maxSessions > 0, "invalid_session_limit");
-    await recover(host);
+    if (!host.held) await recover(host);
   } catch {
     throw failure("host_recovery_failed");
   }
