@@ -1,10 +1,11 @@
 import "@acharapakha/factory-testkit-processes";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { MachineHost } from "../apps/runner/src/bindings/machine.ts";
 import { parseHostSettings } from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
-import { openTestRunner } from "../apps/runner/src/bindings/test-runner.ts";
+import { openTestRunner, recoverReproductions } from "../apps/runner/src/bindings/test-runner.ts";
 import { machine } from "../apps/runner/tests/machine.ts";
 import { closeMachineFiles } from "../apps/runner/tests/machine-programs.ts";
 import * as docker from "../packages/connectors/container-docker/src/index.ts";
@@ -119,6 +120,60 @@ describe("runner reproduction", () => {
     }
   });
   testRunnerConformance("Docker, Node", open);
+
+  it("a project on this machine runs its test in the Mac sandbox, not in a container", async () => {
+    const { binding, base, file, runs, e } = await prepared();
+    const lines: string[] = [];
+    const opened: object[] = [];
+    const ended: string[] = [];
+    let stuck = false;
+    const machine: MachineHost = {
+      async open(options) {
+        opened.push(options);
+        return {
+          containerId: "machine-test",
+          runtime: {
+            async exec(_id, _scope, { argv }) {
+              const test = argv.at(-1) ?? expect.unreachable();
+              return nodeReport(readFileSync(test, "utf8"), test, options.workspace);
+            },
+            stop: async () => expect.unreachable(),
+            endAll: async () => true,
+            usage: async () => undefined,
+          },
+        };
+      },
+      async end(scratch) {
+        ended.push(scratch);
+        return !stuck;
+      },
+    };
+    const runner = await openTestRunner({ ...binding, machine, report: (line) => lines.push(line) });
+    expect((await runner.red(base, file)).kind).toBe("red");
+    const [first] = ended;
+    if (!first) expect.unreachable();
+    expect(opened).toMatchObject([{ testPorts: true, env: {}, scratch: first }]);
+    const [{ workspace, kept } = expect.unreachable()] = opened as { workspace: string; kept: string }[];
+    expect(kept).toBe(workspace);
+    expect(lines).toEqual([expect.stringContaining("port from 49152 up")]);
+    expect({ boxes: e.boxes.size, runs: readdirSync(runs), scratch: existsSync(first) }).toEqual({
+      boxes: 0,
+      runs: [],
+      scratch: false,
+    });
+
+    stuck = true;
+    expect(await runner.red(base, file)).toEqual({ kind: "refused", reason: "cleanup_failed" });
+    const left = ended.at(-1) ?? expect.unreachable();
+    const recover = () => recoverReproductions(e.runtime, binding.dataRoot, binding.projectId, binding.hostId, machine);
+    // Docker is not asked for a run that ran on this machine.
+    e.runtime.listManaged = async () => expect.unreachable();
+    await expect(recover()).rejects.toThrow("removal failed");
+    expect(existsSync(left)).toBe(true);
+    stuck = false;
+    await recover();
+    expect({ runs: readdirSync(runs), scratch: existsSync(left) }).toEqual({ runs: [], scratch: false });
+  });
 
   it("ordinary live runs get the full ten-second deadline", async () => {
     const { runner, base, binding, file } = await prepared();

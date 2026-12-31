@@ -119,6 +119,13 @@ export function addresses(env: NodeJS.ProcessEnv) {
     proxy: `factory-proxy${own}`,
   };
 }
+/** A test run on this machine may connect to every port from 49152 up, for the test's own servers. */
+function keepBelowTestPorts(ports: readonly number[], env: NodeJS.ProcessEnv) {
+  const named = Object.entries(env).flatMap(([name, value]) => (/_PORT$/.test(name) ? [Number(value)] : []));
+  const high = [...ports, ...named].find((port) => port >= 49152);
+  if (high)
+    throw new Refused(`A project that runs on this machine needs the factory's ports below 49152, not ${high}.`);
+}
 const INSTANCE_ID = "local";
 /** The login for setup lives 30 days. The last day is left for what is under way. */
 const SETUP_LOGIN_MS = 29 * 24 * 60 * 60_000;
@@ -478,8 +485,12 @@ export function programs(
       withinMs: 300_000,
     } satisfies Program,
     /** Each project has its own, so it starts and ends with the project's worker and runner. */
-    machineProxy: ({ environment, projectId }: Project): Program[] =>
-      environment?.run === "machine" ? [machineProxy(cwd, proxy, plain, portFile(projectId))] : [],
+    machineProxy: ({ environment, projectId }: Project): Program[] => {
+      if (environment?.run !== "machine") return [];
+      const { postgresPort, temporalPort, tracesPort = 0 } = stack;
+      keepBelowTestPorts([own.api, own.tools, own.runner, own.board, postgresPort, temporalPort, tracesPort], env);
+      return [machineProxy(cwd, proxy, plain, portFile(projectId))];
+    },
     worker: (project: Project): Program => ({
       name: "worker",
       command: [node, "apps/worker/src/main.ts"],

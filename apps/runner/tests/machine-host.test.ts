@@ -92,7 +92,12 @@ test("writers and recovery readers share home and cache but each reader has its 
     reader: { kept },
     localPorts: [],
     apple: false,
+    testPorts: false,
   });
+  // The range for test servers is for test runs alone.
+  expect(write.testPorts).toBe(false);
+  await host.open({ ...f.input, kept, testPorts: true });
+  expect(f.specs.at(-1)?.testPorts).toBe(true);
   expect(read.env?.HTTPS_PROXY).toBeUndefined();
   expect(new Set(f.specs.map((s) => s.marker)).size).toBe(3);
   expect(new Set(f.specs.map((s) => s.temp)).size).toBe(3);

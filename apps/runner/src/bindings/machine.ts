@@ -111,14 +111,16 @@ async function ended<T>(items: readonly T[], stop: (item: T) => Promise<boolean>
   return results.every((result) => result.status === "fulfilled" && result.value === true);
 }
 
-export function machineHost(
-  settings: Settings,
-  deps = { machineCommands, endMarked },
-): NonNullable<SessionHostOptions["machine"]> {
+type Machine = NonNullable<SessionHostOptions["machine"]>;
+type Open = Parameters<Machine["open"]>[0] & { readonly testPorts?: boolean };
+export type MachineHost = ReturnType<typeof machineHost>;
+
+export function machineHost(settings: Settings, deps = { machineCommands, endMarked }) {
   const opened = new Map<string, ReturnType<typeof machineCommands>[]>();
   const granted = grants(settings);
   return {
-    async open({ workspace, skills, scratch, kept, env, proxyPort }) {
+    /** `testPorts` is off unless a kind of run asks: it also reaches the user's other programs on those ports. */
+    async open({ workspace, skills, scratch, kept, env, proxyPort, testPorts = false }: Open) {
       const reader = kept === undefined ? undefined : { kept: join(real(dirname(kept)), basename(kept)) };
       if (reader && (!kept || !lstatSync(reader.kept).isDirectory()))
         throw new Error("Kept work must be a real directory.");
@@ -140,6 +142,7 @@ export function machineHost(
         marker,
         toolchains,
         apple: false,
+        testPorts,
         localPorts: !reader && proxyPort !== undefined ? [proxyPort] : [],
         ...(reader && { reader }),
         ...(statSync(skills, { throwIfNoEntry: false })?.isDirectory() && { skills: real(skills) }),
@@ -182,5 +185,5 @@ export function machineHost(
         return false;
       }
     },
-  };
+  } satisfies Machine;
 }

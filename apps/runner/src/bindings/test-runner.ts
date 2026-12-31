@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rm, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dockerRuntime, runReproduction } from "@acharapakha/factory-connectors/container-docker";
+import { dockerRuntime, runReproduction, runTest } from "@acharapakha/factory-connectors/container-docker";
 import { changedPackageFiles, matchesCheckout, workspaceClone } from "@acharapakha/factory-connectors/workspace-clone";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
-import { REPRODUCTIONS } from "@acharapakha/factory-features/session/activities/host";
+import { REPRODUCTIONS, restoreAccess } from "@acharapakha/factory-features/session/activities/host";
 import { openScanner, scanExact } from "@acharapakha/factory-platform/scan";
 import type {
   ReproductionTest,
@@ -13,6 +13,7 @@ import type {
   TestRunner,
   UntrustedRedReport,
 } from "@acharapakha/factory-ports/test-runner";
+import type { MachineHost } from "./machine.ts";
 import type { HostSettings } from "./runner.ts";
 
 const maxBytes = 64 * 1024;
@@ -26,6 +27,11 @@ interface Binding extends Pick<HostSettings, "image" | "dataRoot" | "dockerSocke
   readonly repository: string;
   readonly protectedValues: Parameters<typeof scanExact>[1];
   readonly timeoutMs?: number;
+  /** Set for a project whose work runs on this machine: the test runs there, not in a container. */
+  readonly machine?: MachineHost | undefined;
+  readonly report?: (line: string) => void;
+  /** Only the live proof replaces it: it needs the sandbox, not the pinned scanner program. */
+  readonly openScanner?: typeof openScanner;
 }
 
 type Candidate = ReproductionTest | Pick<UntrustedRedReport, "path" | "testDigest" | "baseRevision">;
@@ -34,24 +40,46 @@ function markers(dataRoot: string, projectId: string, hostId: string) {
   return join(dataRoot, projectId, "host", `${REPRODUCTIONS}${hostId}`);
 }
 
+/** The machine sandbox's folder of one run. It exists before the marker, so a marker tells which kind ran. */
+const scratchFolder = (dataRoot: string, projectId: string, hostId: string, runId: string) =>
+  join(dataRoot, projectId, "reproductions", hostId, runId);
+
+async function endMachine(machine: MachineHost, scratch: string) {
+  if (!(await machine.end(scratch))) return false;
+  // A test can lock folders that it made.
+  await restoreAccess(scratch);
+  await rm(scratch, { force: true, recursive: true });
+  return true;
+}
+
 // A reproduction has no session receipt. Its marker predates the clone and stays until all cleanup succeeds.
 export async function recoverReproductions(
   runtime: Parameters<typeof runReproduction>[0]["runtime"],
   dataRoot: string,
   projectId: string,
   hostId: string,
+  machine?: MachineHost,
 ) {
   const folder = markers(dataRoot, projectId, hostId);
   const runs = await readdir(folder).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
     throw error;
   });
-  if (!runs.length) return;
-  const items = await runtime.listManaged({ projectId });
-  if (!items.ok) throw new Error("Cannot list test sandboxes");
   const workspace = workspaceClone({ dataRoot });
+  let listed: Awaited<ReturnType<typeof runtime.listManaged>> | undefined;
   for (const runId of runs) {
     const scope = { projectId, runId, assignmentId: runId };
+    const scratch = scratchFolder(dataRoot, projectId, hostId, runId);
+    if (await lstat(scratch).catch(() => undefined)) {
+      if (!machine || !(await endMachine(machine, scratch))) throw new Error("Test sandbox removal failed");
+      if (!(await workspace.remove(scope)).ok) throw new Error("Test workspace removal failed");
+      await unlink(join(folder, runId));
+      continue;
+    }
+    // A project that runs on this machine needs no Docker, so ask it only for a run that used it.
+    listed ??= await runtime.listManaged({ projectId });
+    const items = listed;
+    if (!items.ok) throw new Error("Cannot list test sandboxes");
     const box = items.value.containers.find((i) => i.kind === "sandbox" && i.operationId === runId);
     if (box && !(await runtime.remove(box.id, { kind: "sandbox", ...scope }, { force: true })).ok)
       throw new Error("Test sandbox removal failed");
@@ -92,7 +120,7 @@ export async function openTestRunner(binding: Binding): Promise<TestRunner> {
     profileDir: fileURLToPath(new URL("../../../../images/sandbox-base", import.meta.url)),
     imagePolicy: { mode: "manifest", approvedDigests: { "sandbox-base": [image] } },
   });
-  const scanner = await openScanner({ binaryPath: binding.scanner });
+  const scanner = await (binding.openScanner ?? openScanner)({ binaryPath: binding.scanner });
   if (
     !docker.ok ||
     !hostId ||
@@ -133,21 +161,28 @@ export async function openTestRunner(binding: Binding): Promise<TestRunner> {
     if (!(await clean(Buffer.concat([Buffer.from([path, ...changedFiles, ""].join("\n")), bytes]))))
       return refused("withheld");
     signal?.throwIfAborted();
-    const seen = await runReproduction({
-      runtime,
-      image,
-      timeoutMs,
-      clean,
-      path,
-      signal,
-      scope: { kind: "sandbox", ...scope },
-    });
+    const options = { timeoutMs, clean, path, signal };
+    const seen = binding.machine
+      ? await onMachine(binding.machine, runId, root, options)
+      : await runReproduction({ ...options, runtime, image, scope: { kind: "sandbox", ...scope } });
     if (seen.kind === "refused") return seen;
     const line = Buffer.from(bytes)
       .toString()
       .split(/\r\n|[\r\n\u2028\u2029]/)[seen.line - 1];
     if (!line?.startsWith("strictEqual", seen.column - 1)) return refused("inconclusive");
     return { ...seen, changedFiles };
+  }
+
+  /** A read-only sandbox without a way out. The test's own servers on this computer work. */
+  async function onMachine(machine: MachineHost, runId: string, root: string, options: Parameters<typeof runTest>[3]) {
+    const scratch = scratchFolder(dataRoot, projectId, hostId, runId);
+    const skills = join(scratch, "skills");
+    const scope = { kind: "sandbox", projectId, runId, assignmentId: runId } as const;
+    binding.report?.("This test run can reach any program on this computer that listens on a port from 49152 up.");
+    const open = { workspace: root, kept: root, scratch, skills, env: {}, testPorts: true };
+    const { runtime, containerId } = await machine.open(open);
+    // Compiling the port rules takes seconds, which the test's own limit must not pay.
+    return runTest((spec) => runtime.exec(containerId, scope, spec), root, "machine", options, 30_000);
   }
 
   async function run(revision: string, test: Candidate, signal?: AbortSignal) {
@@ -158,10 +193,14 @@ export async function openTestRunner(binding: Binding): Promise<TestRunner> {
     const folder = markers(dataRoot, projectId, hostId);
     await mkdir(folder, { recursive: true, mode: 0o700 });
     const marker = join(folder, runId);
+    const scratch = binding.machine && scratchFolder(dataRoot, projectId, hostId, runId);
+    if (scratch) await mkdir(scratch, { recursive: true, mode: 0o700 });
     await writeFile(marker, "", { flag: "wx", mode: 0o600 });
     const result = await check(runId, revision, test, signal).catch(() => refused("unavailable"));
     if (result.kind === "refused" && result.reason === "cleanup_failed") return result;
     try {
+      // Before the checkout goes, so that nothing of the test still works in it.
+      if (scratch && binding.machine && !(await endMachine(binding.machine, scratch))) return refused("cleanup_failed");
       if (!(await workspace.remove({ projectId, runId, assignmentId: runId })).ok) return refused("cleanup_failed");
       await unlink(marker);
     } catch {

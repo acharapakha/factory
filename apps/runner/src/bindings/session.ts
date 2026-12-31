@@ -31,7 +31,7 @@ import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan
 import { readSkill } from "@acharapakha/factory-platform/skills";
 import type { ProviderConnector, ProviderOpen } from "@acharapakha/factory-ports/worker-runtime";
 import { projectImages } from "./environment.ts";
-import { machineHost } from "./machine.ts";
+import { type MachineHost, machineHost } from "./machine.ts";
 import { sandboxNetwork } from "./network.ts";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
@@ -228,7 +228,7 @@ export async function openSessionHost(
   const readers = contentReaders(files);
   const scanner = await (dependencies.scanner ?? openScanner)({ binaryPath: settings.scanner });
   if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
-  const sandbox: Pick<SessionHostOptions, "machine" | "proxy"> = {};
+  const sandbox: Pick<SessionHostOptions, "proxy"> & { machine?: MachineHost } = {};
   let container: string | undefined;
   if (settings.environment?.run === "machine") {
     const reason = await (dependencies.checkMachine ?? checkMachine)();
@@ -262,7 +262,7 @@ export async function openSessionHost(
   const containers = runtime(image);
   if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
 
-  if (!held) await recoverReproductions(containers.value, dataRoot, projectId, hostId);
+  if (!held) await recoverReproductions(containers.value, dataRoot, projectId, hostId, sandbox.machine);
 
   async function put(bytes: Uint8Array) {
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
@@ -418,6 +418,8 @@ export async function openSessionHost(
       open: async (repository, itemId) =>
         openTestRunner({
           ...settings,
+          machine: sandbox.machine,
+          report,
           image: await images.image(itemId),
           projectId,
           hostId,
