@@ -445,7 +445,8 @@ describe("host workspace", () => {
       writeFileSync(file, JSON.stringify(initial));
       const read = () => JSON.parse(readFileSync(file, "utf8"));
       f.options.proxy = { containerId: "proxy", settingsFile: file };
-      f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
+      const npmRegistry = { url: "https://packages.example.org/npm/", credential: "team-read", privateNetwork: true };
+      f.options.repository = async () => ({ path: f.workspace, hosts: [], npmRegistry });
       f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
       if (fails)
         f.options.containers.start = async () => {
@@ -458,6 +459,7 @@ describe("host workspace", () => {
       const url = new URL(env.HTTPS_PROXY);
       if (url.host !== "172.19.0.2:8080") expect.unreachable();
       expect(env.HTTP_PROXY).toBe(url.href.slice(0, -1));
+      expect(JSON.stringify(env)).not.toContain(npmRegistry.credential);
       for (const bypass of [env.NO_PROXY, env.no_proxy]) {
         expect(bypass?.split(",")).toEqual(["localhost", "127.0.0.1", "::1", "[::1]"]);
         const destination = (request: string) => {
@@ -474,7 +476,8 @@ describe("host workspace", () => {
         if (!(hash(url.username) !== result.tokenHash)) expect.unreachable();
         expect(read().runs[1]).toStrictEqual({
           tokenSha256: hash(url.username).slice(7),
-          hosts: ["registry.npmjs.org"],
+          hosts: [],
+          npmRegistry,
           proxyAddress: "172.19.0.2",
         });
         await a.end();

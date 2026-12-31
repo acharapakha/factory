@@ -62,6 +62,8 @@ Owns host-runner process startup, the check of its environment, and binding host
   The writer and each recovery reader have separate process markers so a restarted runner can end them before removing their files.
 - **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
   A new sandbox reads its `allowedHosts`, or uses the legacy environment fallback if the field is absent.
+  It reads the optional `npmRegistry` grant for container runs and builds from the same owner file.
+  It publishes only the registry settings and the credential reference to the proxy.
   An unreadable policy fails sandbox preparation with a fixed message.
   Each existing sandbox keeps its own grants.
 - **Skills.** A session gets the files of its skills from `platform-skills`, by name and pinned digest.

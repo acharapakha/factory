@@ -61,17 +61,21 @@ const define = (
   inputSchema: { type: "object", properties, required, additionalProperties: false },
 });
 
-const network = (hosts: SandboxHosts) =>
+const network = (hosts: SandboxHosts, npmDownloads: boolean) =>
   hosts === "any"
-    ? "The internet is reachable over HTTP and HTTPS. This computer, the local network and cloud metadata addresses are not."
+    ? npmDownloads
+      ? "The public internet is reachable over HTTP and HTTPS."
+      : "The internet is reachable over HTTP and HTTPS. This computer, the local network and cloud metadata addresses are not."
     : hosts.length
       ? `The network allows only HTTPS to ${hosts.join(", ")}.`
-      : "There is no network.";
+      : npmDownloads
+        ? ""
+        : "There is no network.";
 
-const runTool = (workspace: string, hosts: SandboxHosts = []) =>
+const runTool = (workspace: string, hosts: SandboxHosts = [], npmDownloads = false) =>
   define(
     "run",
-    `Run a Bash command in ${workspace} and return its output and exit code. When it ends, every process it started ends too, so start and use a server in the same command. ${network(hosts)}`,
+    `Run a Bash command in ${workspace} and return its output and exit code. When it ends, every process it started ends too, so start and use a server in the same command. ${[network(hosts, npmDownloads), npmDownloads && "The project registry accepts npm downloads at http://npm.proxy.invalid/."].filter(Boolean).join(" ")}`,
     {
       command: { type: "string", maxLength: 65_536, description: "The Bash command." },
       timeout_seconds: {
@@ -222,6 +226,7 @@ export interface ToolOptions extends Sandbox {
   readonly fileRoots?: FileInput["fileRoots"] | undefined;
   /** What the container's network allows, for the agent to know. The proxy decides. */
   readonly hosts?: SandboxHosts;
+  readonly npmDownloads?: boolean;
   readonly research?: boolean;
   /** The pinned review range and original base for generated file attributes. */
   readonly review?: {
@@ -346,7 +351,16 @@ function proxyRefusal(line: string) {
   return reason.startsWith(prefix) && !reason.includes("%") && isIP(reason.slice(prefix.length)) !== 0;
 }
 
-export function workspaceTools({ scan, review, research, hosts, watch, fileRoots: roots, ...sandbox }: ToolOptions) {
+export function workspaceTools({
+  scan,
+  review,
+  research,
+  hosts,
+  npmDownloads,
+  watch,
+  fileRoots: roots,
+  ...sandbox
+}: ToolOptions) {
   const workspace = sandbox.workspaceRoot ?? roots?.workspace ?? defaultWorkspaceRoot;
   const fileRoots = { skills: defaultSkills, osSandboxed: false, ...roots, workspace };
   const helperWorkdir = sandbox.runtime.endAll ? workspace : "/";
@@ -374,7 +388,7 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
             ["command"],
           ),
         ]
-      : [...tools, runTool(workspaceRoot(sandbox), hosts)];
+      : [...tools, runTool(workspaceRoot(sandbox), hosts, npmDownloads)];
 
   const idleReason =
     "stopped after 5 minutes with almost no CPU use and no writes or output from it or its children. Your workspace is intact. Check what it was waiting for and continue";

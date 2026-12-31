@@ -61,6 +61,7 @@ export interface TurnFacts {
   waiting?: boolean;
 }
 export type SandboxHosts = readonly string[] | "any";
+export type NpmRegistry = { readonly url: string; readonly credential: string; readonly privateNetwork: boolean };
 export interface SessionHostOptions {
   /** Check profiles without recovering previous attempts or their usage. */
   readonly held?: boolean;
@@ -131,7 +132,7 @@ export interface SessionHostOptions {
     ): (failed: boolean) => void;
   };
   proxy?: { settingsFile: string } & ({ containerId: string } | { port: number });
-  repository(id: string): Promise<{ path: string; hosts: SandboxHosts }>;
+  repository(id: string): Promise<{ path: string; hosts: SandboxHosts; npmRegistry?: NpmRegistry }>;
   skill(id: string, digest: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
   readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;
   readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: unknown }>;

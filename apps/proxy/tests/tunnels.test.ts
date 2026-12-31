@@ -112,6 +112,7 @@ async function openTunnelFixture(
 
   const sockets = new Set<Wire>();
   const reached: Wire[] = [];
+  const npmRequests: unknown[] = [];
   const resolved: string[] = [];
   const dialled: string[] = [];
   const ports: number[] = [];
@@ -161,6 +162,7 @@ async function openTunnelFixture(
   const handlers = proxyHandlers(
     {
       settingsFile,
+      npmCredentials: join(folder, "npm-credentials"),
       ...(openingMs !== undefined && { openingMs }),
       ...(closedAddresses !== undefined && { closedAddresses }),
       ...(options.ownAddresses && { ownAddresses: options.ownAddresses }),
@@ -270,8 +272,9 @@ async function openTunnelFixture(
         handlers.http(client, "127.0.0.1", target, {
           method,
           headers: { ...headers, ...(authorization && { "proxy-authorization": authorization }) },
-          forward(upstream, path, fields) {
-            expect(Object.is(reached.at(-1), upstream)).toBe(true);
+          forward(upstream, path, fields, npm) {
+            if (npm) npmRequests.push(npm);
+            expect(reached.some((socket) => socket === upstream)).toBe(true);
             client.write(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ path, headers: fields })}`);
           },
         });
@@ -318,6 +321,7 @@ async function openTunnelFixture(
     ports,
     resolved: () => resolved.slice(),
     reached,
+    npmRequests,
   };
 }
 
@@ -340,6 +344,67 @@ function withExtension(hello: Buffer, type: number, content: Buffer): Buffer {
 
 describe("tunnels", () => {
   const cleanup: (() => void | Promise<void>)[] = [];
+  it("uses a private grant only for authenticated npm downloads and closes it when removed", async () => {
+    const npmRegistry = { url: `https://${host}/npm/`, credential: "team-read", privateNetwork: true };
+    const f = await openTunnelFixture((close) => cleanup.push(close), {
+      runs: [run([], { npmRegistry }), run("any", { tokenSha256: sha256("other") })],
+      addresses: { [host]: ["10.249.12.3"], "other.example.org": ["10.249.12.4"] },
+    });
+    const target = "http://npm.proxy.invalid/example";
+    expect((await f.ask(target, "other:", "GET")).status).toBe(403);
+    expect((await f.ask(target, undefined, "POST")).status).toBe(405);
+    expect((await f.ask(target, undefined, "GET")).status).toBe(502);
+    expect((await f.ask("other.example.org:443", "other:")).text).toContain("Refused private address");
+    expect(f.dialled()).toEqual([]);
+
+    const folder = join(f.folder, "npm-credentials");
+    const credential = "test-registry-value";
+    mkdirSync(folder);
+    const file = join(folder, npmRegistry.credential);
+    symlinkSync("missing", file);
+    expect((await f.ask(target, undefined, "GET")).status).toBe(502);
+    unlinkSync(file);
+    writeFileSync(file, credential);
+    const request = await f.ask(target, undefined, "GET", undefined, { authorization: "Bearer client-value" });
+    expect(request.status).toBe(200);
+    expect(JSON.parse(request.body)).toEqual({ path: "/example", headers: {} });
+    expect(f.npmRequests).toEqual([
+      { registry: npmRegistry, download: { path: "example", tarball: false }, credential },
+    ]);
+    expect(f.dialled()).toEqual(["10.249.12.3"]);
+    expect(f.ports).toEqual([443]);
+    await f.changed(() => f.write([run([])]));
+    expect(request.socket.destroyed).toBe(true);
+    expect(JSON.stringify(f.lines())).not.toContain(credential);
+  });
+
+  it("admits two runs at npm's default concurrency", async () => {
+    const npmRegistry = { url: `https://${host}/npm/`, credential: "team-read", privateNetwork: false };
+    const f = await openTunnelFixture((close) => cleanup.push(close), {
+      manualPoll: true,
+      runs: [run([], { npmRegistry }), run([], { npmRegistry, tokenSha256: sha256("other") })],
+    });
+    const folder = join(f.folder, "npm-credentials");
+    mkdirSync(folder);
+    writeFileSync(join(folder, npmRegistry.credential), "test-registry-value");
+
+    const target = "http://npm.proxy.invalid/example/-/example-1.0.0.tgz";
+    let peak = 0;
+    const requests = await Promise.all(
+      [`${token}:`, "other:"].flatMap((login) =>
+        Array.from({ length: 15 }, async () => {
+          const request = await f.ask(target, login, "GET");
+          peak = Math.max(peak, f.reached.filter((socket) => !socket.closed).length);
+          request.socket.destroy();
+          return request;
+        }),
+      ),
+    );
+    expect(requests.map(({ status }) => status)).toEqual(Array(30).fill(200));
+    expect(f.npmRequests).toHaveLength(30);
+    expect(peak).toBe(8);
+  });
+
   afterEach(async () => {
     const errors: unknown[] = [];
     for (const close of cleanup.splice(0).reverse()) {
