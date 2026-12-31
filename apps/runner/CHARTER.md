@@ -62,7 +62,7 @@ Owns host-runner process startup, the check of its environment, and binding host
   A named path is refused at start when it is missing, holds the home folder, or overlaps the factory's folders or the user's `.ssh`, `.claude`, `.codex`, `.gemini` or `.factory`.
   `environment.readable` comes from the project file, which only the owner writes. A change through the factory keeps it and can't alter it.
   A ticket of such a project gets no pinned image: the start is answered without one, and one from before is not used.
-  The project file's commands don't reach its agents yet, since they came with the pin.
+  The project file's commands reach its writers and reviewers as they do in a container, after the same secret check.
   The factory's whole folder is closed to commands wherever it lies, and the start is refused if it lies in a folder that every command reads.
   A path that holds logins in the user's home, and every hidden file directly in it, is refused until the owner decides about logins.
   A link to the real Git stands before Apple's stub on the command `PATH`, so Git's answers carry none of the stub's warnings.

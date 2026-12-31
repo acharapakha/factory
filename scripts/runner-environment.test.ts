@@ -85,7 +85,10 @@ it("starts a ticket of a project on this computer without a pinned image", async
   expect(await ticketEnvironment(root, target.itemId)).toBeUndefined();
   // A pin from before the project moved to this computer is not used either.
   writeFileSync(join(root, `environment-${hash(target.itemId).slice(7)}.json`), "{}");
-  expect((await images.readLaunch(receipt)).environment).toBeUndefined();
+  const launched = await images.readLaunch(receipt);
+  expect(launched.environment).toBeUndefined();
+  // Its agents are told the project's commands all the same.
+  expect(launched.brief).toBe("The project file gives these commands.\ntest: make test");
 });
 
 // Why: adding an environment must leave open tickets on the base image, without the new project's commands.

@@ -50,6 +50,8 @@ export type ProgramPins = Pick<Pins, "cliVersion" | "cliDigest" | "adapterVersio
 export interface LaunchBinding extends ProgramPins {
   /** A host-private pin looked up with the item in the authenticated assembly. */
   environment?: Pick<SessionHostOptions, "image" | "containers"> & { brief: string };
+  /** The project's commands for work that runs in no image, and so has no `environment`. */
+  brief?: string;
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
