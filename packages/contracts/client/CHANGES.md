@@ -4,6 +4,9 @@
 
 1.6.0 was never released. This section says what is new since 1.5.0.
 
+**Changed order:** the first page of `listWork` and `listWorkWithTicketUrls` now starts with the items that are open for admission, then come ended ones, each group with the newest start first. Later pages hold ended items only. Before, all items stood by their start. The first page can hold more rows than `limit`, up to 100. The server decides this, also for older clients, so sort by `startedAt` where the order matters.
+
+- Pass `onWorkListOpenCount` to either list to learn how many rows at the start of the first page are open, and how many items are open in all. An older server doesn't call it.
 - A project in the list that is `down` can have `downReason`: why its programs ended, and whether the factory starts them again by itself. Only the owner's own login gets it. Show it as untrusted plain text in place of the general sentence for `down`.
 - Installation owners can read the draft `getNewVersion()` and choose `now`, `once-idle` or `cancel` with `chooseNewVersion({ requestId, choice })`.
   `once-idle` pauses new starts, which then give `update_waiting`. `now` interrupts running agents. `cancel` works only while the state is `waiting` or `due`.
@@ -24,6 +27,9 @@
 - The answer of `requestProject` can say `internet`: `open` when the new project may reach any public address, `listed` when only named hosts. A new request from the owner's own verified login gets `open` when it leaves out `allowedHosts`, and `listed` when it has the field, even with an empty list. The owner's chats have to leave it out and get `listed`. Show `OPEN_INTERNET_NOTICE` for `open`, unless the request was refused. A missing field says nothing.
 - `onKeptFolder` of `takeOverWork` gets a third value for a folder with a saved conversation of its writer: `{ program, id }`, with `claude` or `codex` as the program. Without it, that conversation can't be continued from the folder.
 - A change that holds text like a secret isn't pushed. The reason code is `secret_detected:<rule>`, also inside `returned:round:` and `round_retry:<Unix milliseconds>:`. Only the owner's own login can get the file as a further part, with `~` for `/`. The shared words name the rule and, when the answer has it, the file, never the text that was found.
+- `waitsFor` in the progress of an item can have the kind `standstill`: what the item waited for can't come any more, or nobody can tell. Its reason is `answer`, `restart`, `review`, `lost` or `unknown`. The shared status sentence says what the factory does about it or who has to act.
+- An outside agent with a takeover login of its own can use `takeOverWork`. Pass `onTakeoverDetails` to receive who took the item over and when, its branch, pull request, last review and kept folders, with a command to go on where there is a saved conversation. Other logins get `onKeptFolder` as before.
+- Pass `onTakeoverActors` to `getWorkStatus` or either list to learn who first took each item over: the owner, or an agent by its name. The entries follow the rows of the answer. A missing entry says nothing.
 
 ## 1.4.0
 
