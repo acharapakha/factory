@@ -245,6 +245,60 @@ describe("host", () => {
     }
   });
 
+  it("prepares a writer on this machine and runs Git in the host workspace without a container", async () => {
+    const f = fixtureHost();
+    f.launch.writer = true;
+    f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+    f.options.repository = async () => ({ path: f.workspace, hosts: ["packages.example.org"] });
+    f.options.proxy = { port: 8081, settingsFile: join(f.root, "settings.json") };
+    const { containers } = f.options;
+    const runtime = { exec: mock(containers.exec), stop: containers.stop, endAll: mock(async () => true) };
+    f.options.machine = { open: async () => ({ runtime, containerId: "local" }) };
+    const open = spyOn(f.options.machine, "open");
+    const inspect = spyOn(containers, "inspectImage");
+    const network = spyOn(containers, "createNetwork");
+    const sandbox = spyOn(containers, "createSandbox");
+    const start = spyOn(containers, "start");
+    const host = await f.open();
+    await host.ready();
+    try {
+      expect(open).toHaveBeenCalledWith({
+        workspace: f.workspace,
+        scratch: firstScratch(f.root),
+        proxyPort: 8081,
+        env: expect.objectContaining({ HTTPS_PROXY: expect.stringMatching(/^http:\/\/[a-f0-9]+@127\.0\.0\.1:8081$/) }),
+      });
+      expect(runtime.exec).toHaveBeenCalledWith(
+        "local",
+        { kind: "sandbox", ...scope },
+        { argv: ["sh", "-ec", expect.stringContaining("git config")], workdir: f.workspace },
+      );
+      expect(runtime.endAll).toHaveBeenCalled();
+      for (const call of [inspect, network, sandbox, start]) expect(call).not.toHaveBeenCalled();
+    } finally {
+      await host.end();
+    }
+  });
+
+  it("refuses a review on this machine before preparing the workspace or opening a sandbox", async () => {
+    const f = fixtureHost();
+    f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+    f.launch.review = {
+      baseRevision: "b".repeat(40),
+      diffDigest: hash("diff"),
+      journalId: `journal-${"c".repeat(64)}`,
+    };
+    f.options.machine = { open: async () => expect.unreachable() };
+    const prepare = spyOn(f.options.workspace, "prepare");
+    const host = await f.open();
+    expect(await host.calls["session.provision.v1"](f.receipt)).toMatchObject({
+      variant: "provision_failed",
+      failingCheck: "machine_review_unsupported",
+    });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(existsSync(firstMarker(f.root))).toBe(false);
+  });
+
   // Why: admission alone may choose the image, even for later sessions with a different checkout.
   it("keeps the target image and project commands across a runner restart", async () => {
     const f = fixtureHost();

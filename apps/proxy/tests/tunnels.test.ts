@@ -96,6 +96,7 @@ async function openTunnelFixture(
     addresses?: Record<string, readonly string[]>;
     openingMs?: number;
     closedAddresses?: readonly string[];
+    ownAddresses?: () => readonly string[];
     files?: Parameters<typeof proxyHandlers>[1];
   } = {},
 ) {
@@ -162,6 +163,7 @@ async function openTunnelFixture(
       settingsFile,
       ...(openingMs !== undefined && { openingMs }),
       ...(closedAddresses !== undefined && { closedAddresses }),
+      ...(options.ownAddresses && { ownAddresses: options.ownAddresses }),
       now: options.manualPoll ? () => now : Date.now,
       log: (entry) => report(options.closeOrder ? { ...entry, closing } : entry),
       resolve: async (name) => {
@@ -556,6 +558,25 @@ describe("tunnels", () => {
     if ((await ask("none.example.com:443")).status !== 502) expect.unreachable();
     expect(await answers(inside.length + 1)).toStrictEqual([...inside.map(() => "private_address"), "name_not_found"]);
     expect(dialled()).toStrictEqual([]);
+  });
+
+  it("refuses a public address that this computer acquired since the last request", async () => {
+    const own = "93.184.215.15";
+    let local = ["127.0.0.1"];
+    const { ask, dialled } = await setup({
+      runs: [run("any")],
+      addresses: { [host]: [publicAddress, own] },
+      ownAddresses: () => local,
+    });
+    const url = `http://${host}/`;
+    expect((await ask(url, undefined, "GET")).status).toBe(200);
+    local = [...local, own];
+    const line = `403 Refused private address ${own} for ${host}`;
+    expect((await ask(url, undefined, "GET")).body).toBe(`${line}\n`);
+    const denied = await ask();
+    expect(denied.text).toStartWith(`HTTP/1.1 ${line}\r\n`);
+    expect(denied.text).toContain("X-Proxy-Answer: private_address");
+    expect(dialled()).toStrictEqual([publicAddress]);
   });
 
   // Why: many hosts share one address, so the name in the greeting decides who really answers.

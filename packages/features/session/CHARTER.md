@@ -469,12 +469,25 @@ The read-only researcher can also return a triage finding or a single test for t
   Resolve repository IDs to local paths and approved hosts.
   Supply skill files as relative names, executable bits and bytes.
   Use the private content store for launch, since the run has no bound bearer yet.
+- With `machine`, the host prepares only writers with a workspace, no skills and no project environment image.
+  It refuses reviews and research before creating any run resources.
+  The `ready` result echoes the launch image digest even though the host skips image checks, network creation and container startup.
+  `machine.open` receives the workspace path, the attempt's private scratch folder and the proxy environment.
+  For a run with allowed hosts, the host requires a local proxy and passes its port to `open`.
+  The caller supplies an OS sandbox that enforces file access and returns its command runtime and an ID for this run.
+  If preparation fails after opening the sandbox, the host calls `endAll` before cleanup.
+  Finishing a turn, cleanup and recovery of parked work still depend on containers.
 - Provision returns the token hash.
   Control binds it to the project, fence and assembly.
   `binding(request)` must verify that complete binding against the live fence on every call.
   The proxy uses a separate random credential.
-  Only the proxy hash, assigned network address and host list enter its settings file.
-  The sandbox's proxy environment bypasses the proxy for local loopback addresses.
+  Only the proxy token digest, proxy address and host list enter its settings file.
+  The proxy environment bypasses the proxy for local loopback addresses.
+- Supply `proxy` with a `settingsFile` and either a `containerId` or a `port`.
+  The host connects a container proxy to the run's network and uses its address there on port 8080.
+  With a port, it publishes `127.0.0.1` and uses that port without attaching the proxy to a network.
+  Teardown revokes either grant and disconnects only a container proxy.
+  Building a project environment requires a container proxy.
 - `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies.
   For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented.
   The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence.
@@ -504,11 +517,12 @@ The read-only researcher can also return a triage finding or a single test for t
   Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store.
   Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
-  When a writer finishes, the host looks for staged or untracked additions and for applied carried paths that are still dirty before running checks or accepting delegation.
+  When an isolated writer finishes its assignment, the host looks for staged or untracked additions and for applied carried paths that are still dirty before running checks or accepting delegation.
   It gives the writer a correction in the same session and lists the paths after scanning them.
   The writer can commit the remaining work or restore it.
-  If those paths are still dirty, the host reports the incomplete work and seals a normal completion without a change summary or delegation request.
-  Cleanup parks the workspace for recovery, and a later round can still carry the last finished diff.
+  If those paths are still dirty, the host reports the incomplete work and cleanup parks the workspace for recovery.
+  For a helper, the host validates any commit against its assigned paths and includes a notice about the remaining files in the report the closing writer reads.
+  For other writers, the host seals a normal completion without a change summary or delegation request, and a later round can still carry the last finished diff.
   The command runs for up to ten minutes in a fresh home in the writer's sandbox, on the finished commit with ignored files kept and `BASE` set to the pinned revision.
   It applies the same loopback proxy bypass to checks in existing sandboxes.
   The root scripts used during the check come from the base, including scripts called by `check:changed`.
@@ -549,11 +563,13 @@ The read-only researcher can also return a triage finding or a single test for t
   If recovery of the run's own work cannot be verified, preparation fails and the kept workspace stays for a later attempt.
   Work of another run that cannot be recovered is set aside until the item ends, and the run starts without those edits.
   A handoff that exceeds the size limit also starts without those edits.
-  Each such failed handoff gets its own kept-work slot, and the writer's objective gives the reason and the location of the latest retained copy for each case in its run.
+  The writer's objective gives the reason and location of the latest retained copy for each reason in its run.
+  Older copies move aside using the existing kept-work storage.
   If a staged addition has a different working copy, the host retains both versions in the original workspace because the handoff carries one tree.
   The host records the verified replacement before retiring the kept workspace.
-  If a finished diff cannot be applied, the writer's objective gives the reason and the private diff reference.
   The runner can still remove kept work from ended runs.
+- For an owner takeover, `savedConversationId` returns the run's native conversation ID only when the kept folder's device and inode match the saved workspace.
+  A missing or unreadable record or folder gives no ID.
 - `report(code, next)` gives the owner fixed advice for an unreadable program, a failed probe, a missing or refused login, or a plan limit during a turn.
   It also names the fixed code of output that the connector doesn't know or can't read.
   It never includes program output.

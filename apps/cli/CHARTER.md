@@ -62,9 +62,19 @@ On a refused environment build, status quotes the untrusted build output and inc
   A refusal of the own layer is printed unchanged.
   Only the owner's login may use these.
 - `factory guide` prints what an agent has to know: the flow, the commands, the exit codes, what only the owner does and what a program's own login may do.
-- `factory project list` names the projects that the login opens and the requests that it may see, and says for each what happens now. `factory project add <owner>/<repository> --team <team> [--name <name>]` asks for one more and looks for up to 20 seconds what comes of it. A refused request and a project whose programs do not run exit 1. A request still under way exits 0 and says so. `factory project change <name>` with `--team` (once for each team), `--model`, `--effort` or `--work-type` asks for other settings, for the owner only. What isn't named stays, and `--team` names all teams of the project from then on. The receipt says only that the factory has the change, so the command looks for up to 20 seconds what comes of it, and exits 3 if that isn't clear by then. An open ticket refuses it and is named. If another project has the same profile name, this one gets a profile of its own, `p-` and the first eight characters of its ID. The owner can repeat `--allowed-host <host>` in `project add` to approve the named package hosts.
+- `factory project list` names the projects that the login opens and the requests that it may see, and says for each what happens now.
+  `factory project add <owner>/<repository> --team <team> [--name <name>]` asks for one more and looks for up to 20 seconds what comes of it.
+  A refused request and a project whose programs do not run exit 1.
+  A request still under way exits 0 and says so.
+  `factory project change <name>` with `--team` (once for each team), `--model`, `--effort` or `--work-type` asks for other settings, for the owner only.
+  What isn't named stays, and `--team` names all teams of the project from then on.
+  The receipt says only that the factory has the change, so the command looks for up to 20 seconds what comes of it, and exits 3 if that isn't clear by then.
+  An open ticket refuses it and is named.
+  If another project has the same profile name, this one gets a profile of its own, `p-` and the first eight characters of its ID.
+  When the factory reports `internet: open` on an addition or retry, `project add` warns that the sandbox can send code to any public internet address and explains how to limit access.
+  The owner can repeat `--allowed-host <host>` to limit the project to named hosts.
   A refusal for missing package hosts tells the owner which flags to add.
-  For a project added on request, `project add` and `project list` name the hosts allowed when it was added, or say that there were none.
+  When an addition records a list, `project add` and `project list` name the hosts allowed at setup or say the list was empty.
   While setup is under way they name the hosts that will be allowed after it, and with a problem they name none.
   The owner edits the project's file to change its hosts for future sandboxes or its passthrough setting for the next factory start.
 - `factory project change <name> --tools "Java 25, Maven, gh, Postgres client"` requests setup on the first ticket after restart.
@@ -97,6 +107,11 @@ On a refused environment build, status quotes the untrusted build output and inc
   The CLI sends the client binding and whether the project offers `GetRunCommand` over private IPC.
   The viewer draws the activity and command, and the registry prints the outcome.
 - `factory take-over <item>` records that the owner took over a cancelled or failed item.
+  Before cancelling open work at the revision it read, it asks for a typed yes at a terminal.
+  If cancellation is applied, pending or already underway (`stopping`), it waits up to a minute for the item to end without cancelling again.
+  If it cannot confirm the end, it says the takeover was not recorded and prints the command to repeat.
+  Only after the item ends does it send the takeover, repeating the same command ID up to three times if the folder has yet to arrive.
+  It shows each kept folder and how long it stays, with a command to continue the writer's conversation only in its matching folder.
   Status and list show when the owner took over and the reported tracker state with its read time, or that it is unknown.
   The queue marks a taken-over last try as “Taken over”.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.

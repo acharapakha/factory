@@ -1619,7 +1619,7 @@
       "family": "projects",
       "name": "RequestProjectResult",
       "major": 1,
-      "digest": "sha256:bba561d9c51a87d06da5350b902c23f2be7c55a913d04a613a8812cea674824f"
+      "digest": "sha256:294c965761614e4f7a24955cb0866cfbee0b2804f38576ef34a8cd5dac4601a5"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2579,7 +2579,7 @@
       "family": "session",
       "name": "TurnLoss",
       "major": 1,
-      "digest": "sha256:b567d532a6e2b66258b28cc217eddf88741d796fbe6da408dbfe26feb95ea2ee"
+      "digest": "sha256:edf149cd729aea6d4f83438d5ad849769562cac264f21ab29f66131669c36058"
     },
     "urn:factory:session:TurnMeterRequest:1": {
       "family": "session",
@@ -8760,7 +8760,7 @@
       "inputSchemaId": "urn:factory:projects:RequestProjectInput:1",
       "outputSchemaId": "urn:factory:projects:RequestProjectResult:1",
       "inputDigest": "sha256:9ac1489f762e96fdaa4f3d509b57cdb5aa3213c881437fee290306f91437693f",
-      "outputDigest": "sha256:bba561d9c51a87d06da5350b902c23f2be7c55a913d04a613a8812cea674824f"
+      "outputDigest": "sha256:294c965761614e4f7a24955cb0866cfbee0b2804f38576ef34a8cd5dac4601a5"
     },
     {
       "operationId": "ResumeWork",

@@ -9,7 +9,7 @@ import type { Prepared } from "./prepare.ts";
 import { requireHost } from "./private.ts";
 import { scan, withhold } from "./scan.ts";
 import { reportWork } from "./unfinished.ts";
-import { type CommandEnd, commandRunner, type Sandbox } from "./workspace-tools/container.ts";
+import { type CommandEnd, commandRunner, type Sandbox, workspaceRoot } from "./workspace-tools/container.ts";
 
 const limitMs = 30_000;
 const maxBytes = EXACT_LIMITS.maxInputBytes;
@@ -28,7 +28,6 @@ export async function workspaceChanges(box: Sandbox, signal: AbortSignal) {
         "--no-renames",
         "--untracked-files=all",
       ],
-      workdir: "/workspace",
       limitMs,
       keep: { head: maxBytes, tail: 0 },
     },
@@ -61,8 +60,8 @@ export GIT_INDEX_FILE="$dir/index" GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OB
 workspace_git() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 if [ "${"$"}{2:-}" = kept ]; then
   mkdir "$dir/objects"
-  export GIT_DIR=/workspace/.git GIT_WORK_TREE=/kept GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
-  export GIT_OBJECT_DIRECTORY="$dir/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES=/workspace/.git/objects
+  export GIT_DIR="$3/.git" GIT_WORK_TREE=/kept GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+  export GIT_OBJECT_DIRECTORY="$dir/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$3/.git/objects"
   workspace_git read-tree "$1"
 else
   workspace_git read-tree HEAD
@@ -108,7 +107,7 @@ done`;
 // Use the recovered tree as our side of the merge. It is already in the worktree after read-tree.
 const restoreTree = String.raw`export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
 # Replace the image's system safe.directory entry for this host-owned mount.
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=/workspace
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$3"
 git unpack-objects -q
 git update-index -q --refresh
 git read-tree -m -u HEAD "$2"
@@ -164,10 +163,7 @@ function succeeded(end: CommandEnd | undefined) {
 
 function workspaceCommand(box: Sandbox, argv: string[], stdin?: Uint8Array) {
   return commandRunner(box)
-    .run(
-      { argv, ...(stdin && { stdin }), workdir: "/workspace", limitMs, keep: { head: 4096, tail: 0 } },
-      AbortSignal.timeout(limitMs),
-    )
+    .run({ argv, ...(stdin && { stdin }), limitMs, keep: { head: 4096, tail: 0 } }, AbortSignal.timeout(limitMs))
     .catch(() => undefined);
 }
 
@@ -259,10 +255,10 @@ export function freshStarts(host: SessionHostOptions) {
   ): Promise<
     { variant: "too_large" } | { variant: "captured"; patch: Uint8Array; tree?: string; pack?: Uint8Array } | undefined
   > {
+    const source = kept ? ["kept", workspaceRoot(p.box)] : [];
     const result = await commandRunner(p.box).run(
       {
-        argv: ["bash", "-eo", "pipefail", "-c", capture, "bash", revision, ...(kept ? ["kept"] : [])],
-        workdir: "/workspace",
+        argv: ["bash", "-eo", "pipefail", "-c", capture, "bash", revision, ...source],
         limitMs,
         keep: { head: kept ? maxBytes * 2 : maxBytes, tail: 0 },
       },
@@ -418,7 +414,7 @@ export function freshStarts(host: SessionHostOptions) {
     }
     if (!work.patch.length) return;
     requireHost(work.pack && work.tree, "unfinished_work_unusable");
-    const resume = `The earlier attempt was interrupted. ${restored}`;
+    const resume = `The earlier attempt was interrupted. ${restored(p.box)}`;
     if (revision === base) {
       const applied = await workspaceCommand(p.box, ["git", "apply", "--whitespace=nowarn", "-"], work.patch);
       const verified =
@@ -432,7 +428,7 @@ export function freshStarts(host: SessionHostOptions) {
     }
     const restoredTree = await workspaceCommand(
       p.box,
-      ["bash", "-eo", "pipefail", "-c", restoreTree, "bash", base, work.tree],
+      ["bash", "-eo", "pipefail", "-c", restoreTree, "bash", base, work.tree, workspaceRoot(p.box)],
       work.pack,
     );
     if (!succeeded(restoredTree)) {
@@ -464,8 +460,7 @@ export function freshStarts(host: SessionHostOptions) {
         note: objection ? earlierObjection(objection, where) : where,
       };
     }
-    const where =
-      "It is in /workspace as uncommitted changes. Resolve conflict markers in any unmerged files shown by `git status`. Keep what both sides meant.";
+    const where = `It is in ${workspaceRoot(writer)} as uncommitted changes. Resolve conflict markers in any unmerged files shown by \`git status\`. Keep what both sides meant.`;
     const note = !objection
       ? `This ticket was tried before. The change was finished but could not ship. ${where} Check the change against the ticket and commit what is good.`
       : earlierObjection(objection, where);
@@ -496,11 +491,11 @@ export function freshStarts(host: SessionHostOptions) {
         return {
           note: `${note} The earlier changes could not be kept. Start from the clean workspace and take a different step.`,
         };
-      if (earlier.patch.length) note += ` ${restored}`;
+      if (earlier.patch.length) note += ` ${restored(writer)}`;
     }
     return { note: `${note} ${goAhead}` };
   }
-  const restored = "Its work is in /workspace as uncommitted changes.";
+  const restored = (box: Sandbox) => `Its work is in ${workspaceRoot(box)} as uncommitted changes.`;
   const goAhead = "Check the work, go on from there and take a different step.";
   return { captureWork, keep, take, goOn, recoverWork };
 }

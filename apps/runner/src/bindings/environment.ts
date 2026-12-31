@@ -98,7 +98,8 @@ export function projectImages(
         opening.use(await serveEnvironments(host, brief));
         return;
       }
-      if (!host.proxy) throw new Error("Set up the sandbox proxy to build a project environment.");
+      if (!host.proxy || !("containerId" in host.proxy))
+        throw new Error("Set up the sandbox proxy to build a project environment.");
       opening.use(
         await serveEnvironments(host, brief, async ({ hosts, ...input }) => {
           const file = settings.proxy?.projectFile;

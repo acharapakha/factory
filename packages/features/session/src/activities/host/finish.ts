@@ -117,7 +117,7 @@ async function keepResearch(host: SessionHostOptions, { content, receipt, output
     const runner = commandRunner(box);
     const read = async (args: string[]) => {
       const end = await runner.run(
-        { argv: ["git", ...args], workdir: "/workspace", limitMs: 5000, keep: { head: 1048576, tail: 0 } },
+        { argv: ["git", ...args], limitMs: 5000, keep: { head: 1048576, tail: 0 } },
         AbortSignal.timeout(6000),
       );
       requireHost(end.kind === "exited" && end.exitCode === 0 && !end.output.dropped, "invalid_report");
@@ -197,9 +197,15 @@ async function freeze(
   );
   const { repository, baseRevision } = content.workspace;
   let summaryDigest: Digest | undefined;
+  let rule: string | undefined;
+  let path: string | undefined;
   const checked = await checkPush(
     {
       ...p.output,
+      finding(id, file) {
+        rule = id;
+        path = file;
+      },
       stage: async (checked, diff) => {
         const summary = { ...checked, ...(checks && { checks }) };
         summaryDigest = hash(canonicalJson(JSON.parse(JSON.stringify(summary))));
@@ -219,7 +225,16 @@ async function freeze(
     (code) => host.report(code),
     signal,
   );
-  if (!checked.ok) throw new Refusal(checked.error.kind);
+  if (!checked.ok) {
+    if (checked.error.kind !== "secret_detected" || !rule) throw new Refusal(checked.error.kind);
+    if (path && (await findingIn(p.output, path, signal).catch(() => "unavailable"))) path = undefined;
+    host.report("secret_detected", path ? `${rule} ${JSON.stringify(path)}` : rule);
+    // Round reasons are ASCII identifiers. Reserve room for the retry timestamp and code.
+    const detail = path && /^[A-Za-z0-9._/-]+$/.test(path) ? `${rule}:${path.replaceAll("/", "~")}` : rule;
+    throw new Refusal("secret_detected", {
+      cause: detail.length <= 85 ? detail : rule.length <= 85 ? rule : undefined,
+    });
+  }
   requireHost(summaryDigest, "summary_missing");
   return summaryDigest;
 }
@@ -308,8 +323,8 @@ export async function finish(
   };
   const writer = content.writer && resources.plan.workspace === "isolated_clone";
   const leftOver = async () =>
-    (await workspaceChanges(box, signal)).filter(({ path, added }) => added || p.carriedPaths?.has(path));
-  let left = now.final && writer ? await leftOver() : [];
+    writer ? (await workspaceChanges(box, signal)).filter(({ path, added }) => added || p.carriedPaths?.has(path)) : [];
+  let left = now.final ? await leftOver() : [];
   // The factory check resets its workspace. Leave the files available for the correction.
   const ran = left.length ? undefined : await check(now);
   let checks = ran?.checks;
@@ -361,7 +376,7 @@ export async function finish(
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
     const next =
       second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
-    const remaining = next && writer ? await leftOver() : left;
+    const remaining = next ? await leftOver() : left;
     let checkCorrection: string | undefined;
     if (
       second &&
@@ -381,7 +396,7 @@ export async function finish(
       now = next;
     }
     if (next?.final || remaining.length) left = remaining;
-    if (writer && !next?.final) preserveWork = true;
+    if (writer && !now.isHelper && !next?.final) preserveWork = true;
     // A file correction and a check correction can each reveal the need for the other.
     note = !askedAboutFiles && next?.final && left.length ? await fileCorrection() : (checkCorrection ?? "");
     if (left.length) askedAboutFiles = true;
@@ -389,10 +404,12 @@ export async function finish(
   if (left.length) {
     host.report(
       left.some(({ path }) => !p.carriedPaths?.has(path)) ? "new_files_uncommitted" : "carried_work_uncommitted",
-      "The writer's result was declined because files are still uncommitted. The workspace is set aside for recovery",
+      now.isHelper
+        ? "The helper left uncommitted files. The workspace is set aside for recovery"
+        : "The writer's result was declined because files are still uncommitted. The workspace is set aside for recovery",
     );
-    // Let stage assessment take its existing no-summary route.
-    now = { ...now, wipCommit: undefined, adoptedHead: undefined };
+    // Let stage assessment take its existing no-summary route for the writer who will close the stage.
+    if (!now.isHelper) now = { ...now, wipCommit: undefined, adoptedHead: undefined };
   }
   const { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, adoptedHead, helperStartHead } = now;
   let summaryDigest: Digest | undefined;
@@ -406,7 +423,12 @@ export async function finish(
     if (content.research) resultDigest = await keepResearch(host, p, lastMessage);
     const stopped = take(await host.containers.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
-    if (isHelper) helperReport = await scanHelperReport(p, lastMessage, !wipCommit);
+    if (isHelper) {
+      const report = left.length
+        ? `The helper left uncommitted files in its workspace, which is set aside for recovery. Check whether the finished change needs those files and ask the operator for access if needed.\n\n${lastMessage}`
+        : lastMessage;
+      helperReport = await scanHelperReport(p, report, !wipCommit);
+    }
     if (wipCommit)
       summaryDigest = await freeze(
         host,

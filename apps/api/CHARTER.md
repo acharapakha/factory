@@ -130,6 +130,8 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   The API checks the private build report again before sending its bounded untrusted text and forbids caching the response.
   Missing or withheld reports leave the reason intact.
 - A verified owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
+  For an instance owner each applied answer, including a repeat, lists the cancelled item's available kept folders.
+  Only the folder matching a writer's saved workspace can include its Claude or Codex conversation ID.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
   The `Factory-Tracker-Status` response header carries an array in response row order, with one row for a single status.
   An observed state is a pair of state and read time.
@@ -445,11 +447,15 @@ Project addition asks the listed trackers that expose `find`, including Linear, 
 A tracker can require an explicit qualifier, as the folder of tickets does, and report an unreadable source before a draft is written.
 An exact match can supply settings even when another tracker needs a login or gives no answer.
 A request can name installed providers for the draft's automatic models.
-Discovery reads the root Node package registry requirements and refuses additions with missing hosts before setup.
-Only a verified owner channel can submit a request that specifies network hosts.
-The list names the hosts that an addition allowed in `found.approvedHosts`; `found.allowedHosts` stays empty for older clients.
-The owner can see which required hosts were missing.
 The launcher checks those IDs against the installed model catalogue before discovery.
+Only the verified owner outside a chat can specify `allowedHosts` or get `internet: open` by omitting the list.
+`RequestProject` stores the decision at acceptance and returns it on every reply.
+Chats, requests with an explicit list and older requests without a stored decision use `internet: listed`.
+Discovery skips package checks for open access.
+For listed access it checks the root Node package registry requirements and refuses additions with missing hosts before setup.
+For listed access, `found.approvedHosts` records the supplied list or an empty list if none was supplied.
+`found.allowedHosts` stays empty for older clients.
+The owner can see which required hosts were missing.
 For a live addition it asks project setup to initialize automatic admission at first activation.
 An ambiguous search reports qualified choices only when matches come from multiple trackers.
 Each qualified choice uses a full name or key that resolves to its team on that tracker.

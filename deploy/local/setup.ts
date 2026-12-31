@@ -6,6 +6,7 @@ import { existsSync, globSync, lstatSync, readdirSync, readFileSync, rmSync, wri
 import { join, relative, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { trackerNamed, trackers } from "../../apps/api/src/bindings/trackers.ts";
+import { OPEN_INTERNET_NOTICE } from "../../packages/contracts/src/words/index.ts";
 import {
   type CodeHostSettings,
   machineDefaults,
@@ -105,6 +106,7 @@ export async function findSetUp(
       `Tickets: ${tickets.name}.${tickets.note ? ` ${tickets.note}` : ""}`,
       `Work: ${ready.map(({ connector }) => connector.name).join(", ")}.`,
       "Merges: a passed review can approve without you. The reviewer uses a different provider from every writer, or a separate read-only session on the sole enabled provider if the project allows it.",
+      OPEN_INTERNET_NOTICE,
     ],
   };
 }

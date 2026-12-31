@@ -9,7 +9,7 @@ import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
-import type { TurnObservation } from "../src/activities/host/index.ts";
+import { savedConversationId, type TurnObservation } from "../src/activities/host/index.ts";
 import { outputBuffer } from "../src/api/index.ts";
 import {
   askTools,
@@ -105,7 +105,8 @@ function writer(root?: string, target = execution, base = revision, provider?: s
     if (path && argv[0] === "bash" && command.workdir === "/workspace") {
       engine.captures++;
       expect([revision, moved]).toContain(argv[6] as string);
-      expect(argv[4]).toContain("GIT_DIR=/workspace/.git GIT_WORK_TREE=/kept");
+      expect(argv[4]).toContain('GIT_DIR="$3/.git" GIT_WORK_TREE=/kept');
+      expect(argv[8]).toBe(command.workdir);
       expect(readFileSync(join(workspace, ".git", "config"), "utf8")).toBe("fresh");
       if (engine.unreadable) exitCode = 1;
       else if (engine.oversized) exitCode = 83;
@@ -146,6 +147,7 @@ function writer(root?: string, target = execution, base = revision, provider?: s
       writeFileSync(file, base === moved ? "target edit" : "base");
       rmSync(extra, { force: true });
     } else if (argv[4]?.includes("git unpack-objects -q")) {
+      expect(argv[8]).toBe(command.workdir);
       expect(stdin).toBeInstanceOf(Uint8Array);
       const { tracked, added, untouched } = JSON.parse(Buffer.from(stdin as Uint8Array).toString());
       if (engine.rejectTree) {
@@ -536,8 +538,14 @@ describe("unfinished writer work", () => {
     expect(next.inputs[0]?.objective.text).toContain("in /workspace as uncommitted changes");
   });
 
+  // Why: Parking renames the workspace and must leave the saved conversation usable there.
   it("takes the writer's work after a normal stop", async () => {
     const f = writer();
+    const { createRuntime } = f.options;
+    f.options.createRuntime = (options) => {
+      const runtime = createRuntime(options);
+      return { ...runtime, restore: (_ref, spec) => runtime.start(spec) };
+    };
     const host = await f.open();
     await host.ready();
     const entered = Promise.withResolvers<void>();
@@ -554,6 +562,9 @@ describe("unfinished writer work", () => {
     const stopped = host.end();
     await expect(running).rejects.toMatchObject({ message: "stopped" });
     await stopped;
+    const [folder] = f.kept();
+    if (!folder) expect.unreachable();
+    expect(await savedConversationId(f.root, execution.fence.runId, folder)).toBe("native");
     const next = writer(f.root, retry);
     await (await next.open()).ready();
     next.restored();
@@ -754,38 +765,47 @@ describe("unfinished writer work", () => {
 
     const next = writer(first.root, retry);
     next.engine.oversized = true;
-    const nextHost = await next.open();
+    const interrupted = await next.open();
+    await interrupted.ready();
+    await interrupted.end();
+
+    const resumed = writer(first.root, third);
+    const nextHost = await resumed.open();
     await nextHost.ready();
-    next.state.turn = async function* () {
-      next.edit("second oversized copy");
-      writeFileSync(next.extra, "second oversized file");
+    resumed.state.turn = async function* () {
+      resumed.edit("second oversized copy");
+      writeFileSync(resumed.extra, "second oversized file");
       yield { type: "error", errorClass: "transient", detail: "container_lost" };
     };
-    await expect(nextHost.run(retry)).rejects.toMatchObject({ type: "turn_lost" });
-    const kept = next.kept().find((path) => readFileSync(join(path, "tracked"), "utf8") === "committed");
+    await expect(nextHost.run(third)).rejects.toMatchObject({ type: "turn_lost" });
+    const kept = resumed.kept().find((path) => readFileSync(join(path, "tracked"), "utf8") === "committed");
     if (!kept) expect.unreachable();
-    expect(next.inputs[0]?.objective.text).toContain("exceeded the handoff size limit");
-    expect(next.inputs[0]?.objective.text).toContain(
+    expect(resumed.inputs[0]?.objective.text).toContain("exceeded the handoff size limit");
+    expect(resumed.inputs[0]?.objective.text).toContain(
       `kept/${dirname(kept).split("/").at(-1)}/${kept.split("/").at(-1)}`,
     );
     expect(readFileSync(join(kept, "new"), "utf8")).toBe("uncommitted");
     await nextHost.end();
 
-    const last = writer(first.root, third);
+    const fourth = { ...retry, fence: { ...retry.fence, generation: 4 }, logicalTurn: turn(4) };
+    const last = writer(first.root, fourth);
     last.engine.oversized = true;
     const lastHost = await last.open();
     await lastHost.ready();
     expect(last.engine.captures).toBe(1);
     expect(readFileSync(last.file, "utf8")).toBe("base");
-    await lastHost.run(third);
-    const second = last.kept().find((path) => path !== kept && existsSync(join(path, "new")));
+    await lastHost.run(fourth);
+    const second = last.kept().find((path) => readFileSync(join(path, "tracked"), "utf8") === "second oversized copy");
     if (!second) expect.unreachable();
+    expect(dirname(second)).toBe(dirname(kept));
     expect(last.inputs[0]?.objective.text).toContain("exceeded the handoff size limit");
     expect(last.inputs[0]?.objective.text).toContain(
       `kept/${dirname(second).split("/").at(-1)}/${second.split("/").at(-1)}`,
     );
     expect(readFileSync(join(second, "new"), "utf8")).toBe("second oversized file");
-    expect(readFileSync(join(kept, "new"), "utf8")).toBe("uncommitted");
+    const earlier = last.kept().find((path) => readFileSync(join(path, "tracked"), "utf8") === "committed");
+    if (!earlier) expect.unreachable();
+    expect(readFileSync(join(earlier, "new"), "utf8")).toBe("uncommitted");
   });
 
   it("retains an unreadable workspace for the next recovery attempt", async () => {

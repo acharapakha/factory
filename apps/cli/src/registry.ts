@@ -32,6 +32,7 @@ export type Outcome =
       readonly result: { readonly kind: string; readonly id: string };
       /** Said instead of naming the result: what happens now, or that the command came to something else than asked. */
       readonly note?: string;
+      readonly lines?: readonly string[];
     }
   | {
       readonly status: "declined";
@@ -301,6 +302,7 @@ export function emptyRegistry(env: NodeJS.ProcessEnv = process.env): Registry {
                 ? JSON.stringify({ status, commandId, project, result: { kind, id } })
                 : `Applied: ${commandId} (${project}). ${note ?? `Result: ${kind} ${id}.`}`,
             );
+            if (!json && outcome.lines) for (const line of outcome.lines) writeLine(io.out, line);
             break;
           }
           case "pending": {

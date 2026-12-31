@@ -107,6 +107,8 @@ A draft launch workspace can also mark when another writing stage follows or whe
   The shared status sentence uses these reports and activity times only in `now`.
 - On `getWorkReason` the SDK passes bounded lines of untrusted build output to the optional `onEnvironmentFailure` callback.
   It ignores a missing or malformed `Factory-Environment-Failure` header.
+- On an applied `takeOverWork` the SDK passes each path and expiry in `Factory-Work-Folder` to `onKeptFolder`.
+  It includes the conversation only when the next entry names `claude` or `codex` and a UUID.
 - On list and status reads the SDK passes the checked `Factory-Tracker-Status` header to the optional `onTrackerStatuses` callback.
   The entries follow response row order and give the tracker state and read time for taken-over work.
   A missing header or entry means the tracker state is unknown.

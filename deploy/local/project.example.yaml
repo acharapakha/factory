@@ -66,6 +66,12 @@ configuration:
       configDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   profileImports: []
 
+# With open, sandboxes and environment builds can send code to any public internet address over HTTP or HTTPS.
+# To limit access to named hosts, change open to listed and set allowedHosts below. An empty list blocks all access.
+# Files without an internet key still use listed.
+internet: open
+# allowedHosts: [registry.npmjs.org]
+
 settings:
   project.parallelism.max_sessions: 1
   # Optional. A limit covers one start, including reviews, returns and resumes. A new start gets a fresh limit.
@@ -75,13 +81,6 @@ settings:
   # spend.hard_cap: { variant: tokens, limit: <positive integer> }
   # spend.hard_cap: { variant: money, limit: { amount: "<positive decimal>", currency: USD } }
   # spend.warn_thresholds: [0.5, 1, 2]
-
-# Keep internet: listed (the default) if this project must not send code elsewhere. Only HTTPS to allowedHosts
-# is allowed. An empty list blocks all access. Only project.yaml can inherit FACTORY_ALLOWED_HOSTS if the list is absent.
-# With internet: open, sandboxes and environment builds ignore the list and can reach the public internet over HTTP
-# and HTTPS. This computer, the local network and cloud metadata addresses stay out of reach.
-# internet: listed
-# allowedHosts: [registry.npmjs.org]
 
 # Optional. Each ticket uses the target commit at admission. Choose at most one
 # image, dockerfile or devcontainer. File paths are relative to the repository.

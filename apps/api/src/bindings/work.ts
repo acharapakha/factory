@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import {
   type ClientPrincipal,
+  formats,
   type NewVersion,
   type OwnerCommand,
   type RunId,
@@ -37,7 +38,11 @@ import {
   type StoredFailedCheck,
   type StoredWait,
 } from "@acharapakha/factory-features/broker/api";
-import { environmentFailure, parkedFolders } from "@acharapakha/factory-features/session/activities/host";
+import {
+  environmentFailure,
+  parkedFolders,
+  savedConversationId,
+} from "@acharapakha/factory-features/session/activities/host";
 import { CANCELLED_WORK_MS, readAgentStatus } from "@acharapakha/factory-features/session/api";
 import {
   acceptCommand,
@@ -162,6 +167,7 @@ function returnedFor(
     case "sent_back":
       return validateId(via) ? returnReason("program", [via], repairRound) : returnReason("person", [], repairRound);
     case "round":
+      if (reason?.startsWith("secret_detected:")) return `returned:round:${reason}`;
       // What follows the colon can be file or check names from the code host.
       return returnReason("round", reason?.split(":").slice(0, 1));
     case "unknown":
@@ -201,6 +207,9 @@ function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Pa
   const isOwnerLogin = !isChat(caller) && caller.verifiedOwnerChannel && isOwner(context);
   return async (reason: WorkReason, { returned, repairRound, failedCheck: check }: Outside): Promise<WorkReason> => {
     const { endReason } = reason;
+    const held = endReason?.match(/^((?:returned:round:|round_retry:[0-9]+:)?secret_detected:[^:]+):(.+)$/);
+    if (held?.[1] && held[2] && (!isOwnerLogin || !(await clean?.(held[2].replaceAll("~", "/")))))
+      return { ...reason, endReason: held[1] };
     if (!check?.names.length || !returned || !endReason?.endsWith(returned)) return reason;
     if (!(isOwnerLogin || check.isPublic) || !(await clean?.([check.names, check.hostNames]))) return reason;
     return {
@@ -687,10 +696,22 @@ export function workBindings(
         const until = Date.parse(item.takenOverAt) + CANCELLED_WORK_MS;
         if (until <= Date.now()) return receipt;
         const kept = await parkedFolders(join(host.data, "projects", context.projectId, "runs"));
-        const paths = runs.flatMap(({ runId }) => kept.get(runId) ?? []);
-        if (!paths.length) return receipt;
-        const header = [new Date(until).toISOString(), ...paths.map(encodeURIComponent)].join(",");
-        if (header.length > MAX_REPORTS_BYTES || !(await clean?.(paths)))
+        const root = join(host.data, context.projectId, "host");
+        const entries: string[] = [];
+        for (const { runId, program, part } of runs) {
+          for (const path of kept.get(runId) ?? []) {
+            entries.push(path);
+            if (part !== "worked" || (program !== "claude" && program !== "codex")) continue;
+            const session = await savedConversationId(root, runId, path);
+            if (session && formats.uuid(session)) entries.push(`${program}:${session}`);
+          }
+        }
+        if (!entries.length) return receipt;
+        const header = [
+          new Date(until).toISOString(),
+          ...entries.map((entry) => (entry.startsWith("/") ? encodeURIComponent(entry) : entry)),
+        ].join(",");
+        if (header.length > MAX_REPORTS_BYTES || !(await clean?.(entries)))
           throw new OperationProblem(
             "POLICY_STORE_UNAVAILABLE",
             "Taken over, but the kept folder paths could not be returned.",

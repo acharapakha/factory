@@ -54,7 +54,7 @@ export class Turn {
     const loss = classifyRuntimeError(report ?? { kind: "timeout" });
     this.notLaunched = !loss.inputPossiblySent;
     for (const type of loss.turnEvents) this.step({ type });
-    return { ...loss, reason: report?.reason };
+    return { ...loss, reason: report?.reason, scanDetail: report?.scanDetail };
   }
 
   async present(

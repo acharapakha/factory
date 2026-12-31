@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { MergeRule } from "@acharapakha/factory-connectors/github";
 import type { CodeHostResult } from "@acharapakha/factory-ports/code-host";
+import { findProject } from "../src/bindings/project-find.ts";
+import { ownerLogin } from "../src/bindings/project-operator.ts";
+import { requestKey, requestPaths, store } from "../src/bindings/project-requests.ts";
 import { main } from "../src/bindings/start.ts";
 import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
 import { shortReads } from "./stand-ins/project-file.ts";
@@ -156,6 +159,48 @@ describe("projects", () => {
     let loginFixture: Awaited<ReturnType<typeof loggedIn>>;
     beforeEach(async () => {
       loginFixture = await loggedIn();
+    });
+
+    it("rechecks package hosts when resuming an addition from before the open default", async () => {
+      const { root, env, token } = loginFixture;
+      const settings = { ...env, FACTORY_TOKEN: token };
+      const { actor, principalScopeId } = await ownerLogin(settings);
+      const request = {
+        instanceId: actor.instanceId,
+        principalScopeId,
+        requestId: crypto.randomUUID(),
+        repository: "octo/docs",
+        linearTeam: "Docs",
+        name: "docs",
+        since: new Date().toISOString(),
+      };
+      await store(root, request);
+      const paths = requestPaths(root, requestKey(request));
+      writeFileSync(paths.draft, "interrupted draft", { mode: 0o600 });
+      const packageHosts = ["registry.npmjs.org"];
+      await findProject([paths.request, manifest, crypto.randomUUID()], settings, async () => example(), {
+        repository: async () => ({
+          ok: true,
+          hostname: "github.com",
+          account: "octo",
+          repo: { owner: "octo", name: "docs" },
+          baseBranch: "main",
+          settings: {
+            connector: "connector-github",
+            connectorInstanceId: "github:gh:github.com:octo",
+            externalRepoId: "octo:docs",
+            baseRef: "main",
+          },
+          packageHosts,
+        }),
+        team: async () => expect.unreachable(),
+      });
+      expect(JSON.parse(readFileSync(paths.found, "utf8"))).toStrictEqual({
+        ok: false,
+        code: "package_hosts_missing",
+        missingHosts: packageHosts,
+      });
+      expect(existsSync(paths.draft)).toBe(false);
     });
 
     // A read covers the entire installation. Reject a program or revoked device before opening the database.

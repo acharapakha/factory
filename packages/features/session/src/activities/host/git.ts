@@ -337,7 +337,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
     requireValid(fields.pop() === "" && fields.length % 3 === 0);
     const files: ChangeSummary["files"] = [];
     /** Each new content with the one that stood in the same file before, if there was one. */
-    const blobs: { readonly id: string; readonly before: string | undefined }[] = [];
+    const blobs: { readonly path: string; readonly id: string; readonly before: string | undefined }[] = [];
     const symlinks = new Set<string>();
     const count = fields.length / 3;
     for (let i = 0; i < count; i++) {
@@ -352,7 +352,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
       if (oldMode === "120000" || mode === "120000") symlinks.add(path);
       if (kind !== "D") {
         requireValid(objectId(blob, length));
-        blobs.push({ id: blob, before: oldMode === "000000" ? undefined : before });
+        blobs.push({ path, id: blob, before: oldMode === "000000" ? undefined : before });
       }
       files.push({
         path,

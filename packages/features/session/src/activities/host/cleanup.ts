@@ -343,7 +343,7 @@ export class Resources {
     if (key) await this.step("proxy_revoke_failed", () => publish(host, key));
     if (network) {
       const proxy = host.proxy;
-      if (key && proxy)
+      if (key && proxy && "containerId" in proxy)
         await this.step("proxy_disconnect_failed", async () => {
           take(
             await containers.disconnectNetwork(

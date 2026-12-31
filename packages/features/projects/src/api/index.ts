@@ -428,6 +428,7 @@ export function newProjectFile(
   const text = stringify({
     projectId: given.projectId,
     approvalCode: false,
+    internet: "open",
     workType: "ticket_with_review",
     ...connections(given.codeHost, given.tracker),
   });
@@ -497,7 +498,7 @@ export function draftProjectFile(
     workType: project.workType,
     approvalCode: launch.approvalCode,
     criticalPaths: launch.criticalPaths.filter(general),
-    allowedHosts: target.allowedHosts ?? [],
+    internet: target.allowedHosts === undefined ? "open" : "listed",
     passthrough: false,
     reviewApproval: launch.reviewApproval,
     settings,

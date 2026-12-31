@@ -27,6 +27,7 @@ import type { Workspace } from "@acharapakha/factory-ports/workspace";
 import type { HostQuestions, TurnUsed } from "../../questions.ts";
 import type { OutputHost } from "./output.ts";
 import type { PushHost, PushInput } from "./push.ts";
+import type { Sandbox } from "./workspace-tools/container.ts";
 
 export type { Pins };
 export type Resume = PortResume<AssemblyReceipt["projectId"], AssemblyReceipt["assignmentId"]>;
@@ -95,6 +96,15 @@ export interface SessionHostOptions {
     | "inspectImage"
   >;
   image: string;
+  /** One OS sandbox per run. Enforce workspace limits even when paths change and keep scratch private. */
+  machine?: {
+    open(options: {
+      workspace: string;
+      scratch: string;
+      env: Readonly<Record<string, string>>;
+      proxyPort?: number;
+    }): Promise<{ runtime: Required<Sandbox["runtime"]>; containerId: string }>;
+  };
   workspace: Workspace;
   /** Dedicated to this host. Install observeTurns in the worker before sending it turns. */
   observer?: Parameters<typeof import("./observer.ts").observations>[0];
@@ -107,7 +117,7 @@ export interface SessionHostOptions {
       model: string,
     ): (failed: boolean) => void;
   };
-  proxy?: { containerId: string; settingsFile: string };
+  proxy?: { settingsFile: string } & ({ containerId: string } | { port: number });
   repository(id: string): Promise<{ path: string; hosts: SandboxHosts }>;
   skill(id: string, digest: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
   readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;

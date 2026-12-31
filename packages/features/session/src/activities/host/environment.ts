@@ -75,6 +75,7 @@ async function buildImage(
   signal: AbortSignal,
 ) {
   const { containers, workspace, projectId } = host;
+  requireHost(host.proxy && "containerId" in host.proxy, "proxy_missing");
   const source = await host.repository(repository);
   const runId = randomUUID();
   const scope = { projectId, runId, assignmentId: runId };
