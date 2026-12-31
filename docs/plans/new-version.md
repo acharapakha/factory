@@ -12,6 +12,7 @@ The transition tests cover decisions and recovery. The API tests exercise author
 Terminal tests check the commands and tool boundary. Only database isolation tests can establish lock behavior.
 Every missing table entry is a rejection. Startup is sent only with a target, idle only while waiting and began only by the launcher.
 Repeating `once-idle` keeps the wait or the due notice. Switching from `now` to `once-idle` pauses starts and checks the tickets again.
+The wait counts agents at work and changes being merged. A ticket that waits for its next try or a free run slot, or has not moved for 30 minutes without an agent, stays open without delaying the update.
 If the ticket list cannot be read, a `once-idle` update returns from `due` to `waiting`.
 
 The checkout launcher watches `new-version.json` after startup. The launcher and API open the same temporary file for exclusive creation, compare the saved state and rename the complete file into place. A new launcher clears an unfinished write under the start lock before the API starts.

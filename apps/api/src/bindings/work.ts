@@ -26,6 +26,7 @@ import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
   ENVIRONMENT_FAILURE_HEADER,
+  isMerged,
   isTaskRefusal,
   notMoving,
   readRoundRetry,
@@ -903,6 +904,17 @@ export function personNeeded(facts: Parameters<typeof statusSentence>[0]) {
   if (facts.work.status.startsWith("parked_") || (action && !readRoundRetry(facts.reason))) return now;
 }
 
+/** Why open work that needs no person doesn't delay an update: no agent is at work and no change is being merged. */
+function notAtWork(facts: Parameters<typeof notMoving>[0], runs: Work["runs"]) {
+  // The runs of a round have ended before its retry is stored. The next try begins after the restart.
+  if (readRoundRetry(facts.reason)) return "Waits for its next try.";
+  if (facts.progress.waitsFor?.kind === "run_slot" && !runs.some(({ reserved }) => reserved))
+    return "Waits for a free run slot.";
+  const merging = facts.work.stage?.stageId === "ship" && !isMerged(facts.progress);
+  // Between two stages there is no agent for a moment, so only a long standstill counts.
+  if (!merging && notMoving(facts, Date.now())) return "No agent is at work, and nothing has moved for 30 minutes.";
+}
+
 export function ticketsBeforeRestart(context: ProjectContext) {
   return readAfterStarts(context, async (read, active, pendingApproval) => {
     const waitingFor: NewVersion["waitingFor"] = [];
@@ -923,15 +935,14 @@ export function ticketsBeforeRestart(context: ProjectContext) {
         continue;
       }
       const work = await read.work(itemId);
-      const why =
-        work &&
-        personNeeded({
-          work: statusOf(context, itemId, work),
-          reason: reasonOf(context, itemId, work, outside(itemId)),
-          progress: progressOf(context, itemId, work, outside(itemId)),
-          openApprovals: (await pendingApproval(itemId)) ? 1 : 0,
-          openQuestion: (await read.openQuestions(itemId)).length > 0,
-        });
+      const facts = work && {
+        work: statusOf(context, itemId, work),
+        reason: reasonOf(context, itemId, work, outside(itemId)),
+        progress: progressOf(context, itemId, work, outside(itemId)),
+        openApprovals: (await pendingApproval(itemId)) ? 1 : 0,
+        openQuestion: (await read.openQuestions(itemId)).length > 0,
+      };
+      const why = facts && (personNeeded(facts) ?? notAtWork(facts, work.runs));
       if (why) staysOpen.push({ ...row, why });
       else waitingFor.push(row);
     }

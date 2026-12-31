@@ -288,7 +288,7 @@ The factory checks at startup and every five minutes. Installed releases cannot 
 Only the installation owner can choose. Leave the factory running in its terminal.
 
 - `new-version now` begins the update with tickets open. The first stop interrupts running agents. Open tickets go on after the restart.
-- `new-version once-idle` pauses new starts across projects. The board names up to ten tickets the factory is waiting for. Tickets waiting for a person or in a stopped project stay open without delaying the update. When the last ticket it waits for ends, the factory updates and resumes the queue.
+- `new-version once-idle` pauses new starts across projects. The board names up to ten tickets the factory is waiting for. It waits for agents at work and changes being merged. Tickets waiting for a person, for their next try after a failure or for a free run slot stay open without delaying the update, and so do those in a stopped project or without an agent and any movement for 30 minutes. A ticket that waits for its next try goes on after the update. When nothing is left to wait for, the factory updates and resumes the queue.
 - `new-version cancel` withdraws the choice. You can also switch to `now` while waiting. Once the update begins, the choice is fixed.
 
 The choice survives a stop or crash. The factory uses the command below for the chosen commit, tries a full start, then stops that start and restarts in the original terminal. The trial checks that workers and runners start but does not prove that they take up work. The API runs during the trial, so it can still update ticket states in the tracker and publish the tickets of an approved plan. It skips the later report on individual tickets.

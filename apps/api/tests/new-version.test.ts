@@ -1,10 +1,11 @@
-import { afterEach, expect, it } from "bun:test";
+import { afterEach, expect, it, mock, spyOn } from "bun:test";
 import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateItemId, validateProjectId, validateWorkStatus } from "@acharapakha/factory-contracts";
 import { createClient } from "@acharapakha/factory-contracts/sdk";
-import { openVersions, transition } from "../src/bindings/new-version.ts";
-import { personNeeded } from "../src/bindings/work.ts";
+import * as db from "@acharapakha/factory-platform-db";
+import { openVersions, readVersion, replaceVersion, transition } from "../src/bindings/new-version.ts";
+import { personNeeded, ticketsBeforeRestart } from "../src/bindings/work.ts";
 import { closeFixtures, privateRoot } from "./fixtures/folder.ts";
 import { baseUrl, serveSdk } from "./fixtures/http.ts";
 import { clientAuth } from "./fixtures/items-service.ts";
@@ -37,7 +38,10 @@ it("keeps the choice only until installation, cancellation or rollback", () => {
   });
 });
 
-afterEach(() => closeFixtures());
+afterEach(() => {
+  mock.restore();
+  return closeFixtures();
+});
 const running = "a".repeat(40);
 const green = { branch: { name: "main" }, workflowRun: { event: "push" }, status: "COMPLETED", conclusion: "SUCCESS" };
 function checkout() {
@@ -311,4 +315,122 @@ it("recognizes questions, approvals, parked work and a run awaiting resume", () 
     expect(personNeeded({ ...facts, openQuestion: true })).toBeTruthy();
     expect(personNeeded({ ...facts, progress: { waitsFor: { kind: "resume" } } })).toBeTruthy();
   }
+});
+
+/** The stored open tickets of an installation, each in the project that its key starts with. */
+function openTickets() {
+  const stage = { stageId: "implement", traversalId: "implement-1", traversalSeq: 1 };
+  const run = { runId: "run-1", assignmentId: "assignment-1", phase: "in_turn", reserved: true };
+  const works = new Map<string, object>();
+  const slots = new Set<string>();
+  type Stored = { minutes?: number; status?: string; runs?: object[]; stageId?: string; roundRetry?: object };
+  const put = (key: string, { minutes = 1, status = "running", runs = [], ...traversal }: Stored = {}) =>
+    works.set(key, {
+      item: { status, revision: 1, endReason: null, ciWaitUntil: null },
+      traversal: { ...stage, ...traversal },
+      movedAt: new Date(Date.now() - minutes * 60_000),
+      runs,
+    });
+  const none = async () => new Map();
+  spyOn(db, "readAfterStarts").mockImplementation(async ({ projectId }, read) =>
+    read(
+      {
+        openIntakes: async () =>
+          [...works.keys()]
+            .filter((key) => key.startsWith(projectId))
+            .map((key) => ({ itemId: `item-${key}`, ticket: { identifier: key } })),
+        work: async (itemId: string) => works.get(itemId.slice("item-".length)),
+        waitingForStep: async () => new Set(),
+        waitingForSlot: async () => slots,
+        openQuestions: async () => [],
+        itemEffects: none,
+        missingWorkflows: async () => new Set(),
+        standstills: none,
+        repairWaits: none,
+        lastReturns: none,
+      } as unknown as db.Reads,
+      true,
+      async () => false,
+    ),
+  );
+  const tickets = async () => {
+    const open = await Promise.all(
+      ["ONE", "TWO"].map((projectId) => ticketsBeforeRestart({ projectId } as unknown as db.ProjectContext)),
+    );
+    return {
+      waitingFor: open.flatMap((group) => group.waitingFor),
+      staysOpen: open.flatMap((group) => group.staysOpen),
+    };
+  };
+  return { put, slots, run, tickets };
+}
+const roundRetry = { at: "2099-01-02T05:04:05.000Z", reason: "task_text_unsafe" };
+
+// Why: the client refused an answer with tickets of two projects, so nobody saw the planned update.
+it("answers the choice and the next question while tickets of several projects are open", async () => {
+  const { env, run } = checkout();
+  const open = openTickets();
+  open.put("ONE-1", { runs: [open.run] });
+  open.put("TWO-1", { runs: [open.run] });
+  open.put("TWO-2", { status: "paused" });
+  const versions = await openVersions(env, owns, open.tickets, run);
+  serve(versions);
+  await versions.look();
+  const { answer } = await choose("once-idle");
+  expect(answer).toMatchObject({
+    state: "waiting",
+    waitingFor: [{ ticket: "ONE-1" }, { ticket: "TWO-1" }],
+    staysOpen: [{ ticket: "TWO-2" }],
+    sentence: expect.stringContaining("Waiting for ONE-1, TWO-1."),
+  });
+  expect(await client().getNewVersion()).toEqual(answer);
+});
+
+// Why: a ticket that failed the same way for hours held back the update that could repair it.
+it("updates while a ticket waits for its next try, and the ticket goes on afterwards", async () => {
+  const { env, origin, run } = checkout();
+  const file = join(env.FACTORY_DATA_ROOT, "new-version.json");
+  const open = openTickets();
+  open.put("ONE-1", { roundRetry });
+  const versions = await openVersions(env, owns, open.tickets, run);
+  serve(versions);
+  await versions.look();
+  expect((await choose("once-idle")).answer).toMatchObject({
+    state: "due",
+    waitingFor: [],
+    staysOpen: [{ ticket: "ONE-1", why: "Waits for its next try." }],
+  });
+  // The launcher takes the choice in this way and starts the new version.
+  const due = readVersion(file);
+  if (due?.state !== "due") expect.unreachable();
+  expect(replaceVersion(file, due, transition(due, { type: "began" }))).toBe(true);
+  env.FACTORY_RUNNING_COMMIT = first.available;
+  const updated = await openVersions(env, owns, open.tickets, run);
+  serve(updated);
+  expect((await client().getNewVersion()).state).toBe("updated");
+  expect(updated.paused()).toBe(false);
+  // Its next try is work that a later update waits for again.
+  open.put("ONE-1", { runs: [open.run] });
+  origin.head = later.available;
+  await updated.look();
+  expect((await choose("once-idle")).answer).toMatchObject({ state: "waiting", waitingFor: [{ ticket: "ONE-1" }] });
+});
+
+// Why: a moment between two stages is no standstill, and a stored wait without an agent must not last for ever.
+it("waits for agents and merges, but not for a full pool or a long standstill", async () => {
+  const open = openTickets();
+  const idle = async () => (await open.tickets()).staysOpen.map(({ why }) => why);
+  open.put("ONE-1");
+  expect(await idle()).toEqual([]);
+  open.put("ONE-1", { minutes: 31 });
+  expect(await idle()).toEqual(["No agent is at work, and nothing has moved for 30 minutes."]);
+  open.put("ONE-1", { minutes: 31, runs: [open.run] });
+  expect(await idle()).toEqual([]);
+  open.put("ONE-1", { minutes: 31, stageId: "ship" });
+  expect(await idle()).toEqual([]);
+  open.put("ONE-1", { minutes: 31, runs: [open.run] });
+  open.slots.add("item-ONE-1");
+  expect(await idle()).toEqual([]);
+  open.put("ONE-1", { runs: [{ ...open.run, phase: "admitting", reserved: false }] });
+  expect(await idle()).toEqual(["Waits for a free run slot."]);
 });

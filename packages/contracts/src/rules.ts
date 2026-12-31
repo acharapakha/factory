@@ -3193,6 +3193,11 @@ function pointer(key: string): string {
 }
 
 const INSTANCE_PROJECTS_SCHEMA = "urn:factory:projects:InstanceProjects:1";
+/** An update of the installation waits for the tickets of all its projects, so each row names its own. */
+const NEW_VERSION_ROWS: Readonly<Record<string, RegExp>> = {
+  "urn:factory:configuration:NewVersion:1": /^\/(?:waitingFor|staysOpen)\/\d+$/,
+  "urn:factory:configuration:ChooseNewVersionResult:1": /^\/answer\/(?:waitingFor|staysOpen)\/\d+$/,
+};
 
 /** Newer values are allowed on the wire. A rule below that depends on a value applies only to these. */
 const PROJECT_STATES: ReadonlySet<unknown> = new Set<InstanceProjectState>([
@@ -3407,7 +3412,8 @@ function instanceProjectRules(
  * `proposalId` beside `disposition`; a tool entry by `outageSafe` beside `audience` and `actors`; a usage entry by `usageId` beside
  * `measurementQuality`; keyed lists by
  * their owner's shape, and any list whose entries are all references; and a project ID by its `projectId` field: one value never spans
- * two projects, wherever in it (ancestor, sibling, array) the project IDs sit.
+ * two projects, wherever in it (ancestor, sibling, array) the project IDs sit. Only the rows of an answer about the
+ * whole installation do: its list of projects, and the open tickets of an update.
  */
 export function checkRules(given: unknown, context: RuleContext = {}): RuleViolation[] {
   const value = knownFields(given, growingAnswer(given, context.schemaId));
@@ -3526,7 +3532,10 @@ export function checkRules(given: unknown, context: RuleContext = {}): RuleViola
   }
   visit(value, "");
   // An instance inventory names each project on its own row.
-  const ids = projectIds(value).filter(([path]) => !instanceCitations.has(path) && !instanceProjectRows?.has(path));
+  const versionRows = context.projectId === undefined ? NEW_VERSION_ROWS[context.schemaId ?? ""] : undefined;
+  const ids = projectIds(value).filter(
+    ([path]) => !instanceCitations.has(path) && !instanceProjectRows?.has(path) && !versionRows?.test(path),
+  );
   const [first] = ids;
   const project = context.projectId ?? first?.[1];
   const source = context.projectId !== undefined ? "the context" : `${first?.[0] || "the root"}`;
