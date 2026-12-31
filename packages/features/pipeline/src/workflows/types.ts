@@ -85,6 +85,8 @@ export interface WorkItemStart extends ItemConfig {
     manifestId?: Id;
     visit?: { stageId: string; traversalSeq: number; traversalId: Id; roundHistory?: RoundHistory };
     committedOutputs: readonly string[];
+    /** Recoveries before this one since the item last stored an output. */
+    earlier?: number;
     /** The approved plan of this visit was being published. */
     publishing?: boolean;
     /** The owner had chosen a direction from the brief of this visit. It is applied unless that brief already counts. */

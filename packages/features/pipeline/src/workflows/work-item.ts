@@ -145,7 +145,11 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
       state.nextStageId = stageId;
       state.traversalSeq = traversalSeq;
       state.closedTraversalId = traversalId;
+      const { earlier = 0 } = recovery;
       if (visit.roundHistory) state.roundHistory = visit.roundHistory;
+      // A visit stores only every third count. Without this each lost workflow would begin again at one.
+      else if (earlier > 0)
+        state.roundHistory = { count: earlier, ends: Array(earlier).fill({ reason: "workflow_failed" }) };
       state.stage = {
         tag: "exited",
         traversal: { itemId, stageId, traversalSeq },

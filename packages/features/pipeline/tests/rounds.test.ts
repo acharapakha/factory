@@ -242,6 +242,34 @@ describe("ticket rounds", () => {
     );
   });
 
+  // Why: each lost workflow takes its count with it, so the same try would be repeated for ever.
+  for (const earlier of [1, 2]) {
+    it(`a ticket recovered ${earlier} times before ${earlier === 2 ? "goes to the design step" : "tries again"}`, async () => {
+      const visit = { stageId: "implement", traversalId: "original", traversalSeq: 7 };
+      const position = { status: "running" as const, revision: 12 };
+      const stored = { execution: "old", effectSeq: 61, manifestId: "man-1", visit, committedOutputs: [] };
+      const recovery = { ...position, ...stored, earlier };
+      await lab.item(
+        { stagePlans: { implement: writer }, recovery },
+        {
+          ...healthy(),
+          "pipeline.readRound.v1": async () => ({ ...position, denied: false, implemented: true }),
+          "pipeline.recordTransition.v1": async ({ itemId }) => ({
+            itemId,
+            revision: ++position.revision,
+            recordedAt: AT,
+          }),
+        },
+        async (item) => {
+          expect((await item.result()).item.tag).toBe("closed");
+          const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+          const entered = records.flatMap((t) => (t.enteredStage ? [t.enteredStage] : []));
+          expect(entered.map((stage) => stage.roundHistory?.count)).toEqual([earlier === 2 ? 3 : undefined]);
+        },
+      );
+    });
+  }
+
   it("a lost dispatch answer waits for host proof under the old traversal and ships once", async () => {
     const { host, fakes } = codeHost(["green"]);
     const factory = healthy();

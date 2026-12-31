@@ -91,9 +91,13 @@ export const restart = declare<[string, string], boolean>(
           where item_id=$1 and output_id='report' and traversal_id=visit->>'traversalId' and visit->>'stageId'='review'),
         'chosen',exists(select from public.research_directions
           where item_id=$1 and choice<>'decline' and traversal_id=visit->>'traversalId'),
-        'committedOutputs',array(select output_id from public.stage_outputs where item_id=$1
-          and traversal_id in (select step->>'traversalId' from jsonb_array_elements(route) step)))),
+        'earlier',(select count(*) from public.outbox r
+          where (r.project_id,r.kind,r.target_ref,r.contract)=(valid.project_id,1,$1,valid.contract)
+            and jsonb_array_length(r.preconditions#>'{start,recovery,committedOutputs}')=cardinality(outputs)),
+        'committedOutputs',outputs)),
       1,statement_timestamp(),statement_timestamp(),0 from valid
+      cross join lateral (select array(select output_id from public.stage_outputs where item_id=$1
+        and traversal_id in (select step->>'traversalId' from jsonb_array_elements(route) step)) as outputs) stored
     where not exists(select from public.outbox where state=1 and target_ref=$1
       and contract='urn:factory:pipeline:OwnerCommand:1' and payload->>'variant'='cancel' and not payload ? 'runId')
     on conflict (project_id,kind,target_ref,topic,dedupe_key) do nothing returning true

@@ -168,6 +168,7 @@ The machine definitions live in `machines/` and their generated tables live in `
   It also says when the owner's choice from the brief of the current visit is stored.
   While a written brief waits for that choice, research stays open without a restart, because a new run would replace what the owner reads.
   A review interrupted before publication keeps its finished report and shows `review` in status.
+  Each recovery says how many came before it since the item last stored an output.
   A queued recovery shows `restart` until the sweep finds the workflow open.
   Missing history blocks recovery until a later sweep can confirm closure.
   A merged item keeps its merge and needs no ticket place while it waits for the target branch or its repair.

@@ -161,6 +161,23 @@ export function summary(facts: Parameters<typeof statusSentence>[0], clock: numb
   return { ...sentence, next: `${sentence.next} ${missing} were not checked.` };
 }
 
+/** The command that cancels the item at the revision shown, or undefined when a cancel isn't offered. */
+export function cancelCommand(
+  { work, reason, progress }: Pick<Facts, "work" | "reason" | "progress">,
+  action: string | undefined,
+  project: string | undefined,
+): string | undefined {
+  return action !== "workflow_missing" &&
+    endWord(work) === undefined &&
+    !(work.status === "received" && reason.endReason) &&
+    work.status !== "stopping" &&
+    !isMerged(progress) &&
+    !readRoundRetry(reason)?.reason.startsWith("main_") &&
+    work.revision !== undefined
+    ? commandLine(project, "cancel", work.itemId, "--revision", work.revision)
+    : undefined;
+}
+
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts, clock = Date.now()): string {
   const { work, progress, review } = facts;
@@ -184,16 +201,7 @@ export function workText(facts: Facts, clock = Date.now()): string {
       : (action === "resume" && work.status !== "paused") || action === "end"
         ? "End the item now"
         : undefined;
-  const cancel =
-    !missing &&
-    !end &&
-    !(work.status === "received" && facts.reason.endReason) &&
-    work.status !== "stopping" &&
-    !isMerged(progress) &&
-    !readRoundRetry(facts.reason)?.reason.startsWith("main_") &&
-    work.revision !== undefined
-      ? commandLine(facts.project, "cancel", work.itemId, "--revision", work.revision)
-      : undefined;
+  const cancel = cancelCommand(facts, action, facts.project);
   // Since when an approval waits is said with it. A pause and a new end of a wait are changes, too, so no step is named.
   const at = !end && facts.approvals?.length ? undefined : work.lastTransitionAt;
   const tracker = trackerLine(work);
