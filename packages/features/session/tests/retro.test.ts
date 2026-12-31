@@ -225,9 +225,7 @@ describe("retro", () => {
       paths: [],
     } as const;
     const { text, labels } = await retroObjective(items, MONDAY + WEEK, async (id) =>
-      id === "try-5"
-        ? { reasons: [{ ...reason, paths: [] }], labels: { ...clean, sensitive: true, sSources: ["review"] } }
-        : null,
+      id === "try-5" ? { reasons: [{ ...reason, paths: [] }], labels: clean } : null,
     );
     const [notice, json, extra] = text.split("\n");
     expect(notice ?? "").toMatch(/untrusted data/);
@@ -243,12 +241,48 @@ describe("retro", () => {
       tokens: 125,
       objections: [reason],
     });
-    expect(labels).toStrictEqual({ untrusted: true, sensitive: true, uSources: ["old"], sSources: ["review"] });
+    expect(labels).toStrictEqual({ untrusted: true, sensitive: false, uSources: ["old"], sSources: [] });
     expect((await retroObjective([], MONDAY, async () => null)).labels).toStrictEqual({
       ...clean,
       untrusted: true,
       uSources: ["factory-retro"],
     });
+  });
+
+  it("keeps numbers and keys without carrying sensitive text or sources into the retro", async () => {
+    const sensitive = { untrusted: true, sensitive: true, uSources: ["hidden"], sSources: ["hidden"] };
+    const change = { ...summary(4), labels: sensitive } as RetroItem["summary"];
+    const tried = item("try", { attempts: [{ counts }], summary: change });
+    const { text, labels } = await retroObjective(
+      [{ ...tried, key: "example", labels: sensitive }],
+      MONDAY + WEEK,
+      async () => ({ reasons: [{ code: "unsure", text: "hidden objection", paths: [] }], labels: sensitive }),
+      [
+        {
+          id: "retro.1",
+          labels: sensitive,
+          resultDigest: `sha256:${"a".repeat(64)}`,
+          state: "done",
+          suggestion: {
+            title: "hidden title",
+            kind: "change",
+            happened: ["example"],
+            change: "Reuse checks",
+            cost: "Two runs",
+            expect: "One run",
+            number: "returns",
+          },
+          measurement: { before: 2, after: 1 },
+        },
+      ],
+    );
+    expect(labels).toStrictEqual({ untrusted: true, sensitive: false, uSources: ["factory-retro"], sSources: [] });
+    expect(text).not.toContain("hidden");
+    const data = JSON.parse(text.split("\n")[1] ?? "");
+    expect(data.omittedSensitive).toEqual({ items: 1, summaries: 1, objections: 1, suggestionTitles: 1 });
+    expect(data.lastWeek.addedLines).toEqual({ value: 5, tries: 1 });
+    expect(data.tickets).toEqual([{ key: "example", tokens: 123, endReason: null, objections: [] }]);
+    expect(data.suggestions).toEqual([{ id: "retro.1", state: "done", number: "returns", before: 2, after: 1 }]);
   });
 
   it("a retro includes answered suggestions with their latest state and measurement", async () => {
@@ -354,7 +388,7 @@ describe("retro", () => {
     });
   });
 
-  it("readRetroObjective collects the objections and labels of every review across rounds and tries", async () => {
+  it("readRetroObjective collects the objections and labels of each non-sensitive review across rounds and tries", async () => {
     const projectId = "11111111-aaaa-4111-8111-111111111111";
     let takenAt: Date | null = null;
     const firstTry = "item-1";
@@ -620,12 +654,13 @@ describe("retro", () => {
     );
     if (!objective) expect.unreachable();
     const data = JSON.parse(objective.text.split("\n")[1] ?? "");
+    expect(data.omittedSensitive.objections).toBe(1);
     expect(data.tickets).toStrictEqual([
       {
         key: "EX-1",
         tokens: 220,
         endReason: "sent_back",
-        objections: [r3, r1, r2],
+        objections: [r3, r2],
       },
     ]);
     expect(data.suggestions).toStrictEqual([
@@ -639,9 +674,9 @@ describe("retro", () => {
     });
     expect(objective.labels).toStrictEqual({
       untrusted: true,
-      sensitive: true,
-      uSources: ["retro-0", "rev-1", "rev-2", "rev-3", "ticket"],
-      sSources: ["secret-review"],
+      sensitive: false,
+      uSources: ["retro-0", "rev-1", "rev-3", "ticket"],
+      sSources: [],
     });
 
     // A later takeover changes both outcomes but keeps the work in its original week.

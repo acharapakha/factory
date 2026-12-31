@@ -387,19 +387,28 @@ type Objections = { readonly reasons: ReviewAnswer["reasons"]; readonly labels: 
 export async function retroObjective(
   items: readonly ObjectiveItem[],
   now: number,
-  objectionsOf: (itemId: string) => Promise<Objections | null>,
+  objectionsOf: (itemId: string) => Promise<Objections | Objections[] | null>,
   suggestions: readonly SuggestionEntry[] = [],
   own: RetroOwn = { instructions: [], entries: [] },
 ) {
   const week = now - WEEK_MS;
   const before = week - WEEK_MS;
   let labels: Labels = { untrusted: true, sensitive: false, uSources: [], sSources: [] };
+  const omittedSensitive = { items: 0, summaries: 0, objections: 0, suggestionTitles: 0 };
+  const include = (source: Labels, kind: keyof typeof omittedSensitive, count = 1) => {
+    if (source.sensitive) {
+      omittedSensitive[kind] += count;
+      return false;
+    }
+    labels = joinLabels(labels, source);
+    return true;
+  };
   const recent = items.filter(({ endMs }) => endedIn(endMs, week, now));
   for (const item of items) {
     if (!endedIn(item.endMs, before, now)) continue;
-    labels = joinLabels(labels, item.labels);
+    include(item.labels, "items");
     if ((item.status === "delivered" || item.status === "closed") && item.summary && !item.summary.truncated)
-      labels = joinLabels(labels, item.summary.labels);
+      include(item.summary.labels, "summaries");
   }
   const ranked = [...Map.groupBy(recent, ({ ticket }) => ticket).values()]
     .flatMap((tries) => {
@@ -416,20 +425,20 @@ export async function retroObjective(
     if (!latest) continue;
     const objections = [];
     for (const { itemId } of ordered) {
-      const review = await objectionsOf(itemId);
-      if (!review) continue;
-      labels = joinLabels(labels, review.labels);
-      objections.push(...review.reasons);
+      const reviews = await objectionsOf(itemId);
+      if (!reviews) continue;
+      for (const { labels, reasons } of Array.isArray(reviews) ? reviews : [reviews]) {
+        if (include(labels, "objections", reasons.length)) objections.push(...reasons);
+      }
     }
     tickets.push({ key: latest.key, tokens, endReason: latest.endReason, objections });
   }
   const answered = suggestions.flatMap(({ id, state, itemId, suggestion, measurement, labels: source }) => {
     if (state === "open") return [];
-    labels = joinLabels(labels, source);
     return [
       {
         id,
-        title: suggestion.title,
+        ...(include(source, "suggestionTitles") && { title: suggestion.title }),
         state,
         itemId,
         number: suggestion.number,
@@ -442,6 +451,7 @@ export async function retroObjective(
   });
   if (!labels.uSources.length) labels = { ...labels, uSources: [RETRO_SOURCE] };
   const data = {
+    omittedSensitive,
     lastWeek: retroNumbers(recent, week, now),
     previousWeek: retroNumbers(items, before, week),
     tickets,
@@ -491,16 +501,13 @@ export function readRetroObjective(
       items,
       now,
       async (itemId) => {
-        const reasons: ReviewAnswer["reasons"][number][] = [];
-        let labels: Labels | null = null;
+        const reviews: Objections[] = [];
         for (const { runId, answer } of await read.reviews(itemId)) {
           if (answer.answer !== "ask_owner") continue;
           const runLabels = await read.reviewLabels(runId);
-          if (!runLabels) continue;
-          labels = labels ? joinLabels(labels, runLabels) : runLabels;
-          reasons.push(...answer.reasons);
+          if (runLabels) reviews.push({ reasons: answer.reasons, labels: runLabels });
         }
-        return labels ? { reasons, labels } : null;
+        return reviews;
       },
       entries,
       own && { instructions: own.instructions, entries: own.entries },
