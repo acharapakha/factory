@@ -9645,6 +9645,12 @@
                   "type": "string",
                   "x-factory-open": true,
                   "x-extensible-enum": [".devcontainer/devcontainer.json", ".devcontainer.json"]
+                },
+                "downReason": {
+                  "description": "Why the programs of a project that is down ended, and whether the factory starts them again. It can quote a program's output, so show it as untrusted plain text. Only the owner's own login gets it.",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000
                 }
               }
             }

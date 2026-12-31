@@ -1029,16 +1029,16 @@ describe("factory", () => {
     expect(noted).toStrictEqual(["start api", "start worker", "start runner-b", "stop runner-b", "stop worker"]);
   });
 
-  // Why: a second start would run a project's worker twice. An owner who ends a project must not wait for its start.
-  it("only one project starts at a time, and it can be ended meanwhile", async () => {
+  // Why: a second start would run a project's worker twice. An owner who ends a project must not wait for its start,
+  // and a start that hangs must not hold up the other projects.
+  it("a project that hangs in its start can be ended, and another one starts meanwhile", async () => {
     const { result, reported } = await serving(async (projects, { log, said }) => {
       const started = projects.start("b", [lasting("worker-b", log), never("runner-b", log)]);
-      expect(await projects.start("c", pair(log, "c"))).toStrictEqual({ is: "refused", because: "busy" });
       expect(await projects.start("b", pair(log, "b"))).toStrictEqual({ is: "refused", because: "running" });
       await said("[runner-b] ready");
+      expect<unknown>(await projects.start("c", pair(log, "c"))).toStrictEqual(both("c"));
       expect(await projects.end("b")).toBe(true);
       expect(await started).toStrictEqual({ is: "failed", reason: "The project was ended." });
-      expect<unknown>(await projects.start("c", pair(log, "c"))).toStrictEqual(both("c"));
       expect(await projects.start("c", pair(log, "c"))).toStrictEqual({ is: "refused", because: "running" });
     });
     if (result !== "stopped") expect.unreachable();
@@ -2783,7 +2783,7 @@ describe("factory", () => {
         writeReadiness(file, JSON.stringify(next));
         expect(read()).toStrictEqual(next);
       }
-      expect(() => writeReadiness(file, JSON.stringify("x".repeat(5000)))).toThrow(
+      expect(() => writeReadiness(file, JSON.stringify("x".repeat(9000)))).toThrow(
         expect.objectContaining({ code: "EACCES" }),
       );
       expect(read()).toStrictEqual({ served: [], ready: [] });

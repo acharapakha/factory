@@ -101,7 +101,7 @@ export function recoveryHome(
   standInFor?: typeof registerPrograms,
   startOverrides: Pick<
     StartSystem,
-    "repository" | "firstProject" | "refreshModels" | "tickets" | "startUpdate" | "execve" | "progress" | "ipc"
+    "repository" | "firstProject" | "refreshModels" | "tickets" | "startUpdate" | "execve" | "progress" | "ipc" | "now"
   > = {},
 ) {
   const user = home();
@@ -442,6 +442,7 @@ export function recoveryHome(
   const notify = () => {
     for (const check of [...watchers]) check();
   };
+  const children = new Map<string, { crash(code: number): void }>();
   let active: AbortController | undefined;
   let openingAdditions: Promise<void> | undefined;
   const stop = () => active?.abort();
@@ -480,9 +481,11 @@ export function recoveryHome(
             },
           );
         }
-        if (line.includes("partner stopped") && !has("survivors")) {
-          put("survivors", readFileSync(join(at.home, "readiness.json"), "utf8"));
-          children.get(`runner ${id(2)}`)?.crash(2);
+        if (line.includes("partner stopped") && !signal.signal.aborted) {
+          const first = !has("survivors");
+          put(first ? "survivors" : "nobody", readFileSync(join(at.home, "readiness.json"), "utf8"));
+          if (first) children.get(`runner ${id(2)}`)?.crash(2);
+          else signal.abort();
         }
       },
       error: (...lines: unknown[]) => {
@@ -490,7 +493,7 @@ export function recoveryHome(
       },
     };
     let pid = 10000;
-    const children = new Map<string, { crash(code: number): void }>();
+    children.clear();
     const supervisor: SupervisorSystem = {
       start(program) {
         const child = Object.assign(new EventEmitter(), {
@@ -698,9 +701,7 @@ export function recoveryHome(
     const result = await runCommand([verb, ...args], ready);
     const text = result.stdout + result.stderr;
     expect(text).toMatch(/The factory runs/);
-    expect(result.status, text).toBe(
-      result.outcome === "incident" || result.outcome === "crash" || result.outcome === "wait" ? 1 : 0,
-    );
+    expect(result.status, text).toBe(result.outcome === "incident" || result.outcome === "wait" ? 1 : 0);
     return { ...result, text, calls: get("calls") };
   };
   const check = async () => {
@@ -897,6 +898,8 @@ export function recoveryHome(
     local,
     localWith,
     onProgram,
+    /** Ends a running worker or runner by itself. */
+    crash: (name: string) => (children.get(name) ?? expect.unreachable(`${name} doesn't run`)).crash(1),
     stop,
     log,
     notify,

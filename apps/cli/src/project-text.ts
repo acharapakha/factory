@@ -38,7 +38,11 @@ export function shownProject(
     ...row,
     ...(problem && { problem: { ...reason, ...(named && { subject }) } as Problem }),
   };
-  const now = [projectText({ ...shown, ...(found && { found }) }, closedBecause)];
+  const now = [
+    row.state === "down" && row.downReason
+      ? `The project's programs don't run. ${row.downReason}`
+      : projectText({ ...shown, ...(found && { found }) }, closedBecause),
+  ];
   const { environment, proposedDevcontainer: path } = row;
   if (environment === "null") {
     now.push("Environment unset.");

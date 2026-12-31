@@ -21,7 +21,7 @@ import {
   requestPaths,
   store,
 } from "../../../apps/api/src/bindings/project-requests.ts";
-import { projectReadiness } from "../../../apps/api/src/bindings/readiness.ts";
+import { type Publication, projectReadiness } from "../../../apps/api/src/bindings/readiness.ts";
 import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
 import { validateProjectId } from "../../../packages/contracts/src/index.ts";
@@ -46,6 +46,7 @@ export interface Readiness {
   readonly served: string[];
   readonly ready: string[];
   readonly names: Record<string, string>;
+  readonly down?: Publication["down"];
   readonly additions: ProjectAdditions;
 }
 
@@ -465,10 +466,16 @@ export async function factory() {
       const id = settings.FACTORY_PROJECTS ?? "";
       const added = id !== PROJECT;
       append("started", `${role} ${id} ${handle.pid}`);
-      if (role === "worker" && once("fail-worker")) {
+      if (role === "worker" && (once("fail-worker") || (!added && has("broken-worker")))) {
         handle.stderr.write("Temporal did not accept this worker\n");
         return handle.finish(1);
       }
+      if (added && role === "runner" && once("fail-added-runner")) {
+        handle.stderr.write("No connection\n");
+        return handle.finish(1);
+      }
+      if (!added && role === "worker") await waitForFlag("slow-worker", handle.stop.signal);
+      if (handle.stop.signal.aborted) return;
       if (role === "runner") put(`places-${id}`, String(settings.FACTORY_AGENT_PLACES));
       if (!added && role === "runner") put("first-profiles", settings.FACTORY_PROFILES ?? "{}");
       if (added && crash(role)) return;
@@ -482,6 +489,7 @@ export async function factory() {
           handle.finish(3);
         }
         if (!added && role === "worker" && once("end-first")) handle.finish(4);
+        if (!added && role === "runner" && once("end-first-runner")) handle.finish(4);
       }, 20);
       handle.cleanup = () => clearInterval(timer);
       handle.line(`${role === "runner" ? "Runner" : "Worker"} ready for ${id} on host ${settings.FACTORY_HOST_ID}`);

@@ -63,7 +63,7 @@ type Closed = NonNullable<InstanceProjects["closedBecause"]>;
 type Entry<Request = ProjectRequest> = { readonly request: Request; readonly state: ProjectRequestState | undefined };
 
 const unavailable = () => new OperationProblem("POLICY_STORE_UNAVAILABLE");
-const nothing: Publication = { served: [], ready: [], names: {}, additions: undefined };
+const nothing: Publication = { served: [], ready: [], names: {}, down: {}, additions: undefined };
 
 function entryAt(folder: string, key: string): Entry | undefined {
   const paths = requestPaths(folder, key);
@@ -559,6 +559,18 @@ export function instanceProjects({
         }
       }
       if (!owner || isChat(caller) || !folder || !visible.includes(projectId) || changing(projectId)) continue;
+      const down = project.state === "down" ? current.down[projectId] : undefined;
+      if (down) {
+        const { notice, output } = down;
+        const whole = output ? `${notice}: ${output}` : notice;
+        if (await clean?.(whole)) project.downReason = whole;
+        else {
+          console.error(`Withheld why project ${projectId} is down because the text did not pass the scan.`);
+          // Whether the factory still tries, and which program ended how, must not go with it.
+          if (output && (await clean?.(notice)))
+            project.downReason = `${notice}. What it said is withheld because it did not pass the secret scan.`;
+        }
+      }
       // The launcher keeps the legacy file alongside projects/ and project-requests/.
       const home = dirname(folder);
       try {

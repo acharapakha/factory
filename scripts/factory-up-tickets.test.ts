@@ -439,6 +439,62 @@ describe("factory up tickets", () => {
       });
     }));
 
+  // Why: the owner can't start a project with an open ticket again, so the ticket stood still until the next start.
+  it("a ticket goes on after the runner of its turn ended, without anybody doing anything", async () =>
+    withStartLock(async () => {
+      let ahead = 0;
+      const factory = recoveryHome(undefined, standInFor, { now: () => Date.now() + ahead });
+      const lab = await Lab.open();
+      registerHomeCleanup(() => lab.close());
+      const ended = Promise.withResolvers<void>();
+      const again = Promise.withResolvers<void>();
+      let runners = 0;
+      factory.onProgram("runner", ({ FACTORY_PROJECTS, FACTORY_HOST_ID }) => {
+        runners += 1;
+        if (runners === 2) again.resolve();
+        return {
+          line: `Runner ready for ${FACTORY_PROJECTS} on host ${FACTORY_HOST_ID}\nAPI confirmed program checks for ${FACTORY_PROJECTS}: 1 passed.`,
+        };
+      });
+      // The first turn is lost with its runner, and nothing answers for the host until there is another one.
+      const turn = standIn("session.runTurn.v1", (world) => async (request) => {
+        if (world.count("session.runTurn.v1") > 1) return run.runTurn(world)(request);
+        world.turnBegun.push(world.reserved(request.logicalTurn, request.fence));
+        await ended.promise;
+        throw failure("turn_lost", {
+          kind: "process_killed",
+          errorClass: "transient",
+          submissionPhase: "submitted",
+          reason: "process_killed",
+        });
+      });
+      const journal = standIn("session.readJournal.v1", (world) => async (request) => {
+        await again.promise;
+        return run.readJournal(world)(request);
+      });
+      const table = [...TABLE.filter(({ name }) => name !== turn.name && name !== journal.name), turn, journal];
+      // The launcher looks around at each notice, and its clock runs fast.
+      const looks = setInterval(() => {
+        ahead += 500;
+        factory.notify();
+      }, 20);
+      registerHomeCleanup(() => clearInterval(looks));
+      const result = await factory.start("up", async () => {
+        await lab.ticket(table, async (ticket) => {
+          await ticket.start();
+          await ticket.world.turnBegun.next();
+          factory.crash("runner");
+          ended.resolve();
+          await ticket.resolve(await ticket.asked(), "approved");
+          expect((await ticket.end()).item.tag).toBe("closed");
+          expect(runners).toBe(2);
+          expect(ticket.world.runs.size).toBe(1);
+          expect(ticket.world.turns.map(({ state }) => state)).toStrictEqual(["abandoned", "committed"]);
+        });
+      });
+      expect(result.text).toContain("runner ended with exit code 1");
+    }));
+
   it("a mirrored repository remains after the factory starts", async () =>
     withStartLock(async () => {
       const factory = recoveryHome(undefined, standInFor);

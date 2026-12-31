@@ -7,6 +7,7 @@ import { type DockerRoom, planCapacity } from "./capacity.ts";
 import type { Claims, LocalProject, Programs } from "./factory.ts";
 import { type Models, saveModels, withMachineModels } from "./models.ts";
 import { type installation, resumeChecks } from "./recovery.ts";
+import { falls } from "./restarts.ts";
 import type { Program, ProgramStage, StartupProgress } from "./supervisor.ts";
 
 /** The API must have confirmed the checks of a project added later by then. */
@@ -105,14 +106,18 @@ export function launch(
   {
     managed,
     trial,
+    updating,
     room,
     refresh,
     checkImage,
     installed,
     onReport,
+    now = Date.now,
   }: {
     readonly managed: boolean;
     readonly trial?: false | "candidate" | "rollback";
+    /** An update waits for this start and goes back to the previous version if it fails. */
+    readonly updating?: boolean;
     readonly room: DockerRoom | undefined;
     /** Finds the models of this machine. The named projects have an open ticket and keep the ones they started with. */
     readonly refresh: (open: readonly string[]) => Promise<Models>;
@@ -120,6 +125,7 @@ export function launch(
     readonly installed?: boolean;
     /** A runner said something about its program checks, so `closed` can have changed. */
     readonly onReport?: () => void;
+    readonly now?: () => number;
   },
   database: { inventory: typeof inventory; directory: typeof directory } = { inventory, directory },
 ) {
@@ -134,12 +140,21 @@ export function launch(
   const waitingForDependencies = new Set<string>();
   let additions: ProjectAdditions = { open: false, because: restored ? "restart_needed" : "maintenance" };
   let cleared = false;
+  const down = falls(now, say);
+  /** Whether even the last project that falls is started again. Otherwise its end is the end of the factory. */
+  let restarting = !trial && !updating;
+  /** The agent places of projects that were started later. */
+  const laterPlaces = new Map<string, number | undefined>();
   const publish = (ready: string[]) => {
     if (cleared) return;
     const names = Object.fromEntries(
       known.flatMap(({ projectId, label }) => (served.includes(projectId) ? [[projectId, label]] : [])),
     );
-    write(file, JSON.stringify({ bootId, served, ready: trial ? [] : ready, names, additions }));
+    const texts = down.texts();
+    write(
+      file,
+      JSON.stringify({ bootId, served, ready: trial ? [] : ready, names, ...(texts && { down: texts }), additions }),
+    );
   };
   /** The last word of this start. Whoever publishes late changes nothing any more. */
   const clear = () => {
@@ -351,15 +366,16 @@ export function launch(
     binding.checkStack(true);
     return [];
   };
-  const onProjectFailure = (id: string) => {
+  const onProjectFailure = (id: string, reason: string) => {
     held.delete(id);
     selected = selected.filter((p) => p.projectId !== id);
     ready = ready.filter((other) => other !== id);
+    if (!trial) down.fell(id, reason);
     publish(ready);
     reportsChanged?.();
     waits.get(id)?.(false);
     // Exit 75 leaves a project selected for recovery, even when it cannot admit new work.
-    return selected.length > 0 || paused.size > 0;
+    return restarting || selected.length > 0 || paused.size > 0;
   };
   const status = () => {
     const skipped = projects.map((p) => p.projectId).filter((id) => !ready.includes(id));
@@ -390,6 +406,8 @@ export function launch(
   ];
   /** Ready projects that take no ticket for the moment, while their programs go on. */
   const held = new Set<string>();
+  /** Projects that a change keeps closed, also if their programs only come back meanwhile. */
+  const closing = new Set<string>();
   /** What an addition may do to a running factory. Repeating a call changes nothing. */
   const added = {
     bootId,
@@ -430,6 +448,7 @@ export function launch(
     pair(p: LocalProject, places: number | undefined): Program[] {
       reviewNotice(p);
       confirmed.delete(p.projectId);
+      laterPlaces.set(p.projectId, places);
       const named = (job: Program): Program => ({ ...rehearse(job), name: `${job.name} ${p.projectId}` });
       return [
         named(jobs.worker(p)),
@@ -456,16 +475,19 @@ export function launch(
     },
     /** No new ticket gets in from here on. Its programs go on until they are ended. */
     hold(id: string) {
+      closing.add(id);
       if (!ready.includes(id)) return;
       const kept = selected.find((p) => p.projectId === id);
       try {
         added.withdraw(id);
       } finally {
+        closing.add(id);
         if (kept) held.add(id);
       }
     },
     /** False if its programs didn't run before, or have ended meanwhile. */
     release(id: string) {
+      closing.delete(id);
       const project = known.find((p) => p.projectId === id);
       if (!project || !held.delete(id)) return false;
       selected = [...selected, project];
@@ -483,17 +505,41 @@ export function launch(
     },
     /** Takes back that it is ready. Its programs end next. */
     withdraw(id: string) {
+      closing.delete(id);
       held.delete(id);
+      down.forget(id);
       selected = selected.filter((p) => p.projectId !== id);
       ready = ready.filter((other) => other !== id);
       publish(ready);
     },
     /** False if its runner said something else than that it serves this project on this machine. */
     admit(project: LocalProject, { ready: lines }: Pick<StartupProgress, "ready">) {
-      if (!isReady(lines.at(-1)?.line, project)) return false;
+      if (down.get(project.projectId) || !isReady(lines.at(-1)?.line, project)) return false;
       // It can be in already, if the last try could not be published.
       selected = [...selected.filter((p) => p.projectId !== project.projectId), project];
       ready = [...ready.filter((id) => id !== project.projectId), project.projectId];
+      return true;
+    },
+    /** This start is no update's concern any more. */
+    restart() {
+      restarting = true;
+    },
+    /** The projects whose programs start again now. */
+    due: () => known.filter((p) => down.isDue(p.projectId)),
+    fall: down.get,
+    fell: down.fell,
+    placesOf: (id: string) => (laterPlaces.has(id) ? laterPlaces.get(id) : states.get(id)?.places),
+    /** Admits a project whose programs had ended. */
+    readmit(project: LocalProject, started: Pick<StartupProgress, "ready">) {
+      const { projectId } = project;
+      if (!isReady(started.ready.at(-1)?.line, project)) return false;
+      down.rose(projectId);
+      added.admit(project, started);
+      if (closing.has(projectId)) {
+        selected = selected.filter((p) => p.projectId !== projectId);
+        ready = ready.filter((id) => id !== projectId);
+        held.add(projectId);
+      }
       return true;
     },
     show(next: ProjectAdditions) {

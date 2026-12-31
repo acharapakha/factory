@@ -60,8 +60,8 @@ export type ProjectStart =
   | { readonly is: "ready"; readonly lines: StartupProgress["ready"] }
   /** One of its programs failed, or the project was ended meanwhile. The other projects go on. */
   | { readonly is: "failed"; readonly reason: string }
-  /** Nothing was started: another project's start is under way, or this project runs or starts already. */
-  | { readonly is: "refused"; readonly because: "busy" | "running" }
+  /** Nothing was started: this project runs or starts already. */
+  | { readonly is: "refused"; readonly because: "running" }
   /** Everything stops, for a reason that isn't this project's. */
   | { readonly is: "stopped" };
 
@@ -74,7 +74,7 @@ export type ProjectStart =
  *     up       --a program fails, end--> ending
  *     ending   --all gone--> down           --start--> starting, which first waits until all are gone
  *
- * One project starts at a time, and a second start is refused. When everything stops, a start under way ends first.
+ * Projects start independently of each other. When everything stops, the starts under way end first.
  */
 export interface Projects {
   /**
@@ -105,8 +105,8 @@ export interface Supervision {
   readonly onReady?: (without: string | undefined, off: readonly string[], projects: Projects) => void;
   /** Called before tearing down the programs still running, even if startup failed. Teardown waits for its answer. */
   readonly onStopping?: () => void | Promise<void>;
-  /** Withdraw the project before stopping its partner. Return true while another project still needs the services. */
-  readonly onProjectFailure?: (id: string) => boolean;
+  /** Withdraw the project before stopping its partner. Return true while this or another project still needs the services. */
+  readonly onProjectFailure?: (id: string, reason: string) => boolean;
   readonly stopWithinMs?: number;
   /** How long an undo command may take before it is killed. Default: 2 min. */
   readonly undoWithinMs?: number;
@@ -298,8 +298,8 @@ export async function supervise(options: Supervision, system: SupervisorSystem =
 
   /** Projects that failed or were ended, until they start again. `gone` settles when their programs have ended. */
   const withdrawn = new Map<string, { readonly reason: string; readonly gone: Promise<void> }>();
-  /** The one project that starts while everything else runs. */
-  let adding: { readonly project: string; readonly settled: Promise<ProjectStart> } | undefined;
+  /** The projects that start while everything else runs. */
+  const adding = new Map<string, Promise<ProjectStart>>();
 
   const members = (project: string) => [...active].filter(({ program }) => program.project === project);
   /** One teardown owns the whole project, including a program still waiting for readiness. */
@@ -319,9 +319,9 @@ export async function supervise(options: Supervision, system: SupervisorSystem =
     if (stopping || (project && withdrawn.has(project))) return;
     if (!project) return finish(error);
     // A project that never became ready serves nothing yet, so its failure is only the answer to its start.
-    if (adding?.project !== project) {
+    if (!adding.has(project)) {
       try {
-        if (!options.onProjectFailure?.(project)) return finish(error);
+        if (!options.onProjectFailure?.(project, error.message)) return finish(error);
         // The callback may have ended this project and even requested a restart.
         if (stopping || !active.has(started)) return;
       } catch (cause) {
@@ -461,7 +461,7 @@ export async function supervise(options: Supervision, system: SupervisorSystem =
     const failure = withdrawn.get(project);
     if (failure) await failure.gone;
     else if (stopping) await withdraw(project, "The factory stopped.");
-    adding = undefined;
+    adding.delete(project);
     if (failure) return { is: "failed", reason: failure.reason };
     return stopping ? { is: "stopped" } : { is: "ready", lines };
   };
@@ -472,10 +472,9 @@ export async function supervise(options: Supervision, system: SupervisorSystem =
       if (programs.some(({ aside, undo }) => aside !== undefined || undo !== undefined))
         throw new Error("A program of a project that starts later can't be an aside or have an undo.");
       if (stopping) return { is: "stopped" };
-      if (adding && adding.project !== project) return { is: "refused", because: "busy" };
-      if (adding || members(project).length) return { is: "refused", because: "running" };
+      if (adding.has(project) || members(project).length) return { is: "refused", because: "running" };
       const { promise: settled, resolve } = Promise.withResolvers<ProjectStart>();
-      adding = { project, settled };
+      adding.set(project, settled);
       // Everything that stops waits for this first, so the newest program ends before those it relies on.
       background.push(settled.then(() => {}));
       resolve(add(project, programs));
@@ -483,7 +482,7 @@ export async function supervise(options: Supervision, system: SupervisorSystem =
     },
     end: async (project) => {
       if (!project) throw new Error("A project name is required.");
-      const starts = adding?.project === project ? adding.settled : undefined;
+      const starts = adding.get(project);
       if (starts && recording.getStore()?.pending)
         throw new Error(`Cannot end project ${project} from the running callback while it starts.`);
       const its = members(project);

@@ -35,6 +35,10 @@ export interface InstanceProjects {
     linearTeam?: ProjectTeamName;
     state: InstanceProjectState;
     since?: Instant;
+    /**
+     * Why the programs of a project that is down ended, and whether the factory starts them again. It can quote a program's output, so show it as untrusted plain text. Only the owner's own login gets it.
+     */
+    downReason?: string;
     found?: {
       repository: ProjectRepository;
       account: string;

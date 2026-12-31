@@ -84,6 +84,7 @@ import { refreshModels, withMachineModels } from "./models.ts";
 import { ownCommand } from "./own.ts";
 import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./projects.ts";
 import { installation, lastProjects, localReport, type recoveryReport, verifiedStorage } from "./recovery.ts";
+import { restarts } from "./restarts.ts";
 import { askLine, firstProject, hasProject, startTickets } from "./setup.ts";
 import { DEFAULT_STOP_WITHIN_MS, type Program, type Projects, type SupervisorSystem, supervise } from "./supervisor.ts";
 import { type Ended, startUpdate, updateCommand } from "./update.ts";
@@ -749,7 +750,7 @@ export function writePrivate(path: string, text: string | Buffer, mode = 0o600):
   }
 }
 /** Room for every change of the readiness, taken while there still is some. */
-const READINESS_BYTES = 4096;
+const READINESS_BYTES = 8192;
 /**
  * Replaces what the API reads about this start. On a full disk it goes into the space that the file already has, so a
  * project can always be withdrawn. JSON may end in spaces. The API takes a half-written answer for none.
@@ -1733,6 +1734,7 @@ export async function up(
     {
       room,
       trial,
+      updating: !!system.progress,
       managed: !!choice.pair,
       installed: installed !== undefined,
       refresh: (open) => (system.refreshModels ?? refreshModels)(at.home, open, { env, signal: stop.signal }, say),
@@ -1744,6 +1746,7 @@ export async function up(
               undefined
           : undefined,
       onReport: () => ready && tellClosed(),
+      ...(system.now && { now: system.now }),
     },
     { inventory: system.inventory ?? inventory, directory: system.directory ?? directory },
   );
@@ -1865,6 +1868,7 @@ export async function up(
     await look();
   };
   let adding: Promise<void> | undefined;
+  let restarting: ReturnType<typeof restarts> | undefined;
   let ready = false;
   const tellClosed = () => void system.progress?.({ closed: boot.closed() });
   // Under the start lock, after the previous API has ended and before the next one starts.
@@ -1928,6 +1932,7 @@ export async function up(
           } finally {
             // The step under way ends with its program. What it writes on this machine is written whole.
             await adding;
+            await restarting?.settled();
           }
         },
         onReady: (without, off, programs) => {
@@ -1937,6 +1942,20 @@ export async function up(
             publish();
           }
           ready = true;
+          // Apart from the queue, so that a slow start of one project holds up nothing that is asked for another.
+          // An update has to see that its trial fails.
+          if (!trial) {
+            boot.added.restart();
+            restarting = restarts({
+              added: boot.added,
+              programs,
+              unchanged,
+              awaitsCommand: (id) => existsSync(join(requestFolder(at), `${id}.control.json`)),
+              signal: stop.signal,
+              say,
+            });
+            stop.signal.addEventListener("abort", poll(restarting.look), { once: true });
+          }
           if (trial || resume || boot.apiOnly()) refuseAdditions();
           else
             adding = takeAdditions(programs).catch((error) => {

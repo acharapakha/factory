@@ -627,7 +627,7 @@ Use a container environment for this setting.
 - Set `internet: listed` to allow only HTTPS to hosts in `allowedHosts`. Files without an `internet` key still use this mode. If the list is absent, only `project.yaml` inherits the comma-separated `FACTORY_ALLOWED_HOSTS`. For no network, use `internet: listed` with `allowedHosts: []` and omit `npmRegistry`. Edits apply to new sandboxes. Existing sandboxes keep their grants.
 - A stack that already ran before the start keeps running after it.
 - `FACTORY_PORT` is the first of the four ports that the factory uses (default `8090`). Choose it before the first start and keep it: open tickets stay with it, and so does the address of the API.
-- Each project runs with one repository, a worker and a runner. If either process fails, its partner stops. Other projects keep running.
+- Each project runs with one repository, a worker and a runner. If either process ends by itself or can't start, its partner stops, and the factory starts both again after 5 seconds. Open tickets go on from their last safe point. Other projects keep running. If they end again, the factory tries after 30 seconds and then after 2 minutes. After the fourth end it stops trying, unless they ran for 10 minutes in between. `project list` then gives the reason. Put it right and start the factory again. If the checkout changed since the start, its programs can't join the running ones, and the reason says so.
 - Finished turns leave files in `~/.factory/data`. Only the Git copies of ended tickets are removed.
 
 `scripts/factory-up.test.ts` covers setup from an empty home, and `scripts/factory-up-tickets.test.ts` covers open tickets through restarts and updates. Both use stand-ins.

@@ -39,6 +39,13 @@ properties:
         linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
         state: { $ref: "urn:factory:projects:InstanceProjectState:1" }
         since: { $ref: "urn:factory:common:Instant:1" }
+        downReason:
+          description: >-
+            Why the programs of a project that is down ended, and whether the factory starts them again. It can quote a
+            program's output, so show it as untrusted plain text. Only the owner's own login gets it.
+          type: string
+          minLength: 1
+          maxLength: 1000
         found:
           type: object
           x-factory-open: true

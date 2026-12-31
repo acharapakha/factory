@@ -158,8 +158,10 @@ export function additionEffects({
     return project;
   }
 
-  function down({ label }: LocalProject) {
-    say(`Project ${label} is set up, but its programs don't run. The next start of the factory tries again.`);
+  function down({ label, projectId }: LocalProject) {
+    // If a program ended, `restarts` starts them again and has said so.
+    const next = added.fall(projectId) ? "" : " The next start of the factory tries again.";
+    say(`Project ${label} is set up, but its programs don't run.${next}`);
     return "down" as const;
   }
 
@@ -178,6 +180,8 @@ export function additionEffects({
     }
     const result = await programs.start(projectId, added.pair(project, places));
     if (result.is === "stopped") return "stopped";
+    // The supervisor tells only this start. From here on it is like an end while they run.
+    if (result.is === "failed" && !signal.aborted) added.fell(projectId, result.reason);
     if (result.is === "ready") {
       const confirmed = await added.confirmed(projectId, signal);
       if (signal.aborted) return "stopped";
@@ -390,6 +394,7 @@ export function additionEffects({
     async start(work, mode, signal) {
       const { projectId, request } = work;
       if (mode === "recover") return recover(projectId, request.name, signal);
+      added.withdraw(projectId);
       await programs.end(projectId);
       if (change.file(work) === "changed") {
         const project = (await read()).find((p) => p.projectId === projectId);
@@ -417,6 +422,8 @@ export function additionEffects({
     if (!added.ready(projectId)) return "down" as const;
     if (await added.confirmed(projectId, signal)) return "ready" as const;
     if (signal.aborted) return "stopped" as const;
+    // One of its programs ended meanwhile, and `restarts` starts them again.
+    if (added.fall(projectId)) return "down" as const;
     added.withdraw(projectId);
     await programs.end(projectId);
     say(`The API confirmed no program checks for project ${name}, so its programs were ended.`);

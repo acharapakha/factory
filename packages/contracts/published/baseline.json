@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:90a4e69da985c28cc142cd2d5f03e28f296287fbfe2e1373a86443203488be0a",
-    "http/v1/openapi.instance.v1.json": "sha256:7c4e7469c948510b8615e13e98961ba59a44cc383eafdc7cf14d42376f6acf01",
-    "compat/v1/openapi.compat.v1.json": "sha256:b263fa776702f9761040520860bda16307c7f613914106550c328513aafbd1fe"
+    "http/v1/openapi.instance.v1.json": "sha256:70b52428231699afcdf1a751aa1290663b3aa12a47872d00f20810321a50341c",
+    "compat/v1/openapi.compat.v1.json": "sha256:0d713c323e6f14b605dce2cec443a5b59395fa1d795456bdfce6c2f89fb26d9d"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:c0d0b94f4a97696a22a0bc5dbeebd24de7ae0887118c153108c48a6d2c56b0c4",
+          "digest": "sha256:ef2df423fcb6489feefa03b6e06a16dae92ac932fba4f8c4e9a3c6f499697721",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9355,6 +9355,12 @@
                       "type": "string",
                       "x-factory-open": true,
                       "x-extensible-enum": [".devcontainer/devcontainer.json", ".devcontainer.json"]
+                    },
+                    "downReason": {
+                      "description": "Why the programs of a project that is down ended, and whether the factory starts them again. It can quote a program's output, so show it as untrusted plain text. Only the owner's own login gets it.",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
                     }
                   }
                 }
