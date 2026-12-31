@@ -279,6 +279,7 @@ const environment = () => ({
   FACTORY_HOST_ID: "mac",
   FACTORY_INSTANCE_ID: "local",
   FACTORY_WORKFLOW_BUILD: "build-1",
+  FACTORY_RUNNER_URL: "http://127.0.0.1:1",
   FACTORY_CLAUDE_PROGRAM: program,
   FACTORY_SANDBOX_IMAGE: `example/sandbox@sha256:${"b".repeat(64)}`,
 });
