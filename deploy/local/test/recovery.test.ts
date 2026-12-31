@@ -256,7 +256,8 @@ describe("recovery", () => {
       /Recovery check: consistent.*Starting runner.*No agent.*Starting worker.*The factory runs without its runner/s,
     );
     onProgram("worker", () => ({ code: 1 }));
-    expect((await run("resume")).stderr).toMatch(/worker ended with exit code 1/);
+    const failed = await start("resume");
+    expect(failed.text).toMatch(/worker ended with exit code 1.*The factory runs/s);
   });
 
   // Why: even a plausible answer is incomplete if the inspection failed. The owner can still see the board.
@@ -1042,10 +1043,10 @@ describe("recovery", () => {
     if (advertised !== undefined) expect.unreachable();
   });
 
-  // A worker crash starts teardown. A pause arriving while the board shuts down cannot authorize a restart.
+  // The end of the API starts teardown. A pause arriving while the board shuts down cannot authorize a restart.
   it("a crashing launcher stops accepting pauses before teardown", async () => {
     const { path, onProgram, at, runCommand } = await managedHome();
-    onProgram("worker", () => ({ line: "Worker ready here", afterReady: 1 }));
+    onProgram("API", () => ({ line: "Listening on loopback", afterReady: 1 }));
     onProgram("stop board", () => {
       const [launcher] = JSON.parse(readFileSync(at.running, "utf8"));
       writeFileSync(path(launcher.maintenance), "pause");
@@ -1053,7 +1054,7 @@ describe("recovery", () => {
     });
     const result = await runCommand(["up"], () => "wait");
     expect(result.stdout).toMatch(/The factory runs.*Stopping board.*pause requested/s);
-    expect(result.stderr).toMatch(/worker ended/);
+    expect(result.stderr).toMatch(/API ended/);
     expect(existsSync(path("resume"))).toBe(false);
   });
 
@@ -1328,9 +1329,11 @@ describe("recovery", () => {
     const additions = { open: false, because: "maintenance" };
     expect(initial).toStrictEqual({ bootId, served, ready: [], names, additions });
     // Whether the queue is open by then depends on when the stand-in looks. Other tests wait for that.
-    const { additions: _, ...admission } = read("admission");
+    const { additions: _, down, ...admission } = read("admission");
     expect(admission).toStrictEqual({ bootId, served, ready: [id(4)], names });
-    expect(read("stop")).toStrictEqual(initial);
+    // Those whose programs ended are started again.
+    expect(Object.keys(down).toSorted()).toStrictEqual([PROJECT, id(3), id(6)]);
+    expect(read("stop")).toStrictEqual({ ...initial, down });
     projectFile(4);
     put("mounted", "");
     expect((await run("resume")).stderr).toMatch(/differ from the last successful setup/);
@@ -1691,7 +1694,7 @@ describe("recovery", () => {
   });
 
   it("keeps the board available when a worker fails and the remaining runner sits out", async () => {
-    const { start, projectFile, read, run, onProgram } = recoveryHome();
+    const { start, projectFile, read, onProgram } = recoveryHome();
     projectFile(2);
     onProgram("runner", () => ({ code: 75 }));
     onProgram("worker", (env) => (env.FACTORY_PROJECTS === PROJECT ? { code: 1 } : { line: "Worker ready here" }));
@@ -1702,12 +1705,10 @@ describe("recovery", () => {
     expect(read("admission").ready).toStrictEqual([]);
 
     onProgram("worker", () => ({ code: 1 }));
-    const failed = await run("up");
-    expect(failed.status).toBe(1);
-    expect(failed.stderr).toMatch(/worker.*ended with exit code 1/);
+    expect((await start("up")).text).toMatch(/worker.*ended with exit code 1.*The factory runs/s);
   });
 
-  it("a worker or runner crash stops its partner and withdraws only their project until the last one fails", async () => {
+  it("a worker or runner crash stops its partner and withdraws only their project, and the factory stays up", async () => {
     const { start, projectFile, read, onProgram } = recoveryHome();
     projectFile(2);
     for (const role of ["worker", "runner"]) {
@@ -1719,7 +1720,8 @@ describe("recovery", () => {
     expect(read("admission").ready).toStrictEqual([PROJECT, id(2)]);
     expect(read("survivors").ready).toStrictEqual([id(2)]);
     expect(read("survivors").served).toStrictEqual([PROJECT, id(2)]);
-    expect(read("stop").ready).toStrictEqual([]);
-    if (!text.includes(`runner ${id(2)} ended with exit code 2`)) expect.unreachable(text);
+    expect([read("nobody").served, read("nobody").ready]).toStrictEqual([[PROJECT, id(2)], []]);
+    expect(read("nobody").down[id(2)].notice).toContain(`runner ${id(2)} ended with exit code 2`);
+    for (const each of [PROJECT, id(2)]) expect(text).toContain(`project ${each} are started again in 5 s`);
   });
 });

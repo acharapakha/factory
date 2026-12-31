@@ -1599,6 +1599,13 @@ const schema45 = {
           linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" },
           state: { $ref: "urn:factory:projects:InstanceProjectState:1" },
           since: { $ref: "urn:factory:common:Instant:1" },
+          downReason: {
+            description:
+              "Why the programs of a project that is down ended, and whether the factory starts them again. It can quote a program's output, so show it as untrusted plain text. Only the owner's own login gets it.",
+            type: "string",
+            minLength: 1,
+            maxLength: 1000,
+          },
           found: {
             type: "object",
             "x-factory-open": true,
@@ -2437,16 +2444,16 @@ function validate24(
                 errors++;
               }
             }
-            if (data3.found !== undefined) {
-              let data13 = data3.found;
-              if (data13 && typeof data13 == "object" && !Array.isArray(data13)) {
-                if (data13.repository === undefined) {
+            if (data3.downReason !== undefined) {
+              let data13 = data3.downReason;
+              if (typeof data13 === "string") {
+                if (func3(data13) > 1000) {
                   const err27 = {
-                    instancePath: instancePath + "/projects/" + i0 + "/found",
-                    schemaPath: "#/properties/projects/items/properties/found/required",
-                    keyword: "required",
-                    params: { missingProperty: "repository" },
-                    message: "must have required property '" + "repository" + "'",
+                    instancePath: instancePath + "/projects/" + i0 + "/downReason",
+                    schemaPath: "#/properties/projects/items/properties/downReason/maxLength",
+                    keyword: "maxLength",
+                    params: { limit: 1000 },
+                    message: "must NOT have more than 1000 characters",
                   };
                   if (vErrors === null) {
                     vErrors = [err27];
@@ -2455,13 +2462,13 @@ function validate24(
                   }
                   errors++;
                 }
-                if (data13.account === undefined) {
+                if (func3(data13) < 1) {
                   const err28 = {
-                    instancePath: instancePath + "/projects/" + i0 + "/found",
-                    schemaPath: "#/properties/projects/items/properties/found/required",
-                    keyword: "required",
-                    params: { missingProperty: "account" },
-                    message: "must have required property '" + "account" + "'",
+                    instancePath: instancePath + "/projects/" + i0 + "/downReason",
+                    schemaPath: "#/properties/projects/items/properties/downReason/minLength",
+                    keyword: "minLength",
+                    params: { limit: 1 },
+                    message: "must NOT have fewer than 1 characters",
                   };
                   if (vErrors === null) {
                     vErrors = [err28];
@@ -2470,28 +2477,32 @@ function validate24(
                   }
                   errors++;
                 }
-                if (data13.baseBranch === undefined) {
-                  const err29 = {
-                    instancePath: instancePath + "/projects/" + i0 + "/found",
-                    schemaPath: "#/properties/projects/items/properties/found/required",
-                    keyword: "required",
-                    params: { missingProperty: "baseBranch" },
-                    message: "must have required property '" + "baseBranch" + "'",
-                  };
-                  if (vErrors === null) {
-                    vErrors = [err29];
-                  } else {
-                    vErrors.push(err29);
-                  }
-                  errors++;
+              } else {
+                const err29 = {
+                  instancePath: instancePath + "/projects/" + i0 + "/downReason",
+                  schemaPath: "#/properties/projects/items/properties/downReason/type",
+                  keyword: "type",
+                  params: { type: "string" },
+                  message: "must be string",
+                };
+                if (vErrors === null) {
+                  vErrors = [err29];
+                } else {
+                  vErrors.push(err29);
                 }
-                if (data13.team === undefined) {
+                errors++;
+              }
+            }
+            if (data3.found !== undefined) {
+              let data14 = data3.found;
+              if (data14 && typeof data14 == "object" && !Array.isArray(data14)) {
+                if (data14.repository === undefined) {
                   const err30 = {
                     instancePath: instancePath + "/projects/" + i0 + "/found",
                     schemaPath: "#/properties/projects/items/properties/found/required",
                     keyword: "required",
-                    params: { missingProperty: "team" },
-                    message: "must have required property '" + "team" + "'",
+                    params: { missingProperty: "repository" },
+                    message: "must have required property '" + "repository" + "'",
                   };
                   if (vErrors === null) {
                     vErrors = [err30];
@@ -2500,13 +2511,13 @@ function validate24(
                   }
                   errors++;
                 }
-                if (data13.profile === undefined) {
+                if (data14.account === undefined) {
                   const err31 = {
                     instancePath: instancePath + "/projects/" + i0 + "/found",
                     schemaPath: "#/properties/projects/items/properties/found/required",
                     keyword: "required",
-                    params: { missingProperty: "profile" },
-                    message: "must have required property '" + "profile" + "'",
+                    params: { missingProperty: "account" },
+                    message: "must have required property '" + "account" + "'",
                   };
                   if (vErrors === null) {
                     vErrors = [err31];
@@ -2515,13 +2526,13 @@ function validate24(
                   }
                   errors++;
                 }
-                if (data13.model === undefined) {
+                if (data14.baseBranch === undefined) {
                   const err32 = {
                     instancePath: instancePath + "/projects/" + i0 + "/found",
                     schemaPath: "#/properties/projects/items/properties/found/required",
                     keyword: "required",
-                    params: { missingProperty: "model" },
-                    message: "must have required property '" + "model" + "'",
+                    params: { missingProperty: "baseBranch" },
+                    message: "must have required property '" + "baseBranch" + "'",
                   };
                   if (vErrors === null) {
                     vErrors = [err32];
@@ -2530,13 +2541,13 @@ function validate24(
                   }
                   errors++;
                 }
-                if (data13.effort === undefined) {
+                if (data14.team === undefined) {
                   const err33 = {
                     instancePath: instancePath + "/projects/" + i0 + "/found",
                     schemaPath: "#/properties/projects/items/properties/found/required",
                     keyword: "required",
-                    params: { missingProperty: "effort" },
-                    message: "must have required property '" + "effort" + "'",
+                    params: { missingProperty: "team" },
+                    message: "must have required property '" + "team" + "'",
                   };
                   if (vErrors === null) {
                     vErrors = [err33];
@@ -2545,13 +2556,13 @@ function validate24(
                   }
                   errors++;
                 }
-                if (data13.workType === undefined) {
+                if (data14.profile === undefined) {
                   const err34 = {
                     instancePath: instancePath + "/projects/" + i0 + "/found",
                     schemaPath: "#/properties/projects/items/properties/found/required",
                     keyword: "required",
-                    params: { missingProperty: "workType" },
-                    message: "must have required property '" + "workType" + "'",
+                    params: { missingProperty: "profile" },
+                    message: "must have required property '" + "profile" + "'",
                   };
                   if (vErrors === null) {
                     vErrors = [err34];
@@ -2560,13 +2571,13 @@ function validate24(
                   }
                   errors++;
                 }
-                if (data13.allowedHosts === undefined) {
+                if (data14.model === undefined) {
                   const err35 = {
                     instancePath: instancePath + "/projects/" + i0 + "/found",
                     schemaPath: "#/properties/projects/items/properties/found/required",
                     keyword: "required",
-                    params: { missingProperty: "allowedHosts" },
-                    message: "must have required property '" + "allowedHosts" + "'",
+                    params: { missingProperty: "model" },
+                    message: "must have required property '" + "model" + "'",
                   };
                   if (vErrors === null) {
                     vErrors = [err35];
@@ -2575,13 +2586,13 @@ function validate24(
                   }
                   errors++;
                 }
-                if (data13.skippedPaths === undefined) {
+                if (data14.effort === undefined) {
                   const err36 = {
                     instancePath: instancePath + "/projects/" + i0 + "/found",
                     schemaPath: "#/properties/projects/items/properties/found/required",
                     keyword: "required",
-                    params: { missingProperty: "skippedPaths" },
-                    message: "must have required property '" + "skippedPaths" + "'",
+                    params: { missingProperty: "effort" },
+                    message: "must have required property '" + "effort" + "'",
                   };
                   if (vErrors === null) {
                     vErrors = [err36];
@@ -2590,11 +2601,56 @@ function validate24(
                   }
                   errors++;
                 }
-                if (data13.repository !== undefined) {
-                  let data14 = data13.repository;
-                  if (typeof data14 === "string") {
-                    if (func3(data14) > 164) {
-                      const err37 = {
+                if (data14.workType === undefined) {
+                  const err37 = {
+                    instancePath: instancePath + "/projects/" + i0 + "/found",
+                    schemaPath: "#/properties/projects/items/properties/found/required",
+                    keyword: "required",
+                    params: { missingProperty: "workType" },
+                    message: "must have required property '" + "workType" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err37];
+                  } else {
+                    vErrors.push(err37);
+                  }
+                  errors++;
+                }
+                if (data14.allowedHosts === undefined) {
+                  const err38 = {
+                    instancePath: instancePath + "/projects/" + i0 + "/found",
+                    schemaPath: "#/properties/projects/items/properties/found/required",
+                    keyword: "required",
+                    params: { missingProperty: "allowedHosts" },
+                    message: "must have required property '" + "allowedHosts" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err38];
+                  } else {
+                    vErrors.push(err38);
+                  }
+                  errors++;
+                }
+                if (data14.skippedPaths === undefined) {
+                  const err39 = {
+                    instancePath: instancePath + "/projects/" + i0 + "/found",
+                    schemaPath: "#/properties/projects/items/properties/found/required",
+                    keyword: "required",
+                    params: { missingProperty: "skippedPaths" },
+                    message: "must have required property '" + "skippedPaths" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err39];
+                  } else {
+                    vErrors.push(err39);
+                  }
+                  errors++;
+                }
+                if (data14.repository !== undefined) {
+                  let data15 = data14.repository;
+                  if (typeof data15 === "string") {
+                    if (func3(data15) > 164) {
+                      const err40 = {
                         instancePath: instancePath + "/projects/" + i0 + "/found/repository",
                         schemaPath: "urn:factory:projects:ProjectRepository:1/maxLength",
                         keyword: "maxLength",
@@ -2602,14 +2658,14 @@ function validate24(
                         message: "must NOT have more than 164 characters",
                       };
                       if (vErrors === null) {
-                        vErrors = [err37];
+                        vErrors = [err40];
                       } else {
-                        vErrors.push(err37);
+                        vErrors.push(err40);
                       }
                       errors++;
                     }
-                    if (!pattern18.test(data14)) {
-                      const err38 = {
+                    if (!pattern18.test(data15)) {
+                      const err41 = {
                         instancePath: instancePath + "/projects/" + i0 + "/found/repository",
                         schemaPath: "urn:factory:projects:ProjectRepository:1/pattern",
                         keyword: "pattern",
@@ -2623,14 +2679,14 @@ function validate24(
                           '"',
                       };
                       if (vErrors === null) {
-                        vErrors = [err38];
+                        vErrors = [err41];
                       } else {
-                        vErrors.push(err38);
+                        vErrors.push(err41);
                       }
                       errors++;
                     }
                   } else {
-                    const err39 = {
+                    const err42 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/repository",
                       schemaPath: "urn:factory:projects:ProjectRepository:1/type",
                       keyword: "type",
@@ -2638,18 +2694,18 @@ function validate24(
                       message: "must be string",
                     };
                     if (vErrors === null) {
-                      vErrors = [err39];
+                      vErrors = [err42];
                     } else {
-                      vErrors.push(err39);
+                      vErrors.push(err42);
                     }
                     errors++;
                   }
                 }
-                if (data13.account !== undefined) {
-                  let data15 = data13.account;
-                  if (typeof data15 === "string") {
-                    if (!pattern22.test(data15)) {
-                      const err40 = {
+                if (data14.account !== undefined) {
+                  let data16 = data14.account;
+                  if (typeof data16 === "string") {
+                    if (!pattern22.test(data16)) {
+                      const err43 = {
                         instancePath: instancePath + "/projects/" + i0 + "/found/account",
                         schemaPath: "#/properties/projects/items/properties/found/properties/account/pattern",
                         keyword: "pattern",
@@ -2657,14 +2713,14 @@ function validate24(
                         message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$" + '"',
                       };
                       if (vErrors === null) {
-                        vErrors = [err40];
+                        vErrors = [err43];
                       } else {
-                        vErrors.push(err40);
+                        vErrors.push(err43);
                       }
                       errors++;
                     }
                   } else {
-                    const err41 = {
+                    const err44 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/account",
                       schemaPath: "#/properties/projects/items/properties/found/properties/account/type",
                       keyword: "type",
@@ -2672,18 +2728,18 @@ function validate24(
                       message: "must be string",
                     };
                     if (vErrors === null) {
-                      vErrors = [err41];
+                      vErrors = [err44];
                     } else {
-                      vErrors.push(err41);
+                      vErrors.push(err44);
                     }
                     errors++;
                   }
                 }
-                if (data13.baseBranch !== undefined) {
-                  let data16 = data13.baseBranch;
-                  if (typeof data16 === "string") {
-                    if (func3(data16) > 255) {
-                      const err42 = {
+                if (data14.baseBranch !== undefined) {
+                  let data17 = data14.baseBranch;
+                  if (typeof data17 === "string") {
+                    if (func3(data17) > 255) {
+                      const err45 = {
                         instancePath: instancePath + "/projects/" + i0 + "/found/baseBranch",
                         schemaPath: "urn:factory:tools:GitBranchName:1/maxLength",
                         keyword: "maxLength",
@@ -2691,14 +2747,14 @@ function validate24(
                         message: "must NOT have more than 255 characters",
                       };
                       if (vErrors === null) {
-                        vErrors = [err42];
+                        vErrors = [err45];
                       } else {
-                        vErrors.push(err42);
+                        vErrors.push(err45);
                       }
                       errors++;
                     }
-                    if (!pattern23.test(data16)) {
-                      const err43 = {
+                    if (!pattern23.test(data17)) {
+                      const err46 = {
                         instancePath: instancePath + "/projects/" + i0 + "/found/baseBranch",
                         schemaPath: "urn:factory:tools:GitBranchName:1/pattern",
                         keyword: "pattern",
@@ -2712,14 +2768,14 @@ function validate24(
                           '"',
                       };
                       if (vErrors === null) {
-                        vErrors = [err43];
+                        vErrors = [err46];
                       } else {
-                        vErrors.push(err43);
+                        vErrors.push(err46);
                       }
                       errors++;
                     }
                   } else {
-                    const err44 = {
+                    const err47 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/baseBranch",
                       schemaPath: "urn:factory:tools:GitBranchName:1/type",
                       keyword: "type",
@@ -2727,18 +2783,18 @@ function validate24(
                       message: "must be string",
                     };
                     if (vErrors === null) {
-                      vErrors = [err44];
+                      vErrors = [err47];
                     } else {
-                      vErrors.push(err44);
+                      vErrors.push(err47);
                     }
                     errors++;
                   }
                 }
-                if (data13.team !== undefined) {
+                if (data14.team !== undefined) {
                   if (
-                    !validate25(data13.team, {
+                    !validate25(data14.team, {
                       instancePath: instancePath + "/projects/" + i0 + "/found/team",
-                      parentData: data13,
+                      parentData: data14,
                       parentDataProperty: "team",
                       rootData,
                       dynamicAnchors,
@@ -2748,11 +2804,11 @@ function validate24(
                     errors = vErrors.length;
                   }
                 }
-                if (data13.profile !== undefined) {
-                  let data18 = data13.profile;
-                  if (typeof data18 === "string") {
-                    if (!pattern5.test(data18)) {
-                      const err45 = {
+                if (data14.profile !== undefined) {
+                  let data19 = data14.profile;
+                  if (typeof data19 === "string") {
+                    if (!pattern5.test(data19)) {
+                      const err48 = {
                         instancePath: instancePath + "/projects/" + i0 + "/found/profile",
                         schemaPath: "urn:factory:common:Id:1/pattern",
                         keyword: "pattern",
@@ -2760,14 +2816,14 @@ function validate24(
                         message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
                       };
                       if (vErrors === null) {
-                        vErrors = [err45];
+                        vErrors = [err48];
                       } else {
-                        vErrors.push(err45);
+                        vErrors.push(err48);
                       }
                       errors++;
                     }
                   } else {
-                    const err46 = {
+                    const err49 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/profile",
                       schemaPath: "urn:factory:common:Id:1/type",
                       keyword: "type",
@@ -2775,18 +2831,18 @@ function validate24(
                       message: "must be string",
                     };
                     if (vErrors === null) {
-                      vErrors = [err46];
+                      vErrors = [err49];
                     } else {
-                      vErrors.push(err46);
+                      vErrors.push(err49);
                     }
                     errors++;
                   }
                 }
-                if (data13.model !== undefined) {
-                  let data19 = data13.model;
-                  if (typeof data19 === "string") {
-                    if (!pattern5.test(data19)) {
-                      const err47 = {
+                if (data14.model !== undefined) {
+                  let data20 = data14.model;
+                  if (typeof data20 === "string") {
+                    if (!pattern5.test(data20)) {
+                      const err50 = {
                         instancePath: instancePath + "/projects/" + i0 + "/found/model",
                         schemaPath: "urn:factory:common:Id:1/pattern",
                         keyword: "pattern",
@@ -2794,14 +2850,14 @@ function validate24(
                         message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
                       };
                       if (vErrors === null) {
-                        vErrors = [err47];
+                        vErrors = [err50];
                       } else {
-                        vErrors.push(err47);
+                        vErrors.push(err50);
                       }
                       errors++;
                     }
                   } else {
-                    const err48 = {
+                    const err51 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/model",
                       schemaPath: "urn:factory:common:Id:1/type",
                       keyword: "type",
@@ -2809,18 +2865,18 @@ function validate24(
                       message: "must be string",
                     };
                     if (vErrors === null) {
-                      vErrors = [err48];
+                      vErrors = [err51];
                     } else {
-                      vErrors.push(err48);
+                      vErrors.push(err51);
                     }
                     errors++;
                   }
                 }
-                if (data13.effort !== undefined) {
-                  let data20 = data13.effort;
-                  if (typeof data20 === "string") {
-                    if (!pattern5.test(data20)) {
-                      const err49 = {
+                if (data14.effort !== undefined) {
+                  let data21 = data14.effort;
+                  if (typeof data21 === "string") {
+                    if (!pattern5.test(data21)) {
+                      const err52 = {
                         instancePath: instancePath + "/projects/" + i0 + "/found/effort",
                         schemaPath: "urn:factory:common:Id:1/pattern",
                         keyword: "pattern",
@@ -2828,14 +2884,14 @@ function validate24(
                         message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
                       };
                       if (vErrors === null) {
-                        vErrors = [err49];
+                        vErrors = [err52];
                       } else {
-                        vErrors.push(err49);
+                        vErrors.push(err52);
                       }
                       errors++;
                     }
                   } else {
-                    const err50 = {
+                    const err53 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/effort",
                       schemaPath: "urn:factory:common:Id:1/type",
                       keyword: "type",
@@ -2843,18 +2899,18 @@ function validate24(
                       message: "must be string",
                     };
                     if (vErrors === null) {
-                      vErrors = [err50];
+                      vErrors = [err53];
                     } else {
-                      vErrors.push(err50);
+                      vErrors.push(err53);
                     }
                     errors++;
                   }
                 }
-                if (data13.workType !== undefined) {
-                  let data21 = data13.workType;
-                  if (typeof data21 === "string") {
-                    if (!pattern5.test(data21)) {
-                      const err51 = {
+                if (data14.workType !== undefined) {
+                  let data22 = data14.workType;
+                  if (typeof data22 === "string") {
+                    if (!pattern5.test(data22)) {
+                      const err54 = {
                         instancePath: instancePath + "/projects/" + i0 + "/found/workType",
                         schemaPath: "urn:factory:common:Id:1/pattern",
                         keyword: "pattern",
@@ -2862,71 +2918,19 @@ function validate24(
                         message: 'must match pattern "' + "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" + '"',
                       };
                       if (vErrors === null) {
-                        vErrors = [err51];
+                        vErrors = [err54];
                       } else {
-                        vErrors.push(err51);
+                        vErrors.push(err54);
                       }
                       errors++;
                     }
                   } else {
-                    const err52 = {
+                    const err55 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/workType",
                       schemaPath: "urn:factory:common:Id:1/type",
                       keyword: "type",
                       params: { type: "string" },
                       message: "must be string",
-                    };
-                    if (vErrors === null) {
-                      vErrors = [err52];
-                    } else {
-                      vErrors.push(err52);
-                    }
-                    errors++;
-                  }
-                }
-                if (data13.allowedHosts !== undefined) {
-                  let data22 = data13.allowedHosts;
-                  if (Array.isArray(data22)) {
-                    if (data22.length > 0) {
-                      const err53 = {
-                        instancePath: instancePath + "/projects/" + i0 + "/found/allowedHosts",
-                        schemaPath: "#/properties/projects/items/properties/found/properties/allowedHosts/maxItems",
-                        keyword: "maxItems",
-                        params: { limit: 0 },
-                        message: "must NOT have more than 0 items",
-                      };
-                      if (vErrors === null) {
-                        vErrors = [err53];
-                      } else {
-                        vErrors.push(err53);
-                      }
-                      errors++;
-                    }
-                    const len1 = data22.length;
-                    for (let i1 = 0; i1 < len1; i1++) {
-                      if (typeof data22[i1] !== "string") {
-                        const err54 = {
-                          instancePath: instancePath + "/projects/" + i0 + "/found/allowedHosts/" + i1,
-                          schemaPath: "#/properties/projects/items/properties/found/properties/allowedHosts/items/type",
-                          keyword: "type",
-                          params: { type: "string" },
-                          message: "must be string",
-                        };
-                        if (vErrors === null) {
-                          vErrors = [err54];
-                        } else {
-                          vErrors.push(err54);
-                        }
-                        errors++;
-                      }
-                    }
-                  } else {
-                    const err55 = {
-                      instancePath: instancePath + "/projects/" + i0 + "/found/allowedHosts",
-                      schemaPath: "#/properties/projects/items/properties/found/properties/allowedHosts/type",
-                      keyword: "type",
-                      params: { type: "array" },
-                      message: "must be array",
                     };
                     if (vErrors === null) {
                       vErrors = [err55];
@@ -2936,16 +2940,16 @@ function validate24(
                     errors++;
                   }
                 }
-                if (data13.approvedHosts !== undefined) {
-                  let data24 = data13.approvedHosts;
-                  if (Array.isArray(data24)) {
-                    if (data24.length > 12) {
+                if (data14.allowedHosts !== undefined) {
+                  let data23 = data14.allowedHosts;
+                  if (Array.isArray(data23)) {
+                    if (data23.length > 0) {
                       const err56 = {
-                        instancePath: instancePath + "/projects/" + i0 + "/found/approvedHosts",
-                        schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/maxItems",
+                        instancePath: instancePath + "/projects/" + i0 + "/found/allowedHosts",
+                        schemaPath: "#/properties/projects/items/properties/found/properties/allowedHosts/maxItems",
                         keyword: "maxItems",
-                        params: { limit: 12 },
-                        message: "must NOT have more than 12 items",
+                        params: { limit: 0 },
+                        message: "must NOT have more than 0 items",
                       };
                       if (vErrors === null) {
                         vErrors = [err56];
@@ -2954,12 +2958,64 @@ function validate24(
                       }
                       errors++;
                     }
-                    const len2 = data24.length;
+                    const len1 = data23.length;
+                    for (let i1 = 0; i1 < len1; i1++) {
+                      if (typeof data23[i1] !== "string") {
+                        const err57 = {
+                          instancePath: instancePath + "/projects/" + i0 + "/found/allowedHosts/" + i1,
+                          schemaPath: "#/properties/projects/items/properties/found/properties/allowedHosts/items/type",
+                          keyword: "type",
+                          params: { type: "string" },
+                          message: "must be string",
+                        };
+                        if (vErrors === null) {
+                          vErrors = [err57];
+                        } else {
+                          vErrors.push(err57);
+                        }
+                        errors++;
+                      }
+                    }
+                  } else {
+                    const err58 = {
+                      instancePath: instancePath + "/projects/" + i0 + "/found/allowedHosts",
+                      schemaPath: "#/properties/projects/items/properties/found/properties/allowedHosts/type",
+                      keyword: "type",
+                      params: { type: "array" },
+                      message: "must be array",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err58];
+                    } else {
+                      vErrors.push(err58);
+                    }
+                    errors++;
+                  }
+                }
+                if (data14.approvedHosts !== undefined) {
+                  let data25 = data14.approvedHosts;
+                  if (Array.isArray(data25)) {
+                    if (data25.length > 12) {
+                      const err59 = {
+                        instancePath: instancePath + "/projects/" + i0 + "/found/approvedHosts",
+                        schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/maxItems",
+                        keyword: "maxItems",
+                        params: { limit: 12 },
+                        message: "must NOT have more than 12 items",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err59];
+                      } else {
+                        vErrors.push(err59);
+                      }
+                      errors++;
+                    }
+                    const len2 = data25.length;
                     for (let i2 = 0; i2 < len2; i2++) {
-                      let data25 = data24[i2];
-                      if (typeof data25 === "string") {
-                        if (func3(data25) > 253) {
-                          const err57 = {
+                      let data26 = data25[i2];
+                      if (typeof data26 === "string") {
+                        if (func3(data26) > 253) {
+                          const err60 = {
                             instancePath: instancePath + "/projects/" + i0 + "/found/approvedHosts/" + i2,
                             schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/items/maxLength",
                             keyword: "maxLength",
@@ -2967,14 +3023,14 @@ function validate24(
                             message: "must NOT have more than 253 characters",
                           };
                           if (vErrors === null) {
-                            vErrors = [err57];
+                            vErrors = [err60];
                           } else {
-                            vErrors.push(err57);
+                            vErrors.push(err60);
                           }
                           errors++;
                         }
-                        if (!pattern30.test(data25)) {
-                          const err58 = {
+                        if (!pattern30.test(data26)) {
+                          const err61 = {
                             instancePath: instancePath + "/projects/" + i0 + "/found/approvedHosts/" + i2,
                             schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/items/pattern",
                             keyword: "pattern",
@@ -2988,14 +3044,14 @@ function validate24(
                               '"',
                           };
                           if (vErrors === null) {
-                            vErrors = [err58];
+                            vErrors = [err61];
                           } else {
-                            vErrors.push(err58);
+                            vErrors.push(err61);
                           }
                           errors++;
                         }
                       } else {
-                        const err59 = {
+                        const err62 = {
                           instancePath: instancePath + "/projects/" + i0 + "/found/approvedHosts/" + i2,
                           schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/items/type",
                           keyword: "type",
@@ -3003,25 +3059,25 @@ function validate24(
                           message: "must be string",
                         };
                         if (vErrors === null) {
-                          vErrors = [err59];
+                          vErrors = [err62];
                         } else {
-                          vErrors.push(err59);
+                          vErrors.push(err62);
                         }
                         errors++;
                       }
                     }
-                    let i3 = data24.length;
+                    let i3 = data25.length;
                     let j0;
                     if (i3 > 1) {
                       const indices0 = {};
                       for (; i3--; ) {
-                        let item0 = data24[i3];
+                        let item0 = data25[i3];
                         if (typeof item0 !== "string") {
                           continue;
                         }
                         if (typeof indices0[item0] == "number") {
                           j0 = indices0[item0];
-                          const err60 = {
+                          const err63 = {
                             instancePath: instancePath + "/projects/" + i0 + "/found/approvedHosts",
                             schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/uniqueItems",
                             keyword: "uniqueItems",
@@ -3029,9 +3085,9 @@ function validate24(
                             message: "must NOT have duplicate items (items ## " + j0 + " and " + i3 + " are identical)",
                           };
                           if (vErrors === null) {
-                            vErrors = [err60];
+                            vErrors = [err63];
                           } else {
-                            vErrors.push(err60);
+                            vErrors.push(err63);
                           }
                           errors++;
                           break;
@@ -3040,7 +3096,7 @@ function validate24(
                       }
                     }
                   } else {
-                    const err61 = {
+                    const err64 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/approvedHosts",
                       schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/type",
                       keyword: "type",
@@ -3048,18 +3104,18 @@ function validate24(
                       message: "must be array",
                     };
                     if (vErrors === null) {
-                      vErrors = [err61];
+                      vErrors = [err64];
                     } else {
-                      vErrors.push(err61);
+                      vErrors.push(err64);
                     }
                     errors++;
                   }
                 }
-                if (data13.packageHosts !== undefined) {
-                  let data26 = data13.packageHosts;
-                  if (Array.isArray(data26)) {
-                    if (data26.length > 12) {
-                      const err62 = {
+                if (data14.packageHosts !== undefined) {
+                  let data27 = data14.packageHosts;
+                  if (Array.isArray(data27)) {
+                    if (data27.length > 12) {
+                      const err65 = {
                         instancePath: instancePath + "/projects/" + i0 + "/found/packageHosts",
                         schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/maxItems",
                         keyword: "maxItems",
@@ -3067,18 +3123,18 @@ function validate24(
                         message: "must NOT have more than 12 items",
                       };
                       if (vErrors === null) {
-                        vErrors = [err62];
+                        vErrors = [err65];
                       } else {
-                        vErrors.push(err62);
+                        vErrors.push(err65);
                       }
                       errors++;
                     }
-                    const len3 = data26.length;
+                    const len3 = data27.length;
                     for (let i4 = 0; i4 < len3; i4++) {
-                      let data27 = data26[i4];
-                      if (typeof data27 === "string") {
-                        if (func3(data27) > 253) {
-                          const err63 = {
+                      let data28 = data27[i4];
+                      if (typeof data28 === "string") {
+                        if (func3(data28) > 253) {
+                          const err66 = {
                             instancePath: instancePath + "/projects/" + i0 + "/found/packageHosts/" + i4,
                             schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/items/maxLength",
                             keyword: "maxLength",
@@ -3086,14 +3142,14 @@ function validate24(
                             message: "must NOT have more than 253 characters",
                           };
                           if (vErrors === null) {
-                            vErrors = [err63];
+                            vErrors = [err66];
                           } else {
-                            vErrors.push(err63);
+                            vErrors.push(err66);
                           }
                           errors++;
                         }
-                        if (!pattern30.test(data27)) {
-                          const err64 = {
+                        if (!pattern30.test(data28)) {
+                          const err67 = {
                             instancePath: instancePath + "/projects/" + i0 + "/found/packageHosts/" + i4,
                             schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/items/pattern",
                             keyword: "pattern",
@@ -3107,14 +3163,14 @@ function validate24(
                               '"',
                           };
                           if (vErrors === null) {
-                            vErrors = [err64];
+                            vErrors = [err67];
                           } else {
-                            vErrors.push(err64);
+                            vErrors.push(err67);
                           }
                           errors++;
                         }
                       } else {
-                        const err65 = {
+                        const err68 = {
                           instancePath: instancePath + "/projects/" + i0 + "/found/packageHosts/" + i4,
                           schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/items/type",
                           keyword: "type",
@@ -3122,25 +3178,25 @@ function validate24(
                           message: "must be string",
                         };
                         if (vErrors === null) {
-                          vErrors = [err65];
+                          vErrors = [err68];
                         } else {
-                          vErrors.push(err65);
+                          vErrors.push(err68);
                         }
                         errors++;
                       }
                     }
-                    let i5 = data26.length;
+                    let i5 = data27.length;
                     let j1;
                     if (i5 > 1) {
                       const indices1 = {};
                       for (; i5--; ) {
-                        let item1 = data26[i5];
+                        let item1 = data27[i5];
                         if (typeof item1 !== "string") {
                           continue;
                         }
                         if (typeof indices1[item1] == "number") {
                           j1 = indices1[item1];
-                          const err66 = {
+                          const err69 = {
                             instancePath: instancePath + "/projects/" + i0 + "/found/packageHosts",
                             schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/uniqueItems",
                             keyword: "uniqueItems",
@@ -3148,9 +3204,9 @@ function validate24(
                             message: "must NOT have duplicate items (items ## " + j1 + " and " + i5 + " are identical)",
                           };
                           if (vErrors === null) {
-                            vErrors = [err66];
+                            vErrors = [err69];
                           } else {
-                            vErrors.push(err66);
+                            vErrors.push(err69);
                           }
                           errors++;
                           break;
@@ -3159,7 +3215,7 @@ function validate24(
                       }
                     }
                   } else {
-                    const err67 = {
+                    const err70 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/packageHosts",
                       schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/type",
                       keyword: "type",
@@ -3167,16 +3223,16 @@ function validate24(
                       message: "must be array",
                     };
                     if (vErrors === null) {
-                      vErrors = [err67];
+                      vErrors = [err70];
                     } else {
-                      vErrors.push(err67);
+                      vErrors.push(err70);
                     }
                     errors++;
                   }
                 }
-                if (data13.questionNotice !== undefined) {
-                  if (typeof data13.questionNotice !== "string") {
-                    const err68 = {
+                if (data14.questionNotice !== undefined) {
+                  if (typeof data14.questionNotice !== "string") {
+                    const err71 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/questionNotice",
                       schemaPath: "#/properties/projects/items/properties/found/properties/questionNotice/type",
                       keyword: "type",
@@ -3184,22 +3240,22 @@ function validate24(
                       message: "must be string",
                     };
                     if (vErrors === null) {
-                      vErrors = [err68];
+                      vErrors = [err71];
                     } else {
-                      vErrors.push(err68);
+                      vErrors.push(err71);
                     }
                     errors++;
                   }
                 }
-                if (data13.skippedPaths !== undefined) {
-                  let data29 = data13.skippedPaths;
-                  if (Array.isArray(data29)) {
-                    const len4 = data29.length;
+                if (data14.skippedPaths !== undefined) {
+                  let data30 = data14.skippedPaths;
+                  if (Array.isArray(data30)) {
+                    const len4 = data30.length;
                     for (let i6 = 0; i6 < len4; i6++) {
-                      let data30 = data29[i6];
-                      if (typeof data30 === "string") {
-                        if (func3(data30) > 1024) {
-                          const err69 = {
+                      let data31 = data30[i6];
+                      if (typeof data31 === "string") {
+                        if (func3(data31) > 1024) {
+                          const err72 = {
                             instancePath: instancePath + "/projects/" + i0 + "/found/skippedPaths/" + i6,
                             schemaPath:
                               "#/properties/projects/items/properties/found/properties/skippedPaths/items/maxLength",
@@ -3208,14 +3264,14 @@ function validate24(
                             message: "must NOT have more than 1024 characters",
                           };
                           if (vErrors === null) {
-                            vErrors = [err69];
+                            vErrors = [err72];
                           } else {
-                            vErrors.push(err69);
+                            vErrors.push(err72);
                           }
                           errors++;
                         }
-                        if (!pattern32.test(data30)) {
-                          const err70 = {
+                        if (!pattern32.test(data31)) {
+                          const err73 = {
                             instancePath: instancePath + "/projects/" + i0 + "/found/skippedPaths/" + i6,
                             schemaPath:
                               "#/properties/projects/items/properties/found/properties/skippedPaths/items/pattern",
@@ -3227,14 +3283,14 @@ function validate24(
                               '"',
                           };
                           if (vErrors === null) {
-                            vErrors = [err70];
+                            vErrors = [err73];
                           } else {
-                            vErrors.push(err70);
+                            vErrors.push(err73);
                           }
                           errors++;
                         }
                       } else {
-                        const err71 = {
+                        const err74 = {
                           instancePath: instancePath + "/projects/" + i0 + "/found/skippedPaths/" + i6,
                           schemaPath: "#/properties/projects/items/properties/found/properties/skippedPaths/items/type",
                           keyword: "type",
@@ -3242,15 +3298,15 @@ function validate24(
                           message: "must be string",
                         };
                         if (vErrors === null) {
-                          vErrors = [err71];
+                          vErrors = [err74];
                         } else {
-                          vErrors.push(err71);
+                          vErrors.push(err74);
                         }
                         errors++;
                       }
                     }
                   } else {
-                    const err72 = {
+                    const err75 = {
                       instancePath: instancePath + "/projects/" + i0 + "/found/skippedPaths",
                       schemaPath: "#/properties/projects/items/properties/found/properties/skippedPaths/type",
                       keyword: "type",
@@ -3258,15 +3314,15 @@ function validate24(
                       message: "must be array",
                     };
                     if (vErrors === null) {
-                      vErrors = [err72];
+                      vErrors = [err75];
                     } else {
-                      vErrors.push(err72);
+                      vErrors.push(err75);
                     }
                     errors++;
                   }
                 }
               } else {
-                const err73 = {
+                const err76 = {
                   instancePath: instancePath + "/projects/" + i0 + "/found",
                   schemaPath: "#/properties/projects/items/properties/found/type",
                   keyword: "type",
@@ -3274,18 +3330,18 @@ function validate24(
                   message: "must be object",
                 };
                 if (vErrors === null) {
-                  vErrors = [err73];
+                  vErrors = [err76];
                 } else {
-                  vErrors.push(err73);
+                  vErrors.push(err76);
                 }
                 errors++;
               }
             }
             if (data3.problem !== undefined) {
-              let data31 = data3.problem;
-              if (data31 && typeof data31 == "object" && !Array.isArray(data31)) {
-                if (data31.step === undefined) {
-                  const err74 = {
+              let data32 = data3.problem;
+              if (data32 && typeof data32 == "object" && !Array.isArray(data32)) {
+                if (data32.step === undefined) {
+                  const err77 = {
                     instancePath: instancePath + "/projects/" + i0 + "/problem",
                     schemaPath: "#/properties/projects/items/properties/problem/required",
                     keyword: "required",
@@ -3293,14 +3349,14 @@ function validate24(
                     message: "must have required property '" + "step" + "'",
                   };
                   if (vErrors === null) {
-                    vErrors = [err74];
+                    vErrors = [err77];
                   } else {
-                    vErrors.push(err74);
+                    vErrors.push(err77);
                   }
                   errors++;
                 }
-                if (data31.code === undefined) {
-                  const err75 = {
+                if (data32.code === undefined) {
+                  const err78 = {
                     instancePath: instancePath + "/projects/" + i0 + "/problem",
                     schemaPath: "#/properties/projects/items/properties/problem/required",
                     keyword: "required",
@@ -3308,68 +3364,17 @@ function validate24(
                     message: "must have required property '" + "code" + "'",
                   };
                   if (vErrors === null) {
-                    vErrors = [err75];
+                    vErrors = [err78];
                   } else {
-                    vErrors.push(err75);
+                    vErrors.push(err78);
                   }
                   errors++;
                 }
-                if (data31.step !== undefined) {
-                  if (typeof data31.step !== "string") {
-                    const err76 = {
+                if (data32.step !== undefined) {
+                  if (typeof data32.step !== "string") {
+                    const err79 = {
                       instancePath: instancePath + "/projects/" + i0 + "/problem/step",
                       schemaPath: "#/properties/projects/items/properties/problem/properties/step/type",
-                      keyword: "type",
-                      params: { type: "string" },
-                      message: "must be string",
-                    };
-                    if (vErrors === null) {
-                      vErrors = [err76];
-                    } else {
-                      vErrors.push(err76);
-                    }
-                    errors++;
-                  }
-                }
-                if (data31.code !== undefined) {
-                  if (typeof data31.code !== "string") {
-                    const err77 = {
-                      instancePath: instancePath + "/projects/" + i0 + "/problem/code",
-                      schemaPath: "urn:factory:projects:ProjectRequestProblemCode:1/type",
-                      keyword: "type",
-                      params: { type: "string" },
-                      message: "must be string",
-                    };
-                    if (vErrors === null) {
-                      vErrors = [err77];
-                    } else {
-                      vErrors.push(err77);
-                    }
-                    errors++;
-                  }
-                }
-                if (data31.subject !== undefined) {
-                  let data34 = data31.subject;
-                  if (typeof data34 === "string") {
-                    if (!pattern4.test(data34)) {
-                      const err78 = {
-                        instancePath: instancePath + "/projects/" + i0 + "/problem/subject",
-                        schemaPath: "urn:factory:projects:ProjectName:1/pattern",
-                        keyword: "pattern",
-                        params: { pattern: "^[a-z][a-z0-9-]{0,63}$" },
-                        message: 'must match pattern "' + "^[a-z][a-z0-9-]{0,63}$" + '"',
-                      };
-                      if (vErrors === null) {
-                        vErrors = [err78];
-                      } else {
-                        vErrors.push(err78);
-                      }
-                      errors++;
-                    }
-                  } else {
-                    const err79 = {
-                      instancePath: instancePath + "/projects/" + i0 + "/problem/subject",
-                      schemaPath: "urn:factory:projects:ProjectName:1/type",
                       keyword: "type",
                       params: { type: "string" },
                       message: "must be string",
@@ -3382,11 +3387,62 @@ function validate24(
                     errors++;
                   }
                 }
-                if (data31.ticket !== undefined) {
-                  let data35 = data31.ticket;
+                if (data32.code !== undefined) {
+                  if (typeof data32.code !== "string") {
+                    const err80 = {
+                      instancePath: instancePath + "/projects/" + i0 + "/problem/code",
+                      schemaPath: "urn:factory:projects:ProjectRequestProblemCode:1/type",
+                      keyword: "type",
+                      params: { type: "string" },
+                      message: "must be string",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err80];
+                    } else {
+                      vErrors.push(err80);
+                    }
+                    errors++;
+                  }
+                }
+                if (data32.subject !== undefined) {
+                  let data35 = data32.subject;
                   if (typeof data35 === "string") {
-                    if (!pattern34.test(data35)) {
-                      const err80 = {
+                    if (!pattern4.test(data35)) {
+                      const err81 = {
+                        instancePath: instancePath + "/projects/" + i0 + "/problem/subject",
+                        schemaPath: "urn:factory:projects:ProjectName:1/pattern",
+                        keyword: "pattern",
+                        params: { pattern: "^[a-z][a-z0-9-]{0,63}$" },
+                        message: 'must match pattern "' + "^[a-z][a-z0-9-]{0,63}$" + '"',
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err81];
+                      } else {
+                        vErrors.push(err81);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err82 = {
+                      instancePath: instancePath + "/projects/" + i0 + "/problem/subject",
+                      schemaPath: "urn:factory:projects:ProjectName:1/type",
+                      keyword: "type",
+                      params: { type: "string" },
+                      message: "must be string",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err82];
+                    } else {
+                      vErrors.push(err82);
+                    }
+                    errors++;
+                  }
+                }
+                if (data32.ticket !== undefined) {
+                  let data36 = data32.ticket;
+                  if (typeof data36 === "string") {
+                    if (!pattern34.test(data36)) {
+                      const err83 = {
                         instancePath: instancePath + "/projects/" + i0 + "/problem/ticket",
                         schemaPath: "#/properties/projects/items/properties/problem/properties/ticket/pattern",
                         keyword: "pattern",
@@ -3394,14 +3450,14 @@ function validate24(
                         message: 'must match pattern "' + "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$" + '"',
                       };
                       if (vErrors === null) {
-                        vErrors = [err80];
+                        vErrors = [err83];
                       } else {
-                        vErrors.push(err80);
+                        vErrors.push(err83);
                       }
                       errors++;
                     }
                   } else {
-                    const err81 = {
+                    const err84 = {
                       instancePath: instancePath + "/projects/" + i0 + "/problem/ticket",
                       schemaPath: "#/properties/projects/items/properties/problem/properties/ticket/type",
                       keyword: "type",
@@ -3409,18 +3465,18 @@ function validate24(
                       message: "must be string",
                     };
                     if (vErrors === null) {
-                      vErrors = [err81];
+                      vErrors = [err84];
                     } else {
-                      vErrors.push(err81);
+                      vErrors.push(err84);
                     }
                     errors++;
                   }
                 }
-                if (data31.missingHosts !== undefined) {
-                  let data36 = data31.missingHosts;
-                  if (Array.isArray(data36)) {
-                    if (data36.length > 12) {
-                      const err82 = {
+                if (data32.missingHosts !== undefined) {
+                  let data37 = data32.missingHosts;
+                  if (Array.isArray(data37)) {
+                    if (data37.length > 12) {
+                      const err85 = {
                         instancePath: instancePath + "/projects/" + i0 + "/problem/missingHosts",
                         schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/maxItems",
                         keyword: "maxItems",
@@ -3428,18 +3484,18 @@ function validate24(
                         message: "must NOT have more than 12 items",
                       };
                       if (vErrors === null) {
-                        vErrors = [err82];
+                        vErrors = [err85];
                       } else {
-                        vErrors.push(err82);
+                        vErrors.push(err85);
                       }
                       errors++;
                     }
-                    const len5 = data36.length;
+                    const len5 = data37.length;
                     for (let i7 = 0; i7 < len5; i7++) {
-                      let data37 = data36[i7];
-                      if (typeof data37 === "string") {
-                        if (func3(data37) > 253) {
-                          const err83 = {
+                      let data38 = data37[i7];
+                      if (typeof data38 === "string") {
+                        if (func3(data38) > 253) {
+                          const err86 = {
                             instancePath: instancePath + "/projects/" + i0 + "/problem/missingHosts/" + i7,
                             schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/items/maxLength",
                             keyword: "maxLength",
@@ -3447,14 +3503,14 @@ function validate24(
                             message: "must NOT have more than 253 characters",
                           };
                           if (vErrors === null) {
-                            vErrors = [err83];
+                            vErrors = [err86];
                           } else {
-                            vErrors.push(err83);
+                            vErrors.push(err86);
                           }
                           errors++;
                         }
-                        if (!pattern30.test(data37)) {
-                          const err84 = {
+                        if (!pattern30.test(data38)) {
+                          const err87 = {
                             instancePath: instancePath + "/projects/" + i0 + "/problem/missingHosts/" + i7,
                             schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/items/pattern",
                             keyword: "pattern",
@@ -3468,14 +3524,14 @@ function validate24(
                               '"',
                           };
                           if (vErrors === null) {
-                            vErrors = [err84];
+                            vErrors = [err87];
                           } else {
-                            vErrors.push(err84);
+                            vErrors.push(err87);
                           }
                           errors++;
                         }
                       } else {
-                        const err85 = {
+                        const err88 = {
                           instancePath: instancePath + "/projects/" + i0 + "/problem/missingHosts/" + i7,
                           schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/items/type",
                           keyword: "type",
@@ -3483,25 +3539,25 @@ function validate24(
                           message: "must be string",
                         };
                         if (vErrors === null) {
-                          vErrors = [err85];
+                          vErrors = [err88];
                         } else {
-                          vErrors.push(err85);
+                          vErrors.push(err88);
                         }
                         errors++;
                       }
                     }
-                    let i8 = data36.length;
+                    let i8 = data37.length;
                     let j2;
                     if (i8 > 1) {
                       const indices2 = {};
                       for (; i8--; ) {
-                        let item2 = data36[i8];
+                        let item2 = data37[i8];
                         if (typeof item2 !== "string") {
                           continue;
                         }
                         if (typeof indices2[item2] == "number") {
                           j2 = indices2[item2];
-                          const err86 = {
+                          const err89 = {
                             instancePath: instancePath + "/projects/" + i0 + "/problem/missingHosts",
                             schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/uniqueItems",
                             keyword: "uniqueItems",
@@ -3509,9 +3565,9 @@ function validate24(
                             message: "must NOT have duplicate items (items ## " + j2 + " and " + i8 + " are identical)",
                           };
                           if (vErrors === null) {
-                            vErrors = [err86];
+                            vErrors = [err89];
                           } else {
-                            vErrors.push(err86);
+                            vErrors.push(err89);
                           }
                           errors++;
                           break;
@@ -3520,7 +3576,7 @@ function validate24(
                       }
                     }
                   } else {
-                    const err87 = {
+                    const err90 = {
                       instancePath: instancePath + "/projects/" + i0 + "/problem/missingHosts",
                       schemaPath: "urn:factory:projects:ProjectNetworkHosts:1/type",
                       keyword: "type",
@@ -3528,22 +3584,22 @@ function validate24(
                       message: "must be array",
                     };
                     if (vErrors === null) {
-                      vErrors = [err87];
+                      vErrors = [err90];
                     } else {
-                      vErrors.push(err87);
+                      vErrors.push(err90);
                     }
                     errors++;
                   }
                 }
-                if (data31.matches !== undefined) {
-                  let data38 = data31.matches;
-                  if (Array.isArray(data38)) {
-                    const len6 = data38.length;
+                if (data32.matches !== undefined) {
+                  let data39 = data32.matches;
+                  if (Array.isArray(data39)) {
+                    const len6 = data39.length;
                     for (let i9 = 0; i9 < len6; i9++) {
                       if (
-                        !validate25(data38[i9], {
+                        !validate25(data39[i9], {
                           instancePath: instancePath + "/projects/" + i0 + "/problem/matches/" + i9,
-                          parentData: data38,
+                          parentData: data39,
                           parentDataProperty: i9,
                           rootData,
                           dynamicAnchors,
@@ -3554,7 +3610,7 @@ function validate24(
                       }
                     }
                   } else {
-                    const err88 = {
+                    const err91 = {
                       instancePath: instancePath + "/projects/" + i0 + "/problem/matches",
                       schemaPath: "#/properties/projects/items/properties/problem/properties/matches/type",
                       keyword: "type",
@@ -3562,15 +3618,15 @@ function validate24(
                       message: "must be array",
                     };
                     if (vErrors === null) {
-                      vErrors = [err88];
+                      vErrors = [err91];
                     } else {
-                      vErrors.push(err88);
+                      vErrors.push(err91);
                     }
                     errors++;
                   }
                 }
               } else {
-                const err89 = {
+                const err92 = {
                   instancePath: instancePath + "/projects/" + i0 + "/problem",
                   schemaPath: "#/properties/projects/items/properties/problem/type",
                   keyword: "type",
@@ -3578,16 +3634,16 @@ function validate24(
                   message: "must be object",
                 };
                 if (vErrors === null) {
-                  vErrors = [err89];
+                  vErrors = [err92];
                 } else {
-                  vErrors.push(err89);
+                  vErrors.push(err92);
                 }
                 errors++;
               }
             }
             if (data3.environment !== undefined) {
               if (typeof data3.environment !== "string") {
-                const err90 = {
+                const err93 = {
                   instancePath: instancePath + "/projects/" + i0 + "/environment",
                   schemaPath: "#/properties/projects/items/properties/environment/type",
                   keyword: "type",
@@ -3595,16 +3651,16 @@ function validate24(
                   message: "must be string",
                 };
                 if (vErrors === null) {
-                  vErrors = [err90];
+                  vErrors = [err93];
                 } else {
-                  vErrors.push(err90);
+                  vErrors.push(err93);
                 }
                 errors++;
               }
             }
             if (data3.proposedDevcontainer !== undefined) {
               if (typeof data3.proposedDevcontainer !== "string") {
-                const err91 = {
+                const err94 = {
                   instancePath: instancePath + "/projects/" + i0 + "/proposedDevcontainer",
                   schemaPath: "#/properties/projects/items/properties/proposedDevcontainer/type",
                   keyword: "type",
@@ -3612,15 +3668,15 @@ function validate24(
                   message: "must be string",
                 };
                 if (vErrors === null) {
-                  vErrors = [err91];
+                  vErrors = [err94];
                 } else {
-                  vErrors.push(err91);
+                  vErrors.push(err94);
                 }
                 errors++;
               }
             }
           } else {
-            const err92 = {
+            const err95 = {
               instancePath: instancePath + "/projects/" + i0,
               schemaPath: "#/properties/projects/items/type",
               keyword: "type",
@@ -3628,15 +3684,15 @@ function validate24(
               message: "must be object",
             };
             if (vErrors === null) {
-              vErrors = [err92];
+              vErrors = [err95];
             } else {
-              vErrors.push(err92);
+              vErrors.push(err95);
             }
             errors++;
           }
         }
       } else {
-        const err93 = {
+        const err96 = {
           instancePath: instancePath + "/projects",
           schemaPath: "#/properties/projects/type",
           keyword: "type",
@@ -3644,15 +3700,15 @@ function validate24(
           message: "must be array",
         };
         if (vErrors === null) {
-          vErrors = [err93];
+          vErrors = [err96];
         } else {
-          vErrors.push(err93);
+          vErrors.push(err96);
         }
         errors++;
       }
     }
   } else {
-    const err94 = {
+    const err97 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -3660,9 +3716,9 @@ function validate24(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err94];
+      vErrors = [err97];
     } else {
-      vErrors.push(err94);
+      vErrors.push(err97);
     }
     errors++;
   }

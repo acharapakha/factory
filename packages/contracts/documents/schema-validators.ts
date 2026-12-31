@@ -1590,6 +1590,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "distinct_provider_from",
   "divergenceId",
   "divergences",
+  "downReason",
   "draftId",
   "draftRevision",
   "drainedRequestCount",

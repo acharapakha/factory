@@ -238,8 +238,8 @@ describe("supervisor", () => {
     await done;
   });
 
-  // A stop during registration must not deadlock or allow two simultaneous starts.
-  it("a pending project excludes competitors and can be cancelled outside recording", async () => {
+  // A stop during registration must not deadlock or allow two starts of one project.
+  it("a pending project excludes a second start of itself and can be cancelled outside recording", async () => {
     const { run, ready, events, stop } = machine();
     const recorded = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -254,7 +254,7 @@ describe("supervisor", () => {
     const p = await ready;
     const starting = p.start("one", [service("worker")]);
     await recorded.promise;
-    expect(await p.start("two", [])).toEqual({ is: "refused", because: "busy" });
+    expect(await p.start("one", [])).toEqual({ is: "refused", because: "running" });
     const ending = p.end("one");
     release.resolve();
     expect(await ending).toBe(true);

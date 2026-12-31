@@ -464,7 +464,7 @@ describe("projects that are asked for later", () => {
 
   // Why: with one project at the start, its end used to be the end of the factory. Now another one can depend on it.
   it("the end of the first project leaves a later one running", async () => {
-    const { put, readiness, launch, ask } = await factory();
+    const { put, readiness, lines, launch, ask } = await factory();
     const up = await launch();
     const { projectId } = await (await ask()).to("ready", up.text);
     put("end-first", "");
@@ -472,6 +472,136 @@ describe("projects that are asked for later", () => {
     await pause(300);
     expect(up.ended(), up.text()).toBe(false);
     expect(readiness().ready).toStrictEqual([projectId]);
+    const other = lines("started").slice(2);
+    await until(() => readiness().ready.includes(PROJECT), up.text);
+    running(other);
+    expect(lines("started").length).toBe(6);
+    await up.stop();
+  });
+
+  // Why: an open ticket keeps the owner from stopping and starting its project, so nobody else could bring it back.
+  for (const mode of ["up", "resume"] as const)
+    it(`after ${mode}, a runner that ends by itself is started again with its worker`, async () => {
+      const { launch, lines, put, putJson, readiness, snapshot } = await factory();
+      let up = await launch();
+      if (mode === "resume") {
+        await up.stop();
+        put("mounted", "");
+        putJson("inventory", snapshot({}));
+        up = await launch("resume");
+      }
+      const before = lines("started").slice(-2);
+      running(before);
+      put("end-first-runner", "");
+      await until(() => !readiness().ready.length, up.text);
+      expect(readiness().served).toStrictEqual([PROJECT]);
+      expect(readiness().down?.[PROJECT]?.notice).toMatch(
+        /starts them again by itself.*runner.* ended with exit code 4/,
+      );
+      await until(() => readiness().ready.includes(PROJECT), up.text);
+      expect(readiness().down).toBe(undefined);
+      for (const program of before) expect(() => running([program])).toThrow(/ESRCH/);
+      const after = lines("started").slice(-2);
+      running(after);
+      expect(after).not.toStrictEqual(before);
+      await up.stop();
+    });
+
+  // Why: a program that can't run would be started forever, and nobody would hear why its tickets stand still.
+  for (const [when, starts] of [
+    ["from the start of the factory", 4],
+    ["after it ran", 5],
+  ] as const)
+    it(`a program that always ends at once ${when} is given up, and the project says why`, async () => {
+      const { launch, lines, put, readiness, client } = await factory();
+      if (starts === 4) put("broken-worker", "");
+      const up = await launch();
+      expect(up.ended(), up.text()).toBe(false);
+      put("broken-worker", "");
+      put("end-first", "");
+      await until(() => up.text().includes("stopped trying"), up.text);
+      const started = lines("started").length;
+      expect(started).toBe(starts);
+      await pause(150_000);
+      expect(lines("started").length).toBe(started);
+      expect(up.ended(), up.text()).toBe(false);
+      expect([readiness().served, readiness().ready]).toStrictEqual([[PROJECT], []]);
+      const { projects } = await client.listInstanceProjects();
+      expect(projects).toMatchObject([{ projectId: PROJECT, state: "down" }]);
+      expect(projects[0]?.downReason).toMatch(/stopped trying.*Temporal did not accept this worker/);
+      await up.stop();
+    });
+
+  // Why: one failed connection at the start of the factory left the tickets waiting for the next start.
+  it("a worker that fails once while the factory starts is started again", async () => {
+    const { launch, put, readiness } = await factory();
+    put("fail-worker", "");
+    const up = await launch();
+    expect(readiness().ready).toStrictEqual([]);
+    await until(() => readiness().ready.includes(PROJECT), up.text);
+    await up.stop();
+  });
+
+  // Why: the first start of an added project is a start like every other one.
+  it("an added project whose runner fails at first says why and comes up by itself", async () => {
+    const { launch, put, readiness, ask, client } = await factory();
+    const up = await launch();
+    put("fail-added-runner", "");
+    const { projectId } = await (await ask()).to("down", up.text);
+    const row = async () => (await client.listInstanceProjects()).projects.find((p) => p.projectId === projectId);
+    expect((await row())?.downReason).toMatch(/starts them again by itself.*runner.*exit code 1: No connection/);
+    await until(() => readiness().ready.includes(projectId), up.text);
+    expect((await row())?.state).toBe("ready");
+    expect(up.text()).not.toContain("The next start of the factory tries again");
+    await up.stop();
+  });
+
+  // Why: the API waits 20 seconds for a stop. A worker can take 180 seconds to get ready.
+  it("a slow new start of one project delays no command for another, and its own stop ends it", async () => {
+    const { launch, lines, put, readiness, ask, control } = await factory();
+    const up = await launch();
+    const { projectId } = await (await ask()).to("ready", up.text);
+    put("slow-worker", "");
+    put("end-first", "");
+    await until(() => lines("started").length === 5, up.text);
+    const before = Date.now();
+    await control(projectId, "suspend", up.text);
+    expect(Date.now() - before).toBeLessThan(5_000);
+    expect(readiness().ready).toStrictEqual([]);
+    expect(readiness().down?.[PROJECT]?.notice).toMatch(/starts them again/);
+    await control(PROJECT, "suspend", up.text);
+    await pause(150_000);
+    expect(lines("started").length, up.text()).toBe(5);
+    expect(readiness().down).toBe(undefined);
+    await up.stop();
+  });
+
+  // Why: the owner's stop counts, also when it comes while the programs wait for their next start.
+  it("a project that is stopped before its programs start again stays stopped", async () => {
+    const { launch, lines, put, readiness, control } = await factory();
+    const up = await launch();
+    put("end-first", "");
+    await until(() => !readiness().ready.length, up.text);
+    await control(PROJECT, "suspend", up.text);
+    await pause(10_000);
+    expect(lines("started").length, up.text()).toBe(2);
+    expect(readiness().down).toBe(undefined);
+    await control(PROJECT, "resume", up.text);
+    expect(readiness().ready).toStrictEqual([PROJECT]);
+    await up.stop();
+  });
+
+  // Why: a worker of another build must not take up the tickets of this one.
+  it("a changed checkout starts no program again until it is back", async () => {
+    const { launch, lines, put, readiness } = await factory();
+    const up = await launch();
+    put("head", "b".repeat(40));
+    put("end-first", "");
+    await until(() => !!readiness().down?.[PROJECT]?.notice.includes("code or settings changed"), up.text);
+    expect(lines("started").length).toBe(2);
+    put("head", "a".repeat(40));
+    await until(() => readiness().ready.includes(PROJECT), up.text);
+    expect(lines("started").length).toBe(4);
     await up.stop();
   });
 

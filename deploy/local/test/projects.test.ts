@@ -867,9 +867,19 @@ describe("projects", () => {
     expect(state().ready).toEqual([two.projectId, one.projectId]);
     added.hold(one.projectId);
     expect(added.release(one.projectId)).toBe(true);
-    expect(onProjectFailure(two.projectId)).toBe(true);
+    expect(onProjectFailure(two.projectId, "ended")).toBe(true);
     expect(state().ready).toEqual([one.projectId]);
-    expect(onProjectFailure(one.projectId)).toBe(false);
+    // Its programs come back while a change keeps it closed.
+    added.hold(two.projectId);
+    const again = { ready: [{ name: "runner", line: `Runner ready for ${two.projectId} on host ${jobs.hostId}` }] };
+    expect(added.readmit(two, again)).toBe(true);
+    added.publish();
+    expect(state().ready).toEqual([one.projectId]);
+    expect(added.release(two.projectId)).toBe(true);
+    expect(state().ready).toEqual([one.projectId, two.projectId]);
+    onProjectFailure(two.projectId, "ended");
+    // Even the last one doesn't end the factory.
+    expect(onProjectFailure(one.projectId, "ended")).toBe(true);
     clear();
     admit(jobs.hostId);
     added.publish();

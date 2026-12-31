@@ -3254,6 +3254,7 @@ const GROWING_ANSWERS = {
       proposedDevcontainer: true,
       state: true,
       since: true,
+      downReason: true,
       found: {
         repository: true,
         account: true,

@@ -220,6 +220,16 @@ describe("projects", () => {
     expect(owner.sent).toHaveLength(0);
   });
 
+  // Why: "its next start tries again" would send the owner away from the one thing that they have to put right.
+  it("the list says why a project's programs don't run", async () => {
+    const downReason = "They ended again and again, so the factory stopped trying: worker ended";
+    const served = { name: "docs", projectId, revision: "7", state: "down" } as const;
+    const said = async (row: Partial<Row>) =>
+      (await (await api([row], { listed: [row] })).run("project", "list")).stdout;
+    expect(await said({ ...served, downReason })).toContain(`The project's programs don't run. ${downReason}`);
+    expect(await said(served)).toContain("its next start tries again");
+  });
+
   // Why: The offer on addition must be repeatable from the list and require an explicit owner change.
   it("offers a copyable devcontainer command and shows the chosen environment", async () => {
     const path = ".devcontainer/devcontainer.json";

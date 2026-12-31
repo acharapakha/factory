@@ -23,11 +23,19 @@ export function parseRunnerProjects(raw: string | undefined, variable = "FACTORY
   return projectIds;
 }
 
+/** Why the programs of a project ended and what the factory does about it. */
+export interface Down {
+  readonly notice: string;
+  /** What the program said last, which can hold anything. */
+  readonly output?: string;
+}
+
 export interface Publication {
   readonly served: readonly ProjectId[];
   readonly ready: readonly ProjectId[];
   /** What the owner calls each project. */
   readonly names: Readonly<Record<string, string>>;
+  readonly down: Readonly<Record<string, Down>>;
   /** Whether the launcher takes requests for projects. Undefined if it doesn't say so in a way this version knows. */
   readonly additions: ProjectAdditions | undefined;
 }
@@ -36,6 +44,23 @@ function namesIn(value: object): Publication["names"] {
   if (!("names" in value) || typeof value.names !== "object" || value.names === null) return {};
   return Object.fromEntries(
     Object.entries(value.names).filter(([id, name]) => validateProjectId(id) && validateProjectName(name)),
+  );
+}
+
+/** The contract has room for 1000 characters, with what the list adds. */
+const MAX_DOWN = 900;
+
+function downIn(value: object): Publication["down"] {
+  if (!("down" in value) || typeof value.down !== "object" || value.down === null) return {};
+  return Object.fromEntries(
+    Object.entries(value.down).flatMap(([id, text]: [string, unknown]) => {
+      if (typeof text !== "object" || text === null || !("notice" in text)) return [];
+      const { notice } = text;
+      const output = "output" in text ? text.output : undefined;
+      if (typeof notice !== "string" || !notice || notice.length > MAX_DOWN) return [];
+      const fits = typeof output === "string" && output && notice.length + output.length <= MAX_DOWN;
+      return [[id, { notice, ...(fits && { output }) }]];
+    }),
   );
 }
 
@@ -68,7 +93,7 @@ function published(file: string, boot: string): Publication | undefined {
     if (!projectIds(served) || !projectIds(ready) || !ready.every((id) => served.includes(id))) return undefined;
     // Neither field may keep a project from being served, so a bad one only counts as absent.
     const additions = "additions" in value && isProjectAdditions(value.additions) ? value.additions : undefined;
-    return { served, ready, names: namesIn(value), additions };
+    return { served, ready, names: namesIn(value), down: downIn(value), additions };
   } finally {
     closeSync(fd);
   }
@@ -90,6 +115,7 @@ export function projectReadiness(env: NodeJS.ProcessEnv, passthrough?: ProjectId
         served: projects,
         ready: projects.length === 1 ? projects : [],
         names: {},
+        down: {},
         additions: undefined,
       }),
       // Nobody supervises a service that was started by hand.

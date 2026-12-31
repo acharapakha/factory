@@ -4,6 +4,7 @@
 
 1.6.0 was never released. This section says what is new since 1.5.0.
 
+- A project in the list that is `down` can have `downReason`: why its programs ended, and whether the factory starts them again by itself. Only the owner's own login gets it. Show it as untrusted plain text in place of the general sentence for `down`.
 - Installation owners can read the draft `getNewVersion()` and choose `now`, `once-idle` or `cancel` with `chooseNewVersion({ requestId, choice })`.
   `once-idle` pauses new starts, which then give `update_waiting`. `now` interrupts running agents. `cancel` works only while the state is `waiting` or `due`.
   Show the returned sentence, also while the state is `due` or `updating`. `running` is the commit that the factory runs, or `unknown`.

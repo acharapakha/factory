@@ -54,18 +54,20 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
       served = [first],
       ready = served,
       names = { [first]: "factory", [second]: "docs" },
+      down,
       file = "",
     }: {
       served?: string[];
       ready?: string[];
       names?: Record<string, string>;
+      down?: Record<string, { notice: string; output?: string }>;
       /** An ending. A file that ends with .next takes its place during the next list. */
       file?: string;
     } = {},
   ) =>
     writeFileSync(
       env.FACTORY_READINESS_FILE + file,
-      JSON.stringify({ bootId: env.FACTORY_BOOT_ID, served, ready, names, additions }),
+      JSON.stringify({ bootId: env.FACTORY_BOOT_ID, served, ready, names, down, additions }),
       { mode: 0o600 },
     );
   publish({ open: true });
@@ -283,6 +285,30 @@ configuration:
   });
 
   afterEach(() => closeFixtures());
+  // Why: the reason quotes a program's output, which can hold anything.
+  it("says why a project is down to the owner only, and withholds only the output that looks like a secret", async () => {
+    const { as, publish } = await setup();
+    const list = async (who = "owner") => (await as(who).listInstanceProjects()).projects[0];
+    const notice = "The factory stopped trying: worker ended with exit code 1";
+    const down = { [first]: { notice, output: "no server" } };
+    publish({ open: true }, { ready: [], down });
+    expect(await list()).toMatchObject({ state: "down", downReason: `${notice}: no server` });
+    expect(await list("chat")).not.toHaveProperty("downReason");
+    publish({ open: true }, { down });
+    expect(await list()).not.toHaveProperty("downReason");
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      publish({ open: true }, { ready: [], down: { [first]: { notice, output: "synthetic-secret" } } });
+      const row = await list();
+      expect(row?.state).toBe("down");
+      expect(row?.downReason).toStartWith(`${notice}. What it said is withheld`);
+      expect(JSON.stringify(log.mock.calls)).toContain("Withheld why project");
+      expect(JSON.stringify(log.mock.calls)).not.toContain("synthetic-secret");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   // Why: whoever may ask can bring the factory to a repository. The answer must also be true after a crash.
   it("the owner and their chat ask for a project, and nobody else can", async () => {
     const { ask, as, files, folder } = await setup();
