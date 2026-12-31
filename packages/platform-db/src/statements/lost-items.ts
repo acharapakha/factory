@@ -33,11 +33,35 @@ export const markMissing = declare<[string, string | null], void>(
   "callback",
   `update public.outbox set failure_code=$2 where target_ref=$1 and state=2
     and contract='urn:factory:pipeline:BoundIntakeSignal:1' and dedupe_key=payload->>'intakeId'
-    and failure_code is distinct from $2`,
+    and failure_code is distinct from $2 and ($2 is not null or failure_code='workflow_missing')`,
   () => {},
 );
 
+// Kept on the original start, as a missing workflow is. That one says more, so it is never overwritten here.
+const standstill = "failure_code in ('wait_answer','wait_lost','wait_unknown')";
+/** Each item's code, or null once it no longer stands still. */
+export const noteStandstills = declare<[string], void>(
+  "callback",
+  `update public.outbox o set failure_code=n.value from jsonb_each_text($1::jsonb) n
+    where o.target_ref=n.key and o.state=2 and o.contract='urn:factory:pipeline:BoundIntakeSignal:1'
+      and o.dedupe_key=o.payload->>'intakeId' and o.failure_code is distinct from n.value
+      and (o.failure_code is null or o.${standstill})`,
+  () => {},
+);
+export const standstills = declare<[readonly string[]], { itemId: string; found: string }>(
+  "callback",
+  `select target_ref,substr(failure_code,6) as found from public.outbox
+    where kind=1 and target_ref=any($1::varchar[]) and state=2 and ${standstill}`,
+  ({ target_ref: itemId, found }) => {
+    if (!validateId(itemId) || !validateId(found)) throw new Error("Invalid stored standstill");
+    return { itemId, found };
+  },
+);
+
 // Only the original start supplies input. Concurrent sweeps share the outbox key of the closed execution.
+// A written brief waits for its owner, and a new run would replace it. So that research stays as it is until the owner
+// has chosen or declined. A stored choice is applied to that same brief. An approved plan goes on being published, so it
+// isn't written a second time.
 export const restart = declare<[string, string], boolean>(
   "callback",
   `with source as (
@@ -54,7 +78,15 @@ export const restart = declare<[string, string], boolean>(
       and jsonb_typeof(input#>'{workDefinition,requiredOutputs}')='array' and input->'stagePlans' ? (input#>>'{workDefinition,initialStage}')
       and input#>>'{intake,projectId}'=project_id::text and input#>>'{intake,sourceObjectId}' is not null
       and (visit is null or (visit ? 'traversalSeq' and input->'stagePlans' ? (visit->>'stageId')))
-      and input#>>'{workDefinition,typeId}' <> 'research'
+      and (input#>>'{workDefinition,typeId}' <> 'research' or status='stopping' or visit->>'stageId' is distinct from 'brief'
+        or exists(select from public.stage_outputs where item_id=$1 and output_id='brief' and traversal_id=visit->>'traversalId')
+        or exists(select from public.research_directions where item_id=$1
+          and (choice='decline' or traversal_id=visit->>'traversalId'))
+        or not exists(select from public.runs r join public.run_fences f using(project_id,run_id)
+          join public.turns t using(project_id,run_id)
+          left join public.visible_artifacts a on (a.project_id,a.id)=(r.project_id,t.checkpoint_id)
+          where r.item_id=$1 and r.traversal_id=visit->>'traversalId' and f.run_state->>'tag'='completed'
+            and t.checkpoint->>'resultDigest' is not null and a.media_kind is distinct from 'research_direction'))
       and (status not in ('running','paused') or manifest_id is not null)
       and (status<>'stopping' or cancel->>'toState'='stopping')
   ), queued as (
@@ -66,6 +98,10 @@ export const restart = declare<[string, string], boolean>(
           from public.activity_results where workflow_id='wi/'||$1),
         'joins',(select coalesce(max((body#>>'{request,number}')::bigint),0)
           from public.ship_records where kind='joined' and subject_id=$1),
+        'publishing',input#>>'{workDefinition,typeId}'='research' and exists(select from public.stage_outputs
+          where item_id=$1 and output_id='report' and traversal_id=visit->>'traversalId' and visit->>'stageId'='review'),
+        'chosen',exists(select from public.research_directions
+          where item_id=$1 and choice<>'decline' and traversal_id=visit->>'traversalId'),
         'committedOutputs',array(select output_id from public.stage_outputs where item_id=$1
           and traversal_id in (select step->>'traversalId' from jsonb_array_elements(route) step)))),
       1,statement_timestamp(),statement_timestamp(),0 from valid
@@ -119,6 +155,8 @@ export interface ItemWaits {
   /** Those of the steps whose workflow at the desk has closed. Nobody can answer them any more. */
   readonly closedStepIds: readonly string[];
   readonly runIds: readonly string[];
+  /** The owner's choice of a research direction. */
+  readonly direction: boolean;
   /** The runs that the item waits for have closed. */
   readonly runClosed: boolean;
 }
@@ -131,12 +169,14 @@ export const standing = declare<[string, string], { held: boolean; answerId: str
   "callback",
   `with waits as (
     select * from jsonb_to_record($2::jsonb) as w("approvalId" varchar,"stepIds" varchar[],"closedStepIds" varchar[],
-      "runIds" varchar[],"runClosed" boolean)
+      "runIds" varchar[],direction boolean,"runClosed" boolean)
   ), answer as (
     select o.id,o.state=1 or greatest(o.created_at,o.delivered_at)>statement_timestamp()-interval '30 seconds' as sending
     from public.outbox o cross join waits where o.kind=1 and o.target_ref=any(array[$1::varchar]||"runIds") and (
       (o.contract='urn:factory:pipeline:PipelineApprovalResolved:1' and o.payload->>'approvalId'="approvalId")
       or (o.contract='urn:factory:human-desk:HumanStepClosedSignal:1' and o.payload#>>'{outcome,stepId}'=any("stepIds"))
+      or (o.contract='urn:factory:pipeline:DirectionReceived:1' and direction and exists(
+        select from public.items_projection i where i.item_id=$1 and i.route->-1->>'traversalId'=o.payload->>'traversalId'))
       or (o.contract='urn:factory:session:MailboxWakeup:1' and not "runClosed" and exists(
         select from public.asks a join public.run_fences f using(project_id,run_id)
         where a.run_id=o.target_ref and a.answer_id=o.payload->>'eventId' and f.run_state->>'tag'='awaiting_input'

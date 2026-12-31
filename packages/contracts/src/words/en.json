@@ -278,6 +278,9 @@
     "now": {
       "begins": "The ticket is accepted. The work on it has not begun yet.",
       "receivedLate": "The ticket is accepted. No progress is recorded.",
+      "standstillAnswer": "The work stands still although the answer it waits for has come. The factory has sent the answer again.",
+      "standstillLost": "The work stands still. What it waited for has ended without an answer.",
+      "standstillUnknown": "The factory can't tell whether what this work waits for can still come. Nothing was changed.",
       "startStep": "The ticket is waiting to start.",
       "noType": "The kind of work is not chosen yet.",
       "paused": "The work is paused.",
@@ -327,6 +330,9 @@
     },
     "next": {
       "workflowMissing": "the factory continues automatically when it can confirm what is still running.",
+      "standstillAnswer": "the work goes on by itself. If this doesn't change within a few minutes, cancel the item and start the ticket again.",
+      "standstillLost": "somebody has to cancel the item and start the ticket again.",
+      "standstillUnknown": "the factory looks again every half minute. If this doesn't change, check the worker's log, or cancel the item and start the ticket again.",
       "begins": "the factory's worker takes it up.{nobody}",
       "receivedLate": "the factory continues automatically when the worker is ready.",
       "beginsLate": "somebody has to check that the factory's worker runs. The work begins when the worker takes it up.",

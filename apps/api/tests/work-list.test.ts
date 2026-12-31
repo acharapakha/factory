@@ -93,6 +93,7 @@ async function workService(login: "owner" | "member") {
     itemEffects: async () => new Map(),
     waitingForSlot: async () => new Set(),
     missingWorkflows: async () => new Set(),
+    standstills: async () => new Map(),
     repairWaits: async () => new Map(),
     lastReturns: async () => new Map(),
   } as unknown as db.Reads;

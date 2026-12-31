@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { settleStandstill } from "../src/index.ts";
-import { citeOwner, closeLiveProjects, openProject, startRun } from "./live-run.ts";
+import { digest } from "@acharapakha/factory-contracts/digest";
+import { noteStandstills, readTogether, recoverStageTurns, settleStandstill, submitDirection } from "../src/index.ts";
+import { citeOwner, closeLiveProjects, openOwner, openProject, sealResearch, startRun } from "./live-run.ts";
 
 const APPROVAL = "urn:factory:pipeline:PipelineApprovalResolved:1";
 const STEP = "urn:factory:human-desk:HumanStepClosedSignal:1";
+const DIRECTION = "urn:factory:pipeline:DirectionReceived:1";
 const MAILBOX = "urn:factory:session:MailboxWakeup:1";
+const INTAKE = "urn:factory:pipeline:BoundIntakeSignal:1";
 
 type Waits = Parameters<typeof settleStandstill>[2];
 
@@ -34,22 +37,26 @@ describe("a waiting ticket", () => {
           stepIds: [],
           closedStepIds: [],
           runIds: [],
+          direction: false,
           runClosed: false,
           ...waits,
         }),
     };
   }
 
-  it("stands still once its stored approval or step was delivered in vain", async () => {
+  it("stands still once its stored approval, step or direction was delivered in vain", async () => {
     const t = await ticket();
     const waits = [{ approvalId: "approval" }, { stepIds: ["step"] }] as const;
     for (const wait of waits) expect(await t.look(wait)).toBe("unknown");
+    expect(await t.look({ direction: true })).toBeNull();
     await t.answer(APPROVAL, t.itemId, { approvalId: "approval" });
     await t.answer(STEP, t.itemId, { outcome: { stepId: "step" } });
-    for (const wait of waits) expect(await t.look(wait)).toBe("answer");
+    const [row] = await t.asOwner("select route->-1->>'traversalId' as id from public.items_projection");
+    await t.answer(DIRECTION, t.itemId, { traversalId: row?.id });
+    for (const wait of [...waits, { direction: true }]) expect(await t.look(wait)).toBe("answer");
     expect(await t.look({ approvalId: "another" })).toBe("unknown");
     // Each of them is on its way once more, so the workflow gets the time to take it.
-    for (const wait of waits) expect(await t.look(wait)).toBeNull();
+    for (const wait of [...waits, { direction: true }]) expect(await t.look(wait)).toBeNull();
     await t.asOwner("update public.outbox set state=2,delivered_at=now() where contract=$1", [APPROVAL]);
     expect(await t.look({ approvalId: "approval" })).toBeNull();
   });
@@ -72,6 +79,170 @@ describe("a waiting ticket", () => {
     );
     expect(await t.look({ stepIds: ["step"], closedStepIds: ["step"] })).toBe("unknown");
     expect(await sent()).toHaveLength(2);
+  });
+
+  /** The start as intake stored and the relay delivered it. */
+  async function started(t: Awaited<ReturnType<typeof ticket>>, visit: object, brief = false) {
+    const { projectId, itemId, asOwner } = t;
+    const start = {
+      kind: "start",
+      projectId,
+      itemId,
+      waiters: [],
+      intake: { projectId, sourceObjectId: "source" },
+      workDefinition: { typeId: "research", initialStage: "brief", requiredOutputs: [] },
+      stagePlans: { brief: {}, investigate: {}, review: {} },
+    };
+    await asOwner(
+      `insert into public.intakes values ($1,'intake','tracker','source',1,$2,'research','{"disposition":"accepted"}','{}',null,null,now())`,
+      [projectId, itemId],
+    );
+    await t.answer(INTAKE, itemId, { intakeId: "intake" }, "intake");
+    await asOwner("update public.outbox set preconditions=$1 where contract=$2", [JSON.stringify({ start }), INTAKE]);
+    const route = [{ stageId: "brief", traversalId: "earlier", traversalSeq: 1 }, visit];
+    await asOwner("update public.items_projection set work_type='research',route=$1", [JSON.stringify(route)]);
+    if (brief) {
+      await seal(t, "brief");
+      await asOwner("insert into public.stage_outputs values ($1,$2,'earlier','brief',$3)", [
+        projectId,
+        itemId,
+        `checkpoint-${t.runId}`,
+      ]);
+      // The writer that then worked on the visit was cut off.
+      await t.phase("in_turn");
+    }
+  }
+
+  const seal = (t: Awaited<ReturnType<typeof ticket>>, kind: "brief" | "direction") =>
+    sealResearch(t, { kind, itemId: t.itemId, runId: t.runId, resultDigest: digest(kind), size: 1 });
+  const missing = (t: Awaited<ReturnType<typeof ticket>>) =>
+    readTogether(t.context, async (read) => [...(await read.missingWorkflows([t.itemId]))]);
+  const recoveries = async (t: Awaited<ReturnType<typeof ticket>>) =>
+    (
+      await t.asOwner(
+        "select preconditions#>'{start,recovery}' as recovery from public.outbox where dedupe_key='recover-execution'",
+      )
+    ).map(({ recovery }) => recovery);
+  const sweep = (t: Awaited<ReturnType<typeof ticket>>) =>
+    recoverStageTurns(t.context, {
+      inspect: async () => ({ state: "closed", execution: "execution", runs: [] }),
+      canAbandon: async () => true,
+      clean: async () => true,
+      probe: async () => {},
+      report: () => {},
+      signal: new AbortController().signal,
+    });
+
+  // Why: research was the one kind of work that stayed open for ever once its workflow had closed.
+  it("starts research again when its writer closed without an answer and its workflow is gone", async () => {
+    const t = await ticket();
+    await started(t, { stageId: "investigate", traversalId: "traversal-one", traversalSeq: 2 }, true);
+    await sweep(t);
+    await sweep(t);
+    expect(await recoveries(t)).toMatchObject([
+      { status: "running", visit: { stageId: "investigate" }, committedOutputs: ["brief"], publishing: false },
+    ]);
+    expect(await missing(t)).toEqual([]);
+  });
+
+  it("leaves research alone while its written brief waits for the owner, and starts it again before that", async () => {
+    const t = await ticket();
+    const visit = { stageId: "brief", traversalId: "traversal-one", traversalSeq: 2 };
+    await started(t, visit);
+    await seal(t, "brief");
+    await sweep(t);
+    expect(await recoveries(t)).toEqual([]);
+    expect(await missing(t)).toEqual([t.itemId]);
+    // The same visit without a finished writer has nothing for the owner to read.
+    await t.phase("failed");
+    await sweep(t);
+    expect(await recoveries(t)).toHaveLength(1);
+    expect(await missing(t)).toEqual([]);
+  });
+
+  // Why: the owner can still choose after the workflow has closed, and only a new workflow can apply that choice.
+  it("starts research again once the owner has chosen from its written brief", async () => {
+    const t = await ticket();
+    await started(t, { stageId: "brief", traversalId: "traversal-one", traversalSeq: 2 });
+    await seal(t, "brief");
+    await sweep(t);
+    expect(await missing(t)).toEqual([t.itemId]);
+    const { context } = await openOwner(t);
+    const item = await readTogether(t.context, (read) => read.item(t.itemId));
+    const answer = await submitDirection(
+      context,
+      {
+        commandId: "choose",
+        operationName: "SubmitDirection",
+        target: t.itemId,
+        originalSchemaId: "urn:factory:work:SubmitDirection:1",
+        causation: { variant: "root", correlationId: "choose" },
+        servingBuild: "test",
+        preconditions: { expectedRevision: String(item?.revision) },
+        payload: { traversalId: "traversal-one", resultDigest: digest("brief"), choice: "2" },
+      },
+      2,
+    );
+    expect(answer.disposition).toBe("applied");
+    await sweep(t);
+    await sweep(t);
+    expect(await recoveries(t)).toMatchObject([
+      { chosen: true, visit: { stageId: "brief", traversalId: "traversal-one" }, committedOutputs: [] },
+    ]);
+    expect(await missing(t)).toEqual([]);
+  });
+
+  it("starts a plan again whose direction the ticket had already decided", async () => {
+    const t = await ticket();
+    await started(t, { stageId: "brief", traversalId: "traversal-one", traversalSeq: 2 });
+    await seal(t, "direction");
+    await sweep(t);
+    expect(await recoveries(t)).toHaveLength(1);
+  });
+
+  it("goes on publishing an approved plan instead of writing it again", async () => {
+    const t = await ticket();
+    await started(t, { stageId: "review", traversalId: "traversal-one", traversalSeq: 3 }, true);
+    await t.asOwner("insert into public.stage_outputs values ($1,$2,'traversal-one','report',$3)", [
+      t.projectId,
+      t.itemId,
+      `checkpoint-${t.runId}`,
+    ]);
+    await sweep(t);
+    expect(await recoveries(t)).toMatchObject([{ publishing: true }]);
+  });
+
+  // Why: without a new workflow nobody records the end of the observation, and the item keeps its place.
+  it("starts research again whose report was delivered, so that it can close", async () => {
+    const t = await ticket();
+    await started(t, { stageId: "review", traversalId: "traversal-one", traversalSeq: 3 }, true);
+    await t.asOwner("update public.items_projection set status='delivered'");
+    await sweep(t);
+    expect(await recoveries(t)).toMatchObject([{ status: "delivered" }]);
+    expect(await missing(t)).toEqual([]);
+  });
+
+  it("keeps for the status why it stands still until it moves, and leaves a missing workflow alone", async () => {
+    const t = await ticket();
+    await started(t, { stageId: "investigate", traversalId: "traversal-one", traversalSeq: 2 });
+    const status = () => readTogether(t.context, async (read) => (await read.standstills([t.itemId])).get(t.itemId));
+    await noteStandstills(t.context, new Map([[t.itemId, "lost"]]));
+    expect(await status()).toBe("lost");
+    // The slower sweep finds the workflow open and clears only what it wrote itself.
+    await recoverStageTurns(t.context, {
+      inspect: async () => ({ state: "open" }),
+      clean: async () => true,
+      probe: async () => {},
+      report: () => {},
+      signal: new AbortController().signal,
+    });
+    expect(await status()).toBe("lost");
+    await noteStandstills(t.context, new Map([[t.itemId, null]]));
+    expect(await status()).toBeUndefined();
+    await t.asOwner("update public.outbox set failure_code='workflow_missing'");
+    await noteStandstills(t.context, new Map([[t.itemId, "unknown"]]));
+    expect(await status()).toBeUndefined();
+    expect(await missing(t)).toEqual([t.itemId]);
   });
 
   it("has lost what it waits for when its run or its step at the desk has closed", async () => {

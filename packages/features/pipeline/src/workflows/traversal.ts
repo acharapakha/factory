@@ -282,6 +282,19 @@ async function routeStage(run: ItemRun, def: ValidWorkType, traversalId: Id, exi
   return next;
 }
 
+/** Applies the owner's stored choice to the brief it was made from. A new brief would lose that choice. */
+export async function resumeBrief(run: ItemRun, def: ValidWorkType, traversalId: Id): Promise<NextStage> {
+  const { state } = run;
+  const { projectId, itemId } = state;
+  const exit = await assess(run, { projectId, itemId, traversalId }, { result: "clean" });
+  const next = await routeStage(run, def, traversalId, exit);
+  if (next.to === "stage") {
+    delete state.chosenBriefTraversalId;
+    state.resumeAt = next.stageId;
+  }
+  return next;
+}
+
 /** Poll the same approved report across runs. Only a matching receipt can deliver it. */
 export async function resumePlanTickets(run: ItemRun, def: ValidWorkType, traversalId: Id): Promise<NextStage | null> {
   const { state } = run;

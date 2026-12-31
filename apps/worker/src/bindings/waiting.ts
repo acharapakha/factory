@@ -1,6 +1,12 @@
 import { ITEM_STATE, type WaitingState, waitsOf } from "@acharapakha/factory-features/pipeline/activities";
 import type { outboxSink } from "@acharapakha/factory-platform/temporal";
-import { type ProjectContext, readAdmission, settleStandstill } from "@acharapakha/factory-platform-db";
+import {
+  noteStandstills,
+  type ProjectContext,
+  readAdmission,
+  type Standstill,
+  settleStandstill,
+} from "@acharapakha/factory-platform-db";
 
 const LINES = {
   answer: (id: string) =>
@@ -13,8 +19,8 @@ const LINES = {
 const UNREADABLE = { key: "unreadable", waits: "unreadable" } as const;
 
 /**
- * Asks each open ticket what it waits for. One that waits in vain on two looks in a row is reported once per wait.
- * An answer that is stored is sent to it once more. Nothing else is changed.
+ * Asks each open ticket what it waits for. One that waits in vain on two looks in a row is reported once per wait and
+ * says so in its status until it moves. An answer that is stored is sent to it once more. Nothing else is changed.
  */
 export function waitingTickets(
   context: ProjectContext,
@@ -63,6 +69,10 @@ export function waitingTickets(
       const { activeItemIds } = await readAdmission(context);
       const seen = await Promise.all(activeItemIds.map(async (itemId) => [itemId, await look(itemId)] as const));
       previous = new Map(seen.flatMap(([itemId, now]) => (now ? [[itemId, now]] : [])));
+      if (signal.aborted) return;
+      const status = ({ found }: { found?: keyof typeof LINES } = {}): Standstill | null =>
+        found === "unreadable" ? "unknown" : (found ?? null);
+      await noteStandstills(context, new Map(seen.map(([itemId, now]) => [itemId, status(now)])));
     } catch {
       if (!signal.aborted) report("Waiting tickets could not be checked. Will retry.");
     }

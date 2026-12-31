@@ -332,6 +332,12 @@ function present(facts: Facts, at: number): Sentence {
   if (status === "taken_over") return { now: now.takenOver, next: next.takenOver };
   if (progress.waitsFor?.kind === "workflow_missing")
     return { now: reasonText("workflow_missing"), next: next.workflowMissing, action: "workflow_missing" };
+  if (progress.waitsFor?.kind === "standstill" && status !== "stopping") {
+    const { reason } = progress.waitsFor;
+    if (reason === "answer") return { now: now.standstillAnswer, next: next.standstillAnswer };
+    if (reason === "lost") return { now: now.standstillLost, next: next.standstillLost, action: "cancel" };
+    return { now: now.standstillUnknown, next: next.standstillUnknown, action: "cancel" };
+  }
   if (status === "running" && progress.waitsFor?.kind === "plan_publication") {
     const match = progress.waitsFor.reason?.match(/^(\d+):(\d+):(retry|search|repair|confirm_absent):([a-z0-9-]*)$/);
     if (match) {

@@ -162,7 +162,10 @@ The machine definitions live in `machines/` and their generated tables live in `
   An owner who accepts missing history with the exact cancel reason below can do so before or after the recorded end.
   Open workflows still block release.
   For an open item, including one without a turn, the sweep checks closure and host cleanup and queues one recovery per closed execution from the stored start and position.
-  If a research item's workflow closes, the factory leaves the item open with a `workflow_missing` warning without restarting the workflow, and a person can cancel the item.
+  Research starts again in the same way, and the recovery says when its approved plan was being published.
+  It also says when the owner's choice from the brief of the current visit is stored.
+  While a written brief waits for that choice, research stays open with a `workflow_missing` warning, because a new run would replace what the owner reads.
+  A person can cancel it.
   Missing history blocks recovery until a later sweep can confirm closure.
   A merged item keeps its merge and needs no ticket place while it waits for the target branch or its repair.
 - `settleStandstill(context, itemId, waits)` says why an open item whose workflow still waits stands still.
@@ -170,6 +173,8 @@ The machine definitions live in `machines/` and their generated tables live in `
   When an answer is stored and no longer on its way, it queues that delivery once more under a key of its own and answers `answer`.
   A repeat is never repeated: when the item still waits after it, the answer is `unknown`.
   Otherwise it answers `lost` when the awaited runs or a step at the desk have closed without one, or `unknown` when storage can't tell.
+- `noteStandstills(context, found)` keeps these answers as a code on the item's delivered start, or clears them, and never overwrites `workflow_missing`.
+  `readTogether` offers them as `standstills(itemIds)`.
 
 - `takeOverWork` records a verified owner's first takeover of a failed or cancelled item with the command key and time.
   It refuses takeover while a shipment is unsettled.

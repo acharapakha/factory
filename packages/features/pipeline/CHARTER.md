@@ -153,7 +153,7 @@ with fixed kinds and carry no turn content or decision evidence.
 
 - `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
 - `./activities` exports `pipelineActivities({ context, producer, servingBuild, lastChange?, refresh?, isAccepted?, writes?, workTypes?, joinLabels? })` for one project's control worker.
-- `waitsOf(snapshot)` of `./activities` names the approval, human steps and runs that a running item waits for, or null when there are none or it is held on purpose. `ITEM_STATE` is the query that gives the snapshot.
+- `waitsOf(snapshot)` of `./activities` names the approval, human steps, runs and research direction that a running item waits for, or null when there are none or it is held on purpose. `ITEM_STATE` is the query that gives the snapshot.
 - `stageChange` checks the stored final run, commit and journal for assessment and shipping.
   A published delegation requires a final, even after refusal.
   For an accepted delegation it returns the review stage required by `delegationReviewStage` or refuses the change.
@@ -391,7 +391,9 @@ with fixed kinds and carry no turn content or decision evidence.
   Histories before `same-item-rounds` replay the old terminal path.
 - After confirmed workflow closure and cleanup, a replacement execution reconciles the stored position before resuming the same item.
   It retains the revision, traversal, activity sequence, merge and cancellation.
-  If a research item's workflow closes, the factory leaves the item open with a `workflow_missing` warning without restarting the workflow, and a person can cancel the item.
+  Recovered research begins its rounds at `investigate` once its brief counts, and goes on publishing a plan that was already approved.
+  A choice that was stored but not applied is applied to the brief it was made from, without a second brief.
+  While a written brief waits for the owner's choice, research stays open with a `workflow_missing` warning, and a person can cancel it.
   Missing history leaves the item waiting for the next inspection.
 - A cancel that leaves a ship operation behind has that as its reason.
 - **What the owner should see is recorded when it changes:** the stage the item enters, and until when it waits for CI.

@@ -63,6 +63,7 @@ describe("entries", () => {
       "listRelayProblems",
       "listStageTurns",
       "noteSetupFile",
+      "noteStandstills",
       "openRepositories",
       "ownerStep",
       "pollRelay",

@@ -311,7 +311,10 @@ export async function recoverStageTurns(
           const restartable = id && (await tx.query(sql.restart, itemId, id))[0];
           await tx.query(sql.markMissing, itemId, restartable ? null : WORKFLOW_MISSING);
           if (!restartable)
-            reportOnce(reports, `Cannot recover ${itemId}: missing execution ID, start or position. Will retry.`);
+            reportOnce(
+              reports,
+              `Cannot recover ${itemId}: missing execution ID, start or position, or its brief waits for the owner. Will retry.`,
+            );
         } else if (traversalId && !held.approvals.length && !(await tx.query(pendingShipment, itemId)).length)
           await tx.query(releaseStageTurn, itemId, traversalId);
       });
@@ -378,7 +381,7 @@ export async function recoverStageTurns(
   if (!full) progress.afterRunId = "";
 }
 
-type Standstill = "answer" | "lost" | "unknown";
+export type Standstill = "answer" | "lost" | "unknown";
 
 /**
  * Why an open item that its workflow leaves waiting stands still, or null when it may still go on or is held on purpose.
@@ -399,6 +402,15 @@ export function settleStandstill(
     return waits.approvalId || waits.stepIds.length ? "unknown" : null;
   });
 }
+
+/** Stores for the status of each item why it stands still, or that it doesn't. */
+export const noteStandstills = (ctx: ProjectContext, found: ReadonlyMap<string, Standstill | null>) =>
+  repository(ctx).run((tx) =>
+    tx.query(
+      sql.noteStandstills,
+      JSON.stringify(Object.fromEntries([...found].map(([itemId, why]) => [itemId, why && `wait_${why}`]))),
+    ),
+  );
 
 const clear: Labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
 

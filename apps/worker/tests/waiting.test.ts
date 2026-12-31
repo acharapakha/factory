@@ -16,6 +16,8 @@ describe("the look at waiting tickets", () => {
       runs: { run: "task" } as Record<string, string>,
       stoppedRuns: [] as string[],
       approval: null,
+      awaitedEvidence: null,
+      workDefinition: { typeId: "ticket" },
     };
     const f = {
       run: "closed" as "open" | "closed" | "missing",
@@ -24,8 +26,14 @@ describe("the look at waiting tickets", () => {
       unreadable: new Set<string>(),
       closed: false,
       lines: [] as string[],
+      /** What the status of each ticket says after the last look. */
+      status: {} as Record<string, unknown>,
     };
     const reads = spyOn(db, "settleStandstill").mockResolvedValue(found);
+    spyOn(db, "noteStandstills").mockImplementation(async (_, notes) => {
+      f.status = Object.fromEntries(notes);
+      return [];
+    });
     const admission = { activeItemIds: ["T"] } as unknown as Awaited<ReturnType<typeof db.readAdmission>>;
     spyOn(db, "readAdmission").mockImplementation(async () => admission);
     const look = waitingTickets(
@@ -55,13 +63,16 @@ describe("the look at waiting tickets", () => {
       const { f, look, snapshot } = factory(found);
       await look();
       expect(f.lines).toEqual([]);
+      expect(f.status).toEqual({ T: null });
       await look();
       await look();
       expect(f.lines).toEqual([line]);
+      expect(f.status).toEqual({ T: found });
       // A later wait is another one, and the ticket has moved.
       snapshot.effectSeq += 1;
       await look();
       expect(f.lines).toHaveLength(1);
+      expect(f.status).toEqual({ T: null });
       await look();
       expect(f.lines).toEqual([line, line]);
     });
@@ -78,6 +89,7 @@ describe("the look at waiting tickets", () => {
         stepIds: ["step"],
         closedStepIds: ["step"],
         runIds: ["run"],
+        direction: false,
         runClosed: true,
       },
     ]);
@@ -116,6 +128,7 @@ describe("the look at waiting tickets", () => {
       unreadable("U"),
       "Ticket T stands still. What it waits for has ended without an answer. Nothing was changed.",
     ]);
+    expect(f.status).toEqual({ T: "lost", U: "unknown" });
     // Neither a run that the server doesn't know nor a failed read is a loss.
     f.lines.length = 0;
     f.run = "missing";

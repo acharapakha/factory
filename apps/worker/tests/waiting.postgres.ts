@@ -55,6 +55,8 @@ describe("a waiting ticket", () => {
       runs: {},
       stoppedRuns: [],
       approval,
+      awaitedEvidence: null,
+      workDefinition: { typeId: "ticket" },
     };
     const lines: string[] = [];
     const received: unknown[] = [];
