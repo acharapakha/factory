@@ -215,7 +215,8 @@ with fixed kinds and carry no turn content or decision evidence.
   Red checks can trigger repair or a retry with a warning.
   Green checks or an explicit absence of checks at least ten minutes after verification began let delivery proceed.
   A new repeated failure can start one independent repair through intake.
-  If intake gives no answer or reports `unproved` or `draining`, the workflow repeats the same request every minute within the original two hours.
+  If intake gives no answer or temporarily refuses the repair, for example because automatic admission is off, the workflow repeats the same request every minute within the original two hours.
+  When that wait ends, the next verification round can still start a repair unless intake started one or ruled it out permanently.
   The item polls for proof every minute for the first hour, every fifteen minutes for the rest of the first day and hourly for the next six days.
   Cancellation ends that wait immediately and leaves the repair running.
 - **The pull request comes first.** At every pass `gate.planPublication.v1` is asked before the merge is planned.
@@ -245,9 +246,12 @@ with fixed kinds and carry no turn content or decision evidence.
   The rerun starts no writer or review round and keeps the original CI deadline.
   Any step can wait for a host that cannot be read.
   The proposal and the gate are asked again in the same way.
-  That limit is checked before every dispatch, also after a pause and after a call that never left.
+  The merge deadline is stored before the first dispatch, so recovery can use it even if the answer is lost.
+  The limit is checked before every dispatch, also after a pause and after a call that never left.
   The broker reads the same deadline from the stored item because a request can wait in the queue.
   Past the deadline the round ends with the broker's reason, such as `ci_never_started`, `ci_check_missing:<name>`, `ci_base_failed`, `ci_failed:<names>` or `host_unreadable`, or else with `ci_wait_exhausted`.
+  An expired merge queue wait asks the broker to settle the entry, even while the item is paused.
+  A proved merge goes on to acceptance, and an unconfirmed outcome says to check the pull request.
   A void or a cancel ends the wait at once, a void also while the item is paused.
 - **A killed worker is noticed within 30 seconds in a join**, because the owner may wait for it. The ship gate sends a heartbeat every ten seconds, so no step of a join may hold up the worker for long.
 - A target move can join the change with the new target before the first send.

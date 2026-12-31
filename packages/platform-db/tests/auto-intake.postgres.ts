@@ -71,18 +71,19 @@ async function setup(setGate: (gate: Awaited<ReturnType<typeof operatorClient>>)
       servingBuild: "test",
     };
   }
-  function change(payload: { draining: boolean } | { mode: string; maxOpen: number }) {
+  function change(payload: { draining: boolean } | { mode: string; maxOpen: number }, commandId?: string) {
     const request = command("draining" in payload ? "DrainAdmission" : "SetAdmission");
+    const id = commandId ?? request.commandId;
     return changeAdmission(
       owner.context,
-      { ...request, payload },
+      { ...request, commandId: id, payload },
       {
         projectId,
         kind: "admission",
         id: projectId,
         labels: clean,
         schemaId: "urn:factory:intake:Admission:1",
-        provenanceRef: request.commandId,
+        provenanceRef: id,
       },
     );
   }
@@ -149,7 +150,7 @@ async function setup(setGate: (gate: Awaited<ReturnType<typeof operatorClient>>)
       await gate.query("commit");
     }
   }
-  return { ...project, owner, command, automatic, auto, manual, enable, drain, race, gate, waiting };
+  return { ...project, owner, command, change, automatic, auto, manual, enable, drain, race, gate, waiting };
 }
 
 async function inDelivery(project: Awaited<ReturnType<typeof setup>>, maxOpen: number) {
@@ -514,7 +515,7 @@ describe("auto intake", () => {
     });
 
   it("one concurrent repair at capacity takes the next agent turn while dependents stay blocked", async () => {
-    const { enable, auto, automatic, context, projectId, asOwner, race, provenance, drain } = project;
+    const { enable, change, auto, automatic, context, projectId, asOwner, race, provenance, drain } = project;
     await enable(1);
     const itemId = "item-one-1";
     if (!validateItemId(itemId)) expect.unreachable();
@@ -566,6 +567,10 @@ describe("auto intake", () => {
     // The merged ticket gave up its place, and another one took it.
     const filler = await auto("filler");
     if (filler.variant !== "applied") expect.unreachable();
+    await change({ mode: "manual", maxOpen: 1 }, "manual-repair");
+    expect<unknown>(await readRepairSource(context, input)).toStrictEqual(refused("admission_closed"));
+    expect<unknown>(await repair()).toStrictEqual(refused("admission_closed"));
+    await change({ mode: "auto", maxOpen: 1 }, "resume-repair");
     const [first, second] = await race(repair, repair);
     expect(first).toStrictEqual(second);
     if (first.variant !== "started") expect.unreachable();

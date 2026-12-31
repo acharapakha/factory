@@ -117,6 +117,25 @@ describe("main repair", () => {
     );
   });
 
+  it("manual admission leaves repair available on the next verification round", async () => {
+    let starts = 0;
+    await lab.item(
+      { stagePlans, historySoftLimit: 1 },
+      {
+        [verify]: async () => red,
+        [start]: async () => (starts++ < 120 ? { variant: "refused", reason: "admission_closed" } : started),
+        [poll]: async () => ({ variant: "repaired" }),
+      },
+      async (item) => {
+        await approve(item, "appr-1");
+        await item.sleep("3 hours");
+        await item.called(poll);
+        expect((await item.result()).item.tag).toBe("closed");
+        expect(starts).toBe(121);
+      },
+    );
+  });
+
   it("a pause holds delivery while the repair finishes", async () => {
     let polls = 0;
     await lab.item(

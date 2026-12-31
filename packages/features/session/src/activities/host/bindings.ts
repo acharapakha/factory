@@ -62,6 +62,8 @@ export interface TurnFacts {
 }
 export type SandboxHosts = readonly string[] | "any";
 export interface SessionHostOptions {
+  /** Check profiles without recovering previous attempts or their usage. */
+  readonly held?: boolean;
   pause?: (ms: number) => Promise<void>;
   /** Resident sessions, including preparation and cleanup. Defaults to one. */
   maxSessions?: number;
@@ -97,17 +99,24 @@ export interface SessionHostOptions {
   >;
   image: string;
   /**
-   * One OS sandbox per run. Enforce workspace limits even when paths change, let commands read but never change
-   * skills, and keep scratch private.
+   * Enforce workspace limits even when paths change, keep scratch private and give each sandbox a private TMPDIR.
+   * Commands in both the writer and the reader may read the skills folder but never change it.
    */
   machine?: {
     open(options: {
       workspace: string;
       skills: string;
       scratch: string;
+      /** Opens a reader with read-only access to workspace and kept, writes only in its own TMPDIR and no network. */
+      kept?: string;
       env: Readonly<Record<string, string>>;
       proxyPort?: number;
     }): Promise<{ runtime: Required<Sandbox["runtime"]>; containerId: string }>;
+    /**
+     * Find and end the writer's and any reader's processes by scratch path alone, even after restart.
+     * Return true only when none remain, including when none ever started.
+     */
+    end(scratch: string): Promise<boolean>;
   };
   workspace: Workspace;
   /** Dedicated to this host. Install observeTurns in the worker before sending it turns. */

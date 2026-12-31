@@ -9,6 +9,7 @@ const scope = { kind: "sandbox", projectId: "test", runId: "test", assignmentId:
 
 test("only the named local ports open, and shared folders and services are opt-in", () => {
   const profile = machineProfile(spec);
+  expect(profile).not.toContain("system-fcntl");
   expect(profile.split("\n").filter((line) => line.includes("network-outbound"))).toEqual([
     '(allow network-outbound (remote tcp "localhost:8000"))',
     '(allow network-outbound (remote tcp "localhost:9000"))',
@@ -20,10 +21,59 @@ test("only the named local ports open, and shared folders and services are opt-i
   expect(apple).not.toMatch(/file-write\*.*tools/);
 });
 
+test("only readers deny process arguments and restrict process info to the same sandbox", () => {
+  const rules = (profile: string) => profile.split("\n").filter((line) => /sysctl-read|process-info/.test(line));
+  const allow = "(allow process-exec process-fork sysctl-read user-preference-read)";
+  const sameSandbox = "(allow process-info* (target same-sandbox))";
+  expect(rules(machineProfile(spec))).toEqual([allow, sameSandbox]);
+  expect(rules(machineProfile({ ...spec, localPorts: [], reader: {} }))).toEqual([
+    allow,
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    "(deny process-info*)",
+    sameSandbox,
+  ]);
+});
+
+test("only readers limit system reads under /usr to the directories needed by tools", () => {
+  expect(machineProfile(spec)).toContain('(subpath "/usr")');
+  const profile = machineProfile({ ...spec, localPorts: [], reader: {} });
+  const reads = profile.split("\n").filter((line) => line.includes("file-read"));
+  expect(reads.join(" ").match(/\(subpath "\/usr[^"]*"\)/g)).toEqual([
+    '(subpath "/usr/bin")',
+    '(subpath "/usr/lib")',
+    '(subpath "/usr/libexec")',
+    '(subpath "/usr/share")',
+  ]);
+});
+
+test("a reader has limited device access and no network, POSIX IPC or Mach lookup rules", () => {
+  const profile = machineProfile({ ...spec, apple: true, localPorts: [], reader: { kept: "/kept" } });
+  expect(profile).toContain("(deny system-fcntl (fcntl-command 80 110))");
+  expect(profile).toMatch(/file-read\*.*"\/work".*"\/cache".*"\/home".*"\/kept"/);
+  const reads = profile.split("\n").filter((line) => line.includes("file-read"));
+  expect(reads.join(" ").match(/\(\w+ "\/dev[^"]*"\)/g)).toEqual([
+    '(literal "/dev/null")',
+    '(literal "/dev/zero")',
+    '(literal "/dev/random")',
+    '(literal "/dev/urandom")',
+    '(subpath "/dev/fd")',
+  ]);
+  expect(profile).toContain(
+    '(allow file-write* (subpath "/tmp") (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd"))',
+  );
+  expect(profile).not.toMatch(/network-|ipc-posix-|mach-lookup|file-ioctl/);
+  expect(() => machineProfile({ ...spec, localPorts: [], reader: {}, toolchains: ["/dev"] })).toThrow();
+});
+
 test("commands can read the skills but not write to them", () => {
-  const lines = machineProfile({ ...spec, skills: "/run/skills" }).split("\n");
-  const granting = lines.filter((line) => line.includes("/run/skills"));
-  expect(granting).toEqual([expect.stringMatching(/^\(allow file-read\* .*\(subpath "\/run\/skills"\)/)]);
+  const reader = { ...spec, localPorts: [], reader: {} };
+  for (const mode of [spec, reader]) {
+    const lines = machineProfile({ ...mode, skills: "/run/skills" }).split("\n");
+    const granting = lines.filter((line) => line.includes("/run/skills"));
+    expect(granting).toEqual([expect.stringMatching(/^\(allow file-read\* .*\(subpath "\/run\/skills"\)/)]);
+  }
+  for (const skills of ["/tmp", "/tmp/skills"]) expect(() => machineProfile({ ...reader, skills })).toThrow("Skills");
+  expect(() => machineProfile({ ...reader, temp: "/skills/tmp", skills: "/skills" })).toThrow("Skills");
   for (const skills of ["/work", "/work/skills", "/", "relative", '/"'])
     expect(() => machineProfile({ ...spec, skills })).toThrow();
   expect(() => machineProfile({ ...spec, home: "/run/skills/home", skills: "/run/skills" })).toThrow("Skills");

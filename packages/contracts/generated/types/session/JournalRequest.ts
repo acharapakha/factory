@@ -12,5 +12,6 @@ export interface JournalRequest {
   runId: RunId;
   logicalTurn: LogicalTurn;
   originalAttemptId: AttemptId;
+  originalGeneration?: number;
   fence: Fence;
 }

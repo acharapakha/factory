@@ -6,8 +6,14 @@ import { validateProjectId, validateWorkList, validateWorkReason } from "@achara
 import { readRoundRetry } from "@acharapakha/factory-contracts/words";
 import * as broker from "@acharapakha/factory-features/broker/api";
 import * as db from "@acharapakha/factory-platform-db";
+import { JsonWithHeaders } from "../src/bindings/http.ts";
 import { workBindings } from "../src/bindings/work.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
+
+function listBody(answer: unknown) {
+  if (!(answer instanceof JsonWithHeaders)) expect.unreachable();
+  return answer.body;
+}
 
 describe("work retry reads", () => {
   afterEach(() => mock.restore());
@@ -30,17 +36,21 @@ describe("work retry reads", () => {
     let last: object | undefined;
     const reads = {
       work,
-      startedWork: async () => [
-        {
-          itemId,
-          ticket: {
-            identifier: "TICKET",
-            objective: { labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] } },
-          },
-          startedAt: new Date("2099-01-02T05:00:00.000Z"),
-          work: work(),
-        },
-      ],
+      openIntakes: async () => [{ itemId }],
+      startedWork: async (_after: unknown, _limit: number, selection: { include: boolean }) =>
+        selection.include
+          ? [
+              {
+                itemId,
+                ticket: {
+                  identifier: "TICKET",
+                  objective: { labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] } },
+                },
+                startedAt: new Date("2099-01-02T05:00:00.000Z"),
+                work: work(),
+              },
+            ]
+          : [],
       itemEffects: async () => new Map(),
       waitingForSlot: async () => new Set(),
       missingWorkflows: async () => missing,
@@ -60,7 +70,7 @@ describe("work retry reads", () => {
     const reason = await getReason(caller, {}, params);
     if (!validateWorkReason(reason)) expect.unreachable();
     expect(readRoundRetry(reason)).toEqual(roundRetry);
-    const page = await list(caller, {}, params);
+    const page = listBody(await list(caller, {}, params));
     if (!validateWorkList(page)) expect.unreachable();
     expect(page.items[0]?.reason).toEqual(reason);
     traversal = { ...stage, traversalSeq: 5 };
@@ -99,7 +109,7 @@ describe("work retry reads", () => {
         for (const operation of ["ListWork", "ListWorkWithTicketUrls"]) {
           const listWithHost = withHost.get(operation);
           if (!listWithHost) expect.unreachable();
-          expect(await listWithHost(caller, {}, params)).toMatchObject({
+          expect(listBody(await listWithHost(caller, {}, params))).toMatchObject({
             items: [{ progress: { waitsFor: { kind } } }],
           });
         }
@@ -116,7 +126,7 @@ describe("work retry reads", () => {
     };
     expect(await code({ kind: "automatic_return" })).toBe("returned:unnamed_check");
     expect(await code({ kind: "automatic_return", body: { number: 2 } })).toBe("returned:repair-2-unnamed_check");
-    expect(await list(caller, {}, params)).toMatchObject({
+    expect(listBody(await list(caller, {}, params))).toMatchObject({
       items: [{ status: { stage: { stageId: "ship" } }, reason: { endReason: "returned:repair-2-unnamed_check" } }],
     });
     expect(await code({ kind: "automatic_return", body: { number: "2" } })).toBe("returned:unnamed_check");
@@ -174,7 +184,7 @@ describe("work retry reads", () => {
       expect(one.endReason).toBe(said);
       for (const operation of ["ListWork", "ListWorkWithTicketUrls"]) {
         const rows = await handlers.get(operation)?.(who, {}, params, undefined, undefined, clean);
-        expect(rows).toMatchObject({ items: [{ reason: { endReason: said } }] });
+        expect(listBody(rows)).toMatchObject({ items: [{ reason: { endReason: said } }] });
       }
     }
     expect(failed).toHaveBeenLastCalledWith({}, "try-1");

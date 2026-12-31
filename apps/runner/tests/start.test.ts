@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ok } from "@acharapakha/factory-contracts/kernel";
-import { handleOutput, type SessionHostOptions } from "@acharapakha/factory-features/session/activities/host";
+import {
+  createSessionHost,
+  handleOutput,
+  type SessionHostOptions,
+} from "@acharapakha/factory-features/session/activities/host";
 import { parseHosts, parseRunnerConfig } from "../src/bindings/runner.ts";
 import { ACCOUNT, installCodex, KEY, MAIN, machine, PROJECT, versionReads } from "./machine.ts";
 import { closeMachineFiles } from "./machine-programs.ts";
@@ -77,6 +81,46 @@ describe("start", () => {
       { run: "container", ...environment },
       undefined,
     ]);
+  });
+
+  it("a trial checks programs and connects without recovering runs or observing agents", async () => {
+    const { env, data } = machine();
+    const root = join(data, PROJECT, "host");
+    const turns = join(root, "turns");
+    const pending = join(root, "usage", "pending", "mac-1");
+    mkdirSync(turns, { recursive: true, mode: 0o700 });
+    mkdirSync(pending, { recursive: true, mode: 0o700 });
+    const checkpoint = join(pending, `journal-${"1".repeat(64)}.json`);
+    writeFileSync(checkpoint, "{}");
+    let inspections = 0;
+    const result = await run(
+      { ...env, FACTORY_HAND_BACK_TRIAL: "1" },
+      {
+        session: {
+          async createHost(options) {
+            const host = await createSessionHost(options);
+            return {
+              ...host,
+              async observeAgents() {
+                inspections++;
+              },
+            };
+          },
+        },
+        async workers(_, config, ready) {
+          expect(config.held).toBe(true);
+          expect(config.registrations[0]?.role).toBe("host");
+          await ready?.();
+          process.emit("SIGTERM", "SIGTERM");
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe(`Runner ready for ${PROJECT} on host mac-1\n`);
+    expect(versionReads).toEqual(["claude"]);
+    expect(existsSync(turns)).toBe(true);
+    expect(existsSync(checkpoint)).toBe(true);
+    expect(inspections).toBe(0);
   });
 
   it("the runner reads the program before it connects", async () => {

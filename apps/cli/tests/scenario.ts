@@ -541,6 +541,12 @@ function replies(scenario: string) {
         ...(scenario === "earlier-refused" && {
           earlierChangeResult: { variant: "not_applied", reason: "does not match index" },
         }),
+        ...(scenario === "failed-check" && {
+          failedCheck: {
+            command: "pnpm run check:changed",
+            output: "(fail) store > keeps order [5000.10ms]\n  ^ this test timed out after 5000ms.",
+          },
+        }),
         passes: [],
       }),
     ],

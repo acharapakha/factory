@@ -5,6 +5,8 @@ export interface Sandbox {
   readonly runtime: Pick<ContainerRuntime, "exec" | "stop"> & {
     /** Required outside a container. Ends only this run's processes. */
     endAll?(): Promise<boolean>;
+    /** Run CPU in hundredths of a second including reaped children, and bytes written, if measurable. */
+    usage?(): Promise<{ ticks: number; writes: number } | undefined>;
   };
   /** Absolute path as seen by commands in this sandbox. */
   readonly workspaceRoot?: string;
@@ -28,6 +30,8 @@ export interface Command {
   readonly limitMs: number | null;
   /** Bytes kept from the start and from the end of the output. What is between them is counted and dropped. */
   readonly keep: { readonly head: number; readonly tail: number };
+  /** Takes what the command writes to its error stream. That is then no part of the output or its limit. */
+  readonly errors?: ReturnType<typeof collector>;
   /**
    * Only for the factory's own program, which leaves no process behind: whether this output is its complete answer.
    * Without a complete answer, the program is treated as an agent's command is.
@@ -84,7 +88,7 @@ for _ in {1..20}; do
 done
 exit 1`;
 
-function collector({ head, tail }: Command["keep"]) {
+export function collector({ head, tail }: Command["keep"]) {
   const first: Uint8Array[] = [];
   let firstBytes = 0;
   let last = Buffer.alloc(0);
@@ -133,13 +137,14 @@ export function commandRunner(box: Sandbox) {
   const { runtime, containerId, scope } = box;
   const endProcesses = runtime.endAll?.bind(runtime);
   // Outside a container the monitor must also start inside the run's workspace.
-  const monitorRuntime: Sandbox["runtime"] = endProcesses
-    ? {
-        exec: (id, target, spec) => runtime.exec(id, target, { ...spec, workdir: workspaceRoot(box) }),
-        stop: runtime.stop.bind(runtime),
-        endAll: endProcesses,
-      }
-    : runtime;
+  const monitorRuntime: Sandbox["runtime"] =
+    endProcesses && !runtime.usage
+      ? {
+          exec: (id, target, spec) => runtime.exec(id, target, { ...spec, workdir: workspaceRoot(box) }),
+          stop: runtime.stop.bind(runtime),
+          endAll: endProcesses,
+        }
+      : runtime;
   let last: Promise<unknown> = Promise.resolve();
   let lost = false;
   let stopped = true;
@@ -176,7 +181,7 @@ export function commandRunner(box: Sandbox) {
     cancel: AbortSignal,
     kept: ReturnType<typeof collector>,
   ): Promise<CommandEnd> {
-    const { argv, stdin, workdir = workspaceRoot(box), limitMs, isWhole } = command;
+    const { argv, stdin, workdir = workspaceRoot(box), limitMs, isWhole, errors } = command;
     const started = await runtime.exec(containerId, scope, { argv, workdir, ...(stdin && { stdin }) });
     // Whatever the reason, the command may have started.
     if (!started.ok) return lose();
@@ -196,11 +201,11 @@ export function commandRunner(box: Sandbox) {
     const onCancel = () => stop("cancelled");
     cancel.addEventListener("abort", onCancel);
     if (cancel.aborted) onCancel();
-    const drain = async (stream: AsyncIterable<Uint8Array>) => {
-      for await (const chunk of stream) if (!early && !kept.add(chunk)) stop("output_limit");
+    const drain = async (stream: AsyncIterable<Uint8Array>, to = kept) => {
+      for await (const chunk of stream) if (!early && !to.add(chunk) && to === kept) stop("output_limit");
     };
     // False if the output broke off. Then nobody can tell how the command goes on.
-    const drained = Promise.all([drain(stdout), drain(stderr)]).then(
+    const drained = Promise.all([drain(stdout), drain(stderr, errors)]).then(
       () => true,
       () => false,
     );

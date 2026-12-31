@@ -8,7 +8,7 @@ import {
 } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
-import { earlierChange, launchOf } from "../statements/assemblies.ts";
+import { earlierChange, lastChecks, launchOf } from "../statements/assemblies.ts";
 import { binding, labelSources, mail } from "../statements/channel.ts";
 import { appendCheckpoint, checkpoints, visits } from "../statements/checkpoints.ts";
 import { byItem } from "../statements/citations.ts";
@@ -451,11 +451,18 @@ export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.W
     for (const { traversalId, checkpoint } of await tx.query(checkpoints, itemId))
       byVisit.get(traversalId)?.checkpoints.push(checkpoint);
     const [result] = await tx.query(earlierChange, itemId);
+    const [checks] = await tx.query(lastChecks, itemId);
+    const failed = checks?.find(
+      ({ command, end }) => command === "pnpm run check:changed" && end.variant === "exited" && end.exitCode !== 0,
+    );
     return {
       projectId: ctx.projectId,
       itemId,
       ...(result !== undefined && { earlierChange: true }),
       ...(result && { earlierChangeResult: result }),
+      ...(failed && {
+        failedCheck: { command: failed.command, ...(failed.output !== undefined && { output: failed.output }) },
+      }),
       passes,
     };
   });

@@ -248,22 +248,29 @@ describe("host", () => {
     }
   });
 
-  it("prepares a writer on this machine and runs Git in the host workspace without a container", async () => {
+  it("prepares and finishes a writer on this machine without calling the container engine", async () => {
     const f = fixtureHost();
     f.launch.writer = true;
     f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+    f.state.head = f.launch.workspace.baseRevision;
     f.options.repository = async () => ({ path: f.workspace, hosts: ["packages.example.org"] });
     f.options.proxy = { port: 8081, settingsFile: join(f.root, "settings.json") };
     const { containers } = f.options;
-    const runtime = { exec: mock(containers.exec), stop: containers.stop, endAll: mock(async () => true) };
-    f.options.machine = { open: async () => ({ runtime, containerId: "local" }) };
+    const runtime = {
+      exec: mock(containers.exec),
+      stop: mock(containers.stop),
+      endAll: mock(async () => true),
+      usage: async () => undefined,
+    };
+    const end = mock(async (_scratch: string) => true);
+    f.options.machine = { open: async () => ({ runtime, containerId: "local" }), end };
     const open = spyOn(f.options.machine, "open");
-    const inspect = spyOn(containers, "inspectImage");
-    const network = spyOn(containers, "createNetwork");
-    const sandbox = spyOn(containers, "createSandbox");
-    const start = spyOn(containers, "start");
+    const engineCall = mock(() => expect.unreachable("container engine called"));
+    f.options.containers = new Proxy(containers, { get: () => engineCall });
     const host = await f.open();
     await host.ready();
+    const locked = join(f.workspace, "private");
+    const outside = join(f.root, "outside");
     try {
       expect(open).toHaveBeenCalledWith({
         workspace: f.workspace,
@@ -278,8 +285,21 @@ describe("host", () => {
         { argv: ["sh", "-ec", expect.stringContaining("git config")], workdir: f.workspace },
       );
       expect(runtime.endAll).toHaveBeenCalled();
-      for (const call of [inspect, network, sandbox, start]) expect(call).not.toHaveBeenCalled();
+      mkdirSync(locked, { recursive: true });
+      mkdirSync(outside, { mode: 0o500 });
+      await fs.symlink(outside, join(locked, "link"));
+      chmodSync(locked, 0);
+      expect(await host.run(execution)).toMatchObject({ variant: "completed", turnOutcome: "result" });
+      expect(runtime.stop).toHaveBeenCalledWith("local", { kind: "sandbox", ...scope }, { timeoutMs: 0 });
+      expect(end).toHaveBeenCalledWith(firstScratch(f.root));
+      expect(statSync(outside).mode & 0o700).toBe(0o500);
+      expect(existsSync(f.workspace)).toBe(false);
+      expect(existsSync(firstScratch(f.root))).toBe(false);
+      expect(existsSync(firstMarker(f.root))).toBe(false);
+      expect(JSON.parse(readFileSync(f.options.proxy.settingsFile, "utf8")).runs).toEqual([]);
+      expect(engineCall).not.toHaveBeenCalled();
     } finally {
+      if (existsSync(locked)) chmodSync(locked, 0o700);
       await host.end();
     }
   });
@@ -299,6 +319,7 @@ describe("host", () => {
     const runtime: Awaited<ReturnType<NonNullable<typeof f.options.machine>["open"]>>["runtime"] = {
       stop,
       endAll: async () => true,
+      usage: async () => undefined,
       async exec(id, target, spec) {
         const { argv, stdin } = spec;
         const started = await exec(id, target, spec);
@@ -318,7 +339,7 @@ describe("host", () => {
         return ok({ ...started.value, stdout: stdout() });
       },
     };
-    f.options.machine = { open: async () => ({ runtime, containerId: "local" }) };
+    f.options.machine = { open: async () => ({ runtime, containerId: "local" }), end: async () => true };
     const answers: string[] = [];
     let told = "";
     f.state.turn = async function* () {
@@ -356,7 +377,7 @@ describe("host", () => {
       diffDigest: hash("diff"),
       journalId: `journal-${"c".repeat(64)}`,
     };
-    f.options.machine = { open: async () => expect.unreachable() };
+    f.options.machine = { open: async () => expect.unreachable(), end: async () => expect.unreachable() };
     const prepare = spyOn(f.options.workspace, "prepare");
     const host = await f.open();
     expect(await host.calls["session.provision.v1"](f.receipt)).toMatchObject({
@@ -1579,7 +1600,8 @@ describe("host", () => {
   // Cancellation and a deadline have different meanings to the workflow.
   it("stop interrupts the handle and a deadline reports timeout", async () => {
     jest.useFakeTimers();
-    for (const deadline of [false, true]) {
+    for (const reason of ["CANCELLED", "WORKER_SHUTDOWN", "TIMED_OUT", "NOT_FOUND", "deadline"] as const) {
+      const deadline = reason === "deadline";
       const f = fixtureHost();
       // The host keeps 15 seconds of the activity's time for the clean-up.
       const activity = new MockActivityEnvironment(
@@ -1590,7 +1612,7 @@ describe("host", () => {
       f.state.interrupted = interrupted.resolve;
       f.state.turn = async function* () {
         if (deadline) jest.advanceTimersByTime(600);
-        else activity.cancel("CANCELLED");
+        else activity.cancel(reason);
         await interrupted.promise;
         yield { type: "error", errorClass: "fatal", detail: raw };
       };
@@ -1599,6 +1621,9 @@ describe("host", () => {
       const rejected = expect(activity.run(a.run, execution)).rejects;
       if (deadline) await rejected.toSatisfy(lost("deadline"));
       else await rejected.toBeInstanceOf(CancelledFailure);
+      const stopped = reason === "CANCELLED" || reason === "WORKER_SHUTDOWN";
+      const loss = stopped ? "stopped" : reason === "NOT_FOUND" ? "turn_lost" : "deadline";
+      expect(await a.read()).toMatchObject({ phase: "lost", loss: { reason: loss } });
       if (!(f.steps.includes("interrupt") && f.steps.includes("workspace"))) expect.unreachable();
     }
   });
@@ -1674,6 +1699,46 @@ describe("host", () => {
       expect(prompt.includes("/etc/factory/skills")).toBe(skills.length > 0);
       await a.end();
     }
+  });
+
+  it("a program reporting stopped without a cancellation still loses the turn", async () => {
+    const f = fixtureHost();
+    f.state.turn = async function* () {
+      yield { type: "error", errorClass: "transient", detail: "stopped" };
+    };
+    const host = await f.open();
+    await host.ready();
+    await expect(host.run(execution)).rejects.toSatisfy(lost("runtime_error"));
+    expect(await host.read()).toMatchObject({ loss: { reason: "runtime_error" } });
+  });
+
+  it("journal recovery sees the original stop even if the queued turn never ran", async () => {
+    const f = fixtureHost();
+    const first = await f.open();
+    await first.ready();
+    await first.stopping();
+    const next = await f.open();
+    const read = next.calls["session.readJournal.v1"];
+    expect(await read({ ...lookup, originalGeneration: execution.fence.generation })).toMatchObject({
+      variant: "missing",
+      stoppedByFactory: true,
+    });
+    await first.end();
+  });
+
+  it("a preparation that finishes as the worker shuts down cannot promise a live session", async () => {
+    const f = fixtureHost();
+    const activity = new MockActivityEnvironment({}, { logger: temporalLog });
+    const prepare = f.options.workspace.prepare;
+    f.options.workspace.prepare = async (input) => {
+      activity.cancel("WORKER_SHUTDOWN");
+      return prepare(input);
+    };
+    const host = await f.open();
+    await expect(activity.run(host.calls["session.provision.v1"], f.receipt)).rejects.toMatchObject({
+      message: "WORKER_SHUTDOWN",
+    });
+    await host.end();
   });
 
   // After process loss the new worker cannot turn an old provision into a fresh dispatch.

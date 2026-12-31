@@ -226,7 +226,11 @@ The machine definitions live in `machines/` and their generated tables live in `
   A refusal creates no command receipt or intake.
 - `readAdmission(context)` reads `mode`, `maxOpen`, `revision`, `draining` and every open item (`activeItemIds`, oldest first, including deliveries and merged items that wait without a place) on one snapshot. The defaults are manual, one, revision zero and open. Inactive projects always report draining. Starts waiting for the relay, paused items, items stopping and delivered items under observation still count. An empty list alone cannot certify shutdown.
 - `changeAdmission(context, request, resultingRef)` takes the same lock as a start. A verified owner can change `{ mode, maxOpen }` with `SetAdmission` or `{ draining }` with `DrainAdmission`. Each leaves the other fields alone. A change to `maxOpen` takes the label lock after the start lock to order it with grants. A change advances the revision. The resulting reference carries that revision in the stored command receipt. Lowering the limit leaves existing work alone.
-- `readRepairSource` checks the accepted revision, original admission and project policy. `submitRepair` repeats the checks under the start lock. A repair uses the original item as its synthetic source object and can exceed the open limit. It queues with returns for the next agent.
+- `readRepairSource` checks the accepted revision, original admission and project policy.
+  Manual admission and an inactive project temporarily block a repair.
+  `submitRepair` repeats the checks under the start lock.
+  A repair uses the original item as its synthetic source object and can exceed the open limit.
+  It queues with returns for the next agent.
 - `readOpenIntake(context)` gives the intake of the project's oldest open item, if there is one.
 - `isOwner(context)` tells an owner of the project from a member. `readsAsOwner(context)` is also true for a chat of the owner. Only a read may ask it. `listProjects(client)` of `openRepositories` gives the projects the client has a grant on, without the reserved one. With the second argument, `sponsor`, a login issued on behalf of that person gets the projects that person owns. A connector gets none.
 - A pending start keeps the ticket open and shows as received until the first transition.
@@ -485,7 +489,11 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 
 - `readRunEvidence(ctx, fence, select, check?)` gives the feature everything stored for the run's own item. It raises the run's labels to those `select` returns and answers after the commit.
 - `recordRunEvidence(ctx, fence, input, servingBuild, derive, check)` appends an agent's record to its open turn. The key comes from the turn and the call. A repeat gets the stored answer and other content gets `conflict`.
-- `recordCheckpoint(ctx, turn, fence, step, check)` appends scanned agent text only to `agent_checkpoints` under the live reservation. The fortieth entry ends recording for that run. `readWorkPath(ctx, itemId)` gives only a verified owner the ordered stage visits and their untrusted steps. A missing stage name or time is null.
+- `recordCheckpoint(ctx, turn, fence, step, check)` appends scanned agent text only to `agent_checkpoints` under the live reservation.
+  The fortieth entry ends recording for that run.
+  `readWorkPath(ctx, itemId)` gives only a verified owner the ordered stage visits and their untrusted steps.
+  A missing stage name or time is null.
+  It also gives the output of a failed `pnpm run check:changed` stored with the last finished commit of an agent, and of no other command.
 - `recordItemText(ctx, identity, text)` registers the ticket text (`ticket_objective`) or the reason a stage was sent back (`stage_finding`, with the assignment as `provenance.sourceObjectId`). The text must carry the `untrusted` label. Put its bytes in the project's file store first.
 - `readTurnSources`, `recordTurnObjective` and `presentObjective` serve the messaging feature. The last one raises the run's labels in the transaction that names the content digest. `withheld` says whether labels keep content from a turn: anything sensitive does, unless every sensitive source belongs to a recorded check or review finding that sent this item’s change back.
 - `countUnreadMail(ctx, fence, check)` counts the mail of the run's assignment that no turn was shown.

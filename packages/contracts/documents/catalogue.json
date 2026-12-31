@@ -2369,13 +2369,13 @@
       "family": "session",
       "name": "JournalRef",
       "major": 1,
-      "digest": "sha256:90e68aa3b7985140ce859411136b0f703224352fd33e916e47c4d70938ec546c"
+      "digest": "sha256:c631498a611ddcbdf4be8789ef79cdf0fd34168fa2c2746dee1c11a0dec9c534"
     },
     "urn:factory:session:JournalRequest:1": {
       "family": "session",
       "name": "JournalRequest",
       "major": 1,
-      "digest": "sha256:4bffef3745d8205907e08b25fe0bd7e2fed8108f8c424d9788d6779f87593517"
+      "digest": "sha256:e2117fc61da7c652b0139973a227f20fc9e111c6a5e147aac57b8f0842f8366f"
     },
     "urn:factory:session:LaunchContent:1": {
       "family": "session",
@@ -2963,7 +2963,7 @@
       "family": "ship",
       "name": "RepairStart",
       "major": 1,
-      "digest": "sha256:528104ceb12318e036d5c7ffa3d1e01c915c73bfe2668f5df280e1c689161d92"
+      "digest": "sha256:16cb080f3329907ceaec5a973411815ebf1b8806fc12e069d3f2391b2ab82d97"
     },
     "urn:factory:ship:RepairVerification:1": {
       "family": "ship",
@@ -3557,25 +3557,25 @@
       "family": "work",
       "name": "WorkList",
       "major": 1,
-      "digest": "sha256:2c20c5baebaa89b8ee12d85d32456019e4b8332327d168b866a73e3138878bd9"
+      "digest": "sha256:2f5b5a687fcc3ff1c1e240055f03a7c1f829cd261822917089cf46094222ab6f"
     },
     "urn:factory:work:WorkListInput:1": {
       "family": "work",
       "name": "WorkListInput",
       "major": 1,
-      "digest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75"
+      "digest": "sha256:7bb67f21483960da730a54e608bac143625a3ea90de833002e15cb0bfee97b5b"
     },
     "urn:factory:work:WorkListWithTicketUrls:1": {
       "family": "work",
       "name": "WorkListWithTicketUrls",
       "major": 1,
-      "digest": "sha256:342254657bb6d301d0a95ca91166ba75d02ed8b25e6b22ab34b6fca75f5effb2"
+      "digest": "sha256:3353b859e9f9f1375d22d6dffb7b6c8c7fb99601a3b759e1da335119f782e9d7"
     },
     "urn:factory:work:WorkPath:1": {
       "family": "work",
       "name": "WorkPath",
       "major": 1,
-      "digest": "sha256:6d97bfa1053ccf83547a27cccadad6967f39b762cd66922403d7f959c5864f3e"
+      "digest": "sha256:9cc8ddfed983ba743c58a67578eb617b9bef772aefd21d514fe81f244c8c5aef"
     },
     "urn:factory:work:WorkProgress:1": {
       "family": "work",
@@ -4357,7 +4357,7 @@
       "inputDigest": "sha256:b91fe026f974c5c9eea7515dc7c380f15756989f8a2c75d2f539b107239e9d1b",
       "output": ["urn:factory:ship:RepairStart:1"],
       "outputDigests": {
-        "urn:factory:ship:RepairStart:1": "sha256:528104ceb12318e036d5c7ffa3d1e01c915c73bfe2668f5df280e1c689161d92"
+        "urn:factory:ship:RepairStart:1": "sha256:16cb080f3329907ceaec5a973411815ebf1b8806fc12e069d3f2391b2ab82d97"
       },
       "identity": "requestIdentity",
       "authority": "workflowControl",
@@ -5993,10 +5993,10 @@
       "callers": ["session.RunWorkflow", "recovery.ReconcileWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:JournalRequest:1",
-      "inputDigest": "sha256:4bffef3745d8205907e08b25fe0bd7e2fed8108f8c424d9788d6779f87593517",
+      "inputDigest": "sha256:e2117fc61da7c652b0139973a227f20fc9e111c6a5e147aac57b8f0842f8366f",
       "output": ["urn:factory:session:JournalRef:1"],
       "outputDigests": {
-        "urn:factory:session:JournalRef:1": "sha256:90e68aa3b7985140ce859411136b0f703224352fd33e916e47c4d70938ec546c"
+        "urn:factory:session:JournalRef:1": "sha256:c631498a611ddcbdf4be8789ef79cdf0fd34168fa2c2746dee1c11a0dec9c534"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -8102,7 +8102,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkPath:1",
-      "outputDigest": "sha256:6d97bfa1053ccf83547a27cccadad6967f39b762cd66922403d7f959c5864f3e"
+      "outputDigest": "sha256:9cc8ddfed983ba743c58a67578eb617b9bef772aefd21d514fe81f244c8c5aef"
     },
     {
       "operationId": "GetWorkProgress",
@@ -8529,8 +8529,8 @@
       "status": 200,
       "inputSchemaId": "urn:factory:work:WorkListInput:1",
       "outputSchemaId": "urn:factory:work:WorkList:1",
-      "inputDigest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75",
-      "outputDigest": "sha256:2c20c5baebaa89b8ee12d85d32456019e4b8332327d168b866a73e3138878bd9"
+      "inputDigest": "sha256:7bb67f21483960da730a54e608bac143625a3ea90de833002e15cb0bfee97b5b",
+      "outputDigest": "sha256:2f5b5a687fcc3ff1c1e240055f03a7c1f829cd261822917089cf46094222ab6f"
     },
     {
       "operationId": "ListWorkWithTicketUrls",
@@ -8551,8 +8551,8 @@
       "status": 200,
       "inputSchemaId": "urn:factory:work:WorkListInput:1",
       "outputSchemaId": "urn:factory:work:WorkListWithTicketUrls:1",
-      "inputDigest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75",
-      "outputDigest": "sha256:342254657bb6d301d0a95ca91166ba75d02ed8b25e6b22ab34b6fca75f5effb2"
+      "inputDigest": "sha256:7bb67f21483960da730a54e608bac143625a3ea90de833002e15cb0bfee97b5b",
+      "outputDigest": "sha256:3353b859e9f9f1375d22d6dffb7b6c8c7fb99601a3b759e1da335119f782e9d7"
     },
     {
       "operationId": "OpenRunFolder",

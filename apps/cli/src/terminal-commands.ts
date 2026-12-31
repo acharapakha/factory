@@ -4,6 +4,7 @@ import { ApiError, type CallOptions, type StepUpOptions } from "@acharapakha/fac
 import {
   commandLine,
   deliveryLine,
+  failedCheckText,
   missingWorkflowCommand,
   notMoving,
   PROGRAM,
@@ -523,7 +524,13 @@ function readStatus(
         earlier = `The finished change was not applied (${result.reason}). The agent began anew.`;
       else if (path?.earlierChange)
         earlier = "Its finished change could not be merged. This one goes on with it if that can be applied.";
-      return { result, earlier, costs: showCosts ? (report ? statusCosts(report, id) : ["Cost unavailable."]) : [] };
+      const failedCheck = path?.failedCheck;
+      return {
+        result,
+        earlier,
+        failedCheck,
+        costs: showCosts ? (report ? statusCosts(report, id) : ["Cost unavailable."]) : [],
+      };
     };
     const given =
       work.status === "taken_over"
@@ -579,7 +586,11 @@ function readStatus(
     });
     const answer = (extras?: Awaited<ReturnType<typeof readExtras>>): Outcome => ({
       status: "ok",
-      data: { ...data, ...(extras?.result && { earlierChangeResult: extras.result }) },
+      data: {
+        ...data,
+        ...(extras?.result && { earlierChangeResult: extras.result }),
+        ...(extras?.failedCheck && { failedCheck: extras.failedCheck }),
+      },
       text: [
         told,
         ...(untrustedBuildOutput
@@ -589,6 +600,7 @@ function readStatus(
             : []),
         ...(deliveryOrder ? [deliveryLine(deliveryOrder)] : []),
         ...(extras?.earlier ? [`Earlier try: ${extras.earlier}`] : []),
+        ...(extras?.failedCheck ? [failedCheckText(extras.failedCheck)] : []),
         ...(extras?.costs ?? []),
         ...givenLines,
       ].join("\n"),

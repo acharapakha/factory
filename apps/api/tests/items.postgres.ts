@@ -1383,6 +1383,49 @@ describe("items", () => {
     );
   });
 
+  // Why: a person must see which test failed, and only as long as the last finished commit fails.
+  it("the work path gives the failed check of the last finished commit", async () => {
+    const { owner, ...project } = await setup({ scan: true });
+    const { projectId, asOwner } = project;
+    const command = "pnpm run check:changed";
+    const output = "(fail) store > keeps order [5000.10ms]";
+    const { itemId, runId } = await startRun(project, "checked");
+    const finish = async (head: string, exitCode: number) => {
+      const summary = {
+        repository: "repo",
+        baseRevision: "b".repeat(40),
+        headRevision: head,
+        truncated: false,
+        files: [],
+        diffRef: "diff",
+        diffDigest: digest("diff"),
+        commitCount: 1,
+        labels: clean,
+        checks: [
+          { command: "bun test ticket.test.ts", end: { variant: "exited", exitCode: 1 }, output: "Not the factory's" },
+          { command, end: { variant: "exited", exitCode }, ...(exitCode && { output }) },
+        ],
+      };
+      await asOwner("insert into public.change_summaries values ($1,$2,$3,$4,$5)", [
+        projectId,
+        itemId,
+        head,
+        Buffer.alloc(32),
+        JSON.stringify(summary),
+      ]);
+      await asOwner("update public.runs set head_revision=$3 where project_id=$1 and run_id=$2", [
+        projectId,
+        runId,
+        head,
+      ]);
+    };
+    expect((await owner.getWorkPath(itemId)).failedCheck).toBeUndefined();
+    await finish("a".repeat(40), 1);
+    expect((await owner.getWorkPath(itemId)).failedCheck).toStrictEqual({ command, output });
+    await finish("c".repeat(40), 0);
+    expect((await owner.getWorkPath(itemId)).failedCheck).toBeUndefined();
+  });
+
   // A claim can come long after stage entry. Readers need its own time and must never see the claim ID.
   it("delivery order shows the claim and only the project's eligible delivery turns", async () => {
     const { projectId, context, actor, owner, member, client, stranger, asOwner } = await setup();
@@ -2098,7 +2141,7 @@ describe("items", () => {
   });
 
   // Why: this list is the only way to find an item without its ID. It must miss none, and show nobody else's.
-  it("the list pages through every started item, newest first, and only for its own project", async () => {
+  it("the list shows every open item before paging the ended items of its own project", async () => {
     const service = await setup();
     const { start, owner, member, stranger, projectId, asOwner } = service;
     expect(await owner.listWork()).toStrictEqual({ projectId, items: [] });
@@ -2115,14 +2158,17 @@ describe("items", () => {
     }
     // A second start of a ticket at work is stored, but it is no item of its own.
     if ((await start("again", "EX-5")).resultingRef?.kind !== "running_item") expect.unreachable();
-    // Starts of one moment keep their places, too.
-    await asOwner("update public.intakes set received_at=$2 where project_id=$1 and item_id<>$3", [
-      projectId,
-      now,
-      ids[0],
-    ]);
+    // The open ticket is older than both ended tickets, which have the same timestamp.
+    await asOwner(
+      "update public.intakes set received_at=case when item_id=$3 then $2::timestamptz else $2::timestamptz + interval '1 minute' end where project_id=$1",
+      [projectId, now, ids[0]],
+    );
 
-    const { items, next } = await member.listWork();
+    let openCount = 0;
+    const { items, next } = await member.listWork({}, { onWorkListOpenCount: (count) => (openCount = count) });
+    expect(items.slice(0, openCount).map(({ status }) => status.itemId)).toEqual(
+      (await member.getAdmission()).activeItemIds,
+    );
     if (next !== undefined) expect.unreachable();
     expect<unknown>([items[0]?.status.itemId, items.length]).toStrictEqual([ids[0], 3]);
     expect<unknown>(new Set(items.map(({ status }) => status.itemId))).toStrictEqual(new Set(ids));

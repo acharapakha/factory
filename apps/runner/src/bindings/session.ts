@@ -168,6 +168,7 @@ function startObserver() {
 export type OwnRuntime = ProviderOpen<Values>;
 
 interface SessionDependencies {
+  onStop?: (notify: () => Promise<void>) => void;
   scanner?: typeof openScanner;
   createHost?: typeof createSessionHost;
   observer?: () => Observer;
@@ -207,6 +208,7 @@ export async function openSessionHost(
   tracing?: ReturnType<typeof runnerTracing>,
   dependencies: SessionDependencies = {},
   ownProviders: readonly { connector: ProviderConnector<OwnRuntime>; program: string }[] = [],
+  held = false,
 ) {
   const { dataRoot, live, proxy, image, claudeProgram, ownRoot } = settings;
   const accountEmails = await readAccountEmails(settings.accountFile);
@@ -238,7 +240,7 @@ export async function openSessionHost(
   const containers = runtime(image);
   if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
 
-  await recoverReproductions(containers.value, dataRoot, projectId, hostId);
+  if (!held) await recoverReproductions(containers.value, dataRoot, projectId, hostId);
 
   async function put(bytes: Uint8Array) {
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
@@ -279,6 +281,7 @@ export async function openSessionHost(
   const options: SessionHostOptions = {
     // Scheduling applies the project limit before a run reaches this host.
     ...session,
+    held,
     root,
     hostId,
     profiles,
@@ -410,7 +413,8 @@ export async function openSessionHost(
     },
   };
   const host = await (dependencies.createHost ?? createSessionHost)(options);
-  await images.serve(options, scanner.value, key, opening);
+  dependencies.onStop?.(host.stopping);
+  if (!held) await images.serve(options, scanner.value, key, opening);
 
   // An unavailable program rules out only its own profile.
   const probe = registerActivities(host.activities)["session.probe.v1"];
@@ -429,6 +433,10 @@ export async function openSessionHost(
     return { pins, isolated: !result || result.outcome === "isolated" };
   });
   advice = undefined;
+  if (held) {
+    lifetime?.use(opening.move());
+    return host.activities;
+  }
 
   // A failure only leaves copies of the repository on the disk until the next round.
   const tidy = () =>

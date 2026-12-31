@@ -467,6 +467,18 @@ export const summary = declare<[string, string], C.ChangeSummary>(
     return r.body;
   },
 );
+/** The checks of the last finished commit of an agent. A joined commit has no run and no checks of its own. */
+export const lastChecks = declare<[string], C.ChangeSummary["checks"]>(
+  "callback",
+  `select s.body from public.runs r
+ join public.visible_change_summaries s using(project_id,item_id,head_revision)
+ where r.item_id=$1
+ order by public.run_began_at(r.run_id) desc nulls last, r.run_id desc limit 1`,
+  ({ body }) => {
+    if (!C.validateChangeSummary(body)) throw new Error("Invalid saved summary");
+    return body.checks;
+  },
+);
 
 // A return can replace the route and a later turn can replace a run's head. Keep every summary,
 // and keep starts and results even when their summary is missing.

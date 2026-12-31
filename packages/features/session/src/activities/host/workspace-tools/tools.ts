@@ -302,8 +302,8 @@ function reviewDiff({ baseRevision, headRevision, fullBaseRevision }: NonNullabl
   };
 }
 
-// /tmp runs no programs, so tools get a temporary folder in the home. Without one, the command still runs.
-const writerShell = `exec 2>&1; mkdir -p "$HOME/tmp" 2>/dev/null && export TMPDIR="$HOME/tmp"; exec bash -c -- "$1"`;
+// Only containers need a temporary folder in the home because their /tmp runs no programs.
+const containerShell = `exec 2>&1; mkdir -p "$HOME/tmp" 2>/dev/null && export TMPDIR="$HOME/tmp"; exec bash -c -- "$1"`;
 
 // Send an absolute URL to the run's proxy. The token is its username, with an empty password.
 const readRefusals = `
@@ -350,6 +350,7 @@ export function workspaceTools({ scan, review, research, hosts, watch, fileRoots
   const workspace = sandbox.workspaceRoot ?? roots?.workspace ?? defaultWorkspaceRoot;
   const fileRoots = { skills: defaultSkills, osSandboxed: false, ...roots, workspace };
   const helperWorkdir = sandbox.runtime.endAll ? workspace : "/";
+  const writerShell = sandbox.runtime.endAll ? 'exec 2>&1; exec bash -c -- "$1"' : containerShell;
   const runner = commandRunner(sandbox);
   const diff = review && reviewDiff(review);
   const tools = fileTools(workspace, fileRoots.skills);
