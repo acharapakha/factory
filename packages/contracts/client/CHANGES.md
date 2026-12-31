@@ -5,7 +5,7 @@
 1.6.0 was never released. This section says what is new since 1.5.0.
 
 **Changed order of the work lists.** This comes with the version of the factory, not of the client, so older clients see it too. The first page of `listWork` and `listWorkWithTicketUrls` starts with the items that are open for admission. Then come ended ones, and later pages hold only those. Within each group the newest start stands first. Until now the newest start stood first in the whole list. The first page can hold more rows than `limit`, up to 100.
-If you relied on the newest start first, sort the rows by `startedAt` yourself. The first page as a whole always holds the single newest start. For the newest N, follow `next` until you have N ended items or no page is left, then sort all rows together. An open item that ends between two requests can appear again on a later page, so keep each `status.itemId` once.
+If you relied on the newest start first, sort the rows by `startedAt` yourself. The first page as a whole always holds the single newest start. For the newest N, follow `next` until you have N ended items or no page is left, then sort all rows together. If `onWorkListOpenCount` gives fewer shown than total, that is certain only for an N up to the number shown. An open item that ends between two requests can appear again on a later page, so keep each `status.itemId` once.
 
 **Take this version for `getWorkPath`.** Client 1.5.0 refuses the whole answer of this draft as soon as it holds one of the new fields `failedCheck` or `providerReason`.
 
@@ -38,7 +38,7 @@ If you relied on the newest start first, sort the rows by `startedAt` yourself. 
   With the ordinary login only the owner of the installation gets `onKeptFolder`.
 - As an end reason `in_merge_queue` now says that the pull request was taken out of the queue. In `waitsFor` it still means that the change waits there. `merge_queue_unconfirmed` is new: nobody knows, so somebody has to check the pull request and remove it if it still waits. `protected_path` and `review_objection` are new, too. The shared words have a sentence for each.
 - Pass `onTakeoverActors` to `getWorkStatus` or either list to learn who first took each item over: the owner, or an agent by its name. The entries follow the rows of the answer. A missing entry says nothing.
-- `CONVERSATION_REPORTS` and its type `ConversationReport` have a new entry `work_unread`: a new agent started from the last finished change because the output of the one before couldn't be read in full. A list of all cases needs it, too.
+- `CONVERSATION_REPORTS` and its type `ConversationReport` have a new sentence, `CONVERSATION_REPORTS.work_unread`: a new agent started from the last finished change because the output of the one before couldn't be read in full. Compare a report with that constant, not with its name.
 
 ## 1.4.0
 
