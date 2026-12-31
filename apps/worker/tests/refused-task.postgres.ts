@@ -1,14 +1,15 @@
 import { afterEach, expect, it } from "bun:test";
-import { validateItemId } from "@acharapakha/factory-contracts";
+import type { ItemId, Labels } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { type IntakeOptions, intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { readTicket } from "@acharapakha/factory-features/intake/api";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
 import { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
-import { retroObjective } from "@acharapakha/factory-features/session/api";
-import { RETRO_SOURCE, readRunEvidence, submitIntake } from "@acharapakha/factory-platform-db";
+import { readRetroObjective } from "@acharapakha/factory-features/session/api";
+import { RETRO_SOURCE, readRunEvidence, recordItemTransition, submitIntake } from "@acharapakha/factory-platform-db";
 import { clean, closeLiveProjects, openProject, startRun, untrusted } from "@acharapakha/factory-platform-db/live-run";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
+import { testRunRules } from "@acharapakha/factory-testkit";
 
 afterEach(closeLiveProjects);
 
@@ -181,7 +182,7 @@ it("a refused task is put together anew with the ticket text that the tracker ha
 });
 
 // Why: one sensitive ticket used to mark the whole text of a retro, so its first turn was refused and it stood still.
-it("a retro beside a sensitive ticket gets its first turn, and the marks of what was left out would refuse it", async () => {
+it("a retro of stored tickets begins beside a sensitive one, and was refused while it joined the labels of all", async () => {
   const project = await openProject();
   const { projectId, context, actor } = project;
   const stored = new Map<string, Uint8Array>();
@@ -196,32 +197,6 @@ it("a retro beside a sensitive ticket gets its first turn, and the marks of what
       return value ? { ok: true, value } : { ok: false, error: { kind: "not_found", projectId, digest } };
     },
   };
-  const now = Date.parse("2026-01-12T00:00:00.000Z");
-  const sensitive = { ...untrusted("hidden-3"), sensitive: true, sSources: ["hidden-3"] };
-  const ended = (key: string, labels = untrusted(key)) => {
-    if (!validateItemId(key)) expect.unreachable();
-    return {
-      projectId,
-      itemId: key,
-      ticket: key,
-      key,
-      labels,
-      status: "failed" as const,
-      endReason: "spend_limit",
-      startMs: now - 7_200_000,
-      endMs: now - 3_600_000,
-      timing: { intervals: [], turns: [] },
-      attempts: [{ counts: { newInputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 1 } }],
-      returns: [],
-      joins: 0,
-      summary: null,
-    };
-  };
-  const objective = await retroObjective(
-    [ended("EX-1"), ended("EX-2"), ended("hidden-3", sensitive)],
-    now,
-    async () => null,
-  );
   const intake = intakeActivities({
     context,
     producer: actor,
@@ -231,7 +206,8 @@ it("a retro beside a sensitive ticket gets its first turn, and the marks of what
   });
   const messaging = messagingActivities({ context, files });
   const client = await project.openAsClient();
-  const firstTurn = async (name: string, objective: Parameters<typeof submitIntake>[2]["ticket"]["objective"]) => {
+  type Objective = Parameters<typeof submitIntake>[2]["ticket"]["objective"];
+  const begin = async (name: string, objective: Objective, connectorInstanceId: string) => {
     const receipt = await submitIntake(
       client,
       {
@@ -245,17 +221,46 @@ it("a retro beside a sensitive ticket gets its first turn, and the marks of what
         servingBuild: "test",
       },
       {
-        connectorInstanceId: RETRO_SOURCE,
+        connectorInstanceId,
         sourceObjectId: name,
         ticket: { identifier: name, objective },
-        workType: "retro",
+        workType: connectorInstanceId === RETRO_SOURCE ? "retro" : "change",
       },
       () => ({ ok: true, value: { itemId: `item-${name}` } }),
       () => ({ code: "invalid_request", recovery: { variant: "none" } }),
     );
     const intakeId = receipt.resultingRef?.provenanceRef ?? "";
     expect(await intake["intake.prepareAdmission.v1"]({ projectId, intakeId })).toStrictEqual({ variant: "admit" });
-    const { logicalTurn, fence } = await startRun(project, name);
+    return startRun(project, name);
+  };
+  const end = (name: string, itemId: ItemId) => {
+    const eventId = `end-${name}`;
+    const causation = { variant: "root", correlationId: name } as const;
+    return recordItemTransition(
+      context,
+      {
+        projectId,
+        itemId,
+        workflowId: `wi/${itemId}`,
+        effectSeq: 1,
+        causation,
+        fromState: "running",
+        toState: "failed",
+        reasonRef: "spend_limit",
+      },
+      {},
+      {
+        eventId,
+        contexts: [{ kind: "item", id: itemId }],
+        labels: clean,
+        servingBuild: "test",
+        causation,
+        provenance: { ...project.provenance(eventId, clean), sourceKind: "factory_control" },
+      },
+    );
+  };
+  const firstTurn = async (name: string, objective: Objective) => {
+    const { logicalTurn, fence } = await begin(name, objective, RETRO_SOURCE);
     const batch = await messaging["messaging.bindBatch.v1"]({ logicalTurn, fence });
     if (batch.variant !== "objective_only") expect.unreachable();
     const shown = await messaging["messaging.present.v1"]({ logicalTurn, fence, batchId: batch.batchId });
@@ -263,15 +268,36 @@ it("a retro beside a sensitive ticket gets its first turn, and the marks of what
     return new TextDecoder().decode(stored.get(shown.turnContentDigest));
   };
 
-  const shown = await firstTurn("retro-1", objective);
-  expect(shown).toContain("EX-1");
-  expect(shown).toContain('omittedSensitive\\":{\\"items\\":1');
-  expect(shown).not.toContain("hidden-3");
+  const tickets: [string, Labels][] = [
+    ["EX-1", untrusted("source-1")],
+    ["EX-2", untrusted("source-2")],
+    ["hidden-3", { ...untrusted("hidden-3"), sensitive: true, sSources: ["hidden-3"] }],
+  ];
+  for (const [key, labels] of tickets) {
+    const { itemId, fence, logicalTurn } = await begin(key, { text: `The words of ${key}`, labels }, "tracker");
+    await project.asOwner("insert into public.turn_usage values ($1,$2,$3,$4,1,0,1)", [
+      projectId,
+      fence.runId,
+      fence.generation,
+      logicalTurn.logicalTurnSeq,
+    ]);
+    await end(key, itemId);
+  }
+  const objective = await readRetroObjective(context, "retro-1", Date.now() + 60_000);
+  if (!objective) expect.unreachable();
 
-  await project.asOwner("update public.items_projection set status='closed' where item_id='item-retro-1'");
-  const labels = { ...sensitive, uSources: [...objective.labels.uSources, ...sensitive.uSources].sort() };
-  await expect(firstTurn("retro-2", { ...objective, labels })).rejects.toMatchObject({
+  // Until 6de73699b the builder joined the labels of every ticket of the two weeks, also of a sensitive one.
+  const labels = tickets.map(([, labels]) => labels).reduce(testRunRules.joinLabels, objective.labels);
+  await expect(firstTurn("retro-earlier", { ...objective, labels })).rejects.toMatchObject({
     nonRetryable: true,
     details: ["unsafe"],
   });
+  await project.asOwner("update public.items_projection set status='failed' where item_id='item-retro-earlier'");
+
+  const shown = await firstTurn("retro-1", objective);
+  expect(shown).toContain("EX-1");
+  expect(shown).toContain("EX-2");
+  expect(shown).toContain('omittedSensitive\\":{\\"items\\":1');
+  expect(shown).toContain('lastWeek\\":{\\"tickets\\":3');
+  expect(shown).not.toContain("hidden-3");
 });
