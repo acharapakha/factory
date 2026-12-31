@@ -51,7 +51,7 @@ import {
   unlimitedReturnsEnabled,
 } from "./round-patch.ts";
 import { finishMerge } from "./ship-stage.ts";
-import { resumePlanTickets, resumePublication, routeShip, traverse } from "./traversal.ts";
+import { resumeBrief, resumePlanTickets, resumePublication, routeShip, traverse } from "./traversal.ts";
 import {
   WORK_ITEM_CURSOR_QUERY,
   WORK_ITEM_STATE_QUERY,
@@ -152,7 +152,10 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
         outcome: { variant: "passed" },
         findings: [],
       };
+      if (recovery.publishing) state.planPublicationTraversalId = traversalId;
+      if (recovery.chosen && !committedOutputs.includes("brief")) state.chosenBriefTraversalId = traversalId;
     }
+    if (typeId === "research" && committedOutputs.includes("brief")) state.resumeAt = "investigate";
   }
   const run = new ItemRun(state, recovery ? recovery.commandKey : undefined);
   setHandler(receiveSignal("pipeline.intakeReceived.v1"), (raw) => {
@@ -438,7 +441,7 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     await run.item({ type: "human_cancel", openTasks: [] }, { causeRef: itemId });
     return false;
   }
-  if (state.planPublicationTraversalId) {
+  if (state.planPublicationTraversalId || state.chosenBriefTraversalId) {
     await waitForRound(run, reason);
     return !isOver(state.item);
   }
@@ -467,7 +470,7 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     count = pausingCount(state, state.roundHistory);
   }
   state.enteringRound = true;
-  state.nextStageId = stored.implemented ? "implement" : state.workDefinition.initialStage;
+  state.nextStageId = stored.implemented ? "implement" : (state.resumeAt ?? state.workDefinition.initialStage);
   state.stage = null;
   state.tasks = {};
   state.setups = {};
@@ -580,8 +583,13 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     return false;
   for (;;) {
     const publishingPlan = state.planPublicationTraversalId;
-    if (!publishingPlan) await migrate(run);
-    const next = publishingPlan ? await resumePlanTickets(run, def, publishingPlan) : await traverse(run, def);
+    const chosenBrief = state.chosenBriefTraversalId;
+    if (!publishingPlan && !chosenBrief) await migrate(run);
+    const next = publishingPlan
+      ? await resumePlanTickets(run, def, publishingPlan)
+      : chosenBrief
+        ? await resumeBrief(run, def, chosenBrief)
+        : await traverse(run, def);
     if (next) {
       const more = await advanceStage(run, next);
       if (publishingPlan) delete state.planPublicationTraversalId;

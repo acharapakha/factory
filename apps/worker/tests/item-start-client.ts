@@ -42,6 +42,7 @@ export function memoryClient(env: MemoryTemporal, projectId: ProjectId): Project
     async inspect({ workflowId }) {
       return (await closed(workflowId)) ? { state: "closed", started: [] } : { state: "open" };
     },
+    query: async ({ workflowId }, name) => ((await closed(workflowId)) ? null : env.getHandle(workflowId).query(name)),
     describe: ({ workflowId }) => env.getHandle(workflowId).describe(),
     result: ({ workflowId }) => env.getHandle(workflowId).result(),
   };

@@ -162,9 +162,20 @@ The machine definitions live in `machines/` and their generated tables live in `
   An owner who accepts missing history with the exact cancel reason below can do so before or after the recorded end.
   Open workflows still block release.
   For an open item, including one without a turn, the sweep checks closure and host cleanup and queues one recovery per closed execution from the stored start and position.
-  If a research item's workflow closes, the factory leaves the item open with a `workflow_missing` warning without restarting the workflow, and a person can cancel the item.
+  Research starts again in the same way, and the recovery says when its approved plan was being published.
+  It also says when the owner's choice from the brief of the current visit is stored.
+  While a written brief waits for that choice, research stays open without a restart, because a new run would replace what the owner reads.
+  A review interrupted before publication keeps its finished report and shows `review` in status.
+  A queued recovery shows `restart` until the sweep finds the workflow open.
   Missing history blocks recovery until a later sweep can confirm closure.
   A merged item keeps its merge and needs no ticket place while it waits for the target branch or its repair.
+- `settleStandstill(context, itemId, waits)` says why an open item whose workflow still waits stands still.
+  It answers null for a pending approval, a human step without a report or an open question, for a run that is stopped, suspended or waits for permission, and until 30 seconds after the newest answer was delivered.
+  When an answer is stored and no longer on its way, it queues that delivery once more under a key of its own and answers `answer`.
+  A repeat is never repeated: when the item still waits after it, the answer is `unknown`.
+  Otherwise it answers `lost` when the awaited runs or a step at the desk have closed without one, or `unknown` when storage can't tell.
+- `noteStandstills(context, found)` keeps these answers as a code on the item's delivered start, or clears them, and never overwrites `workflow_missing`.
+  `readTogether` offers them as `standstills(itemIds)`.
 
 - `takeOverWork` records a verified owner's first takeover of a failed or cancelled item with the command key and time.
   It refuses takeover while a shipment is unsettled.
@@ -411,7 +422,8 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
 - `recordTurnAdmission(ctx, request, decide)` takes a transaction advisory lock on the project and item before checking the live fence and unsealed reservation. It gives control the pinned model, the cap from the requested settings snapshot and earlier usage of this item. It records the decision once per invocation. A retry under that reservation must name the same snapshot.
 - `readAgentRecords(ctx, present)` lists open runs and ended runs that still hold a reservation or slot or appear in the runner inventory.
   After the worker confirms workflow closure and host cleanup, `releaseLostAgent` checks the generation and revision under the run fence.
-  It records the end and releases the token, capacity and any reserved turns, including sealed ones.
+  It leaves a stopped run, one awaiting approval or one with an open owner question alone.
+  Otherwise it records the end and releases the token, capacity and any reserved turns, including sealed ones.
 - `readPresentation(ctx, { logicalTurn, fence })` gives what the live attempt was given to run in its turn: batch, objective, content digest and the staged requests that earlier turns left.
 - `readRunSettings(ctx, fence)` gives a live attempt's item and the resolved settings its session was built with.
 - `recordTranscript(ctx, receipt, id, artifactId, retainedUntil)` records the scanned artifact. `readChangeSummary(ctx, itemId, headRevision)` uses the scoped view.

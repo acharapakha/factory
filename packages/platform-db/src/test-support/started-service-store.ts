@@ -368,6 +368,7 @@ function transaction(project: Project): ProjectTx {
       case itemsSql.deliveryClaims:
       case itemsSql.stageTurns:
       case lostSql.missingWorkflows:
+      case lostSql.standstills:
       case runSql.itemTurns:
       case runSql.itemUsage:
       case capacitySql.agentSeconds:

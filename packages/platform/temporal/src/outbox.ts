@@ -166,6 +166,9 @@ export function outboxSink(client: ProjectTemporalClient) {
       if (target.kind === "work_item" && found.missingPredecessor) return { state: "incomplete" as const, runs };
       return { state: found.state, runs, ...(found.execution && { execution: found.execution }) };
     },
+    /** What an open item's workflow answers to the query. Null when it isn't open. */
+    ask: (itemId: string, query: string, limit?: DeliveryLimit) =>
+      client.query(buildRoute({ kind: "work_item", projectId, itemId }), query, limit),
     async check(row: StoredDispatch, limit?: DeliveryLimit) {
       try {
         const intent = decode(client, row);

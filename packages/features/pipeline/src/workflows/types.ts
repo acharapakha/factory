@@ -85,6 +85,10 @@ export interface WorkItemStart extends ItemConfig {
     manifestId?: Id;
     visit?: { stageId: string; traversalSeq: number; traversalId: Id; roundHistory?: RoundHistory };
     committedOutputs: readonly string[];
+    /** The approved plan of this visit was being published. */
+    publishing?: boolean;
+    /** The owner had chosen a direction from the brief of this visit. It is applied unless that brief already counts. */
+    chosen?: boolean;
     commandKey?: string;
   };
   readonly intake: IntakeRecordRef;
@@ -163,6 +167,10 @@ export interface WorkItemState extends ItemConfig {
   /** The last traversal that closed: a migration is checked at its boundary. Null before the first stage. */
   closedTraversalId: Id | null;
   planPublicationTraversalId?: Id;
+  /** The brief visit of recovered research whose stored choice still has to be applied. */
+  chosenBriefTraversalId?: Id;
+  /** Where the rounds of recovered research begin once its brief counts. The brief stage takes no second one. */
+  resumeAt?: string;
   edgeCounters: EdgeCounters;
   previousRuntime: string | null;
   stage: StageState | null;
