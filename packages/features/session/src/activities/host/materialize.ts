@@ -3,14 +3,17 @@ import { dirname, isAbsolute, join } from "node:path";
 import type { LaunchContent } from "@acharapakha/factory-contracts";
 import { skillDigest } from "@acharapakha/factory-contracts/digest";
 import { SAFE_ID } from "@acharapakha/factory-ports/container-runtime";
-import type { SessionHostOptions } from "./bindings.ts";
+import type { NpmRegistry, SandboxHosts, SessionHostOptions } from "./bindings.ts";
 import { mirror, objectId } from "./git.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 import { defaultSkills } from "./workspace-tools/tools.ts";
 
-export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
+export async function localSource(
+  host: SessionHostOptions,
+  { workspace, review, research }: LaunchContent,
+): Promise<{ repository?: { path: string; baseRevision: string }; hosts: SandboxHosts; npmRegistry?: NpmRegistry }> {
   if (!workspace) return { hosts: [] };
   // Change reviews use the sealed mirror or a checked join. Plan reviews use the original revision.
   if (
@@ -25,7 +28,7 @@ export async function localSource(host: SessionHostOptions, { workspace, review,
       : mirrorPath(host.root, review.journalId);
     return { repository: { path, baseRevision: workspace.baseRevision }, hosts: [] };
   }
-  const { path, hosts } = await host.repository(workspace.repository);
+  const { path, hosts, npmRegistry } = await host.repository(workspace.repository);
   requireHost(isAbsolute(path) && !path.startsWith("//"), "local_repository_required");
   const { baseRevision } = workspace;
   if (review) return { repository: { path, baseRevision }, hosts: [] };
@@ -34,7 +37,7 @@ export async function localSource(host: SessionHostOptions, { workspace, review,
   const repository = start
     ? { path: mirrorPath(host.root, start.journalId), baseRevision: start.headRevision }
     : { path, baseRevision };
-  return { repository, hosts: research ? [] : hosts };
+  return { repository, hosts: research ? [] : hosts, ...(!research && npmRegistry && { npmRegistry }) };
 }
 
 export const LAST_PUSHED_REF = "refs/factory/last-pushed";

@@ -3,7 +3,7 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateProjectId } from "@acharapakha/factory-contracts";
-import { currentTools, sandboxHosts } from "../src/bindings/network.ts";
+import { currentTools, sandboxNetwork } from "../src/bindings/network.ts";
 
 it("new sandboxes get the latest owner hosts and previous snapshots keep their grants", async () => {
   const root = await mkdtemp(join(tmpdir(), "project-network-"));
@@ -16,27 +16,32 @@ it("new sandboxes get the latest owner hosts and previous snapshots keep their g
 
   try {
     await write("[registry.npmjs.org]");
-    const first = await sandboxHosts(proxy, projectId);
+    const first = await sandboxNetwork(proxy, projectId);
     await write("[packages.example.org]");
-    const second = await sandboxHosts(proxy, projectId);
+    const second = await sandboxNetwork(proxy, projectId);
     await write("[]");
-    expect(await sandboxHosts(proxy, projectId)).toStrictEqual([]);
-    expect(first).toStrictEqual(["registry.npmjs.org"]);
-    expect(second).toStrictEqual(["packages.example.org"]);
+    expect(await sandboxNetwork(proxy, projectId)).toStrictEqual({ hosts: [] });
+    expect(first.hosts).toStrictEqual(["registry.npmjs.org"]);
+    expect(second.hosts).toStrictEqual(["packages.example.org"]);
 
     await write("[packages.example.org]\ninternet: open");
-    expect(await sandboxHosts(proxy, projectId)).toBe("any");
+    expect((await sandboxNetwork(proxy, projectId)).hosts).toBe("any");
     await write("[packages.example.org]\ninternet: listed");
-    expect(await sandboxHosts(proxy, projectId)).toStrictEqual(["packages.example.org"]);
+    expect((await sandboxNetwork(proxy, projectId)).hosts).toStrictEqual(["packages.example.org"]);
     await write("[packages.example.org]\ninternet: all");
-    await expect(sandboxHosts(proxy, projectId)).rejects.toThrow("internet");
+    await expect(sandboxNetwork(proxy, projectId)).rejects.toThrow("internet");
 
+    const registry = { url: "https://packages.example.org/npm/", credential: "team-read", privateNetwork: true };
+    await write(`[]\nnpmRegistry: ${JSON.stringify(registry)}`);
+    expect(await sandboxNetwork(proxy, projectId)).toEqual({ hosts: [], npmRegistry: registry });
+    await write(`[]\nnpmRegistry: ${JSON.stringify({ ...registry, credential: "../escaped" })}`);
+    await expect(sandboxNetwork(proxy, projectId)).rejects.toThrow("Check npmRegistry in the owner file.");
     await write("[https://packages.example.org]");
-    await expect(sandboxHosts(proxy, projectId)).rejects.toThrow("Check the owner file and its permissions.");
+    await expect(sandboxNetwork(proxy, projectId)).rejects.toThrow("Check the owner file and its permissions.");
     await write("[packages.example.org]");
     const link = join(root, "link.yaml");
     await symlink(projectFile, link);
-    await expect(sandboxHosts({ ...proxy, projectFile: link }, projectId)).rejects.toThrow("allowedHosts");
+    await expect(sandboxNetwork({ ...proxy, projectFile: link }, projectId)).rejects.toThrow("allowedHosts");
   } finally {
     await rm(root, { force: true, recursive: true });
   }
