@@ -114,13 +114,15 @@ describe("terminal", () => {
   });
 
   // Why: A cancellation can still be in progress when the wait ends.
-  it("take-over tells the owner to try again if the item has not ended", async () => {
-    const { terminal, observed } = await setup("still-running");
+  it.each(["still-running", "lost-cancel"])("take-over gives a retry command after waiting (%s)", async (scenario) => {
+    const { terminal, observed } = await setup(scenario);
     const result = await terminal("yes", "take-over", "item-1", "--command-id", "mine");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("The takeover was not recorded yet.");
     expect(result.stderr).toContain("--project proj-1 take-over item-1 --command-id mine");
-    expect((await observed()).writes.map((w) => w.operationName)).toEqual(["CancelWork"]);
+    const { requests, writes } = await observed();
+    expect(requests.filter((url) => url.includes("item-1")).length).toBeGreaterThan(2);
+    expect(writes.map((w) => w.operationName)).toEqual(["CancelWork"]);
   });
 
   for (const scenario of ["disconnect", "talk-lost"]) {

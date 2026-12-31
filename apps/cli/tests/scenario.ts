@@ -228,7 +228,7 @@ function replies(scenario: string) {
           ...(stepUp !== undefined && { stepUp }),
           ...(expectedRevision !== undefined && { expectedRevision }),
         });
-        if (scenario === "lost-start") throw new Error("Lost reply");
+        if (scenario === "lost-start" || scenario === "lost-cancel") throw new Error("Lost reply");
         if (
           operationName === "SubmitApprovalDecision" &&
           (!("expectedDigest" in payload) || payload.expectedDigest !== scope.scopeDigest)
@@ -743,7 +743,8 @@ function replies(scenario: string) {
     [
       "GetCommand",
       (_input, params) => {
-        if (["lost-start", "intake-pending", "taking-over"].includes(scenario)) throw new Error("Lost lookup");
+        if (["lost-start", "lost-cancel", "intake-pending", "taking-over"].includes(scenario))
+          throw new Error("Lost lookup");
         return receipts.get(params.commandId ?? "");
       },
     ],

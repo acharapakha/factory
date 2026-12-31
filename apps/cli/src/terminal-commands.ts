@@ -717,7 +717,8 @@ function takeOverVerb(commands: Commands): Verb {
             project: scope.project,
             options: { revision: work.revision },
           });
-          if (cancelled.status !== "applied" && cancelled.status !== "pending") return cancelled;
+          if (cancelled.status !== "applied" && cancelled.status !== "pending" && cancelled.status !== "unknown")
+            return cancelled;
         }
 
         // A refusal is final for its command ID. Wait on the item before sending the takeover.
