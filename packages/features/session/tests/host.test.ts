@@ -1600,7 +1600,8 @@ describe("host", () => {
   // Cancellation and a deadline have different meanings to the workflow.
   it("stop interrupts the handle and a deadline reports timeout", async () => {
     jest.useFakeTimers();
-    for (const deadline of [false, true]) {
+    for (const reason of ["CANCELLED", "WORKER_SHUTDOWN", "TIMED_OUT", "NOT_FOUND", "deadline"] as const) {
+      const deadline = reason === "deadline";
       const f = fixtureHost();
       // The host keeps 15 seconds of the activity's time for the clean-up.
       const activity = new MockActivityEnvironment(
@@ -1611,7 +1612,7 @@ describe("host", () => {
       f.state.interrupted = interrupted.resolve;
       f.state.turn = async function* () {
         if (deadline) jest.advanceTimersByTime(600);
-        else activity.cancel("CANCELLED");
+        else activity.cancel(reason);
         await interrupted.promise;
         yield { type: "error", errorClass: "fatal", detail: raw };
       };
@@ -1620,6 +1621,9 @@ describe("host", () => {
       const rejected = expect(activity.run(a.run, execution)).rejects;
       if (deadline) await rejected.toSatisfy(lost("deadline"));
       else await rejected.toBeInstanceOf(CancelledFailure);
+      const stopped = reason === "CANCELLED" || reason === "WORKER_SHUTDOWN";
+      const loss = stopped ? "stopped" : reason === "NOT_FOUND" ? "turn_lost" : "deadline";
+      expect(await a.read()).toMatchObject({ phase: "lost", loss: { reason: loss } });
       if (!(f.steps.includes("interrupt") && f.steps.includes("workspace"))) expect.unreachable();
     }
   });
@@ -1695,6 +1699,46 @@ describe("host", () => {
       expect(prompt.includes("/etc/factory/skills")).toBe(skills.length > 0);
       await a.end();
     }
+  });
+
+  it("a program reporting stopped without a cancellation still loses the turn", async () => {
+    const f = fixtureHost();
+    f.state.turn = async function* () {
+      yield { type: "error", errorClass: "transient", detail: "stopped" };
+    };
+    const host = await f.open();
+    await host.ready();
+    await expect(host.run(execution)).rejects.toSatisfy(lost("runtime_error"));
+    expect(await host.read()).toMatchObject({ loss: { reason: "runtime_error" } });
+  });
+
+  it("journal recovery sees the original stop even if the queued turn never ran", async () => {
+    const f = fixtureHost();
+    const first = await f.open();
+    await first.ready();
+    await first.stopping();
+    const next = await f.open();
+    const read = next.calls["session.readJournal.v1"];
+    expect(await read({ ...lookup, originalGeneration: execution.fence.generation })).toMatchObject({
+      variant: "missing",
+      stoppedByFactory: true,
+    });
+    await first.end();
+  });
+
+  it("a preparation that finishes as the worker shuts down cannot promise a live session", async () => {
+    const f = fixtureHost();
+    const activity = new MockActivityEnvironment({}, { logger: temporalLog });
+    const prepare = f.options.workspace.prepare;
+    f.options.workspace.prepare = async (input) => {
+      activity.cancel("WORKER_SHUTDOWN");
+      return prepare(input);
+    };
+    const host = await f.open();
+    await expect(activity.run(host.calls["session.provision.v1"], f.receipt)).rejects.toMatchObject({
+      message: "WORKER_SHUTDOWN",
+    });
+    await host.end();
   });
 
   // After process loss the new worker cannot turn an old provision into a fresh dispatch.

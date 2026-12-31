@@ -9,6 +9,9 @@ import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
+import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
+import { CancelledFailure } from "@temporalio/activity";
+import { MockActivityEnvironment } from "@temporalio/testing";
 import { savedConversationId, type TurnObservation } from "../src/activities/host/index.ts";
 import { outputBuffer } from "../src/api/index.ts";
 import {
@@ -74,7 +77,7 @@ function writer(root?: string, target = execution, base = revision, provider?: s
     ignoredBytes: 0,
     rejectPatch: false,
     skipPatch: false,
-    rejectTree: false,
+    rejectTree: "",
     conflicts: false,
     ignoresNew: false,
   };
@@ -152,7 +155,8 @@ function writer(root?: string, target = execution, base = revision, provider?: s
       const { tracked, added, untouched } = JSON.parse(Buffer.from(stdin as Uint8Array).toString());
       if (engine.rejectTree) {
         writeFileSync(file, "incomplete recovery");
-        exitCode = 1;
+        exitCode = 128;
+        error = engine.rejectTree;
       } else {
         engine.conflicts = argv[6] !== base;
         writeFileSync(file, engine.conflicts && argv[4].includes("git merge-file") ? markedEdit : tracked);
@@ -890,12 +894,18 @@ describe("unfinished writer work", () => {
 
     const next = writer(first.root, retry);
     next.engine.rejectPatch = true;
-    next.engine.rejectTree = true;
+    next.engine.rejectTree =
+      "private content\nfatal: Unable to create '/private/a file/index.lock': File exists.\nprivate context";
     const nextHost = await next.open();
     expect(await nextHost.calls["session.provision.v1"](next.receipt)).toMatchObject({
       variant: "provision_failed",
       failingCheck: "unfinished_work_unusable",
     });
+    expect(next.advice.join(" ")).toContain("fatal: Unable to create <path>: File exists.");
+    next.engine.rejectTree = "error: unable to unlink old /private/a file: Device or resource busy\nfatal: private";
+    await nextHost.calls["session.provision.v1"](next.receipt);
+    expect(next.advice.join(" ")).toContain("error: unable to unlink old <path>: Device or resource busy");
+    expect(next.advice.join(" ")).not.toContain("private");
     await nextHost.end();
     const [kept] = next.kept();
     expect(kept).toBeDefined();
@@ -960,7 +970,7 @@ describe("unfinished writer work", () => {
   });
 
   // Why: the agent didn't make these edits, and the checks of its commit would erase them without a word.
-  it("asks about inherited edits that a commit leaves out, and keeps them", async () => {
+  it.each([false, true])("checks inherited edits left out of a commit (shutdown: %s)", async (shutdown) => {
     const f = writer();
     const host = await f.open();
     await host.ready();
@@ -973,10 +983,12 @@ describe("unfinished writer work", () => {
 
     const target = anotherRun("another-run");
     const next = writer(f.root, target);
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 600_000 }, { logger: temporalLog });
     const { exec } = next.options.containers;
     next.options.containers.exec = async (id, scope, command) => {
       const result = await exec(id, scope, command);
       if (!result.ok || !command.argv.includes("--porcelain=v1")) return result;
+      if (shutdown && next.inputs.length) activity.cancel("WORKER_SHUTDOWN");
       const stdout = (async function* () {
         yield Buffer.from("?? new\0");
       })();
@@ -989,6 +1001,18 @@ describe("unfinished writer work", () => {
     };
     const second = await next.open();
     await second.ready();
+    if (shutdown) {
+      await expect(activity.run(second.run, target)).rejects.toBeInstanceOf(CancelledFailure);
+      const { runId, attemptId } = target.fence;
+      const journal = await second.calls["session.readJournal.v1"]({
+        ...lookup,
+        runId,
+        originalAttemptId: attemptId,
+        fence: { ...lookup.fence, runId },
+      });
+      expect(journal).toMatchObject({ phase: "lost", loss: { reason: "stopped" } });
+      return;
+    }
     const result = await second.run(target);
     expect(next.inputs.at(-1)?.objective.text).toContain('still uncommitted in these files:\n"new"');
     expect(result.wipCommit).toBeUndefined();
@@ -1216,7 +1240,8 @@ describe("unfinished writer work", () => {
     const target = anotherRun("another-run");
     const next = writer(first.root, target);
     next.engine.unreadable = failure === "capture";
-    next.engine.rejectPatch = next.engine.rejectTree = failure === "restore";
+    next.engine.rejectPatch = failure === "restore";
+    next.engine.rejectTree = failure === "restore" ? "restore failed" : "";
     const nextHost = await next.open();
     await nextHost.ready();
     expect(readFileSync(next.file, "utf8")).toBe("base");

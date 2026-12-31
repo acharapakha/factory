@@ -5,7 +5,8 @@ $comment: "lifecycle: draft."
 description: >-
   A found turn journal includes its original fence, batch and phase, a resume reference when confirmed and
   the checked projection for a sealed completion or limit. The envelope supplies the digest. A missing journal
-  still identifies the requested turn.
+  still identifies the requested turn. For a missing or started journal, stoppedByFactory reports the
+  original attempt's stop marker separately from the sealed record.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -20,6 +21,7 @@ oneOf:
       fence: { $ref: "urn:factory:common:Fence:1" }
       batchId: { $ref: "urn:factory:common:Id:1" }
       phase: { type: string, enum: [started, completed, limit_hit, lost] }
+      stoppedByFactory: { const: true }
       resumeRef: { $ref: "urn:factory:common:Id:1" }
       loss: { $ref: "urn:factory:session:TurnLoss:1" }
       result: { $ref: "urn:factory:session:TurnExecutionResult:1" }
@@ -30,6 +32,7 @@ oneOf:
     required: [variant, projectId, runId, logicalTurn]
     properties:
       variant: { const: missing }
+      stoppedByFactory: { const: true }
       projectId: { $ref: "urn:factory:common:ProjectId:1" }
       runId: { $ref: "urn:factory:common:RunId:1" }
       logicalTurn: { $ref: "urn:factory:common:LogicalTurn:1" }

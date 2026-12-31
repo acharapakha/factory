@@ -7,6 +7,10 @@ export function hash(value: string) {
   return digestBytes(Buffer.from(value));
 }
 export class Refusal extends Error {}
+export function interruption(signal: AbortSignal) {
+  if (signal.reason instanceof Refusal) return signal.reason;
+  return new Refusal(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stopped");
+}
 export function requireHost(condition: unknown, code: string): asserts condition {
   if (!condition) throw new Refusal(code);
 }

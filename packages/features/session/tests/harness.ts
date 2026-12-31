@@ -324,14 +324,20 @@ function timingSink(intervals: RunInterval[]) {
 
 export class Lab {
   env!: MemoryTemporal;
-  async open() {
-    const path = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
-    this.env = new MemoryTemporal(await workflowBundle(path, [path]), activityNames);
+  private path = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
+  async open(legacy = false) {
+    const previous = fileURLToPath(new URL("./pre-stop-patch.ts", import.meta.url));
+    const bundle = await workflowBundle(this.path, [this.path], legacy ? ["./stop-patch.ts", previous] : undefined);
+    this.env = new MemoryTemporal(bundle, activityNames);
+  }
+  async replayWithCurrent(workflowId: string, runId: string) {
+    await this.env.replayWithBundle(workflowId, runId, await workflowBundle(this.path, [this.path]), activityNames);
   }
   handle(f: ReturnType<typeof fixture>) {
     return this.env.client.workflow.getHandle(`run/${f.start.runId}`);
   }
   stopHost!: () => void;
+  startHost!: () => void;
   async run(
     f: {
       start: wire.RunStart;
@@ -360,7 +366,11 @@ export class Lab {
       sinks: timingSink(f.intervals ?? []),
       ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
     });
-    const host = this.env.worker({ activities: fakes("host"), taskQueue: hostQueue("host") });
+    const startHost = () => this.env.worker({ activities: fakes("host"), taskQueue: hostQueue("host") });
+    let host = startHost();
+    this.startHost = () => {
+      host = startHost();
+    };
     const workflowId = `run/${f.start.runId}`;
     this.stopHost = () => host.shutdown();
     const poll = pollHost ? this.env.worker({ activities: fakes("host"), taskQueue: hostQueue(pollHost) }) : undefined;
@@ -397,9 +407,9 @@ export class Lab {
 export const lab = new Lab();
 
 /** Isolate runs that continue as new. */
-export async function ownLab() {
+export async function ownLab(legacy = false) {
   const own = new Lab();
-  await own.open();
+  await own.open(legacy);
   cleanups.defer(() => own.env.teardown());
   return own;
 }

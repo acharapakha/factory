@@ -168,6 +168,7 @@ function startObserver() {
 export type OwnRuntime = ProviderOpen<Values>;
 
 interface SessionDependencies {
+  onStop?: (notify: () => Promise<void>) => void;
   scanner?: typeof openScanner;
   createHost?: typeof createSessionHost;
   observer?: () => Observer;
@@ -410,6 +411,7 @@ export async function openSessionHost(
     },
   };
   const host = await (dependencies.createHost ?? createSessionHost)(options);
+  dependencies.onStop?.(host.stopping);
   await images.serve(options, scanner.value, key, opening);
 
   // An unavailable program rules out only its own profile.
