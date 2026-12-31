@@ -50,6 +50,7 @@ It skips processes that disappear before the read and returns `undefined` if non
 ## Threat model
 
 In both modes, commands cannot use `KERN_PROCARGS2` to read the arguments or environment of processes outside their sandbox.
+Writers can change the contents of the workspace, home, cache and temporary folders but cannot unlink or rename the folders themselves to replace them with symbolic links.
 Writers can read and write pnpm's fixed folders under `/private/tmp` because pnpm ignores `TMPDIR` for its locks.
 These folders hold lock files and are shared with the user's own pnpm.
 Writers cannot unlink entries or create symbolic links in these folders.

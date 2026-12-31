@@ -31,6 +31,15 @@ function directory(path: string) {
   }
 }
 
+function toolInstall(parent: string) {
+  if (!directory(join(parent, "lib")) && !directory(join(parent, "libexec"))) return false;
+  try {
+    return [".git", "package.json", ".env"].every((name) => !lstatSync(join(parent, name), { throwIfNoEntry: false }));
+  } catch {
+    return false;
+  }
+}
+
 function tools(settings: Settings, root: string, reader: boolean) {
   const home = real(settings.home);
   const hidden = [".ssh", ".claude", ".codex", ".gemini", ".factory"].map((name) => join(home, name));
@@ -53,7 +62,7 @@ function tools(settings: Settings, root: string, reader: boolean) {
     const tree = /^s?bin$/.test(basename(path)) && !["/", "/usr", home].includes(parent) && dirname(parent) !== home;
     // Homebrew and /usr/local can keep databases and logs under var and service credentials under etc.
     const varDir = tree && directory(join(parent, "var"));
-    if (!grant(tree && !varDir ? parent : path)) continue;
+    if (!grant(tree && !varDir && toolInstall(parent) ? parent : path)) continue;
     entries.push(path);
     if (!varDir) continue;
     const etc = directory(join(parent, "etc"));
@@ -66,7 +75,17 @@ function tools(settings: Settings, root: string, reader: boolean) {
       for (const name of readdirSync(etc)) {
         if (name !== "ca-certificates" && !name.startsWith("openssl")) continue;
         const tls = join(etc, name);
-        if (directory(tls) === tls && !overlaps(varDir, tls)) grant(tls);
+        if (directory(tls) !== tls || overlaps(varDir, tls)) continue;
+        if (name === "ca-certificates") {
+          grant(tls);
+          continue;
+        }
+        // OpenSSL keeps private keys beside these public files.
+        for (const part of ["certs", "cert.pem", "openssl.cnf"]) {
+          const item = join(tls, part);
+          const info = lstatSync(item, { throwIfNoEntry: false });
+          if ((part === "certs" ? info?.isDirectory() : info?.isFile()) && real(item) === item) grant(item);
+        }
       }
     } catch {
       // Keep the PATH entry even if we cannot list its siblings or etc.
@@ -97,12 +116,14 @@ export function machineHost(
   const opened = new Map<string, ReturnType<typeof machineCommands>[]>();
   return {
     async open({ workspace, skills, scratch, kept, env, proxyPort }) {
+      const reader = kept === undefined ? undefined : { kept: join(real(dirname(kept)), basename(kept)) };
+      if (reader && (!kept || !lstatSync(reader.kept).isDirectory()))
+        throw new Error("Kept work must be a real directory.");
       const root = folder(join(real(scratch), "machine"));
       const home = folder(join(root, "home"));
       const cache = folder(join(root, "cache"));
-      const reader = kept !== undefined;
       const temp = reader ? mkdtempSync(join(root, "reader-")) : folder(join(root, "temp"));
-      const { PATH, toolchains } = tools(settings, root, reader);
+      const { PATH, toolchains } = tools(settings, root, reader !== undefined);
       const id = randomUUID();
       const marker = join(root, `marker-${id}`);
       createMarker(marker);
@@ -115,7 +136,7 @@ export function machineHost(
         toolchains,
         apple: false,
         localPorts: !reader && proxyPort !== undefined ? [proxyPort] : [],
-        ...(reader && { reader: { kept: real(kept) } }),
+        ...(reader && { reader }),
         ...(statSync(skills, { throwIfNoEntry: false })?.isDirectory() && { skills: real(skills) }),
         env: {
           PATH,

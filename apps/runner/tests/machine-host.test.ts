@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { MachineSpec } from "@acharapakha/factory-connectors/machine-seatbelt";
@@ -98,10 +106,28 @@ test("writers and recovery readers share home and cache but each reader has its 
   expect(f.calls).toEqual([]);
 });
 
+test("a reader refuses a link or file in place of the parked workspace", async () => {
+  using f = fixture();
+  const host = machineHost(f.settings, f.deps);
+  const link = join(f.base, "link");
+  symlinkSync(f.settings.home, link);
+  const file = join(f.base, "file");
+  writeFileSync(file, "");
+  for (const kept of ["", link, `${link}/`, file]) {
+    await expect(host.open({ ...f.input, kept })).rejects.toThrow("Kept work");
+  }
+  expect(f.specs).toEqual([]);
+  const kept = f.folder("user/kept");
+  await host.open({ ...f.input, kept: join(link, "kept") });
+  expect(f.specs[0]?.reader).toEqual({ kept });
+});
+
 test("PATH uses real tool folders in order without granting credentials, private trees or their parents", async () => {
   using f = fixture();
   const brew = f.folder("opt/homebrew/sbin");
+  f.folder("opt/homebrew/libexec");
   const node = f.folder("user/.nvm/versions/node/v26/bin");
+  f.folder("user/.nvm/versions/node/v26/lib");
   const cargo = f.folder("user/.cargo/bin");
   const bin = f.folder("user/bin");
   const other = f.folder("tools");
@@ -110,6 +136,7 @@ test("PATH uses real tool folders in order without granting credentials, private
   const secret = join(f.base, "secret");
   symlinkSync(f.folder("user/.ssh/bin"), secret);
   f.settings.private.push(f.folder("shared/private"));
+  f.folder("shared/lib");
   f.settings.path = [
     "/",
     f.base,
@@ -149,12 +176,39 @@ test("PATH uses real tool folders in order without granting credentials, private
   ]);
 });
 
+test("bin and sbin alone or in a project grant only the PATH entry", async () => {
+  using f = fixture();
+  const entries = [f.folder("user/projects/service/bin")];
+  for (const marker of [".git", "package.json", ".env"]) {
+    const project = `user/projects/with-${marker}`;
+    f.folder(`${project}/lib`);
+    writeFileSync(join(f.base, project, marker), "");
+    entries.push(f.folder(`${project}/sbin`));
+  }
+  f.settings.path = entries.join(":");
+  await machineHost(f.settings, f.deps).open(f.input);
+  const [spec] = f.specs;
+  expect(spec?.env?.PATH).toBe(f.settings.path);
+  expect(spec?.toolchains.filter((path) => path.startsWith(f.base))).toEqual(entries);
+});
+
 test("a toolchain with var grants only the other safe folders by real path", async () => {
   using f = fixture();
   const bin = f.folder("brew/bin");
+  const git = f.folder("brew/.git");
   const cellar = f.folder("brew/Cellar");
   const certs = f.folder("brew/etc/ca-certificates");
-  const openssl = f.folder("brew/etc/openssl@3");
+  const publicCerts = f.folder("brew/etc/openssl@3/certs");
+  const keys = f.folder("brew/etc/openssl@3/private");
+  const pem = join(f.base, "brew/etc/openssl@3/cert.pem");
+  const config = join(f.base, "brew/etc/openssl@3/openssl.cnf");
+  writeFileSync(pem, "");
+  writeFileSync(config, "");
+  const other = f.folder("brew/etc/openssl");
+  symlinkSync(keys, join(other, "certs"));
+  const key = join(keys, "key.pem");
+  writeFileSync(key, "");
+  symlinkSync(key, join(other, "openssl.cnf"));
   const service = f.folder("brew/etc/service");
   symlinkSync(service, join(f.base, "brew/service"));
   symlinkSync(service, join(f.base, "brew/etc/openssl-link"));
@@ -168,7 +222,7 @@ test("a toolchain with var grants only the other safe folders by real path", asy
   if (!spec) expect.unreachable();
   expect(spec.env?.PATH).toBe(bin);
   expect(spec.toolchains.filter((path) => path.startsWith(f.base)).sort()).toEqual(
-    [bin, cellar, certs, openssl, external].sort(),
+    [bin, git, cellar, certs, publicCerts, pem, config, external].sort(),
   );
 });
 

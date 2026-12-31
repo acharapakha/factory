@@ -21,6 +21,15 @@ test("only the named local ports open, and shared folders and services are opt-i
   expect(apple).not.toMatch(/file-write\*.*tools/);
 });
 
+test("writers cannot unlink or rename the roots that the host will reuse", () => {
+  const writer = machineProfile(spec);
+  for (const root of [spec.workspace, spec.home, spec.cache, spec.temp]) {
+    const deny = `(deny file-write-unlink (literal "${root}"))`;
+    expect(writer.indexOf(deny)).toBeGreaterThan(writer.lastIndexOf("file-write*"));
+  }
+  expect(machineProfile({ ...spec, localPorts: [], reader: {} })).not.toContain("file-write-unlink");
+});
+
 test("only writers can use pnpm's lock folders and they cannot unlink entries or create symlinks", () => {
   const regex =
     '(regex #"^/private/tmp/pnpm-(dir-locks|modules-swaps|store-operation-locks|verify-deps-install-locks)-[0-9]+(/|$)")';

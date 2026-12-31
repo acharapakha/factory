@@ -96,6 +96,7 @@ ${markerRule}`;
 (allow file-read* file-write* (regex #"${pnpmLocks}"))
 (deny file-write-unlink (regex #"${pnpmLocks}"))
 (deny file-write-create (require-all (regex #"${pnpmLocks}") (vnode-type SYMLINK)))
+${[...folders, temp].map((p) => `(deny file-write-unlink (literal "${p}"))`).join("\n")}
 (allow file-ioctl (subpath "/dev"))
 (allow ipc-posix-shm ipc-posix-sem)
 ${markerRule}
