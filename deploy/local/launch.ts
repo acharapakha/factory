@@ -112,7 +112,7 @@ export function launch(
     onReport,
   }: {
     readonly managed: boolean;
-    readonly trial?: boolean;
+    readonly trial?: false | "candidate" | "rollback";
     readonly room: DockerRoom | undefined;
     /** Finds the models of this machine. The named projects have an open ticket and keep the ones they started with. */
     readonly refresh: (open: readonly string[]) => Promise<Models>;
@@ -307,7 +307,7 @@ export function launch(
           name: name(role, p),
           ...(role === "runner" && {
             onLine: listen(p.projectId),
-            maySitOut: !trial && (several || restored ? "continue" : true),
+            maySitOut: trial !== "candidate" && (several || restored ? "continue" : true),
           }),
           project: p.projectId,
         });

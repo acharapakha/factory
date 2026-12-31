@@ -436,9 +436,9 @@ export async function updateCommand(
   const again = "Start it with: pnpm factory:up";
   let factory: Started | undefined;
   let interrupted = false;
-  const bring = async () => {
+  const bring = async (trial: "1" | "rollback") => {
     if (interrupted) throw new Refused("The update was interrupted.");
-    const started = start(root, handBack ? { ...startEnv, FACTORY_HAND_BACK_TRIAL: "1" } : startEnv);
+    const started = start(root, handBack ? { ...startEnv, FACTORY_HAND_BACK_TRIAL: trial } : startEnv);
     factory = started;
     const end = await Promise.race([started.ended, started.running]);
     if (end) throw new Refused(end.said || `It ended with exit code ${end.code} before everything ran.`);
@@ -483,7 +483,7 @@ export async function updateCommand(
       } finally {
         held.close();
       }
-      running = await bring();
+      running = await bring("1");
     } catch (error) {
       failed = `The new version ${to.slice(0, 12)} did not start: ${why(error)}`;
       say(failed);
@@ -505,7 +505,7 @@ export async function updateCommand(
         } finally {
           held.close();
         }
-        running = await bring();
+        running = await bring("rollback");
       } catch (error) {
         throw new Refused(
           `The previous version did not start either: ${why(error)}\n` +

@@ -361,7 +361,7 @@ describe("one command updates the factory", () => {
         if (state.version === NEW) writePrivate(file, JSON.stringify({ state: "updated" }));
       };
       const { status, text } = await update(NEW, "--hand-back");
-      expect(state.startEnv?.FACTORY_HAND_BACK_TRIAL).toBe("1");
+      expect(state.startEnv?.FACTORY_HAND_BACK_TRIAL).toBe(broken ? "rollback" : "1");
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(
         broken ? { state: "failed", reason: expect.stringContaining(broken) } : { state: "updated" },
       );

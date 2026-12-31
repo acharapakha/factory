@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { EventEmitter } from "node:events";
 import {
   chmodSync,
   copyFileSync,
@@ -142,8 +143,9 @@ describe("factory up", () => {
     let children = 0;
     let stop: () => void = () => expect.unreachable();
     let finish = (_code: number, _said = "") => {};
+    const ipc = Object.assign(new EventEmitter(), { connected: true });
     const fixture = recoveryHome(undefined, standInFor, {
-      ...(updaterChannel && { progress() {} }), // A manual update can also be the parent.
+      ...(updaterChannel && { ipc, progress() {} }), // A manual update can also be the parent.
       startUpdate(args, _cwd, _env, requestStop) {
         calls.push([...args]);
         children++;
@@ -161,6 +163,7 @@ describe("factory up", () => {
     const read = () => JSON.parse(readFileSync(file, "utf8"));
     return {
       fixture,
+      ipc,
       file,
       read,
       due,
@@ -219,6 +222,49 @@ describe("factory up", () => {
         finish(0);
         await setImmediate();
       });
+    }));
+
+  it("a trial stops if the update disconnected before startup", async () =>
+    withStartLock(async () => {
+      const { fixture, ipc } = chosen();
+      fixture.env.FACTORY_HAND_BACK_TRIAL = "1";
+      ipc.connected = false;
+      const result = await fixture.run("up");
+      expect(result.stdout).not.toContain("Starting local stack");
+      expect(result.status, result.stderr).toBe(0);
+      using _free = onlyStart(fixture.at);
+    }));
+
+  it("a ready trial releases the start lock when the update disconnects", async () =>
+    withStartLock(async () => {
+      const { fixture, ipc } = chosen();
+      fixture.env.FACTORY_HAND_BACK_TRIAL = "1";
+      fixture.onProgram("runner", (env) => ({ line: `Runner ready for ${PROJECT} on host ${env.FACTORY_HOST_ID}` }));
+      await fixture.start("up", async () => {
+        ipc.connected = false;
+        ipc.emit("disconnect");
+        await setImmediate();
+        using _free = onlyStart(fixture.at);
+      });
+    }));
+
+  it("rollback stays held when a worker fails and another project's runner sits out", async () =>
+    withStartLock(async () => {
+      const { fixture } = chosen();
+      fixture.env.FACTORY_HAND_BACK_TRIAL = "rollback";
+      fixture.projectFile(2);
+      const marks: (string | undefined)[] = [];
+      fixture.onProgram("worker", (env) => {
+        marks.push(env.FACTORY_HAND_BACK_TRIAL);
+        return env.FACTORY_PROJECTS === PROJECT ? { code: 1 } : {};
+      });
+      fixture.onProgram("runner", (env) => {
+        marks.push(env.FACTORY_HAND_BACK_TRIAL);
+        return { code: 75 };
+      });
+      await fixture.start("up");
+      expect(fixture.read("admission").ready).toEqual([]);
+      expect(marks).toEqual(["1", "1", "1"]);
     }));
 
   it("a hand-back trial fails if a worker fails or a runner sits out", async () =>

@@ -1136,6 +1136,7 @@ export interface StartSystem {
   tickets?: typeof startTickets;
   /** Tells the update that started this factory how far it is. Settles once that is sent. */
   progress?: (step: StartStep) => void | Promise<void>;
+  ipc?: NodeJS.EventEmitter & { readonly connected: boolean };
   now?: () => number;
 }
 
@@ -1571,7 +1572,8 @@ export async function up(
 ): Promise<number> {
   // Only the updater's IPC child can be a trial. Never carry its mark into another launch.
   const { FACTORY_HAND_BACK_TRIAL, ...original } = env;
-  const trial = kind === "start" && !!system.progress && FACTORY_HAND_BACK_TRIAL === "1";
+  const mark = kind === "start" && system.progress && FACTORY_HAND_BACK_TRIAL;
+  const trial = mark === "1" ? "candidate" : mark === "rollback" && mark;
   env = original;
   const say = (line: string) => (system.output ?? console).log(line);
   const installed = await checkInstalledStart(system, env);
@@ -1715,8 +1717,14 @@ export async function up(
   const cancel = () => interrupt("SIGINT");
   if (system.signal) system.signal.addEventListener("abort", cancel, { once: true });
   else for (const signal of signals) process.on(signal, interrupt);
+  const ipc = system.ipc ?? process;
+  if (trial) {
+    ipc.once("disconnect", ownerStop);
+    if (!ipc.connected) ownerStop();
+  }
   using _signals = {
     [Symbol.dispose]() {
+      if (trial) ipc.off("disconnect", ownerStop);
       system.signal?.removeEventListener("abort", cancel);
       for (const signal of signals) process.off(signal, interrupt);
     },
@@ -1865,7 +1873,7 @@ export async function up(
     await supervise(
       {
         programs: boot.programs,
-        onProjectFailure: trial ? () => false : boot.onProjectFailure,
+        onProjectFailure: trial === "candidate" ? () => false : boot.onProjectFailure,
         signal: stop.signal,
         report: say,
         running: save,
@@ -2288,7 +2296,7 @@ export async function restartEnvironment(command: string | undefined, env: NodeJ
 
 if (import.meta.main) {
   // Only an update starts the factory with a channel. It gives a clean environment itself, because the channel doesn't
-  // outlive a replaced process. If the update has ended, this factory goes on without it.
+  // outlive a replaced process. Only a trial stops when the update disconnects.
   const send = process.send?.bind(process);
   const clean = send
     ? undefined
