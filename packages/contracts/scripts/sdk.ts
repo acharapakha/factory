@@ -255,6 +255,7 @@ export function renderSdk(rows: readonly Operation[], schemas: readonly Authored
       o.stepUp === "optional" ? "call?:ApprovalDecisionOptions" : o.stepUp ? "call:StepUpOptions" : "call?:CallOptions",
     );
     const flags = [
+      `operation:${JSON.stringify(o.operationId)}`,
       `schemaId:${JSON.stringify(o.outputSchemaId)}`,
       ...(o.stepUp ? ["stepUp:call?.stepUp"] : []),
       ...(o.operationId === "GetEntryEvidence" ? ["attachment:true"] : []),

@@ -1,5 +1,12 @@
 # Client contract changes
 
+## 1.8.1
+
+- The client reads an answer of a newer factory that holds fields this version doesn't know, in every call. Earlier versions refuse the whole answer, except in `listInstanceProjects` and `requestProject`. You get the answer as it came, with those fields. Don't show or use them. What this version knows is checked as before, and what you send stays strict.
+- The error for a refused answer names its operation, such as `Invalid API response to GetWorkPath`. The same holds for `Invalid problem response to …` and `Invalid response target of …`. If you compared the whole message, compare its beginning.
+- When `watchRunActivity` ends with the reason `failed`, the event has the `error`, which names a refused answer in the same way. When an `ApiError` asks for an upgrade but has no `versions`, its `cause` says why.
+- `takeOverWork` returns the receipt of a recorded takeover even if its details can't be read. `onTakeoverDetails` is then not called. Earlier versions refused the answer. An answer that mixes both forms, with a receipt inside a complete receipt, comes from no version of the factory and has no handling of its own.
+
 ## 1.8.0
 
 - Owners can call `pauseWork` for an item that waits without an open run or is still starting. Check first that the project's capabilities list `PauseWork`. An item that is still starting shows the pause once its start is over, and `resumeWork` also lifts it before that. The call can now be refused with `quarantined` or `scan_timeout`.

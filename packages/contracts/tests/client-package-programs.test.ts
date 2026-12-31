@@ -180,7 +180,9 @@ describe("client package programs", () => {
       const client = createClient({ baseUrl: "https://example.com" });
       expect<unknown>(await client.getVersions()).toEqual(result.value);
       fetch.mockImplementation(async () => Response.json({ ...result.value, unexpected: true }));
-      await expect(client.getVersions()).rejects.toThrow(/Invalid API response/);
+      expect<unknown>(await client.getVersions()).toEqual({ ...result.value, unexpected: true });
+      fetch.mockImplementation(async () => Response.json({ ...result.value, families: undefined }));
+      await expect(client.getVersions()).rejects.toThrow("Invalid API response to GetVersions");
     } finally {
       fetch.mockRestore();
     }

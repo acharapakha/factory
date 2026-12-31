@@ -109,7 +109,9 @@ A draft launch workspace can also mark when another writing stage follows or whe
   It ignores a missing or malformed `Factory-Environment-Failure` header.
 - On an applied `takeOverWork` the SDK passes each path and expiry in `Factory-Work-Folder` to `onKeptFolder`.
   An agent's applied takeover carries `receipt` and `handoff` in the JSON body.
-  The client returns the receipt and passes the validated handoff to `onTakeoverDetails`.
+  The client returns the receipt and passes the handoff to `onTakeoverDetails` if it is valid.
+  A handoff that isn't valid is left out and never refuses the receipt.
+  If the outer object is a complete receipt without its unknown fields, it is the receipt, otherwise the inner one is.
   Status and work lists report the first takeover actor in response row order through `onTakeoverActors`.
   It includes the conversation only when the next entry names `claude` or `codex` and a UUID.
 - On work list reads the SDK passes the checked `Factory-Work-List-Open-Count` header to the optional `onWorkListOpenCount` callback.
@@ -123,7 +125,13 @@ A draft launch workspace can also mark when another writing stage follows or whe
 - For an open item that went back, it names the current stage, repair round when recorded and reason ahead of the agent's estimate.
   The existing open reason code carries the repair round as `returned:repair-<number>-<kind>` with the usual optional details.
   A code it doesn't know is said to be unknown.
-- `./sdk` exports `createClient(options: ClientOptions)`, `ApiError` and `canonicalJson` for verifying result digests. Pass `baseUrl` and a bearer `token` for authenticated calls. A `projectId` selects project calls and project receipt polling. Without one, `awaitDisposition(commandId)` polls the instance receipt. Pass an optional `signal` to cancel and `onDeprecation` to handle the first notice per client. The client checks responses against their generated validators and cross-field rules. `ApiError.problem` holds the bootstrap core and `ApiError.versions` the discovery result when available.
+- `./sdk` exports `createClient(options: ClientOptions)`, `ApiError` and `canonicalJson` for verifying result digests.
+  Pass `baseUrl` and a bearer `token` for authenticated calls.
+  A `projectId` selects project calls and project receipt polling.
+  Without one, `awaitDisposition(commandId)` polls the instance receipt.
+  Pass an optional `signal` to cancel and `onDeprecation` to handle the first notice per client.
+  The client checks responses against their generated validators and cross-field rules, without the fields that it doesn't know.
+  `ApiError.problem` holds the bootstrap core and `ApiError.versions` the discovery result when available.
 - `client-release.json` holds the version of the client package for other repositories, which `scripts/client-package.ts` builds. `client-package check` compares the package with the last released one. A change needs a higher version, a change to the HTTP document (except its explanations) or a new word a higher minor, and a lost word or placeholder a new major. Breaks of the HTTP contract are found by `compat`. Nobody checks the exported functions and types: a reviewer has to see a removed one.
 - An optional SDK `beforeSend` callback runs after request validation and serialization, immediately before dispatch. If it rejects or outlives the call's deadline or signal, the SDK does not send the request. Discovery of versions skips it.
 - `http/operations.yaml` declares each HTTP operation. `check --only http` checks the routes, identities, problem codes, payloads and receipts and validates both generated documents against the OpenAPI 3.1 schema. It lists pending operations and their missing schemas (on stderr with `--json`). Remove `pending: true` once the schemas exist. Only ready operations appear in `documents/openapi.public.v1.json` (including the public `/versions`), `documents/openapi.instance.v1.json`, `documents/sdk.ts` and the combined catalogue.
@@ -131,7 +139,19 @@ A draft launch workspace can also mark when another writing stage follows or whe
 - `./readers` (pure readers of earlier majors) is added together with the first major 2; there is no earlier major yet.
 - `evidence`, `usage` and `tools` hold the evidence, usage and MCP tool shapes, including `ToolCatalogueEntry` with its `outageSafe` flag. A shape whose fields the design leaves to a later part (`CheckInReport`) says `lifecycle: draft` in its `$comment`.
 - One authoritative declaration per shape; transports refer to it by schema ID and never copy it. Activity inputs are closed objects. Validating `HookSpec` argument keys and values against a provider's declared hook definition belongs to resource registration, not the wire schema.
-- Objects on the wire are closed, with one declared exception: the answers of `ListInstanceProjects` and `RequestProject`, whose objects are marked `x-factory-open: true` in place of `additionalProperties: false`. One list shows all projects of a factory, also to an older client. If that client refused the whole answer because of one new field, its user would lose sight of every project. Known fields stay as strict as elsewhere, and the rules between fields apply only to values that the client knows. `check --only http` refuses the marker in anything a client sends and in every answer that `MAY_GROW` in `scripts/http.ts` doesn't name. Adding a call there is a decision about the contract. Once such an answer is published, `compat` allows a new optional field in it and no other change of its fields: none is removed, changes its type or becomes required.
+- Objects on the wire are closed, with one declared exception: the answers of `ListInstanceProjects` and `RequestProject`, whose objects are marked `x-factory-open: true` in place of `additionalProperties: false`.
+  One list shows all projects of a factory, also to an older client.
+  If that client refused the whole answer because of one new field, its user would lose sight of every project.
+  Known fields stay as strict as elsewhere, and the rules between fields apply only to values that the client knows.
+  The client since 1.8.1 ignores unknown fields in every other answer, too: `src/answer.ts` leaves them out of the check by validator and rules, and the caller gets the answer as it came, because a digest covers every field.
+  What a client sends stays closed, and so do the schemas, because older clients still refuse a new field.
+  An answer that is refused for anything else names its operation in the error.
+  A watch passes that error on in its last event, and a hint to upgrade has it as its cause if the versions were refused.
+  A project setting's `value` is open in the schema, so the rules skip it.
+  A new map in an answer needs its place in `MAP` in `src/answer.ts`, so that its keys stay checked.
+  `check --only http` refuses the marker in anything a client sends and in every answer that `MAY_GROW` in `scripts/http.ts` doesn't name.
+  Adding a call there is a decision about the contract.
+  Once such an answer is published, `compat` allows a new optional field in it and no other change of its fields: none is removed, changes its type or becomes required.
 - The gate: `pnpm run check`, or `node scripts/cli.ts check [--only <check>] [--json]`. It exits 0 with no findings, 1 with findings and 2 on a usage error, and prints one line per finding: `<check> <rule> <file>: <what>. <fix>`.
 - Pack validation uses the generated `packs` schemas, the work graph rules and the `pack-*` rules in `src/rules-pack.ts`. Run `node scripts/cli.ts check-pack [--mode authoring|activate] <dir>` for a pack and its sibling `pack-core`. Authoring lists pending tools. Activation checks the sibling `pack-*` directories together and requires published tools and resolved spawn targets. `check --only packs` runs the authoring gate across those directories.
 - In `./digest`, `packContentDigest(manifest, files)` hashes the manifest and parsed files in path order. `effectiveWorkDefinitionDigest({ packArchiveDigest, corePackArchiveDigest, effectiveEntry })` binds the resolved entry to both archive digests. Archive identities use `digestBytes`. Shared vectors live in `fixtures/digest/packs/`.

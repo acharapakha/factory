@@ -4,20 +4,28 @@ import type { RunActivity } from "../generated/types/session/RunActivity.ts";
 import { ApiError, type CallOptions, pause } from "./http.ts";
 
 type EndReason = "unavailable" | "replaced" | "ended" | "denied" | "timeout" | "failed" | "cancelled";
+type End = {
+  kind: "end";
+  reason: EndReason;
+  /** Only with `failed`: what went wrong. For a refused answer, its message names the operation. */
+  error?: unknown;
+};
 
 export type ActivityEvent =
   | { kind: "snapshot"; snapshot: Omit<RunActivity, "rows"> }
   | { kind: "row"; row: ActivityRow }
   | { kind: "gap"; after: number; before: number }
-  | { kind: "end"; reason: EndReason };
+  | End;
 
 const terminal = new Set(["completed", "failed", "cancelled", "superseded"]);
 
-function failure(error: unknown, signal: AbortSignal): EndReason {
-  if (signal.aborted) return "cancelled";
-  if (error instanceof DOMException && error.name === "TimeoutError") return "timeout";
-  if (error instanceof ApiError && ["unauthenticated", "access_denied"].includes(error.problem.code)) return "denied";
-  return "failed";
+function failure(error: unknown, signal: AbortSignal): End {
+  const kind = "end";
+  if (signal.aborted) return { kind, reason: "cancelled" };
+  if (error instanceof DOMException && error.name === "TimeoutError") return { kind, reason: "timeout" };
+  if (error instanceof ApiError && ["unauthenticated", "access_denied"].includes(error.problem.code))
+    return { kind, reason: "denied" };
+  return { kind, reason: "failed", error };
 }
 
 /** Every poll gives a header, even in silence. The first window and later additions follow as individual rows. */
@@ -78,6 +86,6 @@ export async function* watch(
       await pause(1_000, signal);
     }
   } catch (error) {
-    yield { kind: "end", reason: failure(error, signal) };
+    yield failure(error, signal);
   }
 }
