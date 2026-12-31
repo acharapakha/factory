@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { posix } from "node:path";
 import { PassThrough } from "node:stream";
 import { runInNewContext } from "node:vm";
+import { reviewRules } from "@acharapakha/factory-features/session/activities";
 import {
   serveWorkspaceTools,
   WORKSPACE_TOOL_NAMES,
@@ -17,6 +18,7 @@ import {
 } from "@acharapakha/factory-features/session/activities/host";
 import { scanExact } from "@acharapakha/factory-platform/scan";
 import type { ExecSpec } from "@acharapakha/factory-ports/container-runtime";
+import { git, gitCommand } from "./git.ts";
 
 const token = randomBytes(32).toString("base64url");
 const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
@@ -432,15 +434,15 @@ describe("workspace tools", () => {
     const reply = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const { tools } = JSON.parse(await reply.text()).result;
     expect(tools.map(({ name }: { name: string }) => name)).toStrictEqual(["read_file", "search", "run"]);
-    expect(JSON.stringify(tools)).not.toContain(fullBaseRevision);
+    expect(tools[2].inputSchema.properties.command.description).toContain(`git diff ${fullBaseRevision} ${head}`);
     expect(tools[2].description).toMatch(/binary.*start_byte.*unreadable.*ask_owner.*unsure/);
     expect(await call("write_file", { path: "a", content: "x" })).toMatch(/^-32602/);
     expect(await call("edit_file", { path: "a", old_text: "x", new_text: "y" })).toMatch(/^-32602/);
     for (const command of [
       "id",
-      `git diff ${fullBaseRevision} ${head}`,
-      `git diff --stat ${fullBaseRevision} ${head}`,
-      `git diff ${fullBaseRevision} ${head} -- a`,
+      `git diff ${base} ${fullBaseRevision}`,
+      `git diff ${head} ${fullBaseRevision}`,
+      `git diff ${fullBaseRevision} ${head} --`,
       `git diff ${head} ${base}`,
       `git diff --stat ${head} ${base}`,
       `git diff --stat ${base} ${head} -- a`,
@@ -470,6 +472,51 @@ describe("workspace tools", () => {
       "sweep",
     ]);
     expect(await call("run", { command: `${diff} -- a`, start_byte: 1 })).toMatch(/added/);
+  });
+
+  // Why: a reviewer that sees only the difference since its last look blames the change for the edits of others.
+  it("a later review can tell a setting from the target branch from what the change itself adds", async () => {
+    const root = fs.mkdtempSync(posix.join(tmpdir(), "own-difference-"));
+    cleanups.defer(() => fs.rmSync(root, { recursive: true }));
+    git(root, "init", "-q");
+    function commit(files: Record<string, string>) {
+      for (const [name, content] of Object.entries(files)) fs.writeFileSync(posix.join(root, name), content);
+      git(root, "commit", "-qm", "commit");
+      return git(root, "rev-parse", "HEAD");
+    }
+    const change = { "app.ts": "wanted\n", "extra.ts": "extra of the change\n" };
+    const start = commit({ "app.ts": "start\n" });
+    const reviewed = commit(change);
+    git(root, "reset", "--hard", start);
+    // The target branch moves in the middle of the ticket, and the change is joined with it.
+    const target = commit({ "foreign.ts": "foreign setting\n" });
+    const head = commit(change);
+
+    const review = { baseRevision: reviewed, fullBaseRevision: target };
+    const rules = reviewRules(
+      { description: "Reviewer" },
+      {
+        workspace: { repository: "repo", baseRevision: head },
+        review: { ...review, diffDigest: `sha256:${"0".repeat(64)}`, journalId: `journal-${"0".repeat(64)}` },
+        objections: { text: "[]", labels: { untrusted: true, uSources: ["review"], sensitive: false, sSources: [] } },
+      },
+    ).split("\n");
+    const { call } = await serve(cleanups, {
+      review: { ...review, headRevision: head },
+      output: (_, argv) => (argv[0] === "git" ? gitCommand(root, argv.slice(1)).toString() : ""),
+    });
+    const [since, own, ...others] = rules.filter((line) => /^git diff [0-9a-f]+ [0-9a-f]+$/.test(line));
+    expect(others).toEqual([]);
+    expect(await call("run", { command: since })).toContain("+foreign setting");
+    const added = await call("run", { command: own });
+    expect(added).toContain("+extra of the change");
+    expect(added).not.toContain("foreign");
+    expect(await call("run", { command: `${own} -- extra.ts` })).toContain("+extra of the change");
+    expect(rules).toContain(
+      `Object that the change does more than the ticket asks (outside_ticket) only to something in the change's own difference to the target branch, shown by ${own}. An earlier objection of this kind to anything else, such as an edit that came from the target branch, is settled.`,
+    );
+    // The correction stays the only subject of everything else.
+    expect(rules.join("\n")).toContain(`since ${reviewed}. Check only what the correction fixed and what it broke.`);
   });
 
   // The checkout can't show removed lines, including those beyond both ends kept by the host.
