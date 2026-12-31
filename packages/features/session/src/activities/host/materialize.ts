@@ -8,6 +8,7 @@ import { mirror, objectId } from "./git.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
+import { defaultSkills } from "./workspace-tools/tools.ts";
 
 export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
   if (!workspace) return { hosts: [] };
@@ -68,6 +69,7 @@ function fourQuestions(bytes: Uint8Array) {
   return text;
 }
 
+/** `root` is the folder on this machine. Without a container the agent reads the skills there, else at the mount. */
 export async function stageSkills(host: SessionHostOptions, root: string, { skills, review }: LaunchContent) {
   const rules: string[] = [];
   const folders: string[] = [];
@@ -95,7 +97,7 @@ export async function stageSkills(host: SessionHostOptions, root: string, { skil
       requireHost(file, "least_change_missing_skill_md");
       rules.push(fourQuestions(file.bytes));
     } else {
-      folders.push(`/etc/factory/skills/${skillId}`);
+      folders.push(host.machine ? folder : `${defaultSkills}/${skillId}`);
     }
   }
   return { rules, folders };
