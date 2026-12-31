@@ -26,7 +26,6 @@ Shell settings from `deploy/local/.env.example` still override the stack default
 
 For board downloads, the launcher keeps `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, plus `NODE_USE_ENV_PROXY`, `NODE_EXTRA_CA_CERTS` and `NODE_USE_SYSTEM_CA`. The worker and runner receive none of these variables.
 
-Project files still refuse `environment.run: machine`.
 For a machine project the launcher checks its loopback proxy before writing the system-assigned port to `~/.factory/runner/proxy-<project-id>.port`.
 Only that project's runner receives the path in `FACTORY_PROXY_PORT_FILE`.
 
@@ -652,10 +651,11 @@ environment:
     test: swift test --disable-sandbox --build-system native
 ```
 
-- Each command runs under the Mac's sandbox. It reads the ticket's checkout, the system and developer tools, Homebrew without its `etc` and `var`, and the folders that `readable` names. It can't read the factory's folder or the rest of your home.
+- Each command runs under the Mac's sandbox. It reads the ticket's checkout, the system and developer tools, Homebrew without its `etc` and `var`, and the folders that `readable` names. It can't read the factory's folder or the rest of your home. `readable` can't name a folder that holds Homebrew's `etc` or `var`.
 - Commands have none of your logins. A tool or a private registry that needs one fails, and `npmRegistry` is refused.
 - An agent that writes code can't call a server it starts itself.
 - A test run that reproduces a bug can, and it then reaches every program on this Mac that listens on a port from 49152 up. So the factory's own ports must lie below that.
+- Such a project has one open ticket at a time.
 - `image`, `dockerfile`, `devcontainer`, `tools` and `instructions` are refused: they only shape a container.
 - A tool that starts a sandbox of its own, as SwiftPM does, needs it turned off. SwiftPM also needs its native build system here, as above.
 

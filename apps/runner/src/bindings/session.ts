@@ -251,7 +251,7 @@ export async function openSessionHost(
     );
     report("They have none of your logins, so a tool or a private registry that needs one fails.");
     report(
-      "An agent that writes code can't call a server it starts itself. A test run can reach every program here that listens on a port from 49152 up.",
+      "An agent that writes code can't call a server it starts itself. A test that reproduces a bug can reach every program here that listens on a port from 49152 up.",
     );
   } else if (proxy) {
     container = (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();

@@ -60,6 +60,7 @@ Owns host-runner process startup, the check of its environment, and binding host
   It passes the session host a machine sandbox with a filtered tool search path and a private folder under each attempt's scratch folder.
   Beside the system folders of the connector, commands read only Homebrew under `/opt/homebrew` and `/usr/local` without its `etc` and `var`, and what `environment.readable` names.
   Homebrew's parts are a fixed list and a part that is a link stays closed.
+  No named path may hold Homebrew's `etc` or `var`.
   A named path is refused at start when it is missing, holds the home folder, or overlaps the factory's folders or the user's `.ssh`, `.claude`, `.codex`, `.gemini` or `.factory`.
   `environment.readable` comes from the project file, which only the owner writes. A change through the factory keeps it and can't alter it.
   A ticket of such a project gets no pinned image: the start is answered without one, and one from before is not used.

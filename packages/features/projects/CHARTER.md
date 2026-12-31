@@ -41,7 +41,7 @@ Approval writes the proposal into `instructions` only if its header still matche
 After approval the first digest in the header identifies the description, so the owner can edit the following lines.
 The runner imports the validator and `setupProposal` through `./activities/host`, which imports no project provisioning or storage code.
 The runner supplies the model question, scans, build and private proposal storage for [sandbox setup](setup.md).
-The switch stays out of stored setup.
+The switch stays out of stored setup. Only `run: machine` is stored with it, so that one ticket at a time runs on the machine.
 
 Both parsers treat an absent `internet` as `listed` and validate `allowedHosts` against the runner's hostname grammar in that mode.
 With `internet: open` they ignore the list.

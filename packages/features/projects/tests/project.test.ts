@@ -94,13 +94,14 @@ const changeKind = (typeId: string, gates: readonly string[] = []) => ({
 });
 
 /** The digest that setup claims the project with. The stubs end the setup there, so it writes nothing. */
-async function claimedDigest(text: string) {
+async function claimedDigest(text: string, seen?: (setup: SetupInput["project"]) => void) {
   let claimed: string | undefined;
   const host = {
     directory: {
       exclusively: <T>(work: (held: () => Promise<void>) => Promise<T>) => work(async () => {}),
-      claim: async ({ digest }: { digest: string }) => {
+      claim: async ({ digest, setup }: { digest: string; setup: SetupInput["project"] }) => {
         claimed = digest;
+        seen?.(setup);
         throw new Error("claimed");
       },
     },
@@ -216,6 +217,14 @@ describe("project", () => {
   });
 
   // Why: a chat, a service and the API write settings. Only the owner's own line in this file may switch helpers on.
+  // Why: the factory lets one ticket at a time onto the machine only if the stored setup says where the project runs.
+  it("setup records that a project runs on this machine", async () => {
+    const stored: unknown[] = [];
+    for (const extra of ["", "\nenvironment: { run: machine }"])
+      await claimedDigest(file + extra, (setup) => stored.push(setup.run));
+    expect(stored).toStrictEqual([undefined, "machine"]);
+  });
+
   it("helpers are a launch switch, not a setting", () => {
     expect(servedTools(true)).toStrictEqual(["delegate", ...SERVED_TOOLS]);
     expect(servedTools(false)).toStrictEqual(SERVED_TOOLS);
