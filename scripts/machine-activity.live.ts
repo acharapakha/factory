@@ -33,6 +33,7 @@ function sandbox(name: string) {
 
 const busy = sandbox("busy");
 const idle = sandbox("idle");
+const loop = sandbox("loop");
 const sleep = ["/bin/sleep", "420"];
 // Use about a tenth of a core without producing any output.
 const work = `
@@ -74,10 +75,13 @@ async function counters() {
   `;
   const stopBusy = await start(busy, [node, "-e", work + write]);
   const stopIdle = await start(idle, sleep);
+  const stopLoop = await start(loop, ["/bin/sh", "-c", "while :; do /bin/sleep 2; done"]);
   await pause(1000);
-  const [beforeBusy, beforeIdle] = await Promise.all([sample(busy), sample(idle)]);
+  const [beforeBusy, beforeIdle, beforeLoop] = await Promise.all([sample(busy), sample(idle), sample(loop)]);
   await pause(30_000);
-  const [afterBusy, afterIdle] = await Promise.all([sample(busy), sample(idle)]);
+  const [afterBusy, afterIdle, afterLoop] = await Promise.all([sample(busy), sample(idle), sample(loop)]);
+  assert.equal(afterIdle.writes, beforeIdle.writes, "A single sleep changed writes");
+  assert.notEqual(afterLoop.writes, beforeLoop.writes, "Reaping short-lived children did not change writes");
   const active = afterBusy.ticks - beforeBusy.ticks;
   const sleeping = afterIdle.ticks - beforeIdle.ticks;
   console.log(`CPU ticks in 30 seconds — busy ${active}, sleeping ${sleeping}`);
@@ -93,8 +97,8 @@ async function counters() {
     if (written > 0) break;
   }
   assert(written > 0, "Writing a file did not raise writes");
-  console.log(`Bytes written increased by ${written}`);
-  await Promise.all([stopBusy(), stopIdle()]);
+  console.log(`The writes counter increased by ${written}`);
+  await Promise.all([stopBusy(), stopIdle(), stopLoop()]);
 }
 
 async function cutoff(box: Box, argv: string[]) {
@@ -117,6 +121,6 @@ try {
     assert(worker.kind === "exited" && worker.exitCode === 0);
   }
 } finally {
-  const results = await Promise.all([busy, idle].map((box) => box.runtime.stop(box.containerId, box.scope)));
+  const results = await Promise.all([busy, idle, loop].map((box) => box.runtime.stop(box.containerId, box.scope)));
   assert(results.every((result) => result.ok));
 }

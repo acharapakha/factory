@@ -96,7 +96,8 @@ for pid in members:
         raise OSError(c.get_errno(), "proc_pid_rusage")
     found = True
     time += usage.user_time + usage.system_time + usage.child_user_time + usage.child_system_time
-    writes += usage.diskio_byteswritten
+    # macOS omits reaped children's disk writes, so count reaping itself as activity.
+    writes += usage.diskio_byteswritten + usage.child_elapsed_abstime
 if found:
     print(time * base.numer // (base.denom * 10_000_000), writes)
 `;
@@ -177,6 +178,7 @@ interface Commands {
   ): Promise<ContainerRuntimeResult<MachineHandle>>;
   stop(id: string, scope: ContainerScope): ReturnType<ContainerRuntime["stop"]>;
   endAll(): Promise<boolean>;
+  /** `writes` is a counter that changes when the run writes to disk or reaps a child. */
   usage(): Promise<{ ticks: number; writes: number } | undefined>;
 }
 

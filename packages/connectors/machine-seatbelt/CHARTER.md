@@ -30,7 +30,10 @@ The caller runs one command at a time and calls `endAll` to kill survivors befor
 A command that needs an output scanner is refused.
 
 `usage` runs on the host and reads the processes found by the same marker check as cleanup.
-It sums user and system CPU time including reaped children, converts Mach time to hundredths of a second and reports the processes' disk bytes written.
+It sums user and system CPU time including reaped children and converts Mach time to hundredths of a second.
+The `writes` counter changes when the run writes to disk or reaps a child.
+macOS omits reaped children's disk writes from the parent's usage, so reaping a child counts as activity even if it wrote nothing.
+On macOS a loop of short commands therefore runs until its time limit without being cut off as idle.
 It skips processes that disappear before the read and returns `undefined` if none remain or the measurement fails.
 
 ## Threat model
