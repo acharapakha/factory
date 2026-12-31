@@ -986,7 +986,7 @@ export async function openInMemoryWorkSource(
       });
     },
 
-    listQueue: async () => {
+    listQueue: async (observeIds = []) => {
       const activeFault = checkFault();
       if (activeFault !== null) return err(activeFault);
       const tickets: QueueTicket[] = [];
@@ -1029,7 +1029,20 @@ export async function openInMemoryWorkSource(
           dependsOn,
         });
       }
-      return ok({ tickets, complete: true, backlog: { count, complete: true } });
+      const observations = [...new Set(observeIds)].map((sourceId) => {
+        const issue = issues.get(sourceId);
+        if (!issue || issue.archived || !allowedTeams.has(issue.teamId)) return { sourceId, state: "unknown" as const };
+        const state = resolveStateInfo(issue.teamId, issue.stateId);
+        const category = state.ok ? state.value.category : "duplicate";
+        const mapped = { completed: "done", canceled: "cancelled", duplicate: "unknown" } as const;
+        return { sourceId, state: category in mapped ? mapped[category as keyof typeof mapped] : ("open" as const) };
+      });
+      return ok({
+        tickets,
+        complete: true,
+        backlog: { count, complete: true },
+        ...(observations.length > 0 && { observations }),
+      });
     },
 
     listWorkflowStates: async (teamId) => {

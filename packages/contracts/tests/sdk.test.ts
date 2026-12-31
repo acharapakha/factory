@@ -412,6 +412,29 @@ describe("sdk", () => {
     ]);
   });
 
+  it("reads tracker observations in row order and ignores invalid or absent observations", async () => {
+    const client = sdk.createClient(options);
+    const page = fixture("work/WorkList/two-items");
+    const readAt = "2026-01-02T03:04:05.000Z";
+    const onTrackerStatuses = mock();
+    replies(
+      Response.json(page, {
+        headers: {
+          "Factory-Tracker-Status": JSON.stringify([
+            ["done", readAt],
+            ["open", "yesterday"],
+          ]),
+        },
+      }),
+      Response.json(page),
+    );
+
+    expect<unknown>(await client.listWork({}, { onTrackerStatuses })).toStrictEqual(page);
+    expect(onTrackerStatuses).toHaveBeenLastCalledWith([{ state: "done", readAt }, undefined]);
+    await client.listWork({}, { onTrackerStatuses });
+    expect(onTrackerStatuses).toHaveBeenLastCalledWith([]);
+  });
+
   // Why: a successful HTTP status alone proves neither schema validity nor receipt identity.
   it("invalid inputs, malformed responses, inconsistent or unrelated receipts fail closed", async () => {
     const client = sdk.createClient(options);

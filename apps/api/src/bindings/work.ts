@@ -27,6 +27,8 @@ import {
   returnReason,
   roundRetryReason,
   statusSentence,
+  TRACKER_STATUS_HEADER,
+  type TrackerStatus,
   WORK_FOLDER_HEADER,
 } from "@acharapakha/factory-contracts/words";
 import {
@@ -309,6 +311,10 @@ export function workNotMoving(context: ProjectContext, now: number) {
   });
 }
 
+function takeoverSource(work: Work) {
+  return work.item?.takenOverAt ? work.intake?.record.sourceObject : undefined;
+}
+
 const PAGE_SIZE = 25;
 /** The cursor is the page's last item. A start is never deleted and its place never changes, so it stays good. */
 const cursorOf = (itemId: string) => Buffer.from(itemId).toString("base64url");
@@ -320,8 +326,8 @@ async function listOf(
   limit: number,
   includeTicketUrls: boolean,
   named: ReturnType<typeof checkNaming>,
-): Promise<WorkListWithTicketUrls> {
-  const { page, outside } = await readTogether(context, async (read) => {
+) {
+  const { page, outside, sources } = await readTogether(context, async (read) => {
     const after = cursor === undefined ? null : Buffer.from(cursor, "base64url").toString();
     // Decoding skips what is no Base64, so only the exact text of a cursor counts.
     if (after !== null && !(cursorOf(after) === cursor && validateItemId(after) && (await read.intake(after))))
@@ -348,11 +354,11 @@ async function listOf(
       items,
       ...(found.length > limit && last !== undefined && { next: cursorOf(last) }),
     };
-    return { page, outside };
+    return { page, outside, sources: rows.map(({ work }) => takeoverSource(work)) };
   });
   const items: WorkListWithTicketUrls["items"][number][] = [];
   for (const row of page.items) items.push({ ...row, reason: await named(row.reason, outside(row.status.itemId)) });
-  return { ...page, items };
+  return { body: { ...page, items }, sources };
 }
 
 /** The latest review counts after its run completes and the item proceeds or delivers its research report. */
@@ -435,7 +441,21 @@ export function workBindings(
   servingBuild: string,
   live?: Parameters<typeof readAgentStatus>[2],
   host?: { data: string; ownsInstance: (caller: ClientPrincipal) => Promise<boolean> },
+  takeoverStatus?: (
+    context: ProjectContext,
+  ) => Promise<((instance: string, id: string) => TrackerStatus | undefined) | undefined>,
 ): readonly Binding[] {
+  async function trackerHeader(context: ProjectContext, sources: readonly ReturnType<typeof takeoverSource>[]) {
+    if (!takeoverStatus || !sources.some(Boolean)) return undefined;
+    const readStatus = await takeoverStatus(context).catch(() => undefined);
+    if (!readStatus) return undefined;
+    const rows = sources.map((ref) => {
+      const status = ref && readStatus(ref.connectorInstanceId, ref.sourceObjectId);
+      return status ? [status.state, status.readAt] : null;
+    });
+    return rows.some(Boolean) ? JSON.stringify(rows) : undefined;
+  }
+
   async function publicationWait(progress: WorkProgress) {
     if (!host || progress.waitsFor?.kind === "workflow_missing") return progress;
     const plan = await planProgress(host.data, progress.projectId, progress.itemId);
@@ -451,12 +471,14 @@ export function workBindings(
     context: ProjectContext,
     body: WorkStatus | WorkListWithTicketUrls,
     clean: Parameters<Handler>[5],
+    trackerStatus?: string,
   ) {
-    if (!live) return body;
+    const headers = trackerStatus ? { [TRACKER_STATUS_HEADER]: trackerStatus, "cache-control": "no-store" } : undefined;
+    if (!live) return headers ? new JsonWithHeaders(body, headers) : body;
     const buffers = live;
     const scan = canReadReports(caller, context) ? clean : undefined;
     const reports: AgentReport[] = [];
-    let bytes = 2;
+    let bytes = 2 + (trackerStatus ? TRACKER_STATUS_HEADER.length + trackerStatus.length + 4 : 0);
     let changed = false;
 
     async function observe(status: WorkStatus): Promise<WorkStatus> {
@@ -501,8 +523,9 @@ export function workBindings(
       for (const row of body.items) items.push({ ...row, status: await observe(row.status) });
       result = { ...body, items };
     } else result = await observe(body);
-    if (!changed && !reports.length) return body;
+    if (!changed && !reports.length && !headers) return body;
     return new JsonWithHeaders(result, {
+      ...headers,
       ...(reports.length && { [AGENT_REPORTS_HEADER]: JSON.stringify(reports) }),
       "cache-control": "no-store",
     });
@@ -521,11 +544,11 @@ export function workBindings(
         const work = await reads.work(id);
         if (!work) return undefined;
         const outside = (await outsideOf(reads, [id]))(id);
-        return { body: answer(context, id, work, outside), outside };
+        return { body: answer(context, id, work, outside), outside, source: takeoverSource(work) };
       });
       if (!found) return undefined;
-      const { body, outside } = found;
-      if ("tasks" in body) return withReports(caller, context, body, clean);
+      const { body, outside, source } = found;
+      if ("tasks" in body) return withReports(caller, context, body, clean, await trackerHeader(context, [source]));
       if ("endReason" in body) {
         if (body.endReason === "environment_refused" && host && canReadReports(caller, context)) {
           const root = join(host.data, context.projectId, "host");
@@ -593,11 +616,11 @@ export function workBindings(
       const context = await open(db, caller, projectId);
       if (!context) return undefined;
       const named = checkNaming(caller, context, clean);
-      const body = await listOf(context, input.cursor, input.limit ?? PAGE_SIZE, includeTicketUrls, named);
+      const { body, sources } = await listOf(context, input.cursor, input.limit ?? PAGE_SIZE, includeTicketUrls, named);
       const items = await Promise.all(
         body.items.map(async (row) => ({ ...row, progress: await publicationWait(row.progress) })),
       );
-      return withReports(caller, context, { ...body, items }, clean);
+      return withReports(caller, context, { ...body, items }, clean, await trackerHeader(context, sources));
     };
 
   return [

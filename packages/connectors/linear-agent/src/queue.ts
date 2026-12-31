@@ -1,17 +1,24 @@
 // Reads what is open: the tickets to do with what each waits for, and how many others there are.
 
-import type { QueueDependency, QueueTicket, WorkSourceQueue } from "@acharapakha/factory-ports/work-source";
+import type {
+  QueueDependency,
+  QueueObservation,
+  QueueTicket,
+  WorkSourceQueue,
+} from "@acharapakha/factory-ports/work-source";
 import type { Arguments, LinearAgent } from "./agent.ts";
 import {
   COUNT_FIELDS,
   decodeCountPage,
+  decodeQueueObservations,
   decodeQueuePage,
   priorityNumber,
   QUEUE_FIELDS,
+  QUEUE_OBSERVATION_FIELDS,
   type RawQueueTicket,
 } from "./answers.ts";
 import { malformed } from "./fault.ts";
-import { IDENTIFIER, type TicketReader } from "./tickets.ts";
+import { IDENTIFIER, id, type TicketReader } from "./tickets.ts";
 
 /**
  * A result over the agent's own limit is not returned at all. A page of 25 real tickets had 30 KB and one of up to 50
@@ -100,10 +107,61 @@ function toTicket(raw: RawQueueTicket, dependsOn: readonly QueueDependency[]): Q
   };
 }
 
-export async function listQueue(
+export function queueReader(agent: LinearAgent, reader: TicketReader, teams: readonly string[]) {
+  let lastCount: WorkSourceQueue["backlog"] | undefined;
+  let offset = 0;
+
+  async function observe(ids: readonly string[]): Promise<readonly QueueObservation[]> {
+    const states = new Map<string, QueueObservation["state"]>();
+    try {
+      const wanted = new Set(ids);
+      const issues = decodeQueueObservations(
+        await agent.read("RetrieveEntities", {
+          entities: ids.map((sourceId) => ({ type: "Issue", id: id(sourceId, "sourceId") })),
+          selectByType: { Issue: QUEUE_OBSERVATION_FIELDS },
+        }),
+      );
+      for (const issue of issues) {
+        if (!wanted.delete(issue.id)) throw malformed("unexpected or repeated ticket");
+        if (!reader.inScope(issue)) continue;
+        const state = STATES.get(issue.statusType) ?? "unknown";
+        states.set(issue.id, state === "closed" ? "done" : state);
+      }
+    } catch {
+      states.clear();
+    }
+    return ids.map((sourceId) => ({ sourceId, state: states.get(sourceId) ?? "unknown" }));
+  }
+
+  return (observeIds: readonly string[] = []) =>
+    listQueue(agent, reader, teams, async (countBacklog) => {
+      const ids = [...new Set(observeIds)].sort();
+      const retained = lastCount;
+      lastCount = undefined;
+      // Alternate the count and observation in the same call slot.
+      if (retained && ids.length) {
+        offset %= ids.length;
+        const batch = ids.slice(offset, offset + COUNT_SIZE);
+        offset = (offset + batch.length) % ids.length;
+        return {
+          backlog: retained,
+          observations: await observe(batch),
+          observationCycleReads: 2 * Math.ceil(ids.length / COUNT_SIZE),
+        };
+      }
+      const count = await countBacklog();
+      lastCount = count;
+      return { backlog: count };
+    });
+}
+
+async function listQueue(
   agent: LinearAgent,
   reader: TicketReader,
   teams: readonly string[],
+  secondaryRead: (
+    countBacklog: () => Promise<WorkSourceQueue["backlog"]>,
+  ) => Promise<Pick<WorkSourceQueue, "backlog" | "observations" | "observationCycleReads">>,
 ): Promise<WorkSourceQueue> {
   const list = (states: readonly string[], skip: number, limit: number, select: Arguments) =>
     agent.read("ListIssues", reader.listArguments(teams, { statusType: { $is: states } }, skip, limit, false, select));
@@ -123,7 +181,7 @@ export async function listQueue(
         await list(["unstarted", "started"], skip, PAGE_SIZE + again, QUEUE_FIELDS),
       );
       // Page two can already be queued behind the count. Don't read further or retry if the count failed.
-      if (again) await count;
+      if (again) await extra;
       next = reader.nextSkip(page, issues.length, skip);
       const fresh = issues.filter(({ identifier }) => !seen.has(identifier));
       if (issues.length - fresh.length !== again || (again && issues[0]?.identifier !== last)) {
@@ -147,8 +205,8 @@ export async function listQueue(
   }
 
   const tickets = readTickets();
-  const count = backlog();
+  const extra = secondaryRead(backlog);
   // A caller may ask again once this ends, so no read may go on after another one has failed.
-  await Promise.allSettled([tickets, count]);
-  return { backlog: await count, ...(await tickets) };
+  await Promise.allSettled([tickets, extra]);
+  return { ...(await extra), ...(await tickets) };
 }
