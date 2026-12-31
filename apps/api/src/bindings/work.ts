@@ -672,14 +672,10 @@ export function workBindings(
         const root = join(host.data, context.projectId, "host");
         const entries: string[] = [];
         for (const { runId, program, part } of runs) {
-          const paths = kept.get(runId);
-          if (!paths) continue;
-          const session =
-            part === "worked" && (program === "claude" || program === "codex")
-              ? await savedConversationId(root, runId)
-              : undefined;
-          for (const path of paths) {
+          for (const path of kept.get(runId) ?? []) {
             entries.push(path);
+            if (part !== "worked" || (program !== "claude" && program !== "codex")) continue;
+            const session = await savedConversationId(root, runId, path);
             if (session && formats.uuid(session)) entries.push(`${program}:${session}`);
           }
         }

@@ -92,8 +92,11 @@ On a refused environment build, status quotes the untrusted build output and inc
   The CLI sends the client binding and whether the project offers `GetRunCommand` over private IPC.
   The viewer draws the activity and command, and the registry prints the outcome.
 - `factory take-over <item>` records that the owner took over a cancelled or failed item.
-  For open work it first asks for a typed yes at a terminal, cancels the revision it read and waits briefly for the item to end and the folder to arrive.
-  It shows each kept folder, how long it stays and a command to continue the writer's conversation when available.
+  Before cancelling open work at the revision it read, it asks for a typed yes at a terminal.
+  If cancellation is applied, pending or already underway (`stopping`), it waits up to a minute for the item to end without cancelling again.
+  If it cannot confirm the end, it says the takeover was not recorded and prints the command to repeat.
+  Only after the item ends does it send the takeover, repeating the same command ID up to three times if the folder has yet to arrive.
+  It shows each kept folder and how long it stays, with a command to continue the writer's conversation only in its matching folder.
   Status and list show when the owner took over.
   The queue marks a taken-over last try as “Taken over”.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.

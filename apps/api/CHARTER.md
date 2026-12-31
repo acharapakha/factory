@@ -130,7 +130,8 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   The API checks the private build report again before sending its bounded untrusted text and forbids caching the response.
   Missing or withheld reports leave the reason intact.
 - A verified owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
-  For an instance owner the answer can include the cancelled item's kept folders and the saved Claude or Codex conversation ID of each writer.
+  For an instance owner each applied answer, including a repeat, lists the cancelled item's available kept folders.
+  Only the folder matching a writer's saved workspace can include its Claude or Codex conversation ID.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
   The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.

@@ -1577,14 +1577,16 @@ export function startedServiceTests(cli: {
     it("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
     it("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
     it("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
-    // Why: Only the instance owner can continue the writer's saved conversation in the kept folder.
+    // Why: Even on replay, only the instance owner can resume, and only in the writer's own folder.
     it("keeps cancelled parked work for a week and starts that week again at the first takeover", async () => {
       const { s, item_id } = await changeFixture();
       const day = 86_400_000;
       s.items.set(item_id, { ...s.items.get(item_id), status: "cancelled", ended_at: new Date(Date.now() - 6 * day) });
       const runs = join(s.home, "projects", s.projectId, "runs");
       const path = join(runs, "kept", "a".repeat(64), `${s.runId}.${"b".repeat(64)}`);
+      const unread = join(runs, "kept", "c".repeat(64), `${s.runId}.${"b".repeat(64)}`);
       fs.mkdirSync(path, { recursive: true });
+      fs.mkdirSync(unread, { recursive: true });
       const sweep = () =>
         removeEndedWork(
           runs,
@@ -1593,18 +1595,20 @@ export function startedServiceTests(cli: {
         );
       await sweep();
       expect(fs.existsSync(path)).toBe(true);
-      const take = async () => (await s.factory("take-over", item_id)).output;
+      const take = async () => (await s.factory("take-over", item_id, "--command-id", "mine")).output;
       const root = join(s.home, s.projectId, "host");
       const file = join(root, `conversation-${digestBytes(Buffer.from(s.runId)).slice(7)}.json`);
       const nativeSessionId = "019aabc0-32ef-7713-b0cf-ffbe36fa7483";
       fs.mkdirSync(root, { recursive: true });
-      writeFileSync(file, JSON.stringify({ ref: { nativeSessionId } }));
+      const { dev, ino } = fs.lstatSync(path, { bigint: true });
+      writeFileSync(file, JSON.stringify({ directory: `${dev}:${ino}`, ref: { nativeSessionId } }));
       const withheld = await take();
       expect(withheld).not.toContain(path);
       expect(withheld).not.toContain(nativeSessionId);
       s.grantInstance();
       const answer = await take();
       expect(answer).toContain(`cd '${path}' && codex resume ${nativeSessionId} "`);
+      expect(answer).toContain(`${unread}. The conversation can't be continued here.`);
       const taken = Date.parse((await s.owner.getWorkStatus(item_id)).lastTransitionAt ?? "");
       const until = new Date(taken + 7 * day).toISOString();
       expect(answer).toContain(until);

@@ -200,6 +200,7 @@ function replies(scenario: string) {
           })),
   });
   const receipts = new Map<string, object>();
+  const takeovers: string[] = [];
   type Binding = readonly [
     string,
     (input: Record<string, unknown>, params: Readonly<Record<string, string>>, proof?: unknown) => unknown,
@@ -220,6 +221,7 @@ function replies(scenario: string) {
           (expectedRevision !== undefined && typeof expectedRevision !== "string")
         )
           throw new Error("Invalid command");
+        if (operationName === "TakeOverWork") takeovers.push(commandId);
         writes.push({
           operationName,
           payload,
@@ -242,15 +244,15 @@ function replies(scenario: string) {
         const reason = staleStart
           ? "ticket_changed"
           : {
-              "still-running": operationName === "TakeOverWork" ? "takeover_requires_end" : undefined,
-              "taking-over":
-                operationName === "TakeOverWork" && writes.length === 2 ? "takeover_requires_end" : undefined,
+              "taking-over": operationName === "TakeOverWork" && reads < 3 ? "takeover_requires_end" : undefined,
+              stopping: operationName === "TakeOverWork" && reads < 2 ? "takeover_requires_end" : undefined,
               "closed-ticket": "closed_ticket",
               "open-item": "open_item:item-9",
               "missing-workflow": "workflow_missing",
             }[scenario];
         const intake = operationName === "SubmitIntake";
-        const accepted = intake && scenario === "intake-pending";
+        const accepted =
+          (intake && scenario === "intake-pending") || (operationName === "CancelWork" && scenario === "taking-over");
         const receipt = {
           projectId: "proj-1",
           commandId,
@@ -316,6 +318,9 @@ function replies(scenario: string) {
       () => {
         const { value } = readFixture<object>("work/WorkStatus/waiting");
         reads += 1;
+        if (scenario === "taking-over" && reads > 1)
+          return { ...value, status: reads === 2 ? "stopping" : "cancelled" };
+        if (scenario === "stopping") return { ...value, status: reads === 1 ? "stopping" : "cancelled" };
         // The item ends right after the first read.
         if (scenario === "ends-meanwhile")
           return { ...value, revision: reads === 1 ? "1" : "2", status: reads === 1 ? "running" : "failed" };
@@ -734,7 +739,7 @@ function replies(scenario: string) {
     [
       "GetCommand",
       (_input, params) => {
-        if (scenario === "lost-start" || scenario === "intake-pending") throw new Error("Lost lookup");
+        if (["lost-start", "intake-pending", "taking-over"].includes(scenario)) throw new Error("Lost lookup");
         return receipts.get(params.commandId ?? "");
       },
     ],
@@ -920,7 +925,7 @@ function replies(scenario: string) {
     ...(scenario.startsWith("returns:") || scenario === "merge-only" ? [] : ["GetApprovalReturns", "SendBackApproval"]),
   ]);
   const served = bindings.filter(([name]) => !missing.has(name));
-  return { bindings: scenario === "unbound" ? [] : served, observed: () => ({ writes, applied }) };
+  return { bindings: scenario === "unbound" ? [] : served, observed: () => ({ writes, applied, takeovers }) };
 }
 
 export const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
@@ -1025,7 +1030,7 @@ export function terminalServer(
         ? Object.fromEntries(searchParams)
         : JSON.parse(Buffer.concat(await req.toArray()).toString());
     const value = handlers.get(name)?.(input, route.pattern.exec(pathname)?.groups ?? {}, proof);
-    if (name === "TakeOverWork" && scenario === "taking-over" && observed().writes.length >= 4)
+    if (name === "TakeOverWork" && scenario === "taking-over" && observed().takeovers.length > 1)
       res.setHeader("Factory-Work-Folder", "2027-01-02T03:04:05.000Z,%2Fkept");
     if (name === "TakeOverWork" && scenario === "cancelled") {
       const id = "9a7a5d19-69c3-4788-a197-70b895dec048";

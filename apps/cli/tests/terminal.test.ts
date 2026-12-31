@@ -87,34 +87,37 @@ describe("terminal", () => {
     expect((await observed()).writes).toEqual([]);
   });
 
-  // Why: The item may end after cancellation and the folder may arrive later still.
-  it("take-over asks once, cancels the revision shown and waits for the folder", async () => {
+  // Why: A pending cancel and a late folder must leave the owner's command ID with an applied takeover.
+  it("waits for the item to end and repeats the same takeover for the folder", async () => {
     const { terminal, observed } = await setup("taking-over");
     const result = await terminal("yes", "take-over", "item-1", "--command-id", "mine");
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toContain("stop the running agent and cancel the item");
     expect(result.stderr).toContain("unfinished work");
+    expect(result.stdout).toContain("Applied: mine ");
     expect(result.stdout).toContain("/kept");
-    const { writes } = await observed();
+    const { writes, takeovers } = await observed();
     expect(writes[0]).toMatchObject({ operationName: "CancelWork", expectedRevision: "rev-4" });
-    expect(writes.slice(1).every((w) => w.operationName === "TakeOverWork")).toBe(true);
+    expect(takeovers).toEqual(["mine", "mine"]);
   });
 
-  // Why: Cancelling an item does not guarantee there was unfinished work to keep.
-  it("reports a takeover without a kept folder", async () => {
-    const { terminal } = await setup("agent-at-work");
+  // Why: The workflow refuses a second cancel while the first one is still stopping the item.
+  it("waits out a cancellation already in progress even when no folder arrives", async () => {
+    const { terminal, observed } = await setup("stopping");
     const result = await terminal("yes", "take-over", "item-1");
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("No kept folder is available.");
+    expect((await observed()).writes.some((w) => w.operationName === "CancelWork")).toBe(false);
   });
 
   // Why: A cancellation can still be in progress when the wait ends.
   it("take-over tells the owner to try again if the item has not ended", async () => {
-    const { terminal } = await setup("still-running");
-    const result = await terminal("yes", "take-over", "item-1");
+    const { terminal, observed } = await setup("still-running");
+    const result = await terminal("yes", "take-over", "item-1", "--command-id", "mine");
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("take-over item-1");
-    expect(result.stdout).not.toContain("Taken over");
+    expect(result.stderr).toContain("The takeover was not recorded yet.");
+    expect(result.stderr).toContain("--project proj-1 take-over item-1 --command-id mine");
+    expect((await observed()).writes.map((w) => w.operationName)).toEqual(["CancelWork"]);
   });
 
   for (const scenario of ["disconnect", "talk-lost"]) {

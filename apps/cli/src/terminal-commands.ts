@@ -9,6 +9,7 @@ import {
   PROGRAM,
   quoted,
   readRoundRetry,
+  reasonText,
 } from "@acharapakha/factory-contracts/words";
 import { type Approval, approvalCard, mergeOnly } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
@@ -684,9 +685,8 @@ function takeOverVerb(commands: Commands): Verb {
       if (args.length !== 1 || !id || !ID.test(id) || typeof commandId !== "string" || !ID.test(commandId))
         return { status: "usage", message: `use ${PROGRAM} take-over <item> [--command-id <id>]` };
       return commands.read(project, ["GetWorkStatus", "TakeOverWork", "GetCommand"], async (scope, request) => {
-        const work = await scope.client.getWorkStatus(id, request);
-        const running = !endWord(work);
-        if (running) {
+        let work = await scope.client.getWorkStatus(id, request);
+        if (!endWord(work) && work.status !== "stopping") {
           if (!work.revision)
             return {
               status: "refused",
@@ -706,8 +706,29 @@ function takeOverVerb(commands: Commands): Verb {
             project: scope.project,
             options: { revision: work.revision },
           });
-          if (cancelled.status !== "applied") return cancelled;
+          if (cancelled.status !== "applied" && cancelled.status !== "pending") return cancelled;
         }
+
+        // A refusal is final for its command ID. Wait on the item before sending the takeover.
+        const clock = commands.clock ?? { now: () => performance.now(), pause };
+        const end = clock.now() + 60_000;
+        while (!endWord(work)) {
+          await clock.pause(1000);
+          const timeoutMs = Math.ceil(end - clock.now());
+          const current =
+            timeoutMs > 0 && (await scope.client.getWorkStatus(id, { ...request, timeoutMs }).catch(() => undefined));
+          if (!current) {
+            const retry = commandLine(scope.project, "take-over", id, "--command-id", commandId);
+            return {
+              status: "refused",
+              code: timeoutMs > 0 ? "request_failed" : "takeover_requires_end",
+              sentence: `The takeover was not recorded yet. Try again with ${retry}`,
+            };
+          }
+          work = current;
+        }
+        if (work.status === "delivered" || work.status === "closed")
+          return { status: "refused", code: "takeover_requires_end", sentence: reasonText("takeover_requires_end") };
 
         const lines: string[] = [];
         const onKeptFolder: CallOptions["onKeptFolder"] = (path, until, conversation) => {
@@ -720,11 +741,10 @@ function takeOverVerb(commands: Commands): Verb {
           lines.push(`Work kept until ${until}.`, `cd ${folder} && ${resume} ${conversation.id} "${RESUME_NOTE}"`);
         };
 
-        // A refusal is final for its command ID. The host can still be moving the folder after an applied answer.
-        let folderRetries = 3;
-        for (let attempt = 0; ; attempt++) {
+        // Replaying the same receipt checks again for a folder still being moved.
+        for (let retries = 3; ; retries--) {
           const outcome = await commands.submit({
-            commandId: attempt === 0 ? commandId : randomUUID(),
+            commandId,
             project: scope.project,
             operation: "TakeOverWork",
             input: { id },
@@ -735,21 +755,10 @@ function takeOverVerb(commands: Commands): Verb {
                 { ...call, onKeptFolder },
               ),
           });
-          if (outcome.status === "applied") {
-            if (lines.length) return { ...outcome, note: "Taken over.", lines };
-            if (!running || folderRetries-- === 0)
-              return { ...outcome, note: "The takeover was recorded. No kept folder is available." };
-          } else if (running && outcome.status === "declined" && outcome.reason === "takeover_requires_end") {
-            if (attempt >= 15)
-              return {
-                status: "refused",
-                code: outcome.reason,
-                commandId: outcome.commandId,
-                sentence: `The item has not ended yet. Try again later with ${commandLine(scope.project, "take-over", id)}.`,
-              };
-          } else return outcome;
-          if (commands.clock) await commands.clock.pause(1000);
-          else await pause(1000);
+          if (outcome.status !== "applied") return outcome;
+          if (lines.length) return { ...outcome, note: "Taken over.", lines };
+          if (!retries) return { ...outcome, note: "The takeover was recorded. No kept folder is available." };
+          await clock.pause(1000);
         }
       });
     },
