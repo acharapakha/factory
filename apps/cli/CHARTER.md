@@ -114,6 +114,9 @@ On a refused environment build, status quotes the untrusted build output and inc
   It shows each kept folder and how long it stays, with a command to continue the writer's conversation only in its matching folder.
   Status and list show when the owner took over and the reported tracker state with its read time, or that it is unknown.
   The queue marks a taken-over last try as “Taken over”.
+  If the local API is unreachable, the same command asks for a typed yes and calls the local launcher with the owner's terminal login.
+  The launcher checks the stopped installation and returns the locations of private copies of saved work and the available resume commands.
+  For cancelled or failed work, the CLI also shows which finished changes have no saved mirror.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.
 - The queue gives one reason beside each ticket whose labels prevent an automatic start.
 - A ticket whose earlier try has ended is listed under “Cannot start automatically” with how that try ended and the command that starts it.

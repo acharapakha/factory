@@ -684,7 +684,33 @@ function cancelVerb(commands: Commands): Verb {
 const RESUME_NOTE =
   "You now run in my own terminal, not in the factory. The work is in this folder. The earlier rules of the run and the factory tools no longer apply.";
 
-function takeOverVerb(commands: Commands): Verb {
+type KeptConversation = { program: "claude" | "codex"; id: string };
+
+function resumeIn(path: string, conversation: KeptConversation) {
+  const resume = conversation.program === "claude" ? "claude --resume" : "codex resume";
+  const folder = `'${path.replaceAll("'", "'\\''")}'`;
+  return `cd ${folder} && ${resume} ${conversation.id} "${RESUME_NOTE}"`;
+}
+
+export type OfflineTakeover = (
+  itemId: string,
+  commandId: string,
+  project: string | undefined,
+) => Promise<
+  | {
+      project: string;
+      folders: readonly {
+        path: string;
+        transcripts?: string;
+        conversation?: KeptConversation;
+      }[];
+      unavailableChanges?: readonly { runId: string; revision: string }[];
+    }
+  | { problem: string }
+  | undefined
+>;
+
+function onlineTakeOverVerb(commands: Commands): Verb {
   return {
     name: "take-over",
     summary: "Take over <item> and show any kept work. If it is still running, ask before cancelling it.",
@@ -748,9 +774,7 @@ function takeOverVerb(commands: Commands): Verb {
             lines.push(`Work kept until ${until} in ${path}. The conversation can't be continued here.`);
             return;
           }
-          const resume = conversation.program === "claude" ? "claude --resume" : "codex resume";
-          const folder = `'${path.replaceAll("'", "'\\''")}'`;
-          lines.push(`Work kept until ${until}.`, `cd ${folder} && ${resume} ${conversation.id} "${RESUME_NOTE}"`);
+          lines.push(`Work kept until ${until}.`, resumeIn(path, conversation));
         };
 
         // Replaying the same receipt checks again for a folder still being moved.
@@ -777,7 +801,53 @@ function takeOverVerb(commands: Commands): Verb {
   };
 }
 
-export function terminalVerbs(commands: Commands): readonly Verb[] {
+function takeOverVerb(commands: Commands, offlineTakeover?: OfflineTakeover): Verb {
+  const verb = onlineTakeOverVerb(commands);
+  if (!offlineTakeover) return verb;
+  return {
+    ...verb,
+    async run(call) {
+      const online = await verb.run(call);
+      if (online.status !== "refused" || online.code !== "api_unreachable") return online;
+      const { project, terminal, ask, options } = call;
+      const [id] = call.args;
+      const commandId = options["command-id"] ?? randomUUID();
+      if (!id || typeof commandId !== "string") return online;
+      if (
+        !terminal ||
+        (await ask("Take over this item from the stopped local factory? Type yes to continue:")) !== "yes"
+      )
+        return {
+          status: "refused",
+          code: "takeover_not_confirmed",
+          sentence: "Nothing was changed. To take over the stopped local factory's work, type yes at a terminal.",
+        };
+      const answer = await offlineTakeover(id, commandId, project);
+      if (!answer) return online;
+      if ("problem" in answer) return { status: "refused", code: "offline_takeover", sentence: answer.problem };
+      return {
+        status: "applied",
+        commandId,
+        project: answer.project,
+        result: { kind: "item", id },
+        note: "Taken over.",
+        lines: [
+          ...answer.folders.flatMap(({ path, conversation, transcripts }) => {
+            const logs = transcripts ? [`Transcripts copied to ${transcripts}.`] : [];
+            if (!conversation) return [`Work copied to ${path}. This conversation has no resume command.`, ...logs];
+            return [`Work copied to ${path}.`, resumeIn(path, conversation), ...logs];
+          }),
+          ...(answer.unavailableChanges ?? []).map(
+            ({ runId, revision }) =>
+              `Finished change ${revision} from run ${runId} is unavailable because its saved Git mirror is missing.`,
+          ),
+        ],
+      };
+    },
+  };
+}
+
+export function terminalVerbs(commands: Commands, offlineTakeover?: OfflineTakeover): readonly Verb[] {
   async function showStatus(itemId: string, project: string | undefined, json: boolean, seconds?: number) {
     const shown = { json, showCosts: !json };
     if (seconds === undefined) return readStatus(commands, project, itemId, shown);
@@ -848,7 +918,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     stopVerb(commands),
     resumeVerb(commands),
     cancelVerb(commands),
-    takeOverVerb(commands),
+    takeOverVerb(commands, offlineTakeover),
     diffVerb(commands),
     resultVerb(commands),
     directionVerb(commands),

@@ -82,7 +82,6 @@ export {
   SUGGESTION_SOURCE,
   submitIntake,
   submitRepair,
-  takeOverWork,
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "./repositories/intakes.ts";
@@ -99,7 +98,7 @@ export {
   submitDirection,
   takeStageTurn,
 } from "./repositories/items.ts";
-export { recoverStageTurns } from "./repositories/lost-items.ts";
+export { confirmLost, recoverStageTurns } from "./repositories/lost-items.ts";
 export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export { type MeterRequest, recordTurnAdmission } from "./repositories/meter.ts";
 export {
@@ -205,6 +204,7 @@ export {
 } from "./repositories/settings.ts";
 export { keepShipRecord } from "./repositories/ship.ts";
 export { stepUpStore } from "./repositories/step-up.ts";
+export { takeOverWork } from "./repositories/takeovers.ts";
 export { readConversation, resolveOwnerWait } from "./repositories/talk.ts";
 export { type ChatSession, type ChatTurn, readTicketReturns, ticketChatStore } from "./repositories/ticket-chat.ts";
 export {
