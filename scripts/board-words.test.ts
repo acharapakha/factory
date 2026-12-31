@@ -146,6 +146,8 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
     "",
     "box",
   ],
+  ["The factory ran checks on this commit on the Mac, where the agent worked:", "", "box"],
+  ["The factory ran checks before the join, on the agent's commit on the Mac, and not again on this one:", "", "box"],
   ["  passed: …", '  passed: "node --test a.test.ts"', "box"],
   ["  FAILED with exit code …: …", '  FAILED with exit code 1: "pnpm run boundaries"', "box"],
   ["    …", '    "Error: assertion failed"', "box"],

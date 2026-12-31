@@ -111,7 +111,7 @@ The answer always covers the current head.
 The worker supplies the previous base for the head being compared and stores the Git host's proof when a clean join preserves the base-relative change.
 It includes protected paths recorded only in the joined history in the evidence supplied to the ship gate.
 It uses that proof to describe the original review on the pull request.
-Sandbox results identify the writer's commit, and the repository checks run on the joined commit.
+Check results identify the writer's commit and whether they ran in the sandbox or on the Mac, and the repository checks run on the joined commit.
 
 `pnpm start` serves the one project in `FACTORY_PROJECTS` until `SIGINT` or `SIGTERM`. It prints `Worker ready for <project ID>` when it takes work, and ends with exit code 1 and the reason when it can't go on. It refuses to start while `FACTORY_FAULTS`, the switch of the crash tests, is set.
 

@@ -65,7 +65,11 @@ it("starts a ticket of a project on this computer without a pinned image", async
   const image = `sandbox-base@${hash("base")}`;
   const target = { itemId: "work", repository: "repo", baseRevision: "a".repeat(40) };
   const images = projectImages(
-    { image, dockerSocket: "/unused", environment: { run: "machine", commands: { test: "make test" } } },
+    {
+      image,
+      dockerSocket: "/unused",
+      environment: { run: "machine", commands: { install: "make deps", build: "make", test: "make test" } },
+    },
     root,
     {
       readLaunch: async () => ({
@@ -88,7 +92,11 @@ it("starts a ticket of a project on this computer without a pinned image", async
   const launched = await images.readLaunch(receipt);
   expect(launched.environment).toBeUndefined();
   // Its agents are told the project's commands all the same.
-  expect(launched.brief).toBe("The project file gives these commands.\ntest: make test");
+  expect(launched.brief).toBe(
+    "The project file gives these commands.\ninstall: make deps\nbuild: make\ntest: make test",
+  );
+  // The host runs them itself on a finished commit, but installs nothing.
+  expect(launched.checkCommands).toEqual(["make", "make test"]);
 });
 
 // Why: adding an environment must leave open tickets on the base image, without the new project's commands.

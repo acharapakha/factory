@@ -342,6 +342,11 @@ async function runWriter(
       checks = [{ command, end: { variant: "not_finished", reason: "time_limit" } }];
       expect(await ships()).not.toBeNull();
       expect((await resolves()).body).toContain("NOT FINISHED (time limit): `pnpm run check:changed`");
+      checks = [{ command: "swift test", place: "machine", end: { variant: "exited", exitCode: 1 } }];
+      expect(await ships()).toBeNull();
+      checks = [{ command: "swift test", place: "machine", end: { variant: "exited", exitCode: 0 } }];
+      const { body } = await resolves();
+      expect(body).toMatch(/Results on the agent's commit, run on the Mac without a container.*passed: `swift test`/s);
       break;
     }
     case "DESCRIPTION": {

@@ -232,7 +232,7 @@ async function freeze(
           checks?.some(({ output }) => output !== undefined) &&
           (await findingIn(p.output, text(summary), signal).catch(() => "unavailable"))
         )
-          summary = { ...checked, checks: checks.map(({ command, end }) => ({ command, end })) };
+          summary = { ...checked, checks: checks.map(({ output: _, ...check }) => check) };
         summaryDigest = hash(text(summary));
         await host.stage(id, summary, diff, mirrorPath(host.root, id), summaryDigest);
       },
@@ -346,7 +346,12 @@ export async function finish(
   const check = async ({ final, isHelper, delegating, wipCommit, adoptedHead }: typeof now) => {
     const revision = wipCommit ?? adoptedHead;
     if (!(final && revision && content.workspace) || isHelper || delegating) return undefined;
-    const ran = await runChangeChecks(box, { baseRevision: content.workspace.baseRevision, revision }, clean, extra);
+    const ran = await runChangeChecks(
+      box,
+      { baseRevision: content.workspace.baseRevision, revision, commands: p.checkCommands },
+      clean,
+      extra,
+    );
     if (ran?.reportLeft)
       host.report(
         "check_report_not_deleted",
@@ -555,8 +560,8 @@ export async function finish(
     requireHost(facts, "facts_missing");
     const failureObservations = [...facts.failureObservations];
     if (final && start?.adoptable && !wipCommit && !isHelper && !delegating) {
-      const end = checks?.[0]?.end;
-      if (!adoptedHead || (end?.variant === "exited" && end.exitCode !== 0)) {
+      const failed = checks?.some(({ end }) => end.variant === "exited" && end.exitCode !== 0);
+      if (!adoptedHead || failed) {
         failureObservations.push({
           logicalTurn,
           checkId: adoptedHead ? "change_checks" : "workspace",

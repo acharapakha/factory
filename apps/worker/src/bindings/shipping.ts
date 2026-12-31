@@ -763,8 +763,11 @@ export function shipping(
       files: change.summary.files,
       checks: (quote) => {
         const lines = checkLines(ordered, (command) => (hidden.has(command) ? "" : quote(command)));
-        // A join does not rerun sandbox commands. Describe their origin correctly on either head.
-        if (ordered.length) lines[0] = "Sandbox results on the agent's commit";
+        // A join does not rerun these commands. Describe their origin correctly on either head.
+        if (ordered.length)
+          lines[0] = ordered.some(({ place }) => place === "machine")
+            ? "Results on the agent's commit, run on the Mac without a container"
+            : "Sandbox results on the agent's commit";
         for (const [index, { command, end }] of ordered.entries()) {
           if (!hidden.has(command)) continue;
           const result =

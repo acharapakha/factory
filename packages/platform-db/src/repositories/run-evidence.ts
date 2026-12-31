@@ -470,7 +470,8 @@ export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.W
     const [checks] = await tx.query(lastChecks, itemId);
     const [reason] = await tx.query(providerReason, itemId);
     const failed = checks?.find(
-      ({ command, end }) => command === "pnpm run check:changed" && end.variant === "exited" && end.exitCode !== 0,
+      ({ command, end, place }) =>
+        (place || command === "pnpm run check:changed") && end.variant === "exited" && end.exitCode !== 0,
     );
     return {
       projectId: ctx.projectId,

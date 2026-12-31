@@ -52,6 +52,8 @@ export interface LaunchBinding extends ProgramPins {
   environment?: Pick<SessionHostOptions, "image" | "containers"> & { brief: string };
   /** The project's commands for work that runs in no image, and so has no `environment`. */
   brief?: string;
+  /** The build and test commands of the project's settings, which the host runs on a finished commit. */
+  checkCommands?: readonly string[];
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;

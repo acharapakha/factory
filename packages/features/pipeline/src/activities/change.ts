@@ -48,10 +48,11 @@ export async function stageChange(
   return { run, reviewStage, journalId: final.journalId };
 }
 
-/** Legacy ticket commands remain evidence. The repository check alone stops a round. */
+/** Legacy ticket commands have no place and remain evidence. What the factory itself chose to run stops a round. */
 export function failedChangeCheck(checks: ChangeSummary["checks"]) {
   return checks?.find(
-    ({ command, end }) => command === "pnpm run check:changed" && end.variant === "exited" && end.exitCode !== 0,
+    ({ command, end, place }) =>
+      (place || command === "pnpm run check:changed") && end.variant === "exited" && end.exitCode !== 0,
   );
 }
 

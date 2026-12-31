@@ -193,7 +193,10 @@ With this login a program can read the inbox, the card of an approval, its exact
 It can't decide what the card marks as `owner`: a change you refused, took back or sent back with your own words, an open question of the agent, and private text that would be published, also when a reviewer found it. The first line of the card says whose decision it is. A card from before this version stays yours if it is critical. The program can't read your conversation with the agent or a reviewer's full text, only the kinds of objection.
 
 Before shipping, the factory runs `pnpm run check:changed` if the pinned base revision defines it.
-If the check exits nonzero, the writer gets a correction turn.
+Then it runs the `build` and `test` commands of `environment.commands` in the project file, where the project's agents work: in the sandbox or on this Mac.
+They must pass there without your logins, or no change of the project is shipped.
+The pull request names each command, the place and the outcome.
+If a check exits nonzero, the writer gets a correction turn.
 A result that is still red starts another round of the same ticket with the scanned output.
 If the check cannot finish, the pull request records that outcome.
 

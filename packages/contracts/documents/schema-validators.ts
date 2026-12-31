@@ -2085,6 +2085,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "phaseCheckpoints",
   "pinnedRuntimeRef",
   "pipelineId",
+  "place",
   "plain",
   "plan",
   "planApproved",

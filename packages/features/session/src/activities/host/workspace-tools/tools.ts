@@ -18,7 +18,7 @@ import { type FileInput, type FileProblem, type FileReply, type FileRequest, fil
 
 const fileTimeLimitMs = 30_000;
 const reviewPreparationMs = 120_000;
-const maxRunSeconds = 3600;
+export const maxRunSeconds = 3600;
 const maxFileBytes = 1024 * 1024;
 /** What one answer shows of a file, a search or a command. More would fill the model's context. */
 const shownBytes = 40_000;

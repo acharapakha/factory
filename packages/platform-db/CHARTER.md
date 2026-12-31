@@ -522,7 +522,7 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
   The fortieth entry ends recording for that run.
   `readWorkPath(ctx, itemId)` gives only a verified owner the ordered stage visits and their untrusted steps.
   A missing stage name or time is null.
-  It also gives the output of a failed `pnpm run check:changed` stored with the last finished commit of an agent, and of no other command.
+  It also gives the output of a failed `pnpm run check:changed` or command of the project's settings stored with the last finished commit of an agent, and of no command that a ticket named.
   `providerReason` is the latest line that `recordWriterChoice(ctx, itemId, reason, chosenAt)` stored for the item.
   It is there before the run has a slot or an assembly.
 - `recordItemText(ctx, identity, text)` registers the ticket text (`ticket_objective`) or the reason a stage was sent back (`stage_finding`, with the assignment as `provenance.sourceObjectId`). The text must carry the `untrusted` label. Put its bytes in the project's file store first.

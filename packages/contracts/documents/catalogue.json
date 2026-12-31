@@ -2891,7 +2891,7 @@
       "family": "ship",
       "name": "ChangeSummary",
       "major": 1,
-      "digest": "sha256:e3da84745120d6ffb7b497f3255a3696f76b3728ee7955144f8dedf18c8b5c4d"
+      "digest": "sha256:d6bd43b4c63f0483f6a837f37ee470cd793568020ae86845432bdbfbd364f06d"
     },
     "urn:factory:ship:CheckEnd:1": {
       "family": "ship",
