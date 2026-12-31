@@ -18,8 +18,10 @@ import { repository } from "./activity.ts";
 import {
   type CanAbandon,
   confirmLost,
-  endLost,
+  hasRestart,
   holdLost,
+  type LostMove,
+  moveLost,
   type TurnReports,
   WORKFLOW_MISSING,
   type WorkflowPresence,
@@ -63,6 +65,23 @@ const invalid = "invalid_dispatch_contract";
 interface Lost {
   readonly variant: "lost";
   readonly item: Exclude<Awaited<ReturnType<typeof confirmLost>>, string>;
+  readonly to: LostMove;
+}
+
+/** Where storage takes an item for a command to the whole item whose workflow is gone. */
+function lostMove(command: unknown): LostMove | undefined {
+  if (!validateOwnerCommand(command) || ("runId" in command && command.runId)) return undefined;
+  switch (command.variant) {
+    case "cancel":
+      return "cancelled";
+    case "pause":
+    case "stop":
+      return "paused";
+    case "resume":
+      return "running";
+    default:
+      return undefined;
+  }
 }
 async function deliver(
   ctx: ProjectContext,
@@ -110,14 +129,15 @@ async function deliver(
       validateContract("urn:factory:pipeline:OwnerCommandDisposition:1", result).ok
       ? result
       : invalid;
-  // The owner cancels the whole item, and nobody is left to do it.
-  const cancelled = validateOwnerCommand(payload) && payload.variant === "cancel" && !payload.runId;
-  if (result === "target_not_found" && receiptKey && update && cancelled) {
+  // The owner cancels, pauses or resumes the whole item, and nobody is left to do it.
+  const to = update ? lostMove(payload) : undefined;
+  if (result === "target_not_found" && receiptKey && to && validateOwnerCommand(payload)) {
     if (isTakeover(intent)) return WORKFLOW_MISSING;
     const { expectedRevision, itemId } = payload;
     const { preconditions } = intent;
     // The owner's reason stays in the outbox. Only this exact decision about this item allows missing history.
     const acceptMissing =
+      to === "cancelled" &&
       expectedRevision !== undefined &&
       typeof preconditions === "object" &&
       preconditions !== null &&
@@ -129,12 +149,13 @@ async function deliver(
       reports: targets.turnReports,
     });
     if (typeof item === "object") {
-      // Its workflow would have refused it for the same reason.
-      return expectedRevision === undefined || expectedRevision === String(item.revision)
-        ? { variant: "lost", item }
-        : { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
+      // Its workflow would have refused it for the same reasons.
+      if (expectedRevision !== undefined && expectedRevision !== String(item.revision))
+        return { variant: "declined", decline: { code: "stale_revision", recovery: { variant: "none" } } };
+      if (to !== "cancelled" && item.status !== (to === "paused" ? "running" : "paused")) return result;
+      return { variant: "lost", item, to };
     }
-    return item === "not_lost" ? result : item;
+    return item === "not_lost" || (item === WORKFLOW_MISSING && to !== "cancelled") ? result : item;
   }
   if ((update || receiptKey) && (result === "delivered" || result === "duplicate")) return "uncertain";
   return result;
@@ -284,9 +305,11 @@ export async function relayOnce(
       const receipt = takeover ? (await tx.query(receiptByKey, receiptKey))[0] : undefined;
       // The workflow may have committed the takeover before the relay recovered its reply.
       if (receipt?.disposition === "applied") answer = { variant: "applied", operationRef: receiptKey ?? id };
-      const lost = typeof answer === "object" && answer.variant === "lost" ? answer.item : undefined;
-      // The receipt, the delivery and the end of the item are one commit.
-      const held = lost && (await holdLost(tx, lost));
+      const lost = typeof answer === "object" && answer.variant === "lost" ? answer : undefined;
+      // The receipt, the delivery and the move of the item are one commit.
+      let held = lost && (await holdLost(tx, lost.item));
+      // A restart that is queued already carries the old position, so its workflow has to take the command.
+      if (lost && lost.to !== "cancelled" && (await hasRestart(tx, lost.item))) held = undefined;
       let end = settled(
         typeof answer !== "object" || answer.variant !== "lost"
           ? answer
@@ -323,9 +346,9 @@ export async function relayOnce(
           if (result.variant === "applied" && takeover) return { ...end, won: true };
           const receipt = await settle(tx, receiptKey, result, ctx.projectId, id);
           if (lost && held) {
-            const end = targets.decideItemEnd({ ownerCancelled: true });
-            if (end !== "cancelled") throw new Error("Missing cancellation decision");
-            await endLost(tx, ctx, lost, held, receipt, receiptKey, end);
+            if (lost.to === "cancelled" && targets.decideItemEnd({ ownerCancelled: true }) !== "cancelled")
+              throw new Error("Missing cancellation decision");
+            await moveLost(tx, ctx, lost.item, held, receipt, receiptKey, lost.to);
           }
         } else if (failure)
           await settle(

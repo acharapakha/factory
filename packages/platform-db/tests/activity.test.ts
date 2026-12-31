@@ -1518,12 +1518,47 @@ describe("activity", () => {
     if (facts[1]?.body.statement !== "Cancelled. Reason: workflow_end_unproven.") expect.unreachable();
   });
 
+  // Why: a declined pause would let the sweep restart the item and start a paid run.
+  it("a pause, stop or resume of an item whose workflow is gone is stored without ending anything", async () => {
+    for (const [variant, status, to] of [
+      ["pause", "running", "paused"],
+      ["stop", "running", "paused"],
+      ["resume", "paused", "running"],
+    ] as const) {
+      const ask = async (presence: Parameters<ReturnType<typeof lostItem>["relay"]>[0], change: object = {}) => {
+        const lost = lostItem();
+        const { reasonRef: _, ...payload } = lost.state.payload;
+        Object.assign(lost.state, { status, payload: { ...payload, variant } }, change);
+        return { ...lost, result: await lost.relay(presence, "target_not_found") };
+      };
+      const { saved, facts } = await ask({ "item-1": closed() });
+      expect([saved.item?.[3], saved.item?.[10], saved.receipt, saved.ended], variant).toStrictEqual([
+        to,
+        null,
+        "applied",
+        [],
+      ]);
+      expect(facts.map((f) => [f.body.factType, f.body.statement])).toStrictEqual([["item.transition", "{}"]]);
+      const open = await ask({ "item-1": { state: "open" } });
+      expect([open.result?.state, open.saved.item]).toStrictEqual(["pending", undefined]);
+      for (const refused of [
+        await ask({ "item-1": { state: "missing" } }),
+        await ask({ "item-1": closed() }, { status: to }),
+      ])
+        expect([refused.result?.outcome, refused.saved.item, refused.saved.receipt]).toStrictEqual([
+          "target_not_found",
+          undefined,
+          "declined",
+        ]);
+    }
+  });
+
   // Why: only the owner's cancel of the whole item may end it, and only when the workflow is gone.
   it("another refusal or another command ends no item", async () => {
     const gone = { "item-1": closed() };
     for (const [change, answer] of [
       [{}, "target_rejected"],
-      [{ variant: "pause", reasonRef: undefined }, "target_not_found"],
+      [{ variant: "pause", runId: "run-1", reasonRef: undefined }, "target_not_found"],
       [{ runId: "run-1" }, "target_not_found"],
     ] as const) {
       const { state, saved, relay } = lostItem();

@@ -9,6 +9,7 @@ export {
   type StartedWorkflow,
   type UpdateOutcome,
   type WorkflowDetails,
+  type WorkflowPosition,
 } from "./client.ts";
 export { connectProject } from "./connect.ts";
 export { DEPLOYMENT_NAME } from "./deployment.ts";

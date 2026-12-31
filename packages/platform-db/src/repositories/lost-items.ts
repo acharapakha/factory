@@ -155,8 +155,33 @@ async function confirmClosed(
   const { itemId } = item;
   const found = await inspect({ kind: "work_item", itemId });
   if (found.state === "open") return "uncertain";
-  let unproven = found.state !== "closed";
-  if (unproven && !acceptMissing) return WORKFLOW_MISSING;
+  const gone = found.state !== "closed";
+  if (gone && !acceptMissing) return WORKFLOW_MISSING;
+  const children = await confirmChildren(ctx, itemId, "runs" in found ? found.runs : [], acceptMissing, gone, inspect);
+  if (typeof children === "string") return children;
+  const { known, unproven, isolated, alreadyEnded } = children;
+  // Only a run we stop ourselves can give back its turn without proof of closure and a host check.
+  const abandon: Reservation[] = [];
+  if (check.canAbandon && alreadyEnded.length) {
+    for (const candidate of await run((tx) => tx.query(sql.reserved, alreadyEnded)))
+      if (await canRecover(candidate, check)) abandon.push(candidate);
+  }
+  const execution = "execution" in found ? found.execution : undefined;
+  const inspected = known.map((r) => r.runId);
+  return { ...item, execution, unproven, isolated, runs: unfinishedOf(known), abandon, inspected };
+}
+
+/** Whether the server can say that the item's step and all its runs have closed. `started` are those in its history. */
+async function confirmChildren(
+  ctx: ProjectContext,
+  itemId: string,
+  started: readonly string[],
+  acceptMissing: boolean,
+  gone: boolean,
+  inspect: Inspect,
+) {
+  const { run } = repository(ctx);
+  let unproven = gone;
   // Admission children terminate with their parent. Wait for the server to carry that out before freeing the item.
   const [stepId] = await run((tx) => tx.query(ofItem, itemId));
   if (stepId) {
@@ -167,7 +192,6 @@ async function confirmClosed(
       unproven = true;
     }
   }
-  const started = "runs" in found ? found.runs : [];
   const known = await run((tx) => tx.query(sql.itemRuns, itemId, started));
   let isolated = false;
   const alreadyEnded: RunId[] = [];
@@ -178,20 +202,12 @@ async function confirmClosed(
     if (state === "open") return "uncertain";
     if (state !== "closed") {
       if (!acceptMissing) return WORKFLOW_MISSING;
-      if (unidentified && found.state === "closed") return "uncertain";
+      if (unidentified && !gone) return "uncertain";
       isolated ||= unidentified;
       unproven = true;
     } else if (!unfinished) alreadyEnded.push(runId);
   }
-  // Only a run we stop ourselves can give back its turn without proof of closure and a host check.
-  const abandon: Reservation[] = [];
-  if (check.canAbandon && alreadyEnded.length) {
-    for (const candidate of await run((tx) => tx.query(sql.reserved, alreadyEnded)))
-      if (await canRecover(candidate, check)) abandon.push(candidate);
-  }
-  const execution = "execution" in found ? found.execution : undefined;
-  const inspected = known.map((r) => r.runId);
-  return { ...item, execution, unproven, isolated, runs: unfinishedOf(known), abandon, inspected };
+  return { known, unproven, isolated, alreadyEnded };
 }
 
 /**
@@ -242,24 +258,29 @@ async function heldForAnswer(tx: Tx, { itemId, status, inspected }: LostItem, he
   if (status === "paused" || status === "awaiting_type") return true;
   if (status !== "running") return false;
   if (held.approvals.some((a) => a.tag === "pending")) return true;
+  const owed = await owedAnswer(tx, itemId, inspected);
+  if (owed === "expired" || owed === "review") await tx.query(sql.markMissing, itemId, `wait_${owed}`);
+  return owed !== null;
+}
+
+/** What keeps a running item without a pending approval from a restart. */
+async function owedAnswer(tx: Tx, itemId: string, inspected: readonly RunId[]) {
   const [wait] = await tx.query(sql.heldForOwner, itemId, inspected);
-  if (wait === "expired") await tx.query(sql.markMissing, itemId, "wait_expired");
-  if (wait) return true;
+  if (wait) return wait;
   const [item] = await tx.query(storedItem, itemId);
-  if (item?.workType !== "research") return false;
+  if (item?.workType !== "research") return null;
   const visit = item.route.at(-1);
   if (visit?.stageId === "brief") {
     const [brief] = await tx.query(researchResult, itemId, null);
-    return !!brief && brief.mediaKind !== "research_direction" && !(await tx.query(direction, itemId)).length;
+    const undecided = brief && brief.mediaKind !== "research_direction" && !(await tx.query(direction, itemId)).length;
+    return undecided ? "held" : null;
   }
   if (
     visit?.stageId === "review" &&
     !(await tx.query(outputs, itemId)).some((o) => o.outputId === "report" && o.traversalId === visit.traversalId)
-  ) {
-    await tx.query(sql.markMissing, itemId, "wait_review");
-    return true;
-  }
-  return false;
+  )
+    return "review";
+  return null;
 }
 
 async function stopRuns(tx: Tx, { unfinished, fences, abandon }: Held) {
@@ -418,12 +439,42 @@ export async function recoverStageTurns(
   if (!full) progress.afterRunId = "";
 }
 
-export type Standstill = "answer" | "lost" | "unknown";
+export type Standstill = "answer" | "restart" | "lost" | "unknown";
+
+/** Whether the item waits for runs alone, all have closed and the sweep would restart it once its workflow has, too. */
+async function canRestart(tx: Tx, itemId: string, waits: sql.ItemWaits, started = waits.runIds) {
+  if (waits.approvalId || waits.direction || waits.stepIds.length || !waits.runClosed) return false;
+  const known = await tx.query(sql.itemRuns, itemId, started);
+  if (known.some((r) => r.foreign)) return false;
+  const inspected = known.map((r) => r.runId);
+  return !(await owedAnswer(tx, itemId, inspected)) && (await tx.query(sql.restartable, itemId)).length > 0;
+}
+
+/**
+ * The last check before the workflow of an item is ended that `settleStandstill` would restart. `started` are the runs
+ * in its history. The sweep needs proof that each has closed, and the server forgets a run after a while.
+ */
+export async function confirmRestart(
+  ctx: ProjectContext,
+  itemId: string,
+  waits: sql.ItemWaits,
+  started: readonly string[],
+  inspect: Inspect,
+): Promise<boolean> {
+  if (typeof (await confirmChildren(ctx, itemId, started, false, false, inspect)) === "string") return false;
+  return repository(ctx).run(async (tx) => {
+    const [found] = await tx.query(sql.standing, itemId, JSON.stringify(waits));
+    if (!found || found.held || found.sending || found.answerId) return false;
+    return canRestart(tx, itemId, waits, started);
+  });
+}
 
 /**
  * Why an open item that its workflow leaves waiting stands still, or null when it may still go on or is held on purpose.
  * `answer`: an answer is stored and no longer on its way, but the item still waits, so it is sent once more.
- * `lost`: what it waits for has ended without one. `unknown`: no answer is stored, or the repeat didn't help either.
+ * `restart`: it waits for runs alone, all ended without one, and once its workflow is ended the sweep starts it again.
+ * `lost`: something that it waits for has ended without one, but only the owner can help. `unknown`: no answer is
+ * stored, or the repeat didn't help either.
  */
 export function settleStandstill(
   ctx: ProjectContext,
@@ -435,7 +486,8 @@ export function settleStandstill(
     if (!found) throw new Error("Missing waits");
     if (found.held || found.sending) return null;
     if (found.answerId) return (await tx.query(sql.sendAgain, found.answerId))[0] ? "answer" : "unknown";
-    if (waits.runClosed || waits.closedStepIds.length) return "lost";
+    if (waits.runClosed || waits.closedStepIds.length)
+      return (await canRestart(tx, itemId, waits)) ? "restart" : "lost";
     return found.expected || (waits.approvalId && !waits.approved) || waits.stepIds.length ? "unknown" : null;
   });
 }
@@ -451,21 +503,33 @@ export const noteStandstills = (ctx: ProjectContext, found: ReadonlyMap<string, 
 
 const clear: Labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
 
-/** Ends the item under the locks of `holdLost`, on the owner's cancel that the receipt is of. */
-export async function endLost(
+export type LostMove = "cancelled" | "paused" | "running";
+
+/** Whether the sweep has already queued the restart of the closed execution. Call it under the locks of `holdLost`. */
+export const hasRestart = async (tx: Tx, { itemId, execution }: LostItem) =>
+  execution !== undefined && (await tx.query(sql.restartOf, itemId, execution)).length > 0;
+
+/**
+ * Cancels, pauses or resumes the item under the locks of `holdLost`, on the owner's command that the receipt is of.
+ * The sweep leaves a paused item alone and restarts a running one.
+ */
+export async function moveLost(
   tx: Tx,
   ctx: ProjectContext,
   { itemId, status, revision, unproven }: LostItem,
   held: Held,
   receipt: CommandReceipt,
   commandKey: string,
-  end: "cancelled",
+  to: LostMove,
 ) {
   const { projectId } = ctx;
   const { approvals: open, cursor, unfinished } = held;
-  // Stop further use of approvals and run tokens. A retained claim still holds its slot.
-  for (const { scope } of open) await saveApproval(tx, projectId, { tag: "voided", scope, cause: "item_cancelled" });
-  await stopRuns(tx, held);
+  const ends = to === "cancelled";
+  if (ends) {
+    // Stop further use of approvals and run tokens. A retained claim still holds its slot.
+    for (const { scope } of open) await saveApproval(tx, projectId, { tag: "voided", scope, cause: "item_cancelled" });
+    await stopRuns(tx, held);
+  }
   // An acceptance after the end is recorded by the applied command at this revision.
   if (over({ status })) return;
   const [operationId] = await tx.query(sql.sentOperation, itemId);
@@ -480,13 +544,14 @@ export async function endLost(
     expectedRevision: revision,
     commandKey,
     // Closing a delivered item keeps the delivery and its outline.
-    toState: status === "delivered" ? "closed" : end,
-    ...((status !== "delivered" || unproven) && {
-      reasonRef: operationId === undefined ? reason : `${reason}:${operationId}`,
-    }),
+    toState: status === "delivered" ? "closed" : to,
+    ...(ends &&
+      (status !== "delivered" || unproven) && {
+        reasonRef: operationId === undefined ? reason : `${reason}:${operationId}`,
+      }),
   };
   const eventId = `lost-${digest([projectId, itemId, commandKey]).slice(7)}`;
-  if (!validateTransitionRecordRequest(request) || !validateId(eventId)) throw new Error("Invalid end of a lost item");
+  if (!validateTransitionRecordRequest(request) || !validateId(eventId)) throw new Error("Invalid move of a lost item");
   const projected = await itemArea(tx, projectId).projectTransition(request, {}, eventId);
   const { actor } = repository(ctx);
   const { commandId, causation, servingBuild } = receipt;
@@ -505,10 +570,7 @@ export async function endLost(
     servingBuild,
     causation: { variant: "command" as const, commandId, correlationId: causation.correlationId },
   };
-  const statement = JSON.stringify({
-    endedWithoutWorkflow: true,
-    cancelledRuns: unfinished,
-    ...(unproven && { workflowEndUnproven: true }),
-  });
+  const end = { endedWithoutWorkflow: true, cancelledRuns: unfinished, ...(unproven && { workflowEndUnproven: true }) };
+  const statement = JSON.stringify(ends ? end : {});
   await publishEntries(tx, projectId, actor, transitionEntries(request, fact, statement, cursor, projected));
 }

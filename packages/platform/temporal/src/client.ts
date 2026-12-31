@@ -87,10 +87,33 @@ export interface ProjectTemporalClient {
   ): Promise<"absent" | "duplicate" | "closed" | UpdateOutcome>;
   /** Open needs only Describe. Closed items also name the children found in their histories. */
   inspect(route: WorkflowRoute, limit?: DeliveryLimit): Promise<WorkflowPresence>;
+  /** Where the latest execution stands. Null when it isn't open or still has something under way. */
+  position(route: WorkflowRoute, limit?: DeliveryLimit): Promise<WorkflowPosition | null>;
+  /**
+   * Terminates exactly this execution if its history is as long as at `position`. False, with nothing changed, when it
+   * has grown, an activity is under way, a child other than `closedChildren` is pending or an earlier execution's history
+   * is gone, because then its end could not be confirmed later. Also false while this client sends it a message. One that
+   * comes later is refused until the call ends. `confirm` gets all the children that it ever started.
+   * The server can't tie a termination to the history, so what reaches it between the last check and the end is cut off.
+   */
+  endAt(
+    route: WorkflowRoute,
+    position: WorkflowPosition,
+    reason: string,
+    closedChildren: readonly string[],
+    confirm: (started: readonly string[]) => Promise<boolean>,
+    limit?: DeliveryLimit,
+  ): Promise<boolean>;
   /** What the latest execution answers. Null when it isn't open. */
   query(route: WorkflowRoute, name: string, limit?: DeliveryLimit): Promise<unknown>;
   describe(route: WorkflowRoute): Promise<unknown>;
   result(route: WorkflowRoute): Promise<unknown>;
+}
+
+/** An open execution and the length of its history, which grows with everything that happens to it. */
+export interface WorkflowPosition {
+  readonly execution: string;
+  readonly historyLength: number;
 }
 
 export type ClosedWorkflowStatus = "COMPLETED" | "FAILED" | "CANCELLED" | "TERMINATED" | "TIMED_OUT";
@@ -153,6 +176,17 @@ function canonicalTarget(projectId: ProjectId, workflowId: string): WorkflowTarg
 
 function isClosedStatus(status: WorkflowExecutionStatusName): status is ClosedWorkflowStatus {
   return CLOSED.has(status);
+}
+
+/**
+ * An activity that is retried leaves no trace in the history, and a pending workflow task carries something that the
+ * workflow hasn't taken yet. Both count as under way.
+ */
+function positionOf(latest: WorkflowExecutionDescription | null): WorkflowPosition | null {
+  if (!latest || isClosedStatus(latest.status.name)) return null;
+  const { pendingActivities, pendingWorkflowTask } = latest.raw;
+  if (pendingActivities?.length || pendingWorkflowTask) return null;
+  return { execution: latest.runId, historyLength: latest.historyLength };
 }
 
 // Only the listed protobuf tags are valid here. All fields are singular and length-delimited
@@ -234,11 +268,27 @@ export function scopedClient(
   const client = new Client({ connection, namespace });
   const updateTimeoutMs = options.updateTimeoutMs ?? DEFAULT_UPDATE_TIMEOUT_MS;
 
-  function rpc<T>(limit: DeliveryLimit | undefined, send: () => Promise<T>, timeout?: number) {
+  async function rpc<T>(limit: DeliveryLimit | undefined, send: () => Promise<T>, timeout?: number) {
     if (!limit) return timeout === undefined ? send() : client.withDeadline(Date.now() + timeout, send);
     limit.signal.throwIfAborted();
     const deadline = timeout === undefined ? limit.deadline : Math.min(limit.deadline, Date.now() + timeout);
     return client.withDeadline(deadline, () => client.withAbortSignal(limit.signal, send));
+  }
+
+  /** How many messages are on their way to each workflow, and the workflows that `endAt` is about to end. */
+  const sending = new Map<string, number>();
+  const ending = new Set<string>();
+  /** The server can't tie a termination to the history, so a message and the end of its receiver exclude each other here. */
+  async function message<T>(workflowId: string, send: () => Promise<T>) {
+    if (ending.has(workflowId)) throw new Error(`Workflow ${workflowId} is being ended. Send the message again.`);
+    sending.set(workflowId, (sending.get(workflowId) ?? 0) + 1);
+    try {
+      return await send();
+    } finally {
+      const left = (sending.get(workflowId) ?? 1) - 1;
+      if (left) sending.set(workflowId, left);
+      else sending.delete(workflowId);
+    }
   }
 
   const checkRoute = (route: WorkflowRoute) => {
@@ -331,19 +381,23 @@ export function scopedClient(
       // The high-level SDK generates a fresh request ID on every call. A relay retry
       // must use the same one even if the first RPC is still in flight.
       if (deliveryId !== undefined) {
-        await rpc(limit, () =>
-          connection.workflowService.signalWorkflowExecution({
-            namespace,
-            workflowExecution: { workflowId: route.workflowId },
-            requestId: deliveryId,
-            identity: deliveryIdentity(deliveryId),
-            signalName: signal,
-            input: { payloads: [defaultPayloadConverter.toPayload(payload)] },
-          }),
+        await message(route.workflowId, () =>
+          rpc(limit, () =>
+            connection.workflowService.signalWorkflowExecution({
+              namespace,
+              workflowExecution: { workflowId: route.workflowId },
+              requestId: deliveryId,
+              identity: deliveryIdentity(deliveryId),
+              signalName: signal,
+              input: { payloads: [defaultPayloadConverter.toPayload(payload)] },
+            }),
+          ),
         );
         return;
       }
-      await rpc(limit, () => client.workflow.getHandle(route.workflowId).signal(signal, payload));
+      await message(route.workflowId, () =>
+        rpc(limit, () => client.workflow.getHandle(route.workflowId).signal(signal, payload)),
+      );
     },
 
     async signalWithStart(route, workflow, rawInput, signal, rawPayload, deliveryId, limit) {
@@ -359,31 +413,35 @@ export function scopedClient(
           if (latest?.runId !== recovery || !isClosedStatus(latest.status.name))
             throw new Error("Cannot confirm the closed execution");
         }
-        const { runId } = await rpc(limit, () =>
-          connection.workflowService.signalWithStartWorkflowExecution({
-            namespace,
-            workflowId,
-            workflowType: { name: workflow },
-            taskQueue: { name: route.taskQueue, kind: 1 },
-            workflowIdReusePolicy: recovery ? 1 : 3, // ALLOW_DUPLICATE only for this closed execution
-            requestId: deliveryId,
-            identity: deliveryIdentity(deliveryId),
-            input: { payloads: [defaultPayloadConverter.toPayload(input)] },
-            signalName: signal,
-            signalInput: { payloads: [defaultPayloadConverter.toPayload(payload)] },
-          }),
+        const { runId } = await message(workflowId, () =>
+          rpc(limit, () =>
+            connection.workflowService.signalWithStartWorkflowExecution({
+              namespace,
+              workflowId,
+              workflowType: { name: workflow },
+              taskQueue: { name: route.taskQueue, kind: 1 },
+              workflowIdReusePolicy: recovery ? 1 : 3, // ALLOW_DUPLICATE only for this closed execution
+              requestId: deliveryId,
+              identity: deliveryIdentity(deliveryId),
+              input: { payloads: [defaultPayloadConverter.toPayload(input)] },
+              signalName: signal,
+              signalInput: { payloads: [defaultPayloadConverter.toPayload(payload)] },
+            }),
+          ),
         );
         return { workflowId, firstExecutionRunId: runId };
       }
-      const handle = await rpc(limit, () =>
-        client.workflow.signalWithStart(workflow, {
-          workflowId: route.workflowId,
-          taskQueue: route.taskQueue,
-          workflowIdReusePolicy: "REJECT_DUPLICATE",
-          args: [input],
-          signal,
-          signalArgs: [payload],
-        }),
+      const handle = await message(route.workflowId, () =>
+        rpc(limit, () =>
+          client.workflow.signalWithStart(workflow, {
+            workflowId: route.workflowId,
+            taskQueue: route.taskQueue,
+            workflowIdReusePolicy: "REJECT_DUPLICATE",
+            args: [input],
+            signal,
+            signalArgs: [payload],
+          }),
+        ),
       );
       return { workflowId: handle.workflowId, firstExecutionRunId: handle.signaledRunId };
     },
@@ -396,10 +454,12 @@ export function scopedClient(
         throw new RouteMismatchError(`${update}: commandKey is missing, so the Update has no ID`);
       }
       try {
-        const result = await rpc(
-          limit,
-          () => client.workflow.getHandle(route.workflowId).executeUpdate(update, { args: [input], updateId }),
-          updateTimeoutMs,
+        const result = await message(route.workflowId, () =>
+          rpc(
+            limit,
+            () => client.workflow.getHandle(route.workflowId).executeUpdate(update, { args: [input], updateId }),
+            updateTimeoutMs,
+          ),
         );
         return { state: "completed", result };
       } catch (error) {
@@ -578,6 +638,36 @@ export function scopedClient(
       checkRoute(route);
       if (!execution) throw new RouteMismatchError("A workflow execution ID is required");
       await rpc(limit, () => client.workflow.getHandle(route.workflowId, execution).terminate("Owner takeover"));
+    },
+
+    async position(route, limit) {
+      checkRoute(route);
+      return rpc(limit, async () => positionOf(await describeLatest(route.workflowId)), updateTimeoutMs);
+    },
+
+    async endAt(route, { execution, historyLength }, reason, closedChildren, confirm, limit) {
+      checkRoute(route);
+      const { workflowId } = route;
+      if (sending.has(workflowId) || ending.has(workflowId)) return false;
+      ending.add(workflowId);
+      return rpc(
+        limit,
+        async () => {
+          const latest = await describeLatest(workflowId);
+          if (!latest || latest.runId !== execution) return false;
+          const { started, missingPredecessor } = await childHistory(workflowId, latest, limit);
+          if (missingPredecessor || !(await confirm(started))) return false;
+          const last = await describeLatest(workflowId);
+          const now = positionOf(last);
+          if (now?.execution !== execution || now.historyLength !== historyLength) return false;
+          if (last?.raw.pendingChildren?.some((child) => !closedChildren.includes(child.workflowId ?? "")))
+            return false;
+          limit?.signal.throwIfAborted();
+          await client.workflow.getHandle(workflowId, execution).terminate(reason);
+          return true;
+        },
+        updateTimeoutMs,
+      ).finally(() => ending.delete(workflowId));
     },
 
     async query(route, name, limit) {

@@ -64,7 +64,19 @@ A ticket whose stored answer never reached it, whose awaited runs or step have e
 A stored answer is sent to its workflow once more.
 The workflow applies an answer once, however often it comes.
 A ticket that waits for a person, an access or quota is left out.
-This look ends nothing: for a wait that is over, status offers the owner the cancel.
+When a ticket waits for runs alone and every one has closed without an answer, the look ends the ticket's workflow, and the sweep for closed workflows starts it again from its last saved position.
+It ends only the exact execution that both looks saw, and only when its history has the same length on both looks and right before the end.
+An approval, a step at the desk, a question, a research direction, a pause, another open run or an activity under way prevents the end.
+So does a pending child, except the closed runs themselves, which Temporal can still list as pending.
+Temporal can't tie the end to the history, so something that arrives in the instant between the last check and the end is cut off.
+The new workflow reads the finished change of a closed run from storage.
+It must enter the very stage in which the ticket waits, because it would otherwise pay again for a finished one.
+So a bug between its triage and its fix, a change in review, work split among helpers and a finished report or bug result are only reported.
+The relay and this look use the same Temporal client, so a command or an answer never reaches a workflow that is about to be cut off.
+One that is on its way or undelivered prevents the end, and one that comes during the end is held back and sent again.
+If the workflow was ended meanwhile, storage carries out the owner's pause, stop or resume of the ticket itself, and a paused ticket isn't restarted until its owner resumes it.
+It does so at most once an hour per ticket, and only when storage says that the sweep would restart it and the server can still prove that every run of the ticket has closed.
+For any other wait that is over, status offers the owner the cancel.
 A pending report can wake the desk, and a withdrawal can wake a delivery under that approval.
 The look leaves workflow timers and external writes to their existing owners.
 
