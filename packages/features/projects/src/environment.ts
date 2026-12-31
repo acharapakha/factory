@@ -1,8 +1,11 @@
+import { hash } from "node:crypto";
+
 export interface ProjectEnvironment {
   readonly run: "container" | "machine";
   readonly image?: string;
   readonly dockerfile?: string;
   readonly devcontainer?: string;
+  readonly tools?: string;
   readonly instructions?: string;
   readonly commands?: { readonly install?: string; readonly build?: string; readonly test?: string };
 }
@@ -28,11 +31,43 @@ export function projectEnvironment(value: unknown): ProjectEnvironment | string 
   const { run = "container", commands, ...choice } = value;
   if (run === "machine") return "running on this machine isn't built yet";
   if (run !== "container") return "Set environment.run to container.";
-  if (!strings(choice, ["image", "dockerfile", "devcontainer", "instructions"]))
-    return "Use nonempty strings for image, dockerfile, devcontainer and instructions.";
+  if (!strings(choice, ["image", "dockerfile", "devcontainer", "tools", "instructions"]))
+    return "Use nonempty strings for image, dockerfile, devcontainer, tools and instructions.";
   if ([choice.image, choice.dockerfile, choice.devcontainer].filter(Boolean).length > 1)
     return "Choose at most one image, dockerfile or devcontainer.";
   if (commands !== undefined && !strings(commands, ["install", "build", "test"]))
     return "Give environment.commands only install, build and test as nonempty strings.";
   return { run, ...choice, ...(commands && { commands }) };
+}
+
+// The setup comment separates the owner's instructions from the replaceable lines.
+const setupMarker = /(?:^|\n)# factory setup ([a-f0-9]{64}) [a-f0-9]{64}\n/;
+
+export function manualInstructions(instructions: string | undefined) {
+  return instructions?.split(setupMarker, 1)[0] || undefined;
+}
+
+// Keep approval in the editable instructions. A pending proposal also has to match
+// the exact inputs it was built with, even if a file edit races the change queue.
+export function setupHeader({ tools, image, dockerfile, devcontainer, commands, instructions }: ProjectEnvironment) {
+  const manual = manualInstructions(instructions);
+  const inputs = [
+    "programs-v2",
+    image,
+    dockerfile,
+    devcontainer,
+    commands?.install,
+    commands?.build,
+    commands?.test,
+    manual,
+  ];
+  return `${manual ? `${manual}\n` : ""}# factory setup ${hash("sha256", tools ?? "")} ${hash("sha256", JSON.stringify(inputs))}\n`;
+}
+
+export function setupApproved({ tools, instructions }: ProjectEnvironment) {
+  return !!tools && instructions?.match(setupMarker)?.[1] === hash("sha256", tools);
+}
+
+export function currentProposal(environment: ProjectEnvironment, text: string | undefined) {
+  if (environment.tools && !setupApproved(environment) && text?.startsWith(setupHeader(environment))) return text;
 }
