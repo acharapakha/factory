@@ -40,6 +40,13 @@ The caller runs one command at a time and calls `endAll` to kill survivors befor
 `wait` waits for the child to exit and both output streams to end, and reports a failed input source as `exec_failed`.
 A command that needs an output scanner is refused.
 
+`usage` runs on the host and reads the processes found by the same marker check as cleanup.
+It sums user and system CPU time including reaped children and converts Mach time to hundredths of a second.
+The `writes` counter includes both logical and physical writes so buffered writes count as activity before they reach disk.
+macOS omits reaped children's disk writes from the parent's usage, so reaping a child counts as activity even if it wrote nothing.
+On macOS a loop of short commands therefore runs until its time limit without being cut off as idle.
+It skips processes that disappear before the read and returns `undefined` if none remain or the measurement fails.
+
 ## Threat model
 
 Outside reader mode, commands can read the arguments and environment variables of other processes owned by the same user.

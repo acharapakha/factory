@@ -205,7 +205,7 @@ function writer(root?: string, target = execution, base = revision, provider?: s
         if (kept) mounted.set("reader", kept);
         return {
           containerId: kept ? "reader" : "writer",
-          runtime: { exec, stop, endAll: kept ? endReader : async () => true },
+          runtime: { exec, stop, endAll: kept ? endReader : async () => true, usage: async () => undefined },
         };
       },
       end,
