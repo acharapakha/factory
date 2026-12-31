@@ -584,9 +584,11 @@ export async function createSessionHost(options: SessionHostOptions) {
   const files = agentFiles(root);
   async function observeAgents(report: (line: string) => void, signal: AbortSignal) {
     const observedAt = Date.now();
-    const found = await host.containers.listManaged({ projectId: host.projectId, kind: "sandbox" });
-    if (!found.ok) throw new Error("Sandbox inventory unavailable");
-    const containers = found.value.containers.flatMap(({ id, labels, kind, projectId }) => {
+    const found = host.machine
+      ? undefined
+      : await host.containers.listManaged({ projectId: host.projectId, kind: "sandbox" });
+    if (found && !found.ok) throw new Error("Sandbox inventory unavailable");
+    const containers = (found?.value.containers ?? []).flatMap(({ id, labels, kind, projectId }) => {
       const runId = labels["factory.run_id"];
       const assignmentId = labels["factory.assignment_id"];
       return kind === "sandbox" && projectId === host.projectId && runId && assignmentId
@@ -604,7 +606,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           assignmentId: resource.plan.receipt.assignmentId,
           generation: resource.plan.receipt.generation,
           working: !!run.active && !!run.executing,
-          ...(containerId !== undefined && { containerId }),
+          ...(!resource.plan.machine && containerId !== undefined && { containerId }),
           ...(program && { process: program }),
         },
       ];
@@ -646,7 +648,9 @@ export async function createSessionHost(options: SessionHostOptions) {
             const { reason } = action;
             const gone =
               reason === "container gone"
-                ? resource.containerId === agent.containerId && !containers.some((box) => box.id === agent.containerId)
+                ? !resource.plan.machine &&
+                  resource.containerId === agent.containerId &&
+                  !containers.some((box) => box.id === agent.containerId)
                 : program?.alive === false &&
                   program.pid === agent.process?.pid &&
                   program.startedAt === agent.process?.startedAt;
