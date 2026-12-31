@@ -7,5 +7,5 @@ export type RepairStart =
     }
   | {
       variant: "refused";
-      reason: "ineligible" | "draining" | "update_waiting" | "evidence_changed" | "unproved";
+      reason: "ineligible" | "admission_closed" | "draining" | "update_waiting" | "evidence_changed" | "unproved";
     };

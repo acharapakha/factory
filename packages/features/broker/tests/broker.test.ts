@@ -1496,6 +1496,38 @@ describe("broker", () => {
     });
   });
 
+  for (const lands of [false, true]) {
+    it(`an expired queue wait ${lands ? "adopts a merge during removal" : "confirms removal"}`, async () => {
+      const f = await atQueue(true);
+      await f.ask();
+      f.store.waitsUntil = new Date(f.time.value).toISOString();
+      if (lands) {
+        f.host.dequeuePr = async () => {
+          f.merged();
+          const read = await f.host.readQueue({ repo: f.store.op.source.repo, prNumber: 1 });
+          if (!read.ok) expect.unreachable();
+          return { ok: true, value: read.value.current };
+        };
+      }
+      const settle = () =>
+        f.api["effect.settleRound.v1"]({
+          operationId: f.store.op.operationId,
+          stepId: "merge",
+          scope: f.proposal.scope,
+        });
+      const expected = lands ? { variant: "present_matching" } : { code: "shipment_refused" };
+      if (!lands) {
+        f.store.failCommit = true;
+        await expect(settle()).rejects.toThrow("commit_failed");
+      }
+      await expect(settle()).resolves.toMatchObject(expected);
+      await expect(settle()).resolves.toMatchObject(expected);
+      expect(f.store.op.plan.tag).toBe(lands ? "complete" : "refused");
+      expect(f.calls).toStrictEqual(lands ? ["main", head] : ["main", head, "entry"]);
+      expect(f.sends).toHaveLength(0);
+    });
+  }
+
   it("round recovery waits for a queued merge and proves it without another send", async () => {
     const f = await atQueue(true);
     expect(await f.ask()).toMatchObject({ receiptState: "proposed", recoveryRef: "in_merge_queue" });
@@ -1514,8 +1546,7 @@ describe("broker", () => {
     expect(f.sends).toHaveLength(0);
   });
 
-  // Why: the queue still holds the change then, so a merge that comes later is the factory's own.
-  it("a merge stays the factory's own when the worker dies before it stores that the queue took it", async () => {
+  it("an expired wait removes an entry even when the worker died before storing the enqueue", async () => {
     const f = await atQueue();
     const { enqueuePr } = f.host;
     f.host.enqueuePr = async (input) => {
@@ -1524,12 +1555,21 @@ describe("broker", () => {
     };
     await expect(f.ask()).rejects.toThrow(/commit_failed/);
     f.time.value += 5 * 60_000;
-    // It isn't merged yet, so the probe proves its absence and the step can be sent again.
     f.hide();
-    await f.probe("merge", "reconciling");
-    if (f.store.op.plan.steps.find((s) => s.stepKey === "merge")?.receipt.tag !== "proposed") expect.unreachable();
-    if (f.store.op.queued !== undefined) expect.unreachable();
-    if (readShipment(f.store.op).mergeTried !== true) expect.unreachable();
+    const settle = () =>
+      f.api["effect.settleRound.v1"]({
+        operationId: f.store.op.operationId,
+        stepId: "merge",
+        scope: f.proposal.scope,
+      });
+    await expect(f.probe("merge", "reconciling")).resolves.toMatchObject({ code: "queue_unsettled" });
+    await expect(settle()).resolves.toMatchObject({ code: "queue_unsettled" });
+    expect(f.store.op.queued).toBeUndefined();
+    expect(readShipment(f.store.op).mergeTried).toBe(true);
+    f.store.waitsUntil = new Date(f.time.value).toISOString();
+    await expect(settle()).resolves.toMatchObject({ variant: "absent", authoritative: true });
+    expect(f.store.op.plan.tag).toBe("abandoned");
+    expect(f.calls).toStrictEqual(["main", head, "entry"]);
   });
 
   // Why: only a conflict calls for a join. An owner removing the change must be obeyed, and a failure that names no tested
@@ -1665,7 +1705,7 @@ describe("broker", () => {
         if (added) await enqueuePr(input);
         throw new Error("lost");
       };
-      if ((await f.ask()).recoveryRef !== "host_unreadable") expect.unreachable();
+      if ((await f.ask()).recoveryRef !== "in_merge_queue") expect.unreachable();
       if ((await f.ask()).recoveryRef !== "in_merge_queue") expect.unreachable();
       // It is added once either way.
       expect(f.calls).toStrictEqual(["main", head]);
@@ -1683,7 +1723,7 @@ describe("broker", () => {
         await enqueuePr(input);
         throw new Error("lost");
       };
-      if ((await f.ask()).recoveryRef !== "host_unreadable") expect.unreachable();
+      if ((await f.ask()).recoveryRef !== "in_merge_queue") expect.unreachable();
       const grant = f.store.grant;
       if (!grant) expect.unreachable();
       if (cause === "withdrawn") grant.state = { tag: "voided", cause: "revoked", scope: grant.state.scope };

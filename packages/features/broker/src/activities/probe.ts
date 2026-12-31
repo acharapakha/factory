@@ -357,7 +357,15 @@ async function checkStep(
   }
   const current = beginProbe(op, stepId);
   if (current.tag !== "observed" && current.tag !== "reconciling") throw new Refusal("step_not_dispatched");
-  return recordProbe(deps, tx, op, await readProbe(deps, op, stepId, current), input.from === "observed");
+  const proof = await observeStep(deps, op, stepId, current);
+  if (proof.type === "probe_absent_authoritative" && op.viaQueue && step(op, stepId).action === "merge") {
+    const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
+    const queue = await deps.host.readQueue({ repo: op.source.repo, prNumber }).catch(() => null);
+    if (!queue?.ok || queue.value.current.status === "waiting" || queue.value.current.status === "merged")
+      return { result: { code: "queue_unsettled", retryable: true } };
+  }
+  op.observations.push(proof.observation);
+  return recordProbe(deps, tx, op, proof, input.from === "observed");
 }
 
 /** A round has no further write to retry while the last one is unproved. */
@@ -374,10 +382,43 @@ async function checkRound(
   let queuedMerge: string | undefined;
   if (op.viaQueue && step(op, stepId).action === "merge") {
     const prNumber = required(op.verifiedPrNumber, "missing_pr_proof");
-    const queue = await deps.host.readQueue({ repo: op.source.repo, prNumber }).catch(() => null);
-    if (!queue?.ok || queue.value.current.status === "waiting")
-      return { result: { code: saved.tag === "proposed" ? "pending" : "queue_unsettled", retryable: true } };
-    const { current } = queue.value;
+    const target = { repo: op.source.repo, prNumber };
+    const pending = { result: { code: saved.tag === "proposed" ? "pending" : "queue_unsettled", retryable: true } };
+    const queue = await deps.host.readQueue(target).catch(() => null);
+    if (!queue?.ok) return pending;
+    let { current } = queue.value;
+    const until = await tx.waitsUntil(op.proposal.scope);
+    const expired = until !== null && startedAt >= Date.parse(until);
+    const allowed = op.attempts.some((a) => a.request.stepId === stepId && a.check?.result === "allowed");
+    const released = saved.tag === "proposed" && !partialState(op.plan.steps).unresolved.length;
+    if (expired && allowed && current.status !== "merged") {
+      // A lost enqueue can still be in flight. Wait for the connector's usual absence horizon before removing it.
+      if (!released) {
+        if (saved.lastDispatchAt === undefined) return pending;
+        const settlesAt = absenceSettlesAt(settleTime(deps, op, stepId, saved), saved.lastDispatchAt);
+        if (settlesAt === null || startedAt < settlesAt) return pending;
+      }
+      if (current.status === "waiting") {
+        const { headRevision, baseBranch } = op.source;
+        if (
+          !isBoundOperation(op) ||
+          !listed(deps, op.source) ||
+          step(op, stepId).destination.connectorInstanceId !== deps.connectorInstanceId ||
+          current.headSha !== headRevision ||
+          current.entry.headSha !== headRevision ||
+          current.baseRef !== baseBranch
+        )
+          return pending;
+        const removed = await deps.host.dequeuePr({ ...target, entryId: current.entry.id }).catch(() => null);
+        if (!removed?.ok || removed.value.status === "waiting") return pending;
+        current = removed.value;
+      }
+      if (released && current.status !== "merged") {
+        await closeShipment(tx, op, randomUUID());
+        return { result: { code: "shipment_refused", retryable: false } };
+      }
+    }
+    if (current.status === "waiting") return pending;
     if (current.status === "merged") queuedMerge = current.mergeCommitSha;
   }
 

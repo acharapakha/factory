@@ -61,6 +61,7 @@ type Send = () => Promise<
   | typeof CI_PENDING
   | typeof BASE_MOVED
   | "removed"
+  | "enqueue_unconfirmed"
 >;
 
 function prepare(
@@ -97,7 +98,7 @@ function prepare(
       const put = await deps.host.enqueuePr({ ...input, pullRequestId }).catch(() => null);
       if (put && (put.ok || REJECTIONS.has(put.error.kind))) return put.ok ? IN_MERGE_QUEUE : put;
       // The failure still shown is an earlier change's. It must not count as this one's if nothing was added.
-      return queue.status === "removed" && queue.reason === "failed_checks" ? HOST_UNREADABLE : IN_MERGE_QUEUE;
+      return queue.status === "removed" && queue.reason === "failed_checks" ? "enqueue_unconfirmed" : IN_MERGE_QUEUE;
     };
   }
   const { title, body, digest } = required(snapshot.rendered, "missing_render");
@@ -642,9 +643,9 @@ export async function dispatch(deps: BrokerDependencies, request: StepDispatchRe
       const grant = required(await tx.lockApproval(key.approvalId), "missing_approval");
       release(op, attempt, grant, null);
       if (result === HOST_UNREADABLE || result === CI_PENDING) return wait(attempt, result);
-      if (result === IN_MERGE_QUEUE) {
-        op.queued = true;
-        return wait(attempt, result);
+      if (result === IN_MERGE_QUEUE || result === "enqueue_unconfirmed") {
+        if (result === IN_MERGE_QUEUE) op.queued = true;
+        return wait(attempt, IN_MERGE_QUEUE);
       }
       if (result === BASE_MOVED) invalidate(grant, "target_changed");
       return rejectWrite(op, attempt, "removed", result === BASE_MOVED ? result : "operation_refused:removed");
