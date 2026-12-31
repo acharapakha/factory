@@ -93,7 +93,15 @@ export function gatewayStore({
         }
         return ok({
           ...admission,
-          checkpointTurn: async () => (await readRunState(scope.value, fence.runId))?.turn?.logicalTurn,
+          // The call reads this later, and answers with the code alone if it fails.
+          checkpointTurn: async () => {
+            try {
+              return (await readRunState(scope.value, fence.runId))?.turn?.logicalTurn;
+            } catch (error) {
+              unavailable(error);
+              throw error;
+            }
+          },
         });
       } catch (error) {
         if (error instanceof StorageRefusal)

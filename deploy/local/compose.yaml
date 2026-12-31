@@ -36,7 +36,8 @@ services:
     #    29  the API: three pools of 8 and one of 2, and 3 connections that check readiness
     #   130  the workers: 13 for each project, pools of 10 and 2 and 1 that checks readiness
     #    21  reserve: setup, commands, psql and the 3 kept for superusers
-    # An idle connection costs a few MB of the container's memory, and only an open one costs any.
+    # Only an open connection costs memory, a few MB each.
+    # The factory leaves a stack that you started yourself as it is: `pnpm stack:up` gives it a changed limit.
     command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-factory}
