@@ -228,6 +228,12 @@ describe("unfinished writer work", () => {
     expect(f.errors).toContain("machine_stop_failed");
     pending();
 
+    const plan = readFileSync(join(f.root, marker));
+    writeFileSync(join(f.root, marker), "{");
+    await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
+    pending();
+    writeFileSync(join(f.root, marker), plan);
+
     delete f.options.machine;
     await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
     pending();

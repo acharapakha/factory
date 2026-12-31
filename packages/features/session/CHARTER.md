@@ -480,6 +480,7 @@ The read-only researcher can also return a triage finding or a single test for t
   After closing the program and tools, cleanup calls `machine.end(scratch)` even if preparation failed or the host restarted.
   The caller must find and end every process of this run by the scratch path alone and return true only when none remain, including when none started.
   Without that confirmation the host revokes the proxy grant but keeps the marker and folders for another try.
+  If recovery throws on startup, a host with `machine` keeps the scratch folder whose operation ID matches the marker's filename.
   Once the processes have ended, the host parks unfinished work under the same conditions as for a container.
   Before removal it restores owner access to directories in the workspace and scratch folder without following symbolic links.
   Stopping and cleanup make no container engine calls.

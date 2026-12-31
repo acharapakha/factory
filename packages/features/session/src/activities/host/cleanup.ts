@@ -500,6 +500,8 @@ export async function recover(host: SessionHostOptions) {
     } catch {
       // One broken record must not prevent the cleanup of another run.
       failed = true;
+      const id = host.machine && /^active-([a-f0-9]{64})\.json$/.exec(name)?.[1];
+      if (id) pending.add(join(host.root, `turns-${id}`));
     }
   }
   // Only startup can remove orphaned program folders. No session has been accepted yet.
