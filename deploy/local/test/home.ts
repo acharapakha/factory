@@ -101,7 +101,7 @@ export function recoveryHome(
   standInFor?: typeof registerPrograms,
   startOverrides: Pick<
     StartSystem,
-    "repository" | "firstProject" | "refreshModels" | "tickets" | "startUpdate" | "execve" | "progress"
+    "repository" | "firstProject" | "refreshModels" | "tickets" | "startUpdate" | "execve" | "progress" | "ipc"
   > = {},
 ) {
   const user = home();
