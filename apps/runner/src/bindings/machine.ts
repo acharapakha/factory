@@ -31,6 +31,12 @@ function directory(path: string) {
   }
 }
 
+// What Homebrew, Node, JDK, Go and Python installs need beside `bin`.
+const installParts = [
+  ..."bin sbin lib libexec include share opt Cellar Caskroom Frameworks".split(" "),
+  ..."conf jmods release src pkg go.env VERSION Resources Python".split(" "),
+];
+
 function toolInstall(parent: string) {
   if (!directory(join(parent, "lib")) && !directory(join(parent, "libexec"))) return false;
   try {
@@ -59,23 +65,31 @@ function tools(settings: Settings, root: string, reader: boolean) {
     if (!path || path.includes(delimiter) || (reader && path === "/usr")) continue;
     const parent = dirname(path);
     // A direct child of home can hold credentials alongside bin, as in ~/.cargo.
-    const tree = /^s?bin$/.test(basename(path)) && !["/", "/usr", home].includes(parent) && dirname(parent) !== home;
-    // Homebrew and /usr/local can keep databases and logs under var and service credentials under etc.
-    const varDir = tree && directory(join(parent, "var"));
-    if (!grant(tree && !varDir && toolInstall(parent) ? parent : path)) continue;
+    const tree =
+      /^s?bin$/.test(basename(path)) &&
+      !["/", "/usr", home].includes(parent) &&
+      dirname(parent) !== home &&
+      (directory(join(parent, "var")) || toolInstall(parent));
+    if (!grant(path)) continue;
     entries.push(path);
-    if (!varDir) continue;
+    if (!tree) continue;
+    // The install itself can hold service settings, tokens, databases and logs, so only its tool parts open.
     const etc = directory(join(parent, "etc"));
-    try {
-      for (const name of readdirSync(parent)) {
-        const child = directory(join(parent, name));
-        if (child && !overlaps(varDir, child) && !(etc && overlaps(etc, child))) grant(child);
+    const closed = [etc, directory(join(parent, "var"))].filter((folder) => folder !== undefined);
+    for (const name of installParts) {
+      try {
+        const part = real(join(parent, name));
+        if (!inside(part, parent) && !closed.some((folder) => overlaps(folder, part))) grant(part);
+      } catch {
+        // This install has no such part.
       }
-      if (!etc) continue;
+    }
+    if (!etc) continue;
+    try {
       for (const name of readdirSync(etc)) {
         if (name !== "ca-certificates" && !name.startsWith("openssl")) continue;
         const tls = join(etc, name);
-        if (directory(tls) !== tls || overlaps(varDir, tls)) continue;
+        if (directory(tls) !== tls) continue;
         if (name === "ca-certificates") {
           grant(tls);
           continue;
@@ -88,7 +102,7 @@ function tools(settings: Settings, root: string, reader: boolean) {
         }
       }
     } catch {
-      // Keep the PATH entry even if we cannot list its siblings or etc.
+      // Tools still run without the certificates of this install.
     }
   }
   const java = directory("/Library/Java");

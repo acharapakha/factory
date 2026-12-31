@@ -125,9 +125,11 @@ test("a reader refuses a link or file in place of the parked workspace", async (
 test("PATH uses real tool folders in order without granting credentials, private trees or their parents", async () => {
   using f = fixture();
   const brew = f.folder("opt/homebrew/sbin");
-  f.folder("opt/homebrew/libexec");
+  const libexec = f.folder("opt/homebrew/libexec");
   const node = f.folder("user/.nvm/versions/node/v26/bin");
-  f.folder("user/.nvm/versions/node/v26/lib");
+  const lib = f.folder("user/.nvm/versions/node/v26/lib");
+  // A global npm setting can hold a registry token.
+  f.folder("user/.nvm/versions/node/v26/etc");
   const cargo = f.folder("user/.cargo/bin");
   const bin = f.folder("user/bin");
   const other = f.folder("tools");
@@ -136,7 +138,9 @@ test("PATH uses real tool folders in order without granting credentials, private
   const secret = join(f.base, "secret");
   symlinkSync(f.folder("user/.ssh/bin"), secret);
   f.settings.private.push(f.folder("shared/private"));
-  f.folder("shared/lib");
+  const sharedLib = f.folder("shared/lib");
+  // A private folder beside them does not close the public parts of an install.
+  const shared = f.folder("shared/bin");
   f.settings.path = [
     "/",
     f.base,
@@ -158,19 +162,23 @@ test("PATH uses real tool folders in order without granting credentials, private
     f.folder("proxy"),
     f.folder('bad"path/bin'),
     f.folder("bad\\path"),
-    f.folder("shared/bin"),
+    shared,
     other,
   ].join(":");
   await machineHost(f.settings, f.deps).open(f.input);
   const [spec] = f.specs;
   if (!spec) expect.unreachable();
   expect(spec.localPorts).toEqual([]);
-  expect(spec.env?.PATH).toBe([brew, "/usr/bin", node, cargo, bin, other].join(":"));
+  expect(spec.env?.PATH).toBe([brew, "/usr/bin", node, cargo, bin, shared, other].join(":"));
   expect(spec.toolchains).toEqual([
-    dirname(brew),
-    dirname(node),
+    brew,
+    libexec,
+    node,
+    lib,
     cargo,
     bin,
+    shared,
+    sharedLib,
     other,
     ...(existsSync("/Library/Java") ? [realpathSync("/Library/Java")] : []),
   ]);
@@ -192,10 +200,11 @@ test("bin and sbin alone or in a project grant only the PATH entry", async () =>
   expect(spec?.toolchains.filter((path) => path.startsWith(f.base))).toEqual(entries);
 });
 
-test("a toolchain with var grants only the other safe folders by real path", async () => {
+test("an install with var opens only its tool parts and public certificates, by real path", async () => {
   using f = fixture();
   const bin = f.folder("brew/bin");
-  const git = f.folder("brew/.git");
+  f.folder("brew/.git");
+  f.folder("brew/config");
   const cellar = f.folder("brew/Cellar");
   const certs = f.folder("brew/etc/ca-certificates");
   const publicCerts = f.folder("brew/etc/openssl@3/certs");
@@ -222,7 +231,7 @@ test("a toolchain with var grants only the other safe folders by real path", asy
   if (!spec) expect.unreachable();
   expect(spec.env?.PATH).toBe(bin);
   expect(spec.toolchains.filter((path) => path.startsWith(f.base)).sort()).toEqual(
-    [bin, git, cellar, certs, publicCerts, pem, config, external].sort(),
+    [bin, cellar, certs, publicCerts, pem, config, external].sort(),
   );
 });
 

@@ -58,9 +58,9 @@ Owns host-runner process startup, the check of its environment, and binding host
   For a machine host the runner checks Seatbelt and process cleanup, then reads the local proxy port from the absolute path in `FACTORY_PROXY_PORT_FILE`.
   It passes the session host a machine sandbox with a filtered tool search path and a private folder under each attempt's scratch folder.
   Toolchain grants exclude the user's `.ssh`, `.claude`, `.codex`, `.gemini` and `.factory` folders.
-  Without a `var` folder, a `bin` or `sbin` entry grants only the entry unless its parent has a `lib` or `libexec` folder and none of `.git`, `package.json` or `.env`.
-  When an eligible parent contains `var`, the runner keeps the entry on `PATH`, skips `var` and checks the other subfolders by real path for separate grants.
-  Under that parent's `etc`, the runner grants the whole `ca-certificates` folder and only the `certs` folder and the files `cert.pem` and `openssl.cnf` in each `openssl*` folder, leaving private keys out.
+  A `bin` or `sbin` entry grants only the entry, unless it belongs to a tool install: its parent has a `var` folder, or a `lib` or `libexec` folder and none of `.git`, `package.json` or `.env`.
+  Of a tool install the runner also grants only the parts tools need beside `bin`, such as `lib`, `share`, `Cellar` or `conf`, never the whole prefix, `etc` or `var`.
+  Under its `etc`, only the whole `ca-certificates` folder and the `certs` folder, `cert.pem` and `openssl.cnf` of each `openssl*` folder are granted, leaving private keys out.
   Each TLS folder and file must be its own real path.
   A recovery reader requires the parked workspace itself to be a directory and refuses a symbolic link in its place.
   The writer and each recovery reader have separate process markers so a restarted runner can end them before removing their files.
