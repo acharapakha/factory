@@ -29,7 +29,7 @@ export function machineProfile(spec: MachineSpec, appleFolders?: readonly [strin
   const { workspace, cache, home, temp, marker, apple, reader } = spec;
   const folders = [workspace, cache, home];
   const writable = reader ? [temp] : [...folders, temp];
-  const readable = [...system.split(" "), ...spec.toolchains];
+  const readable = [...system.split(" ").filter((p) => !reader || p !== "/dev"), ...spec.toolchains];
   if (reader) {
     if (spec.localPorts.length) throw new Error("A reader cannot have local ports");
     if (reader.kept !== undefined) folders.push(reader.kept);
@@ -40,21 +40,29 @@ export function machineProfile(spec: MachineSpec, appleFolders?: readonly [strin
   }
   if (apple) readable.push("/Library/Preferences");
   for (const p of [...readable, ...writable, marker]) {
+    if (reader && inside("/dev", p)) throw new Error("Reader paths must be outside /dev");
     if (!p.startsWith("/") || /["\\\r\n\0]|\/(?:\.{1,2})?(?:\/|$)/.test(p)) throw new Error("Invalid profile path");
   }
   if ([...readable, ...writable].some((p) => inside(p, marker))) throw new Error("Marker must be private");
   if (reader && folders.some((p) => inside(temp, p) || inside(p, temp)))
     throw new Error("Reader temp must be separate from read-only folders");
+  const markerRule = `(allow file-read-data (literal "${marker}"))`;
   const profile = `(version 1)(deny default)
 (allow process-exec process-fork sysctl-read user-preference-read)
 (allow process-info* (target same-sandbox))
 (allow signal (target same-sandbox))
 (allow file-read-metadata)
 (allow file-read* (literal "/") ${subpaths([...readable, ...writable])})
-(allow file-write* ${subpaths(writable)} (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd"))
+(allow file-write* ${subpaths(writable)} (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd"))`;
+  if (reader) {
+    return `${profile}
+(allow file-read* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom") (subpath "/dev/fd"))
+${markerRule}`;
+  }
+  return `${profile}
 (allow file-ioctl (subpath "/dev"))
 (allow ipc-posix-shm ipc-posix-sem)
-(allow file-read-data (literal "${marker}"))
+${markerRule}
 ${
   apple
     ? `(allow mach-lookup
@@ -62,9 +70,7 @@ ${
   (global-name "com.apple.system.logger") (global-name "com.apple.system.notification_center")
   (global-name-prefix "com.apple.system.opendirectoryd") (global-name-prefix "com.apple.cfprefsd"))`
     : ""
-}`;
-  if (reader) return profile;
-  return `${profile}
+}
 (allow network-bind network-inbound (local tcp "localhost:*"))
 ${spec.localPorts.map((n) => `(allow network-outbound (remote tcp "localhost:${port(n)}"))`).join("\n")}`;
 }

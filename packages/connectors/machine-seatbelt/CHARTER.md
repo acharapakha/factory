@@ -22,7 +22,10 @@ The connector imports the container-runtime port and Node built-ins.
 
 `machineProfile` renders the rules from the specification and, for Apple tools outside reader mode, the two resolved user folders.
 With `reader`, commands can read the workspace, home, cache and optional `reader.kept` folder.
-The run's temporary folder (`TMPDIR`) must be separate from those folders and is the only writable tree apart from the usual entries under `/dev`.
+The run's temporary folder (`TMPDIR`) must be separate from those folders and is the only writable tree outside `/dev`.
+Reader paths supplied by the host must be outside `/dev`.
+Under `/dev`, readers can read `null`, `zero`, `random`, `urandom` and the `fd` tree and write only to `null`, `tty` and the `fd` tree.
+The reader profile grants no device ioctls, POSIX shared memory or semaphores, or Mach service lookups.
 Readers require an empty `localPorts` list and cannot connect, bind or listen over TCP.
 `checkMachine` returns a reason for unavailability or null after testing process discovery and termination.
 `machineCommands` exposes a subset of the container-runtime port for one run per instance.

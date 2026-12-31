@@ -77,6 +77,7 @@ try {
   await run(commands, "git", "status");
   writeFileSync(join(workspace, "sample.test.js"), 'require("node:test")("sample", () => {});');
   await run(commands, node, "--test");
+  await run(commands, "git", "add", "sample.test.js");
 } finally {
   assert((await commands.stop("test", scope)).ok);
 }
@@ -94,7 +95,6 @@ const reader = machineCommands({
   temp,
   reader: { kept },
   localPorts: [],
-  env: { ...tools.env, GIT_INDEX_FILE: join(temp, "index") },
 });
 try {
   const checks = `
@@ -103,6 +103,8 @@ try {
     const notes = join(process.argv[1], "notes");
     assert.equal(fs.readFileSync("draft", "utf8"), "unfinished");
     assert.equal(fs.readFileSync(notes, "utf8"), "saved");
+    if (fs.existsSync("/dev/ttys000"))
+      assert.throws(() => fs.openSync("/dev/ttys000", "r"), {code:"EPERM"});
     for (const file of ["draft", notes, join(process.env.HOME, "new")])
       assert.throws(() => fs.writeFileSync(file, "changed"), {code:"EPERM"});
     fs.writeFileSync(join(process.env.TMPDIR, "scratch"), "ok");
@@ -112,7 +114,8 @@ try {
   `;
   await run(reader, node, "-e", checks, kept);
   assert.equal(readFileSync(join(temp, "scratch"), "utf8"), "ok");
-  const status = await run(reader, "git", "-C", workspace, "status", "--porcelain");
+  const status = await run(reader, "git", "-C", workspace, "--no-optional-locks", "status", "--porcelain");
+  assert.match(status, /^A {2}sample\.test\.js$/m);
   assert.match(status, /^\?\? draft$/m);
 } finally {
   assert((await reader.stop("test", scope)).ok);
