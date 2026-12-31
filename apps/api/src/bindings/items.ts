@@ -201,7 +201,9 @@ export async function openItems(
     ...resultBindings(db, files, servingBuild),
     ...suggestionBindings(db, files, servingBuild, ownRoot === undefined ? undefined : { root: ownRoot, ownsInstance }),
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
-    ...workBindings(db, servingBuild, runner, data ? { data, ownsInstance } : undefined),
+    ...workBindings(db, servingBuild, runner, data ? { data, ownsInstance } : undefined, async (context) =>
+      archived.has(context.projectId) ? undefined : tickets.takeoverStatus(context),
+    ),
     ...talkBindings(db, servingBuild),
     ...ticketChatBindings(db, servingBuild, chatChoices(env), files, runner, (id) =>
       id === passthrough && !approvalCode && ready(id) ? criticalPaths : undefined,

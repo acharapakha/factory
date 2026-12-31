@@ -1,11 +1,12 @@
 import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type ProjectContext, readProjectSetup } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readProjectSetup, readTogether } from "@acharapakha/factory-platform-db";
 import type { WorkSource, WorkSourceResult } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
 import type { IntakeSource } from "./intake.ts";
+import { takeoverTracker } from "./takeover-tracker.ts";
 import { trackerQuota } from "./tracker-quota.ts";
 import { loadTrackers, type OpenTracker, type TicketReader, type TrackerEntry, trackerNamed } from "./trackers.ts";
 
@@ -152,12 +153,14 @@ export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
 
 export type ProjectSourceItem = IntakeSource & {
   readonly reader: TicketReader;
+  readonly queueReader: Pick<TicketReader, "listQueue">;
   publisher(teamId: string): WorkSource | undefined;
 };
 
 interface ActiveReaders {
   readonly digest: string;
   readonly reader: TicketReader;
+  readonly takeover: ReturnType<typeof takeoverTracker>;
   readonly publishers: Map<string, TicketReader>;
 }
 
@@ -227,10 +230,21 @@ export async function projectSource(
       );
     const reader = same?.current?.reader ?? open({ connectorInstanceId, allowedTeamIds });
     if (!reader) return undefined;
-    const current: ActiveReaders = same?.current ?? { digest, reader, publishers: new Map() };
+    const current: ActiveReaders = same?.current ?? {
+      digest,
+      reader,
+      takeover: takeoverTracker(reader, async () => {
+        const scope = await db.resolveScope(principal, projectId);
+        if (!scope.ok) return [];
+        const { takenOver } = await readTogether(scope.value, (read) => read.ticketsAtWork(connectorInstanceId));
+        return [...takenOver.keys()];
+      }),
+      publishers: new Map(),
+    };
     readers.set(projectId, { entry, open, current });
     return {
       reader,
+      queueReader: current.takeover,
       publisher(teamId: string) {
         if (stopping || !allowedTeamIds.includes(teamId) || readers.get(projectId)?.current !== current) {
           return undefined;
@@ -275,6 +289,18 @@ export async function projectSource(
     };
   };
   return Object.assign(source, {
+    async takeoverStatus(context: ProjectContext) {
+      const current = readers.get(context.projectId)?.current;
+      if (stopping || !current) return undefined;
+      const stored = await readProjectSetup(context);
+      if (!stored?.snapshot || stored.digest !== current.digest) return undefined;
+      const tracker = stored.setup.configuration.connectors.find(({ port }) => port === "work-source");
+      if (!tracker) return undefined;
+      return (instance: string, id: string) =>
+        !stopping && instance === tracker.connectorInstanceId && readers.get(context.projectId)?.current === current
+          ? current.takeover.read(id)
+          : undefined;
+    },
     stopReads() {
       stopping = true;
       for (const { current } of readers.values()) {
