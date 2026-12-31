@@ -475,8 +475,15 @@ The read-only researcher can also return a triage finding or a single test for t
   `machine.open` receives the workspace path, the attempt's private scratch folder and the proxy environment.
   For a run with allowed hosts, the host requires a local proxy and passes its port to `open`.
   The caller supplies an OS sandbox that enforces file access and returns its command runtime and an ID for this run.
-  If preparation fails after opening the sandbox, the host calls `endAll` before cleanup.
-  Finishing a turn, cleanup and recovery of parked work still depend on containers.
+  The host records the machine run in its cleanup plan before opening the sandbox.
+  It stops a finished writer through the sandbox runtime.
+  After closing the program and tools, cleanup calls `machine.end(scratch)` even if preparation failed or the host restarted.
+  The caller must find and end every process of this run by the scratch path alone and return true only when none remain, including when none started.
+  Without that confirmation the host revokes the proxy grant but keeps the marker and folders for another try.
+  Once the processes have ended, the host parks unfinished work under the same conditions as for a container.
+  Before removal it restores owner access to directories in the workspace and scratch folder without following symbolic links.
+  Stopping and cleanup make no container engine calls.
+  Reading a patch from parked work still requires a container.
 - Provision returns the token hash.
   Control binds it to the project, fence and assembly.
   `binding(request)` must verify that complete binding against the live fence on every call.

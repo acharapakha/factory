@@ -104,6 +104,11 @@ export interface SessionHostOptions {
       env: Readonly<Record<string, string>>;
       proxyPort?: number;
     }): Promise<{ runtime: Required<Sandbox["runtime"]>; containerId: string }>;
+    /**
+     * Find and end the run's processes by scratch path alone, even after restart.
+     * Return true only when none remain, including when none ever started.
+     */
+    end(scratch: string): Promise<boolean>;
   };
   workspace: Workspace;
   /** Dedicated to this host. Install observeTurns in the worker before sending it turns. */

@@ -370,7 +370,7 @@ export async function finish(
     await resources.closeTools();
     requireHost(!resources.errors.length, "tools_close_failed");
     if (content.research) resultDigest = await keepResearch(host, p, lastMessage);
-    const stopped = take(await host.containers.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
+    const stopped = take(await box.runtime.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
     if (isHelper) helperReport = await scanHelperReport(p, lastMessage, !wipCommit);
     if (wipCommit)
