@@ -22,13 +22,16 @@ export async function runProxy(
     const value = env.FACTORY_PROXY_PORT;
     if (value !== undefined) {
       const port = Number(value);
-      if (!/^\d+$/.test(value) || port < 1 || port > 65_535) throw new Error("FACTORY_PROXY_PORT is not a port");
+      if (!/^\d+$/.test(value) || port > 65_535) throw new Error("FACTORY_PROXY_PORT is not a port");
       return await start({
         settingsFile,
         host: "127.0.0.1",
         port,
         log,
         ownAddresses: () => interfaces().map(({ address }) => address),
+      }).catch((error: NodeJS.ErrnoException) => {
+        if (error.syscall !== "listen") throw error;
+        throw new Error(`${port ? `Port ${port} can't` : "No free port can"} be used on 127.0.0.1 (${error.code})`);
       });
     }
     // Run networks are attached while the proxy runs, so it listens on every address and checks where a caller arrived.
