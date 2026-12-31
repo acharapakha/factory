@@ -1,14 +1,20 @@
 # Client contract changes
 
-## 1.6.0
+## 1.7.0
 
-- Installation owners can read the draft `getNewVersion()` and choose `now`, `once-idle` or `cancel` with `chooseNewVersion({ requestId, choice })`. Show the returned sentence when the update is due. New starts paused for an update give `update_waiting`.
+1.6.0 was never released. This section says what is new since 1.5.0.
+
+- Installation owners can read the draft `getNewVersion()` and choose `now`, `once-idle` or `cancel` with `chooseNewVersion({ requestId, choice })`. Show the returned sentence when the update is due. New starts paused for an update give `update_waiting`. `running` is the commit that the factory runs, or `unknown`.
 - The list of projects can say `found.approvedHosts`: the network addresses that the owner allowed when the project was added. `found.allowedHosts` stays empty. `projectText` names them. `words/Words.swift` has the same sentences under the facts `hosts` (the list has an entry) and `noHosts` (the list is there and empty), with `{hosts}` for the addresses, separated by a comma and a space.
 - Owners can use the draft `getRunCommand(id)` to read the latest scanned command and output lines of the live turn.
   Show them as untrusted plain text.
   A null snapshot means no command has been observed, and a null end means it was running at the last observation.
   `idleMs` counts consecutive observed idle milliseconds, with zero for activity and no field when activity is unknown.
   The end reason `idle` means the factory stopped the command after five idle minutes.
+- Pass `onTrackerStatuses` to `getWorkStatus`, `listWork` or `listWorkWithTicketUrls` to learn where a taken-over ticket stands in the tracker: `open`, `done` or `cancelled`, and `readAt`. The entries follow the rows of the answer. An empty list or a missing entry means that the state is unknown.
+- Work that went back names its stage and repair round first in the shared status sentence, then the reason, then what happens now. An agent's percentage is now said to be of its turn.
+- The list of projects can hold `environment` (the project's own environment as JSON text, `"null"` when unset) and `proposedDevcontainer` (a file that the owner can choose). Change it with `environment` in the command that changes a project. It counts after the project restarts.
+- Pass `onEnvironmentFailure` to `getWorkReason` to receive the last lines of a failed environment build. Show them as untrusted plain text.
 
 ## 1.4.0
 
