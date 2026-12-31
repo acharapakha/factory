@@ -126,8 +126,18 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   A review is over once the item has left its stage, also when its run broke.
   Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one.
   At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
+- For a start refused with `environment_refused`, `GetWorkReason` can include a `Factory-Environment-Failure` header only for the verified owner and the owner's chats.
+  The API checks the private build report again before sending its bounded untrusted text and forbids caching the response.
+  Missing or withheld reports leave the reason intact.
 - A verified owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
+  The `Factory-Tracker-Status` response header carries an array in response row order, with one row for a single status.
+  An observed state is a pair of state and read time.
+  A null entry or an absent header gives no observation.
+  The existing tracker reads for `GetTicketQueue` and automatic starts request observations by the taken-over tickets' source IDs.
+  Work status and list make no tracker requests themselves.
+  Observations expire after ten minutes, or after a batched lookup cycle plus one minute to allow for read time.
+  A failed queue read clears them.
   The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
 - For an open item that went back, they report the return in the same code: the failed checks and whether the merge queue ran them, the reviewer's kinds of objection, a person or program, or why the round began again.
@@ -246,6 +256,10 @@ Accepting a `factory` retro suggestion that carries `own` requires installation 
 `RequestProject` asks for one more project and `ListInstanceProjects` shows the projects and the requests. Both take the owner in person or a chat of the owner, and in both cases the owner must own the installation (`_instance`). Everybody else gets `access_denied`. A refusal because of another project names it only to a login that can open that project. What the lookup found is shown to the owner, not to a chat: it includes the first project's profile and the protected paths that were left out. `src/bindings/instance-projects.ts` holds these rules.
 
 `ChangeProject` asks for other settings of a project that is served, for its owner in person only. It takes the command's ID, stores the request for the launcher, and only then does the receipt count. So a refused command leaves no request, and a repeat after a crash finds the request and gets the one receipt. `accepted` says only that the request was taken in. An old revision, or an earlier change that isn't over, is declined as `stale_revision`. What came of the change is in the list, where `requestId` is the command's ID. While its setup closes the project, the one who asked still sees the row. A refused change is a row of its own, and names the open ticket only to a login that can open the project. `changeOf` marks every row whose state comes from a change. A chat that can open the project sees that one is under way, but not who asked, what for, or a refusal.
+
+For the owner in person, the JSON in `ListInstanceProjects`'s `environment` can include `proposedInstructions` from the runner after a scan and a match against the project file.
+The owner can send `{"tools":"Java 25, Maven"}` in the `ChangeProject` environment string or send `{"approveSetup":"…"}` with the exact proposal.
+The API checks that text against the private proposal and the queued edit checks the current project file.
 
 The API creates no project. It checks the request, scans it for secrets and stores it in the private folder `FACTORY_PROJECT_REQUESTS`, an absolute path. The launcher carries it out. The answer comes after the request is on disk.
 

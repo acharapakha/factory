@@ -183,6 +183,41 @@ const add = ["project", "add", asked.repository, "--team", asked.linearTeam];
 describe("projects", () => {
   afterEach(closeCliFixtures);
 
+  // Why: approval must send only the proposal the owner can see, and never guess one.
+  it("requests tools and approves a listed setup", async () => {
+    const ready = { projectId, state: "ready", revision: "4" } as const;
+    const change = ["project", "change", "docs"];
+    const tools = "Java 25, Maven";
+    const first = await api([ready], { listed: [ready] });
+    expect((await first.run(...change, "--tools", tools)).status).toBe(0);
+    expect((await first.run(...change, "--approve-setup", "0000000000000000")).status).toBe(1);
+    expect(first.sent).toMatchObject([{ payload: { environment: JSON.stringify({ tools }) } }]);
+    const note = "# Found mvn. Versions and completeness were not checked. Read the lines before approving.";
+    const proposedInstructions = `${note}\nUSER 10001:10001\nRUN command -v mvn`;
+    const environment = JSON.stringify({ tools, proposedInstructions });
+    const owner = await api([ready], { listed: [{ ...ready, environment }] });
+    const listed = (await owner.run("project", "list")).stdout;
+    expect(listed).toContain(`"${note}"\n  "USER 10001:10001"\n  "RUN command -v mvn"`);
+    const digest = listed.match(/project change docs --approve-setup ([a-f0-9]{16})/)?.[1];
+    if (!digest) expect.unreachable();
+    expect((await owner.run(...change, "--approve-setup", digest)).status).toBe(0);
+    expect(owner.sent).toMatchObject([
+      { payload: { environment: JSON.stringify({ approveSetup: proposedInstructions }) } },
+    ]);
+  });
+
+  it("refuses the listed approval command after the runner replaces the proposal", async () => {
+    const ready = { projectId, state: "ready", revision: "4" } as const;
+    const row = { ...ready, environment: JSON.stringify({ proposedInstructions: "RUN a" }) };
+    const owner = await api([ready], { listed: [row] });
+    const output = (await owner.run("project", "list")).stdout;
+    const command = output.match(/project change docs --approve-setup [a-f0-9]+/)?.[0];
+    if (!command) expect.unreachable();
+    row.environment = JSON.stringify({ proposedInstructions: "RUN b" });
+    expect((await owner.run(...command.split(" "))).status).toBe(1);
+    expect(owner.sent).toHaveLength(0);
+  });
+
   // Why: The offer on addition must be repeatable from the list and require an explicit owner change.
   it("offers a copyable devcontainer command and shows the chosen environment", async () => {
     const path = ".devcontainer/devcontainer.json";

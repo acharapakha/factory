@@ -136,6 +136,21 @@ describe("corrected change", () => {
     expect(review?.writers.providers.toSorted()).toEqual(["claude", "codex"]);
   });
 
+  // Why: the finished run can have gone on from the files of the failed one, and nobody may review its own work.
+  it("a failed run of the same assignment counts as a writer if it took a turn", async () => {
+    const failed = { ...prior, phase: "failed", headRevision: null };
+    const review = async (attempts: ReturnType<typeof attempt>[]) => {
+      const db = read({
+        itemAttemptUsage: async () => attempts,
+        traversalRuns: async () => [failed, run],
+      });
+      return (await resolver().reviewed(itemId, "review", db))?.writers.providers.toSorted();
+    };
+    const finished = attempt(run, "implement");
+    expect(await review([attempt(failed, "implement"), finished])).toEqual(["claude", "codex"]);
+    expect(await review([finished])).toEqual([run.provider]);
+  });
+
   it("a conflict resolved on the next round's base", async () => {
     const id = itemId;
     if (!validateItemId(id)) return expect.unreachable();

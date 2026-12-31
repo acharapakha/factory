@@ -56,7 +56,10 @@ describe("terminal", () => {
     for (const verb of ["status", "list", "queue"]) {
       const shown = await run(verb, ...(verb === "status" ? ["item-1"] : []));
       expect(shown.stdout).toContain("Taken over");
-      if (verb !== "queue") expect(shown.stdout).toMatch(/ago|2026-/);
+      if (verb !== "queue") {
+        expect(shown.stdout).toMatch(/ago|2026-/);
+        expect(shown.stdout).toContain("Tracker status was done when read at 2026-01-02 03:12 UTC.");
+      }
       expect(shown.stdout).not.toMatch(/ci_failed|resume item-1|cancel item-1|approve appr-|withdraw appr-/);
     }
     const queue = JSON.parse((await run("queue", "--json")).stdout);

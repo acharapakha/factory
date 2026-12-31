@@ -98,6 +98,7 @@ async function* readTurn(
   for await (const line of readLines(reading.running.output)) {
     for (const frame of readFrames(line)) {
       if (reading.state === "stopping") {
+        if (frame.kind === "text") yield { type: "assistant.text", text: frame.text, dropped: true };
         if (begun && !result && (frame.kind === "completed" || frame.kind === "failed")) {
           result = frame;
           const usage = added(frame.usage, thread.used);

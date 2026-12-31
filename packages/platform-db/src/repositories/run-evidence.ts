@@ -540,8 +540,12 @@ async function requireWriter(tx: Tx, fence: C.Fence, run: RunEvidence["run"]) {
   if (!(await isWriter(tx, fence, run))) superseded();
 }
 
-async function ownerMail(tx: Tx, { runId, assignmentId, itemId }: RunEvidence["run"], writes: boolean) {
-  const rows = await tx.query(pending, runId, assignmentId, writes);
+async function ownerMail(
+  tx: Tx,
+  itemId: string,
+  assignmentId: string | null,
+  rows: readonly ReturnType<typeof pending.decode>[],
+) {
   const questions = rows.some((r) => r.answer) ? await tx.query(sql.answered, itemId, assignmentId) : [];
   return rows.map(({ citation, possiblySeen, sequence, answer }) => {
     const base = { citation, possiblySeen };
@@ -606,8 +610,9 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       };
     });
     const writes = await isWriter(tx, fence, stored.run);
-    const remarks = await ownerMail(tx, stored.run, writes);
-    const decided = reviewing ? await tx.query(decisions, stored.run.itemId, round?.sequence ?? null) : [];
+    const { itemId, assignmentId, runId } = stored.run;
+    const remarks = await ownerMail(tx, itemId, assignmentId, await tx.query(pending, runId, assignmentId, writes));
+    const decided = reviewing ? await ownerMail(tx, itemId, null, await tx.query(decisions, itemId)) : [];
     const deliveries = await tx.query(mail, logicalTurn.assignmentId, null, fence.runId);
     const expired = await tx.query(fallback, stored.run.itemId, stored.run.assignmentId);
     if (!writes && (expired.length || remarks.length || deliveries.length)) superseded();

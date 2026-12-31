@@ -88,10 +88,14 @@ The typed contracts the factory uses for any product a user might swap: trackers
     A handle takes one turn and a second `turn` fails closed.
     `interrupt` and `close()` repeat harmlessly.
     The optional `unsent()` is true only when it is certain that nothing of the input left.
+    The optional `unread()` is true once part of the program's output was not read or not understood.
     The optional `processInfo()` identifies the observed child and says whether it has exited.
     Before opening the turn, the host can call `measureUsage` for cumulative snapshots of that invocation and an opaque checkpoint for `WorkerRuntime.readUsage`.
     The invocation’s final usage event supersedes its running counts.
   - `RuntimeEvent`: `session.started` first, then `working`, `assistant.text`, paired `tool.requested` and `tool.completed`, `usage` (an unreported count is absent, never zero), `rate_limit_observed`, and exactly one terminal event last: `turn.completed`, `turn.limit` or `error`; a refusal before the session opens is a lone `turn.limit` or `error`. Details are fixed codes (`REASON_CODE`), never raw output.
+  - An `assistant.text` with `dropped` is no part of the answer.
+    The host only searches it for protected values.
+    After a stop it can come before `session.started`.
   - `working` carries only its type. It tells the silence watch that the model is working, even while the connector holds its words. Provider retries and unknown lines never count.
   - `RuntimeFault(errorClass, reason)` is the only failure a method throws before streaming; classes are `transient`, `auth`, `adapter_incompatible` and `fatal`.
 - `ProviderConnector.open` constructs a host runtime from the program, profile, tool names and profile bindings.
@@ -138,6 +142,9 @@ The typed contracts the factory uses for any product a user might swap: trackers
     The list and the number each say whether they are complete.
     Source IDs accompany ticket keys when the tracker supplies them.
     A dependency can be in another team.
+    With source IDs supplied to `listQueue`, return direct observations of those tickets in the allowed teams within the existing read budget.
+    Use unknown for an unsuccessful lookup and omit an ID when its lookup was skipped.
+    When rotating lookups, report the number of queue reads in a cycle with the observations.
     `labels` holds the names of all the ticket's labels as untrusted text.
     It is absent if the tracker doesn't give them or cut the list.
   - For automatic choice, `QueueReader` names its instance, includes each ticket's source revision in the queue and supplies `getIssueFacts(ids)` in one tracker answer without ticket text or comments. A missing or out-of-scope issue refuses the batch.

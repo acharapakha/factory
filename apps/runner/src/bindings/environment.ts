@@ -1,5 +1,9 @@
 import { join } from "node:path";
-import { buildEnvironment, type dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
+import {
+  buildEnvironment,
+  type DockerCommand,
+  type dockerRuntime,
+} from "@acharapakha/factory-connectors/container-docker";
 import type { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
 import {
   type SessionHostOptions,
@@ -7,14 +11,43 @@ import {
   ticketEnvironment,
 } from "@acharapakha/factory-features/session/activities/host";
 import { type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
+import { currentTools, isHostName } from "./network.ts";
 import type { HostSettings } from "./runner.ts";
+import { projectSetup } from "./setup.ts";
+
+// The proxy logs refusals across projects without the run. Only use this build's own URLs and grant.
+function hostAdvice(lines: string[], allowed: readonly string[]) {
+  const missing = new Set<string>();
+  for (const line of lines.toReversed()) {
+    for (const [address] of line.matchAll(/\bhttps:\/\/[^\s"'<>]+/gi)) {
+      const url = URL.parse(address);
+      if (!url || url.port || url.username || url.password || !isHostName(url.hostname)) continue;
+      if (!allowed.includes(url.hostname)) missing.add(url.hostname);
+      if (missing.size === 3) break;
+    }
+    if (missing.size === 3) break;
+  }
+  return Array.from(
+    missing,
+    (name) =>
+      `${name} is not allowed. If trusted, the owner can use this line in the project file: allowedHosts: [${[...allowed, name].join(", ")}]`,
+  );
+}
+
+// Keep room for twenty lines, the instruction and owner guidance in a single HTTP header.
+function bounded(line: string) {
+  const bytes = Buffer.from(line.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ""));
+  if (bytes.length <= 384) return bytes.toString();
+  return line.startsWith("Failed step") ? `${bytes.subarray(0, 380)}…` : `…${bytes.subarray(-380)}`;
+}
 
 export function projectImages(
-  settings: Pick<HostSettings, "image" | "environment" | "dockerSocket">,
+  settings: Pick<HostSettings, "image" | "environment" | "dockerSocket" | "proxy">,
   root: string,
   readers: Pick<ReturnType<typeof contentReaders>, "readLaunch">,
   runtime: (image: string) => ReturnType<typeof dockerRuntime>,
   report: (line: string) => void,
+  docker?: DockerCommand,
 ) {
   const reported = new Set<string>();
   async function selected(itemId: string) {
@@ -40,8 +73,9 @@ export function projectImages(
       return (await selected(itemId))?.image ?? settings.image;
     },
     async serve(host: SessionHostOptions, scanner: Scanner, key: string, opening: AsyncDisposableStack) {
+      const setup = await projectSetup(host, settings.environment);
       if (!settings.environment) return;
-      const { commands, run: _, ...choice } = settings.environment;
+      const { commands, tools, run: _, ...choice } = settings.environment;
       async function clean(text: string, ...tokens: string[]) {
         const bytes = Buffer.from(text);
         const exact = scanExact(bytes, [
@@ -52,7 +86,7 @@ export function projectImages(
         const scanned = await scanner.scan(bytes);
         return exact.ok && !exact.value.length && scanned.ok && !scanned.value.length;
       }
-      const text = [choice.instructions, ...Object.values(commands ?? {})].filter(Boolean).join("\n");
+      const text = [tools, ...Object.values(choice), ...Object.values(commands ?? {})].filter(Boolean).join("\n");
       if (text && !(await clean(text).catch(() => false))) {
         report("Take the secret out of the environment block of the project file and restart the runner.");
         opening.use(await serveEnvironments(host, false));
@@ -60,41 +94,62 @@ export function projectImages(
       }
       const lines = Object.entries(commands ?? {}).map(([name, value]) => `${name}: ${value}`);
       const brief = lines.length ? ["The project file gives these commands.", ...lines].join("\n") : "";
-      if (!Object.keys(choice).length) {
+      if (!setup && !Object.keys(choice).length) {
         opening.use(await serveEnvironments(host, brief));
         return;
       }
       if (!host.proxy || !("containerId" in host.proxy))
         throw new Error("Set up the sandbox proxy to build a project environment.");
       opening.use(
-        await serveEnvironments(host, brief, async (input) => {
-          const result = await buildEnvironment({
-            ...input,
-            choice,
-            base: settings.image,
-            cache: join(root, "images"),
-            host: {
-              DOCKER_HOST: `unix://${settings.dockerSocket}`,
-              ...(process.env.PATH && { PATH: process.env.PATH }),
-            },
-          });
-          // Even the builder's sentence can quote a project field. Keep the log bounded and single-line.
-          async function log(messages: string[]) {
-            if (!messages.length) return;
-            const output = messages.map((line) => line.slice(-2048)).join("\n");
-            host.progress(
-              (await clean(output, new URL(input.network.env.HTTPS_PROXY).username))
-                ? `Project build output ${JSON.stringify(output).replace(/[\p{Bidi_Control}\u2028\u2029]/gu, "")}`
-                : "Project build output withheld by the secret check.",
+        await serveEnvironments(host, brief, async ({ hosts, ...input }) => {
+          const file = settings.proxy?.projectFile;
+          if (file && !(await currentTools(file, host.projectId, tools).catch(() => false)))
+            return {
+              failure: "Check environment.tools in the project file and restart the project before starting a ticket.",
+            };
+          // Scan before clipping and again after stripping controls and deriving any advice.
+          const token = new URL(input.network.env.HTTPS_PROXY).username;
+          const safe = (text: string) => clean(text, token).catch(() => false);
+          async function log(messages: string[], advice: string[] = []) {
+            const raw = messages.join("\n");
+            const output = [...advice, ...messages.map(bounded)].join("\n");
+            if (!(await safe(raw)) || (output !== raw && !(await safe(output)))) {
+              const withheld = "Project build output withheld by the secret check.";
+              host.progress(withheld);
+              return withheld;
+            }
+            host.progress(`Project build output ${JSON.stringify(output)}`);
+            return output;
+          }
+          async function build(instructions: string | undefined, signal: AbortSignal) {
+            const result = await buildEnvironment(
+              {
+                ...input,
+                signal,
+                choice: instructions === undefined ? choice : { ...choice, instructions },
+                base: settings.image,
+                cache: join(root, "images"),
+                host: {
+                  DOCKER_HOST: `unix://${settings.dockerSocket}`,
+                  ...(process.env.PATH && { PATH: process.env.PATH }),
+                },
+              },
+              docker,
             );
+            if ("image" in result) {
+              if (result.notes.length) await log(result.notes);
+              return result.image;
+            }
+            // Cleanup notes can name private cache paths. Keep those local.
+            const output = result.lines.filter((line) => !line.startsWith("Remove leftover "));
+            const local = result.lines.filter((line) => line.startsWith("Remove leftover "));
+            if (local.length) await log(local);
+            const step = output.findLastIndex((line) => /^Step \d+\/\d+ : /.test(line));
+            const advice = step < 0 || hosts === "any" ? [] : hostAdvice(output.slice(step), hosts);
+            if (step >= 0) output[step] = `Failed step — ${output[step]}`;
+            return { failure: await log([result.sentence, ...output], advice) };
           }
-          if ("image" in result) {
-            await log(result.notes);
-            return result.image;
-          }
-          await log([result.sentence]);
-          await log(result.lines);
-          return undefined;
+          return setup ? setup({ signal: input.signal, safe, build }) : build(choice.instructions, input.signal);
         }),
       );
     },

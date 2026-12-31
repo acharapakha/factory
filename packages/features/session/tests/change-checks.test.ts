@@ -474,7 +474,7 @@ describe("repository change checks", () => {
     const result = await host.run(execution);
     expect(f.inputs).toHaveLength(2);
     expect(f.inputs[1]?.objective.text).toContain(
-      'Part of the previous round\'s change is still uncommitted in these files:\n"carried.mjs"\n"added.mjs"',
+      'Part of the earlier work is still uncommitted in these files:\n"carried.mjs"\n"added.mjs"',
     );
     expect(result).toMatchObject({
       variant: "completed",

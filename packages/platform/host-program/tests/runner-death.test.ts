@@ -274,6 +274,58 @@ describe("runner death", () => {
     expect(fake.signals).toContainEqual([-pid(fake.gate), "SIGKILL"]);
   });
 
+  // Why: a stop closes the pipe. What was still in it was never searched, so nobody may go on from the files.
+  for (const late of [true, false])
+    it(`a stop ${late ? "before" : "after"} the whole output was read ${late ? "leaves it" : "doesn't leave it"} unread`, async () => {
+      const fake = programs();
+      const handle = openTurn({
+        prepare: async () => ({ command, program: null }),
+        format: () => "",
+        async *read({ running }) {
+          for await (const chunk of running.output) yield Buffer.from(chunk).toString();
+          return { type: "turn.completed", stopReason: "end" };
+        },
+      });
+      const events = handle.turn(input);
+      const started = events.next();
+      await fake.watching;
+      fake.gate.stdout.push(Buffer.from("running"));
+      expect((await started).value).toBe("running");
+      const rest = late ? undefined : events.next();
+      const stopped = handle.interrupt("stop");
+      if (late) fake.gate.stdout.push(Buffer.from("never read"));
+      fake.finish({ signal: "SIGINT" });
+      await stopped;
+      const last = await (rest ?? events.next());
+      expect(last.value).toEqual({ type: "error", errorClass: "transient", detail: "interrupted_stop" });
+      expect(handle.unread()).toBe(late);
+    });
+
+  // Why: a reader that has its verdict early leaves lines behind that nobody searched.
+  it("a reader that leaves before the end leaves the output unread", async () => {
+    const fake = programs();
+    const handle = openTurn({
+      prepare: async () => ({ command, program: null }),
+      format: () => "",
+      async *read({ running }) {
+        for await (const chunk of running.output) {
+          yield Buffer.from(chunk).toString();
+          break;
+        }
+        return { type: "error", errorClass: "transient", detail: "session_unknown" };
+      },
+    });
+    const events = handle.turn(input);
+    const first = events.next();
+    await fake.watching;
+    fake.gate.stdout.push(Buffer.from("refused\nmore"));
+    expect((await first).value).toBe("refused\nmore");
+    const last = events.next();
+    fake.finish({ status: 1 });
+    expect((await last).value).toMatchObject({ detail: "session_unknown" });
+    expect(handle.unread()).toBe(true);
+  });
+
   it("independent watchers retire on exit and on a signal", async () => {
     const runs = [
       { fake: processGroup("zero"), answer: { status: 0 }, code: 0 },

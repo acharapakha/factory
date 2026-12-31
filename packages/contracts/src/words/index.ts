@@ -55,3 +55,13 @@ export const TICKET_ENDED_TRIES_HEADER = "Factory-Ticket-Ended-Tries";
 export const SUGGESTION_OWN_COMMITS_HEADER = "Factory-Suggestion-Own-Commits";
 
 export const WORK_FOLDER_HEADER = "Factory-Work-Folder";
+
+/** Base64 UTF-8 lines of untrusted project output on a refused start. */
+export const ENVIRONMENT_FAILURE_HEADER = "Factory-Environment-Failure";
+
+export const TRACKER_STATUS_HEADER = "Factory-Tracker-Status";
+
+export interface TrackerStatus {
+  readonly state: "open" | "done" | "cancelled";
+  readonly readAt: string;
+}

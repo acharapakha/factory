@@ -1,0 +1,19 @@
+{
+  "initial": "reading",
+  "states": ["reading", "asking", "building", "proposed", "failed", "approved"],
+  "events": ["approved", "saved", "request", "answer", "invalid", "malformed", "checked", "retry", "exhausted", "stop"],
+  "final": ["approved", "proposed", "failed"],
+  "transitions": [
+    { "from": "reading", "event": "approved", "to": "approved" },
+    { "from": "reading", "event": "saved", "to": "proposed" },
+    { "from": "reading", "event": "request", "to": "asking" },
+    { "from": "asking", "event": "answer", "to": "building" },
+    { "from": "asking", "event": "invalid", "to": "asking" },
+    { "from": "asking", "event": "malformed", "to": "failed" },
+    { "from": "asking", "event": "stop", "to": "failed" },
+    { "from": "building", "event": "checked", "to": "proposed" },
+    { "from": "building", "event": "retry", "to": "asking" },
+    { "from": "building", "event": "exhausted", "to": "failed" },
+    { "from": "building", "event": "stop", "to": "failed" }
+  ]
+}

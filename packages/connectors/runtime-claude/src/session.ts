@@ -149,11 +149,17 @@ async function* readTurn(
   /** A line that the model may have worked for, or another try. What it used can be missing in the result. */
   let worked = false;
   let refusals = 0;
+  let refusedSession = false;
   for await (const line of readLines(reading.running.output)) {
+    // Read on to the end: a new conversation may only go on in the same files if nothing else was said.
+    if (refusedSession) throw new OutputProblem("adapter_incompatible", "frame_after_result");
     const frames = readFrames(line, plan.native.id, reading.state === "opening" && plan.native.mode === "resume");
     if (frames.length === 0) worked = true;
     for (const frame of frames) {
-      if (frame.kind === "session_unknown") return failure("transient", "session_unknown");
+      if (frame.kind === "session_unknown") {
+        refusedSession = true;
+        continue;
+      }
       if (frame.kind === "counts") {
         if (reading.state === "streaming" || reading.state === "stopping") {
           worked = true;
@@ -163,6 +169,7 @@ async function* readTurn(
         continue;
       }
       if (reading.state === "stopping") {
+        if (frame.kind === "text") yield { type: "assistant.text", text: frame.text, dropped: true };
         if (frame.kind === "result" && !result && Object.values(frame.usage).some(Boolean)) {
           result = frame;
           if (meter.covers(frame.usage)) await report?.(frame.usage);
@@ -237,6 +244,7 @@ async function* readTurn(
       }
     }
   }
+  if (refusedSession) return failure("transient", "session_unknown");
   if (result === undefined) {
     if (
       reading.state === "opening" &&

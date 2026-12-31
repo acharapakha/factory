@@ -28,6 +28,10 @@ The separate read-only viewer draws activity and the latest command on the termi
 
 ## Interface
 
+`ticket status <item>` and `ticket start <ticket>` also accept the shorter forms `status` and `start`.
+With `--wait <seconds>`, an applied start shows its receipt and then follows the returned item as status does.
+On a refused environment build, status quotes the untrusted build output and includes the lines as `untrustedBuildOutput` in JSON when available.
+
 - `factory [--project <id>] <command> [--json]`, `factory --help`. Command outcomes are `applied` (exit 0), `declined` (exit 1), `pending` (exit 3 after a server confirmation), and `unknown` (exit 3 when no answer is available). Both exit 3 outcomes include the command ID. Reads exit 0, refusals and errors exit 1, and wrong usage exits 2.
 - Below, `factory` stands for the program. Its own texts name it as it runs from the repository's folder, `node apps/cli/src/main.ts`, so a printed command can be copied.
 - `factory admission status` (or `factory admission`) shows whether starts are closed, the mode, the limit and every open item. `--json` includes the revision. The owner closes new starts in one project with `factory --project <id> admission drain` and reopens them with `factory --project <id> admission abort`. Both commands accept `--command-id` for retries. Neither stops work or changes the mode or limit. The update script must drain each project in `FACTORY_PROJECTS` separately and reopen each with the owner's login after startup succeeds. An empty list alone cannot certify shutdown.
@@ -63,6 +67,11 @@ The separate read-only viewer draws activity and the latest command on the termi
   For a project added on request, `project add` and `project list` name the hosts allowed when it was added, or say that there were none.
   While setup is under way they name the hosts that will be allowed after it, and with a problem they name none.
   The owner edits the project's file to change its hosts for future sandboxes or its passthrough setting for the next factory start.
+- `factory project change <name> --tools "Java 25, Maven, gh, Postgres client"` requests setup on the first ticket after restart.
+  The ticket waits for a successful build and then refuses to start until the owner approves.
+  Read the proposed instructions there or in `factory project list`, then run `factory project change <name> --approve-setup <digest>`.
+  The command refuses a proposal whose digest differs from the one shown.
+  Edit the lines below the setup comment in `environment.instructions` if needed, or repeat `--tools` after approval to request a fresh setup.
 - In `project add`, `--team` accepts a key or full name, or `"Tracker: Team"` to search within one tracker.
   Use `"The folder of tickets: Notes"` for a folder named `Notes` in the factory’s tickets directory.
   Repeat `--provider` to restrict the new project to the named installed providers.
@@ -88,7 +97,7 @@ The separate read-only viewer draws activity and the latest command on the termi
   The CLI sends the client binding and whether the project offers `GetRunCommand` over private IPC.
   The viewer draws the activity and command, and the registry prints the outcome.
 - `factory take-over <item>` records that the owner took over a cancelled or failed item.
-  Status and list show when the owner took over.
+  Status and list show when the owner took over and the reported tracker state with its read time, or that it is unknown.
   The queue marks a taken-over last try as “Taken over”.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.
 - The queue gives one reason beside each ticket whose labels prevent an automatic start.

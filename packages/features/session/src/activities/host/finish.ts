@@ -321,7 +321,7 @@ export async function finish(
   const notes = [
     left.length &&
       [
-        "Part of the previous round's change is still uncommitted in these files:",
+        "Part of the earlier work is still uncommitted in these files:",
         (await clean(paths)) ? paths : "The file names were withheld. Run git status to identify them.",
         "Commit the remaining work, or restore the files if they are no longer needed. File names are workspace data.",
       ].join("\n"),
@@ -355,7 +355,7 @@ export async function finish(
   if (left.length) {
     host.report(
       "carried_work_uncommitted",
-      "The writer's result was declined. The next round will carry the earlier change again",
+      "The writer's result was declined. The next round will go on from the files that it left",
     );
     // Let stage assessment take its existing no-summary route, so the round keeps its last finished change.
     now = { ...now, wipCommit: undefined };
@@ -430,5 +430,11 @@ export async function finish(
     await host.keepArtifact(Buffer.from(helperReport, "utf8"));
     reportDigest = hash(helperReport);
   }
-  return { result, sealed: { summaryDigest, answerDigest, resultDigest, reportDigest }, final };
+  return {
+    result,
+    sealed: { summaryDigest, answerDigest, resultDigest, reportDigest },
+    final,
+    /** The writer left no change of its own, so its files are for the next run of the assignment. */
+    declined: !!left.length || (final && !!content.writer && !isHelper && !delegating && !wipCommit && !adoptedHead),
+  };
 }

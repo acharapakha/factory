@@ -175,7 +175,7 @@ export async function execute(
       return await runtime.start(spec);
     } catch (error) {
       if (!(error instanceof RuntimeFault)) throw new Refusal("start_failed");
-      if (resuming && refusedResume.has(error.reason) && !error.requiresHostCheck) {
+      if (resuming && refusedResume.has(error.reason) && !error.requiresHostCheck && !resources.plan.work?.unread) {
         await replacement("refused");
         return open();
       }
@@ -219,10 +219,10 @@ export async function execute(
     while (true) {
       interrupted(signal);
       let opened = false;
-      let refused = false;
+      let refused: Event | undefined;
       for await (const event of handle.turn(input())) {
         if (event.type === "session.started") opened = true;
-        if (resuming && !opened && event.type === "error" && refusedResume.has(event.detail)) refused = true;
+        if (resuming && !opened && event.type === "error" && refusedResume.has(event.detail)) refused = event;
         else yield event;
       }
       if (!refused) return;
@@ -232,6 +232,13 @@ export async function execute(
       await resources.closeProgram();
       requireHost(resources.errors.length === 0, "cleanup_failed");
       await tools.endCalls();
+      interrupted(signal);
+      // Only now is every call searched. Nobody goes on from files if the output of their agent was not read in full.
+      const { work } = resources.plan;
+      if (work && (work.unread || handle.unread?.())) {
+        yield refused;
+        return;
+      }
       await meter.finish(runtime, true);
       await replacement("refused");
       handle = await open();
@@ -291,7 +298,7 @@ export async function execute(
             break;
           }
           case "assistant.text":
-            said.push(event.text);
+            if (!event.dropped) said.push(event.text);
             break;
           case "tool.requested":
             said = [];
@@ -322,11 +329,28 @@ export async function execute(
       delete resources.program;
     }
   }
+  let searched: true | undefined;
   try {
     await meter.start(handle);
     interrupted(signal);
+    // Saved before the agent can write: after a crash nobody has searched what it wrote.
+    if (resources.plan.work?.searched) {
+      delete resources.plan.work.searched;
+      await resources.save();
+      searched = true;
+    }
     const gate = await handleOutput(output, { kind: "transcript", events: events() });
     const { end, quota } = observed;
+    const { work } = resources.plan;
+    // Everything was read and searched. A turn that ends with an error has an incomplete transcript.
+    const whole =
+      !!end &&
+      !handle.unread?.() &&
+      (gate.ok || gate.error.kind === "release_failed" || (end.type === "error" && gate.error.kind === "incomplete"));
+    // Before anything can end the turn. After a protected value there is no work left to mark.
+    if (work && whole) await resources.saveWork({ ...work, ...(searched && { searched }) });
+    // Also after a stop: a handle always ends its stream with an event, so without one something was not read.
+    else if (work) await resources.saveWork({ ...work, unread: true });
     // Neither may be hidden by a stop: a program is still there, or one could act on this machine by itself.
     if (end?.type === "error" && (leftBehind(end.detail) || end.detail === "host_tool_answered"))
       throw new RuntimeLoss(end.errorClass, end.detail);

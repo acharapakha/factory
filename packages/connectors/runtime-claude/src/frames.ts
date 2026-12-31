@@ -326,6 +326,11 @@ function rateLimit(fields: Fields): Frame {
 /** Whether a line names its session. Another session's was refused before. */
 const ownLine = (fields: Fields): boolean => typeof fields.session_id === "string";
 
+/** An unknown name is the program's or the provider's word, and a reason is stored and logged. So only these are told. */
+const TYPES: readonly unknown[] = ["system", "assistant", "user", "result", "tool_progress"];
+const SUBTYPES: readonly unknown[] = ["status", "compact_boundary", "task_started", "success"];
+const named = (names: readonly unknown[], name: unknown) => (names.includes(name) ? name : undefined);
+
 /** What one line of session `sessionId` says. */
 export function readFrames(line: string, sessionId: string, openingResume = false): readonly Frame[] {
   const fields = parseLine(line);
@@ -342,7 +347,7 @@ export function readFrames(line: string, sessionId: string, openingResume = fals
     return [fields.session_id === sessionId ? rateLimit(fields) : { kind: "quota_ignored" }];
   const own = fields.session_id ?? (fields.type === "assistant" || fields.type === "user" ? null : sessionId);
   if (own !== sessionId) throw new OutputProblem("fatal", "session_mismatch");
-  return readNamed([fields.type, fields.subtype], () => known(fields));
+  return readNamed([named(TYPES, fields.type), named(SUBTYPES, fields.subtype)], () => known(fields));
 }
 
 function known(fields: Fields): readonly Frame[] {

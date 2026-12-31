@@ -14,6 +14,8 @@ export interface AgentReport {
 export const CONVERSATION_REPORTS = {
   resumed: "The agent continued its conversation after an interruption because its task and workspace were recovered",
   refused: "A new agent took over because the program refused the previous conversation",
+  work_unread:
+    "A new agent started from the last finished change because the previous agent's output could not be read in full. The previous files are kept for the owner",
   objective_changed: "A new agent took over because the objective changed",
   binding_changed: "A new agent took over because the task, permissions or program changed",
   workspace_missing: "A new agent took over because the previous workspace could not be restored",

@@ -147,7 +147,7 @@ function workspaceCommand(box: Sandbox, argv: string[], stdin?: Uint8Array) {
     .catch(() => undefined);
 }
 
-async function resetWorkspace(box: Sandbox, revision: string) {
+export async function resetWorkspace(box: Sandbox, revision: string) {
   const end = await workspaceCommand(box, [
     "sh",
     "-ec",
