@@ -7,7 +7,8 @@ import {
   handleOutput,
   type SessionHostOptions,
 } from "@acharapakha/factory-features/session/activities/host";
-import { parseHosts, parseRunnerConfig } from "../src/bindings/runner.ts";
+import { parseHostSettings, parseHosts, parseRunnerConfig } from "../src/bindings/runner.ts";
+import { openSessionHost } from "../src/bindings/session.ts";
 import { ACCOUNT, installCodex, KEY, MAIN, machine, PROJECT, versionReads } from "./machine.ts";
 import { closeMachineFiles } from "./machine-programs.ts";
 import { connected, fakeAnswers, run } from "./workers.ts";
@@ -81,6 +82,45 @@ describe("start", () => {
       { run: "container", ...environment },
       undefined,
     ]);
+  });
+
+  it("a machine host requires a successful check and uses the local port without a proxy container", async () => {
+    const { env, home } = machine();
+    const portFile = join(home, "proxy.port");
+    const settingsFile = join(home, "proxy", "settings.json");
+    env.FACTORY_PROXY_ID_FILE = join(home, "missing");
+    env.FACTORY_PROXY_SETTINGS = settingsFile;
+    env.FACTORY_PROXY_PORT_FILE = portFile;
+    const {
+      projectIds: [id],
+      hostId,
+    } = parseRunnerConfig(env);
+    if (!id) expect.unreachable();
+    expect(() => parseHostSettings({ ...env, FACTORY_PROXY_PORT_FILE: "relative" })).toThrow("absolute");
+    // Project validation still refuses machine runs. Supply the setting at the host boundary.
+    const settings = { ...parseHostSettings(env), environment: { run: "machine" as const } };
+    let options: SessionHostOptions | undefined;
+    const open = (reason: string | null) =>
+      openSessionHost(settings, id, hostId, () => {}, undefined, undefined, undefined, {
+        checkMachine: async () => reason,
+        scanner: async () => ok({ scan: async () => ok([]), extractSecret: async () => ok(undefined) }),
+        observer: () => {
+          throw new Error("No observer");
+        },
+        async createHost(given) {
+          options = given;
+          throw new Error("Host reached");
+        },
+      });
+    await expect(open("Process discovery failed.")).rejects.toThrow("Process discovery failed.");
+    await expect(open(null)).rejects.toThrow("proxy port");
+    writeFileSync(portFile, "65536");
+    await expect(open(null)).rejects.toThrow("proxy port");
+    writeFileSync(portFile, "9123\n");
+    await expect(open(null)).rejects.toThrow("Host reached");
+    expect(options?.proxy).toEqual({ port: 9123, settingsFile });
+    expect(typeof options?.machine?.open).toBe("function");
+    expect(typeof options?.machine?.end).toBe("function");
   });
 
   it("a trial checks programs and connects without recovering runs or observing agents", async () => {

@@ -1,7 +1,7 @@
 import { expect, expectTypeOf, mock, test } from "bun:test";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { checkMachine, type MachineDeps, machineCommands, machineProfile } from "../src/index.ts";
+import { checkMachine, endMarked, type MachineDeps, machineCommands, machineProfile } from "../src/index.ts";
 
 const paths = { workspace: "/work", home: "/home", cache: "/cache", temp: "/tmp", marker: "/run/marker" };
 const spec = { ...paths, toolchains: ["/tools"], apple: false, localPorts: [8000, 9000], env: { PATH: "/tools" } };
@@ -9,7 +9,7 @@ const scope = { kind: "sandbox", projectId: "test", runId: "test", assignmentId:
 
 test("only the named local ports open, and shared folders and services are opt-in", () => {
   const profile = machineProfile(spec);
-  expect(profile).not.toContain("system-fcntl");
+  expect(profile).toContain("(deny system-fcntl (fcntl-command 80 110))");
   expect(profile.split("\n").filter((line) => line.includes("network-outbound"))).toEqual([
     '(allow network-outbound (remote tcp "localhost:8000"))',
     '(allow network-outbound (remote tcp "localhost:9000"))',
@@ -21,29 +21,50 @@ test("only the named local ports open, and shared folders and services are opt-i
   expect(apple).not.toMatch(/file-write\*.*tools/);
 });
 
-test("only readers deny process arguments and restrict process info to the same sandbox", () => {
+test("writers cannot unlink or rename the roots that the host will reuse", () => {
+  const writer = machineProfile(spec);
+  for (const root of [spec.workspace, spec.home, spec.cache, spec.temp]) {
+    const deny = `(deny file-write-unlink (literal "${root}"))`;
+    expect(writer.indexOf(deny)).toBeGreaterThan(writer.lastIndexOf("file-write*"));
+  }
+  expect(machineProfile({ ...spec, localPorts: [], reader: {} })).not.toContain("file-write-unlink");
+});
+
+test("only writers can use pnpm's lock folders and they cannot unlink entries or create symlinks", () => {
+  const regex =
+    '(regex #"^/private/tmp/pnpm-(dir-locks|modules-swaps|store-operation-locks|verify-deps-install-locks)-[0-9]+(/|$)")';
+  expect(machineProfile(spec)).toContain(
+    `(allow file-read* file-write* ${regex})
+(deny file-write-unlink ${regex})
+(deny file-write-create (require-all ${regex} (vnode-type SYMLINK)))`,
+  );
+  expect(machineProfile({ ...spec, localPorts: [], reader: {} })).not.toContain("pnpm-");
+  const locks = "/private/tmp/pnpm-dir-locks-501";
+  expect(() => machineProfile({ ...spec, marker: `${locks}/marker` })).toThrow("Marker");
+  expect(() => machineProfile({ ...spec, skills: `${locks}/skills` })).toThrow("Skills");
+});
+
+test("both profiles deny process arguments and restrict process info to the same sandbox", () => {
   const rules = (profile: string) => profile.split("\n").filter((line) => /sysctl-read|process-info/.test(line));
   const allow = "(allow process-exec process-fork sysctl-read user-preference-read)";
   const sameSandbox = "(allow process-info* (target same-sandbox))";
-  expect(rules(machineProfile(spec))).toEqual([allow, sameSandbox]);
-  expect(rules(machineProfile({ ...spec, localPorts: [], reader: {} }))).toEqual([
+  const expected = [
     allow,
     '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     "(deny process-info*)",
     sameSandbox,
-  ]);
+  ];
+  expect(rules(machineProfile(spec))).toEqual(expected);
+  expect(rules(machineProfile({ ...spec, localPorts: [], reader: {} }))).toEqual(expected);
 });
 
-test("only readers limit system reads under /usr to the directories needed by tools", () => {
-  expect(machineProfile(spec)).toContain('(subpath "/usr")');
-  const profile = machineProfile({ ...spec, localPorts: [], reader: {} });
-  const reads = profile.split("\n").filter((line) => line.includes("file-read"));
-  expect(reads.join(" ").match(/\(subpath "\/usr[^"]*"\)/g)).toEqual([
-    '(subpath "/usr/bin")',
-    '(subpath "/usr/lib")',
-    '(subpath "/usr/libexec")',
-    '(subpath "/usr/share")',
-  ]);
+test("system reads under /usr are limited to the directories needed by tools, for writers and readers", () => {
+  for (const profile of [machineProfile(spec), machineProfile({ ...spec, localPorts: [], reader: {} })]) {
+    const reads = profile.split("\n").filter((line) => line.startsWith('(allow file-read* (literal "/")'));
+    expect([...(reads.join(" ").match(/\(subpath "\/usr[^"]*"\)/g) ?? [])]).toEqual(
+      ["bin", "sbin", "lib", "libexec", "share"].map((name) => `(subpath "/usr/${name}")`),
+    );
+  }
 });
 
 test("a reader has limited device access and no network, POSIX IPC or Mach lookup rules", () => {
@@ -154,15 +175,25 @@ test("the probe retries empty discovery while the child starts", async () => {
   expect(run).toHaveBeenCalledTimes(3);
 });
 
+test("after restart the marker search must come up empty twice in a row", async () => {
+  const answers = ["", "9", "", ""];
+  const run = mock(async () => answers.shift() ?? "unexpected");
+  expect(await endMarked(spec.marker, { ...deps, run })).toBe(true);
+  expect(run).toHaveBeenCalledTimes(4);
+  expect(run).toHaveBeenCalledWith("/usr/bin/python3", ["-I", "-c", expect.any(String), spec.marker, "end"]);
+  expect(await endMarked(spec.marker, { ...deps, run: async () => "8" })).toBe(false);
+  expect(await endMarked(spec.marker, { ...deps, run: () => Promise.reject(new Error("failed")) })).toBe(false);
+});
+
 test("cleanup kills the direct child and repeats the search until no descendants remain", async () => {
   const spawn = () => child();
-  const answers = ["8", "9", "", ""];
-  const run = mock(async () => answers.shift() ?? "unexpected");
+  const answers = ["8", "9"];
+  const run = mock(async () => answers.shift() ?? "");
   const commands = machineCommands(spec, { ...deps, spawn, run });
   const started = await commands.exec("test", scope, { argv: ["git"] });
   expect(started.ok).toBe(true);
   expect(await commands.endAll()).toBe(true);
-  expect(run).toHaveBeenCalledTimes(3);
+  expect(run).toHaveBeenCalledTimes(4);
   expect(run).toHaveBeenCalledWith("/usr/bin/python3", ["-I", "-c", expect.any(String), spec.marker, "end"]);
   expect((await commands.exec("test", scope, { argv: ["git"] })).ok).toBe(true);
   expect(await commands.endAll()).toBe(true);

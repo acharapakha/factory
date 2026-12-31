@@ -423,7 +423,7 @@ describe("host workspace", () => {
     const env = f.sandboxes[0]?.env;
     if (!env?.HTTPS_PROXY) expect.unreachable();
     const { username } = new URL(env.HTTPS_PROXY);
-    const url = `http://${username}@127.0.0.1:9123`;
+    const url = `http://${username}:@127.0.0.1:9123`;
     expect(env).toMatchObject({ HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url });
     expect(read()).toStrictEqual({
       version: 1,

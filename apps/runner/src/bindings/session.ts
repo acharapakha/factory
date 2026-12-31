@@ -1,11 +1,13 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
+import { checkMachine } from "@acharapakha/factory-connectors/machine-seatbelt";
 import { agyProvider } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeProvider } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexProvider } from "@acharapakha/factory-connectors/runtime-codex";
@@ -29,6 +31,7 @@ import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan
 import { readSkill } from "@acharapakha/factory-platform/skills";
 import type { ProviderConnector, ProviderOpen } from "@acharapakha/factory-ports/worker-runtime";
 import { projectImages } from "./environment.ts";
+import { machineHost } from "./machine.ts";
 import { sandboxNetwork } from "./network.ts";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
@@ -168,6 +171,7 @@ function startObserver() {
 export type OwnRuntime = ProviderOpen<Values>;
 
 interface SessionDependencies {
+  checkMachine?: typeof checkMachine;
   onStop?: (notify: () => Promise<void>) => void;
   scanner?: typeof openScanner;
   createHost?: typeof createSessionHost;
@@ -224,8 +228,26 @@ export async function openSessionHost(
   const readers = contentReaders(files);
   const scanner = await (dependencies.scanner ?? openScanner)({ binaryPath: settings.scanner });
   if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
-  const container = proxy && (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();
-  if (container === "") throw new Error("The proxy's container is not known. Start the proxy first");
+  const sandbox: Pick<SessionHostOptions, "machine" | "proxy"> = {};
+  let container: string | undefined;
+  if (settings.environment?.run === "machine") {
+    const reason = await (dependencies.checkMachine ?? checkMachine)();
+    if (reason) throw new Error(reason);
+    const text = proxy?.portFile && (await readFile(proxy.portFile, "utf8").catch(() => "")).trim();
+    if (!proxy || !text || !/^[1-9]\d{0,4}$/.test(text) || Number(text) > 65535)
+      throw new Error("The local proxy port is unknown. Start the proxy first.");
+    sandbox.proxy = { port: Number(text), settingsFile: proxy.settingsFile };
+    sandbox.machine = machineHost({
+      path: process.env.PATH ?? "",
+      home: homedir(),
+      ...(settings.environment.readable && { readable: settings.environment.readable }),
+      private: [dataRoot, dirname(proxy.settingsFile)],
+    });
+  } else if (proxy) {
+    container = (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();
+    if (!container) throw new Error("The proxy's container is not known. Start the proxy first");
+    sandbox.proxy = { containerId: container, settingsFile: proxy.settingsFile };
+  }
   const docker = {
     dataRoot,
     socketPath: settings.dockerSocket,
@@ -310,7 +332,7 @@ export async function openSessionHost(
     },
     image,
     workspace: workspaceClone({ dataRoot }),
-    ...(proxy && container && { proxy: { containerId: container, settingsFile: proxy.settingsFile } }),
+    ...sandbox,
     async repository(id) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
       const network = await sandboxNetwork(proxy, projectId).catch((error: Error) => {
