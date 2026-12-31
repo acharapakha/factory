@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
-import { sandboxHosts } from "../../../apps/runner/src/bindings/network.ts";
+import { sandboxNetwork } from "../../../apps/runner/src/bindings/network.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { verifyRoute, WORKFLOW_TYPE } from "../../../packages/platform/temporal/src/routes.ts";
 import { installBoard } from "../board.ts";
@@ -1313,7 +1313,7 @@ describe("recovery", () => {
     if (runner.FACTORY_TOKEN !== undefined) expect.unreachable();
     if (runner.PGHOST !== undefined) expect.unreachable();
     const other = parseHostSettings(runner);
-    expect(await sandboxHosts(other.proxy, runnerProject)).toStrictEqual(["docs.example.org"]);
+    expect(await sandboxNetwork(other.proxy, runnerProject)).toStrictEqual({ hosts: ["docs.example.org"] });
     if (other.profiles.other?.model !== "other-model") expect.unreachable();
     for (const n of [1, 4]) {
       const worker = read(`worker-${id(n)}`);

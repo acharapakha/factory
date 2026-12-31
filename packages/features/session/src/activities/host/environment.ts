@@ -99,7 +99,7 @@ async function buildImage(
   });
   const token = randomBytes(32).toString("hex");
   cleanup.defer(() => publish(host, hash(token).slice(7)));
-  const proxy = await attach(host, net, source.hosts, token);
+  const proxy = await attach(host, net, source.hosts, token, source.npmRegistry);
   const url = proxy.HTTPS_PROXY.replace("@", ":@");
   const env = { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: proxy.NO_PROXY };
   // Await before disposing the network, proxy grant and checkout.

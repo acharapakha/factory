@@ -34,12 +34,24 @@ The proxy sets `Host` from the URL and removes hop-by-hop headers, including `Pr
 It returns redirects to the client, so a client following one must pass the checks again.
 Anyone on the path to the host can read or change plain HTTP traffic.
 
-The proxy can't see inside TLS.
+Ordinary CONNECT keeps TLS opaque.
+For a run with an `npmRegistry` grant, the reserved URL `http://npm.proxy.invalid/` accepts authenticated GETs for npm packuments and archives.
+The proxy authenticates the run as usual, then makes its own HTTPS request to the fixed registry URL on port 443.
+It pins the connection to a checked DNS result and verifies the registry's certificate.
+A private grant requires all results to be RFC 1918 IPv4 addresses outside sandbox subnets and distinct from the proxy's own addresses.
+The grant does not apply to CONNECT or any other destination.
+The proxy creates the upstream headers, reads a Bearer token from the named file in `npm-credentials/` alongside the settings files, and sends it only inside the verified TLS connection.
+The credential directory lives on the owner-controlled mount outside every sandbox.
+The proxy rejects redirects and responses with a different archive origin or path prefix, rewrites same-registry archive links and discards upstream response headers.
+It checks response bytes for a reflected token.
+The configured registry is trusted with both the token and the returned package content.
+
 An allowed host can receive data from the agent, and a host behind a shared front end could be asked for another site inside the connection.
 List only hosts that you would trust with the run's files.
 Use `"hosts": "any"` only if the run may send those files to any public host.
 
 The proxy refuses other ports, addresses in place of names, name patterns and hosts with only an IPv6 address.
+It serves at most eight npm downloads at a time, admits up to 64 additional downloads to a queue in arrival order, and limits each packument to 4 MiB.
 Each proxy address admits up to 256 connections across both protocols and refuses more with `too_many`.
 
 ## Interface
@@ -67,7 +79,7 @@ An invalid port, or one that can't be used, stops startup.
 
 Set `"hosts": "any"` in place of the list to allow any valid host name for CONNECT and plain HTTP.
 Replacing `"any"` with a list closes all plain HTTP connections and tunnels to hosts outside that list.
-Listed runs receive 405 for plain HTTP except for the local refusals page.
+Listed runs receive 405 for plain HTTP except for the local refusals page and a granted npm download.
 
 An authenticated `GET http://refused.proxy.invalid/` returns the run's last 20 refusals since its previous read as plain text, one per line, then clears them.
 The proxy never resolves or connects to that name.
@@ -83,6 +95,7 @@ Removing a run or moving it to another settings file discards its refusals.
   Up to 32 unknown logins may wait for the next check for at most a second.
   Further unknown logins are refused immediately.
   It closes a connection within a second if its original file stops allowing it, even if another file allows it.
+  Removing or changing the npm grant closes its downloads.
 - The run gets `HTTP_PROXY` and `HTTPS_PROXY` set to `http://<token>@<proxyAddress>:<port>`.
   The token is the user name and the password is empty.
   Only open runs also get `http_proxy` and `https_proxy` set to the same URL.

@@ -819,7 +819,7 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   prepareApiSecrets(at);
   // Docker refuses to start a container over the name file of an earlier one.
   rmSync(proxyIdFile(at), { force: true });
-  // The proxy runs as another user in its container and must read this. It holds no secret.
+  // The proxy runs as another user in its container and must read this mount.
   if (!existsSync(proxy)) mkdirSync(proxy);
   if (realpathSync(proxy) !== proxy) throw new Error(`${proxy} must be a real folder, not a link`);
   chmodSync(proxy, 0o755);

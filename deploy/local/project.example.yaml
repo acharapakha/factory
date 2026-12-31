@@ -67,10 +67,14 @@ configuration:
   profileImports: []
 
 # With open, sandboxes and environment builds can send code to any public internet address over HTTP or HTTPS.
-# To limit access to named hosts, change open to listed and set allowedHosts below. An empty list blocks all access.
+# To limit access to named hosts, change open to listed and set allowedHosts below. An empty list blocks general internet access.
 # Files without an internet key still use listed.
 internet: open
 # allowedHosts: [registry.npmjs.org]
+# npmRegistry:
+#   url: https://packages.example.org/repository/npm/
+#   credential: team-read
+#   privateNetwork: true
 
 settings:
   project.parallelism.max_sessions: 1

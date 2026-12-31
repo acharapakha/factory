@@ -236,6 +236,7 @@ describe("project", () => {
       "approvalCode: false # a plain yes",
       'criticalPaths: ["infra/**"]',
       "allowedHosts: [registry.npmjs.org]",
+      "npmRegistry: { url: https://packages.example.org/npm/, credential: team-read, privateNetwork: true }",
       "passthrough: false",
       "reviewApproval: false",
       "helpers: true",

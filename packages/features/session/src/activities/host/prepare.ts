@@ -98,9 +98,10 @@ export async function prepare(
   const { containers, image, root } = host;
   requireHost((await read(attemptPath(root, receipt))) === undefined, "turn_lost");
   const source = await localSource(host, content);
-  const proxyToken = source.hosts.length ? randomBytes(32).toString("hex") : undefined;
+  const proxyToken = source.hosts.length || source.npmRegistry ? randomBytes(32).toString("hex") : undefined;
   requireHost(!proxyToken || host.proxy, "proxy_missing");
   let proxyPort: number | undefined;
+  requireHost(!machine || !source.npmRegistry, "machine_npm_registry_unsupported");
   if (machine && proxyToken) {
     proxyPort = host.proxy && "port" in host.proxy ? host.proxy.port : undefined;
     requireHost(
@@ -245,7 +246,7 @@ export async function prepare(
     }
     const skillPrompt = await stageSkills(host, folders.skills, content);
     const { network } = resources;
-    const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
+    const env = proxyToken ? await attach(host, network, source.hosts, proxyToken, source.npmRegistry) : {};
     let box: Sandbox;
     if (machine) {
       requireHost(folders.workspace, "mount_mismatch");
@@ -401,6 +402,7 @@ export async function prepare(
         token,
         watch: commands.watch,
         hosts: source.hosts,
+        npmDownloads: !!source.npmRegistry,
         ...(research && { research: true }),
         ...(review &&
           workspace && {

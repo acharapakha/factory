@@ -2,11 +2,12 @@ import { lookup } from "node:dns/promises";
 import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type OutgoingHttpHeaders, request } from "node:http";
 import { BlockList, connect, isIP } from "node:net";
-import { networkInterfaces } from "node:os";
+import { type NetworkInterfaceInfo, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
-import { isPublic } from "./addresses.ts";
+import { isPrivateNetwork, isPublic } from "./addresses.ts";
 import { greetingReader } from "./greeting.ts";
+import { type Download, forwardNpm, type NpmRegistry, npmHost, npmPath } from "./npm.ts";
 import { findRun, isHostName, type Run, readSettings, tokenDigest } from "./settings.ts";
 
 /** What became of one connection. The first group answers in HTTP; the second can only close. */
@@ -16,6 +17,7 @@ const refusals = {
   host_not_listed: 403,
   private_address: 403,
   name_not_found: 502,
+  registry_unavailable: 502,
   too_many: 503,
 } as const;
 type Refusal = keyof typeof refusals;
@@ -40,6 +42,7 @@ type Wire = Duplex & {
 export interface ProxyOptions {
   /** Absolute path of a settings folder or a single settings file. */
   readonly settingsFile: string;
+  readonly npmCredentials?: string;
   readonly host: string;
   readonly port: number;
   readonly log: (entry: Entry) => void;
@@ -61,12 +64,15 @@ interface Tunnel {
   readonly run: Run;
   readonly host: string;
   readonly plain: boolean;
+  readonly registry?: NpmRegistry;
   readonly close: (answer: Ending) => Promise<void>;
 }
 
 const maxPerRun = 256;
 const maxConnections = 2048;
 const maxWaiting = 32;
+const maxNpmActive = 8;
+const maxNpmWaiting = 64;
 const maxSettingsBytes = 1024 * 1024;
 const maxFiles = 64;
 const idleMs = 300_000;
@@ -166,10 +172,12 @@ const grantKey = (run: Run) => `${run.proxyAddress}/${run.tokenSha256.toString("
 const runKey = (run: Run) => `${run.file}/${grantKey(run)}`;
 const refusalHost = "refused.proxy.invalid";
 
+type NpmRequest = { download: Download; registry: NpmRegistry; credential: string };
+
 interface Plain {
   readonly method: string;
   readonly headers: IncomingHttpHeaders;
-  readonly forward: (target: Wire, path: string, headers: OutgoingHttpHeaders) => void;
+  readonly forward: (target: Wire, path: string, headers: OutgoingHttpHeaders, npm?: NpmRequest) => void;
 }
 
 const hopHeaders = [
@@ -193,6 +201,13 @@ function endToEnd(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
   return Object.fromEntries(Object.entries(headers).filter(([name]) => !omit.has(name.toLowerCase())));
 }
 
+function inSubnet({ address, family, cidr }: NetworkInterfaceInfo, peer: string) {
+  if (family !== "IPv4" || !cidr) return false;
+  const network = new BlockList();
+  network.addSubnet(address, Number(cidr.split("/")[1]));
+  return network.check(peer);
+}
+
 /**
  * Whether the caller is in the network of this address of ours. Linux takes a connection to any of its addresses on
  * every interface, so a container on another network can reach it, too, with a route and even a source of its own choice.
@@ -200,12 +215,7 @@ function endToEnd(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
  */
 function sameNetwork(address: string, caller: string): boolean {
   const own = Object.values(networkInterfaces()).flatMap((all = []) => all.filter((each) => each.address === address));
-  return own.some(({ cidr }) => {
-    if (!cidr) return false;
-    const network = new BlockList();
-    network.addSubnet(address, Number(cidr.split("/")[1]));
-    return network.check(caller);
-  });
+  return own.some((entry) => inSubnet(entry, caller));
 }
 
 export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, files?: Partial<typeof settingsFiles>) {
@@ -220,6 +230,9 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
   const io = { ...settingsFiles, ...files };
   const folder = isFolder(settingsFile);
   const tunnels = new Set<Tunnel>();
+  /** Download slots pass to waiting requests in arrival order after both sockets close. */
+  const npmWaiting = new Set<() => void>();
+  let npmActive = 0;
   /** Connections whose login the last snapshot doesn't have. The next one decides about them. */
   const undecided = new Set<() => void>();
   let previous: Snapshot | null = null;
@@ -249,9 +262,15 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
     }
     runs = [...grants.values()].filter((run) => run !== undefined);
     history = new Map(runs.map((run) => [runKey(run), history.get(runKey(run)) ?? []]));
-    const removed = [...tunnels].filter(({ run, host, plain }) => {
+    const removed = [...tunnels].filter(({ run, host, plain, registry }) => {
       const current = grants.get(grantKey(run));
-      return current?.file !== run.file || (plain ? current.hosts !== "any" : !allowsHost(current, host));
+      if (current?.file !== run.file) return true;
+      if (!registry) return plain ? current.hosts !== "any" : !allowsHost(current, host);
+      return (
+        current.npmRegistry?.url !== registry.url ||
+        current.npmRegistry.credential !== registry.credential ||
+        current.npmRegistry.privateNetwork !== registry.privateNetwork
+      );
     });
     const entry = {
       settings,
@@ -291,9 +310,11 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
       host_not_listed: "Host not listed",
       private_address: ip ? `Refused private address${ip}` : "Refused invalid address",
       name_not_found: "Name not found",
+      registry_unavailable: "Check the npm registry URL, network and credential in the owner settings",
       no_run: "Proxy Authentication Required",
       not_connect: "Method Not Allowed",
-      too_many: "Too many connections",
+      too_many:
+        host === npmHost ? "The npm download queue is full. Reduce npm maxsockets and retry." : "Too many connections",
     };
     let reason = why[answer];
     if (answer === "host_not_listed") {
@@ -308,15 +329,24 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
     log({ host, sent: 0, received: 0, answer });
   }
 
-  async function open(client: Wire, run: Run, host: string, start: Buffer | ((target: Wire) => void)) {
+  async function open(
+    client: Wire,
+    run: Run,
+    host: string,
+    start: Buffer | ((target: Wire) => void),
+    registry?: NpmRegistry,
+  ) {
     const plain = typeof start === "function";
     let phase: Phase = "checking";
     let upstream: Wire | undefined;
+    let waiting: (() => void) | undefined;
+    let activeNpm = false;
     const closed = Promise.withResolvers<void>();
     const end = (answer: Ending, answered = false) => {
       if (phase === "closed") return closed.promise;
       phase = "closed";
       clearTimeout(deadline);
+      if (waiting) npmWaiting.delete(waiting);
       const sockets = [...(answered ? [] : [client]), ...(upstream ? [upstream] : [])];
       const ends = sockets.map(
         (socket) => new Promise<void>((done) => (socket.closed ? done() : socket.once("close", () => done()))),
@@ -324,6 +354,10 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
       for (const socket of sockets) socket.destroy();
       void Promise.all(ends).then(() => {
         tunnels.delete(tunnel);
+        if (activeNpm) {
+          npmActive--;
+          npmWaiting.values().next().value?.();
+        }
         closed.resolve();
       });
       if (!answered) log({ host, sent: upstream?.bytesWritten ?? 0, received: upstream?.bytesRead ?? 0, answer });
@@ -334,29 +368,65 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
       void end(answer, true);
       refuse(client, host, answer, run, plain, address);
     };
-    const deadline = setTimeout(() => void end("timed_out"), openingMs);
-    const tunnel: Tunnel = { run, host, plain, close: end };
+    const timeOut = () => void end("timed_out");
+    let deadline = setTimeout(timeOut, openingMs);
+    const tunnel: Tunnel = { run, host, plain, ...(registry && { registry }), close: end };
     tunnels.add(tunnel);
     client.on("error", () => void end("broken"));
     client.on("close", () => void end(phase === "open" ? "done" : "broken"));
 
+    if (registry) {
+      if (npmActive >= maxNpmActive) {
+        clearTimeout(deadline);
+        deadline = setTimeout(timeOut, idleMs);
+        const admitted = Promise.withResolvers<boolean>();
+        waiting = () => {
+          if (waiting) npmWaiting.delete(waiting);
+          waiting = undefined;
+          activeNpm = true;
+          npmActive++;
+          admitted.resolve(true);
+        };
+        npmWaiting.add(waiting);
+        if (!(await Promise.race([admitted.promise, closed.promise.then(() => false)])) || phase !== "checking") return;
+        clearTimeout(deadline);
+        deadline = setTimeout(timeOut, openingMs);
+      } else {
+        activeNpm = true;
+        npmActive++;
+      }
+    }
+
     let addresses: readonly string[];
     let own: readonly string[] | undefined;
     try {
-      addresses = await resolve(host);
+      addresses = await resolve(registry ? new URL(registry.url).hostname : host);
       own = options.ownAddresses?.();
     } catch {
       return refuseHere("name_not_found");
     }
     const [address] = addresses;
     if (address === undefined) return refuseHere("name_not_found");
-    // One private address among public ones is no reason to try the others.
-    const refused = addresses.find((ip) => !isPublic(ip) || own?.includes(ip));
-    if (refused !== undefined) return refuseHere("private_address", refused);
+    // All DNS answers have to fit the same grant.
+    const interfaces = registry?.privateNetwork ? Object.values(networkInterfaces()).flat() : [];
+    const refused = addresses.find((ip) => {
+      if (own?.includes(ip)) return true;
+      if (!registry?.privateNetwork) return !isPublic(ip);
+      return (
+        !isPrivateNetwork(ip) ||
+        interfaces.some(
+          (entry) =>
+            entry &&
+            (entry.address === ip || (!options.closedAddresses?.includes(entry.address) && inSubnet(entry, ip))),
+        )
+      );
+    });
+    if (refused !== undefined)
+      return registry ? refuseHere("registry_unavailable") : refuseHere("private_address", refused);
     if (phase !== "checking") return;
     const dialChecked = (forward: (target: Wire) => void) => {
       phase = "connecting";
-      const target = dial(address, plain ? 80 : 443);
+      const target = dial(address, plain && !registry ? 80 : 443);
       upstream = target;
       target.on("error", () => void end(phase === "open" ? "broken" : "unreachable"));
       target.once("connect", () => {
@@ -436,6 +506,33 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
         const body = history.get(runKey(run))?.splice(0).join("") ?? "";
         reply(client, 200, "OK", body);
         return log({ host, sent: 0, received: 0, answer: "done" });
+      }
+      if (host === npmHost) {
+        const registry = run.npmRegistry;
+        if (!plain || !httpPort || !registry) return refuse(client, host, "host_not_listed", run, plain);
+        const download = npmPath(path);
+        if (
+          !download ||
+          start.method !== "GET" ||
+          start.headers["transfer-encoding"] ||
+          (start.headers["content-length"] !== undefined && start.headers["content-length"] !== "0")
+        )
+          return refuse(client, host, "not_connect", run, true);
+        if (npmWaiting.size >= maxNpmWaiting) return refuse(client, host, "too_many", run, true);
+        const folder = options.npmCredentials;
+        const credential =
+          folder && isFolder(folder)
+            ? readRegularFile(io, join(folder, registry.credential), { left: 4097 })?.text.trim()
+            : undefined;
+        if (!credential || !/^[a-zA-Z0-9._~+/=-]{8,4096}$/.test(credential))
+          return refuse(client, host, "registry_unavailable", run, true);
+        return void open(
+          client,
+          run,
+          host,
+          (target) => start.forward(target, path, {}, { download, registry, credential }),
+          registry,
+        );
       }
       if (plain && run.hosts !== "any") return refuse(client, host, "not_connect", run, true);
       if (host === null || host === refusalHost || (plain ? !httpPort : port !== "443") || !allowsHost(run, host))
@@ -518,7 +615,8 @@ export async function startProxy(options: ProxyOptions) {
       handlers.http(socket, socket.localAddress, url, {
         method,
         headers,
-        forward(target, path, fields) {
+        forward(target, path, fields, npm) {
+          if (npm) return forwardNpm(target, response, npm.download, npm.registry, npm.credential);
           // IncomingMessage decodes chunks. Frame the body again even for methods like GET.
           if (!fields["content-length"] && (headers["transfer-encoding"] || headers["content-length"]))
             fields["transfer-encoding"] = "chunked";
