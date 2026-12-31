@@ -1,3 +1,4 @@
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -6,6 +7,7 @@ import {
   type JournalRef,
   type JournalRequest,
   type LogicalTurn,
+  type RunId,
   type TurnExecution,
   type TurnExecutionResult,
   type TurnLoss,
@@ -116,7 +118,29 @@ async function open(root: string, journalId: string) {
     seal(record, execution, { summaryDigest, answerDigest, resultDigest, reportDigest }) === record.digest,
     "journal_invalid",
   );
-  return { execution, record };
+  return { execution, record, summaryDigest };
+}
+
+/** The seal identifies both the source run and the exact commit the host put in its mirror. */
+export async function savedChanges(root: string, projectId: string, runs: ReadonlySet<RunId>) {
+  const changes = [];
+  const names = new Set((await readdir(root)).sort());
+  for (const name of names) {
+    // Without its journal, a mirror cannot be assigned to any run.
+    if (/^journal-[a-f0-9]{64}\.git$/.test(name))
+      requireHost(names.has(`${name.slice(0, -4)}.json`), "journal_missing");
+    if (!/^journal-[a-f0-9]{64}\.json$/.test(name)) continue;
+    requireHost((await lstat(join(root, name))).isFile(), "journal_invalid");
+    const journalId = name.slice(0, -5);
+    const found = await open(root, journalId);
+    requireHost(found, "journal_missing");
+    const { record, summaryDigest } = found;
+    if (record.projectId !== projectId || !runs.has(record.runId) || !summaryDigest) continue;
+    const revision = record.result?.wipCommit;
+    requireHost(revision && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision), "journal_invalid");
+    changes.push({ runId: record.runId, journalId, revision });
+  }
+  return changes;
 }
 /** After workflow closure a host may still be sealing a completion or limit. Check every attempt after cleanup. */
 export async function canAbandonTurn(root: string, turn: LogicalTurn, lineage: readonly Fence[]) {

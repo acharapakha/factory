@@ -16,9 +16,10 @@ export { environmentFailure, requestEnvironment, serveEnvironments, ticketEnviro
 export { reviewChanges } from "./git.ts";
 export { createSessionHost } from "./host.ts";
 export { type Join, type JoinRequest, joinBase } from "./join.ts";
-export { canAbandonTurn } from "./journal.ts";
+export { canAbandonTurn, savedChanges } from "./journal.ts";
 export { liveAnswers } from "./live.ts";
 export {
+  mirrorPath,
   removeEndedMirrors,
   removeMirrors,
 } from "./mirrors.ts";

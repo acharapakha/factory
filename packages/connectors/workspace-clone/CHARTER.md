@@ -24,6 +24,7 @@ Gives every run its own copy of the repository, an empty home and an empty skill
 - `workspaceClone({ dataRoot }, execute?)` returns the port's `Workspace`.
   `dataRoot` is the folder the container connector mounts from.
   The optional command runner handles Git and the Linux ACL setup.
+- `cloneAtRevision` fills an existing empty private folder from an authorized local Git repository at an exact revision, using the same isolated checkout as a run.
 - `matchesCheckout` checks the commit ID and optionally the original blob bytes before the sandbox starts. Checkout attributes can change file contents. `changedPackageFiles` compares the base and head in the fresh clone before mounting it. It lists both sides of renames under the nearest base package manifest, excluding the sealed file. Git accepts cancellation during preparation and both checks.
 - `showsText(repository, branch, values)` checks the branch’s files and commit history for each private address, ignoring ASCII case. Git receives the search terms on stdin.
 - `workspaceEditor(dataRoot)` checks the same workspace path and opens it on macOS at the owner's request.

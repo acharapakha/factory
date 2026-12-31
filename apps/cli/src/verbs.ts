@@ -9,11 +9,12 @@ import { projectVerb } from "./project.ts";
 import { queueVerb } from "./queue.ts";
 import { emptyRegistry, type Registry } from "./registry.ts";
 import { spendVerb } from "./spend-verb.ts";
-import { terminalVerbs } from "./terminal-commands.ts";
+import { type OfflineTakeover, terminalVerbs } from "./terminal-commands.ts";
 import { waitingVerb } from "./waiting.ts";
 
 export type FactoryOptions = NonNullable<Parameters<typeof createCommands>[1]> & {
   runSuite?: RunSuite;
+  offlineTakeover?: OfflineTakeover | undefined;
   spawnViewer?: Parameters<typeof attachVerb>[1];
 };
 
@@ -45,7 +46,7 @@ export function factoryRegistry(
       }),
     ),
     settingsVerb(commands),
-    ...terminalVerbs(commands),
+    ...terminalVerbs(commands, options.offlineTakeover),
   );
   for (const verb of verbs) registry.add(verb);
   return registry;
