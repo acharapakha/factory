@@ -97,7 +97,7 @@ On a refused environment build, status quotes the untrusted build output and inc
   If it cannot confirm the end, it says the takeover was not recorded and prints the command to repeat.
   Only after the item ends does it send the takeover, repeating the same command ID up to three times if the folder has yet to arrive.
   It shows each kept folder and how long it stays, with a command to continue the writer's conversation only in its matching folder.
-  Status and list show when the owner took over.
+  Status and list show when the owner took over and the reported tracker state with its read time, or that it is unknown.
   The queue marks a taken-over last try as “Taken over”.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.
 - The queue gives one reason beside each ticket whose labels prevent an automatic start.

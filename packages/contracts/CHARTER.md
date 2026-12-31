@@ -109,6 +109,9 @@ A draft launch workspace can also mark when another writing stage follows or whe
   It ignores a missing or malformed `Factory-Environment-Failure` header.
 - On an applied `takeOverWork` the SDK passes each path and expiry in `Factory-Work-Folder` to `onKeptFolder`.
   It includes the conversation only when the next entry names `claude` or `codex` and a UUID.
+- On list and status reads the SDK passes the checked `Factory-Tracker-Status` header to the optional `onTrackerStatuses` callback.
+  The entries follow response row order and give the tracker state and read time for taken-over work.
+  A missing header or entry means the tracker state is unknown.
 - `./words` provides the shared status sentences, reasons, state labels, tracker failures, approval warnings, change and usage text, and command lines. Clients validate command arguments before formatting them. After changing the words, run `node scripts/apple-generate.ts <folder>` for the checkout of the Mac and iPhone apps.
 - The shared status sentence reads a scheduled retry from the open work reason code and names its reason and time.
 - For an open item that went back, it names the current stage, repair round when recorded and reason ahead of the agent's estimate.

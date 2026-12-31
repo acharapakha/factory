@@ -133,6 +133,13 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   For an instance owner each applied answer, including a repeat, lists the cancelled item's available kept folders.
   Only the folder matching a writer's saved workspace can include its Claude or Codex conversation ID.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
+  The `Factory-Tracker-Status` response header carries an array in response row order, with one row for a single status.
+  An observed state is a pair of state and read time.
+  A null entry or an absent header gives no observation.
+  The existing tracker reads for `GetTicketQueue` and automatic starts request observations by the taken-over tickets' source IDs.
+  Work status and list make no tracker requests themselves.
+  Observations expire after ten minutes, or after a batched lookup cycle plus one minute to allow for read time.
+  A failed queue read clears them.
   The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
 - For an open item that went back, they report the return in the same code: the failed checks and whether the merge queue ran them, the reviewer's kinds of objection, a person or program, or why the round began again.

@@ -102,6 +102,21 @@ describe("tickets folder", () => {
     expect(kind(await source.getIssueFacts(["SHOP-1", "SHOP-9"]))).toBe("not_found");
   });
 
+  it("observes requested done and backlog files without putting them in the queue", async () => {
+    const { source } = await open({
+      "1.md": "---\nstate: done\n---\n# Finished\n",
+      "2.md": "---\nstate: backlog\n---\n# Waiting\n",
+    });
+    const queue = value(await source.listQueue(["SHOP-1", "SHOP-2", "SHOP-3"]));
+    expect(queue.tickets).toEqual([]);
+    expect(queue.backlog).toEqual({ count: 1, complete: true });
+    expect(queue.observations).toEqual([
+      { sourceId: "SHOP-1", state: "done" },
+      { sourceId: "SHOP-2", state: "open" },
+      { sourceId: "SHOP-3", state: "unknown" },
+    ]);
+  });
+
   it("any valid case of the folder name keeps its connection and team and uses a capital ticket key", async () => {
     for (const name of ["notes", "Notes", "NOTES"]) {
       const { folder, source } = await open({ "12.md": "# Write it down\n" }, name);

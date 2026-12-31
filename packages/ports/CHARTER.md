@@ -142,6 +142,9 @@ The typed contracts the factory uses for any product a user might swap: trackers
     The list and the number each say whether they are complete.
     Source IDs accompany ticket keys when the tracker supplies them.
     A dependency can be in another team.
+    With source IDs supplied to `listQueue`, return direct observations of those tickets in the allowed teams within the existing read budget.
+    Use unknown for an unsuccessful lookup and omit an ID when its lookup was skipped.
+    When rotating lookups, report the number of queue reads in a cycle with the observations.
     `labels` holds the names of all the ticket's labels as untrusted text.
     It is absent if the tracker doesn't give them or cut the list.
   - For automatic choice, `QueueReader` names its instance, includes each ticket's source revision in the queue and supplies `getIssueFacts(ids)` in one tracker answer without ticket text or comments. A missing or out-of-scope issue refuses the batch.

@@ -6,6 +6,7 @@ import { validateProjectId } from "@acharapakha/factory-contracts";
 import { AGENT_REPORTS_HEADER } from "@acharapakha/factory-contracts/words";
 import * as session from "@acharapakha/factory-features/session/api";
 import * as db from "@acharapakha/factory-platform-db";
+import { takeoverTracker } from "../src/bindings/takeover-tracker.ts";
 import { workBindings } from "../src/bindings/work.ts";
 import { principal } from "./fixtures/client-sessions.ts";
 import { closeFixtures, privateRoot } from "./fixtures/folder.ts";
@@ -30,8 +31,35 @@ async function workService(login: "owner" | "member") {
   const failure = "Step 2/3 : RUN install\nPackage missing";
   await writeFile(join(root, `environment-${hash("sha256", "item-2")}.json.failure`), failure);
   const refused = { intake: { record: { disposition: "dismissed", rejectionRef: "environment_refused" } }, runs: [] };
+  const takenOver = {
+    item: { status: "cancelled", revision: 3, takenOverAt: changedAt },
+    intake: { record: { sourceObject: { connectorInstanceId: "tracker", sourceObjectId: "ticket-3" } } },
+    runs: [],
+  };
+  let queueReads = 0;
+  let trackerAvailable = true;
+  const tracker = takeoverTracker(
+    {
+      async listQueue(ids) {
+        expect(ids).toEqual(["ticket-3"]);
+        queueReads++;
+        if (!trackerAvailable) return { ok: false, error: { kind: "timeout", operation: "listQueue", timeoutMs: 1 } };
+        return {
+          ok: true,
+          value: {
+            complete: true,
+            backlog: { count: 0, complete: true },
+            tickets: [],
+            observations: [{ sourceId: "ticket-3", state: "done" }],
+          },
+        };
+      },
+    },
+    async () => ["ticket-3"],
+    () => Date.parse(changedAt),
+  );
   const reads = {
-    work: async (id: string) => (id === "item-2" ? refused : undefined),
+    work: async (id: string) => (id === "item-2" ? refused : id === "item-3" ? takenOver : undefined),
     startedWork: async () => [
       {
         itemId: "item-1",
@@ -54,6 +82,12 @@ async function workService(login: "owner" | "member") {
         ticket: { identifier: "SECOND", objective: { labels } },
         startedAt,
         work: refused,
+      },
+      {
+        itemId: "item-3",
+        ticket: { identifier: "THIRD", objective: { labels } },
+        startedAt,
+        work: takenOver,
       },
     ],
     itemEffects: async () => new Map(),
@@ -91,11 +125,28 @@ async function workService(login: "owner" | "member") {
         activity: session.activityBuffer(),
       },
       { data, ownsInstance: async () => false },
+      async () => (instance, id) => {
+        expect([instance, id]).toEqual(["tracker", "ticket-3"]);
+        return tracker.read(id);
+      },
     ),
   );
   const read = (path: string) =>
     fetch(`/v1/projects/${projectId}/${path}`, { headers: { authorization: `Bearer synthetic-${login}-credential` } });
-  return { read, projectId, report, url, changedAt, failure, scanner };
+  return {
+    read,
+    projectId,
+    report,
+    url,
+    changedAt,
+    failure,
+    scanner,
+    refreshTracker: () => tracker.listQueue(),
+    queueReads: () => queueReads,
+    trackerOffline: () => {
+      trackerAvailable = false;
+    },
+  };
 }
 
 it("a project member can read the refusal reason without the private build output", async () => {
@@ -134,4 +185,24 @@ it("the list with ticket URLs shows live transitions and returns only scanned ag
   const withheld = await read("work-with-ticket-urls");
   expect(withheld.headers.get(AGENT_REPORTS_HEADER)).toBeNull();
   expect((await withheld.json()).items[0].status).toEqual(page.items[0].status);
+});
+
+it("work reads show fresh tracker observations in row order without refreshing the tracker", async () => {
+  const { read, changedAt, refreshTracker, queueReads, trackerOffline } = await workService("owner");
+  expect((await read("work/item-3")).headers.has("Factory-Tracker-Status")).toBe(false);
+  await refreshTracker();
+  for (const [path, expected] of [
+    ["work", [null, null, ["done", changedAt]]],
+    ["work-with-ticket-urls", [null, null, ["done", changedAt]]],
+    ["work/item-3", [["done", changedAt]]],
+  ] as const) {
+    const response = await read(path);
+    const current = await response.json();
+    expect((current.items ? current.items[2].status : current).trackerStatus).toBeUndefined();
+    expect(JSON.parse(response.headers.get("Factory-Tracker-Status") ?? "null")).toEqual(expected);
+  }
+  expect(queueReads()).toBe(1);
+  trackerOffline();
+  await refreshTracker();
+  expect((await read("work/item-3")).headers.has("Factory-Tracker-Status")).toBe(false);
 });

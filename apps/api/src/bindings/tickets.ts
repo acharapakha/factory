@@ -38,7 +38,7 @@ interface Known {
 }
 
 /** A look at the tracker can cost its owner part of a plan, so an answer serves everybody for this long. */
-const FRESH_MS = 600_000;
+export const QUEUE_FRESH_MS = 600_000;
 /** The least time between two questions, whoever wants them. Without it one caller could use up the owner's plan. */
 const GAP_MS = 60_000;
 /** Shorter than the time that a client waits for an answer. */
@@ -76,7 +76,7 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
     // A failed question counts too: a tracker that is down must not be asked again by every caller.
     const since = sinceAsked(known);
     const tooEarly = askNow && !known.running && since < GAP_MS;
-    if (!known.running && since >= (askNow ? GAP_MS : FRESH_MS)) known.running = ask(known, tracker.labelRefusal);
+    if (!known.running && since >= (askNow ? GAP_MS : QUEUE_FRESH_MS)) known.running = ask(known, tracker.labelRefusal);
     if (known.running) {
       const patience = Promise.withResolvers<void>();
       const timer = setTimeout(patience.resolve, patienceMs);
@@ -110,6 +110,7 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
 type Source = (context: ProjectContext) => Promise<
   | {
       readonly reader: Tracker["reader"];
+      readonly queueReader?: Tracker["reader"];
       readonly project: { readonly connectorInstanceId: string; readonly workType?: string };
       readonly workTypes?: readonly WorkTypePackEntry[];
       readonly refusedWorkTypes?: ReadonlyMap<string, string>;
@@ -162,7 +163,7 @@ export function ticketBindings(db: Repositories, source: Source, queue = ticketQ
         const tracker = setup && {
           labelRefusal,
           name,
-          reader: setup.reader,
+          reader: setup.queueReader ?? setup.reader,
           working: (ids: readonly string[]) => ownWork(context, setup.project.connectorInstanceId, ids),
         };
         const answer = await queue(context.projectId, tracker, input.refresh === "now");

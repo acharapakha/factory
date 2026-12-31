@@ -10,6 +10,7 @@ import {
   quoted,
   readRoundRetry,
   reasonText,
+  type TrackerStatus,
 } from "@acharapakha/factory-contracts/words";
 import { type Approval, approvalCard, mergeOnly } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
@@ -24,7 +25,7 @@ import { directionVerb, resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { statusCosts } from "./spend-text.ts";
-import { endWord, type Progress, type Reason, type Usage, workText } from "./status-text.ts";
+import { endWord, type Progress, type Reason, type Usage, withTrackerStatus, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
 import { suggestionsVerb } from "./suggestions.ts";
 import { answerVerb, steerVerb, talkVerb } from "./talk.ts";
@@ -415,7 +416,17 @@ function readStatus(
 ): Promise<Outcome> {
   return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
     const { client, operations } = scope;
-    let work = await client.getWorkStatus(id, call);
+    async function readWork() {
+      let observation: TrackerStatus | undefined;
+      const work = await client.getWorkStatus(id, {
+        ...call,
+        onTrackerStatuses: (rows) => {
+          if (rows.length === 1) observation = rows[0];
+        },
+      });
+      return withTrackerStatus(work, observation);
+    }
+    let work = await readWork();
     let reason: Partial<Reason> = {};
     let untrustedBuildOutput: readonly string[] | undefined;
     let progress: Partial<Progress> = {};
@@ -435,7 +446,7 @@ function readStatus(
         untrustedBuildOutput = report.lines;
         if (operations.includes("GetWorkProgress")) progress = await client.getWorkProgress(id, call);
         if (operations.includes("GetWorkReview")) review = await client.getWorkReview(id, call);
-        work = await client.getWorkStatus(id, call);
+        work = await readWork();
         // A start that is refused has no transition, so its revision stays and only the status changes.
         if (work.revision === before.revision && work.status === before.status) break;
         if (tries === 3) return { status: "refused", code: "request_failed" };
