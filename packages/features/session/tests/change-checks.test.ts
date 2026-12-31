@@ -1442,55 +1442,78 @@ describe("repository change checks", () => {
     },
   );
 
-  // Why: a build can correct a stale file and build from it. The commit would pass although it holds the stale one.
-  // An amended commit can have the same files and still pass a test that the submitted one would fail.
-  // A command that the deadline ends is often a test that hangs, and only its output names that test.
-  it.each(["changes a committed file", "amends the commit", "is ended by the deadline"])(
-    "stores why a command of the settings that %s is no pass",
-    async (kind) => {
-      const late = kind === "is ended by the deadline";
-      const w = writer(objective("Keep the API compatible."), {});
-      const { f } = w;
-      if (!f.launch.workspace) expect.unreachable();
-      f.launch.workspace.nextWriter = true;
-      if (late) jest.useFakeTimers();
-      const read = f.options.readLaunch;
-      f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), checkCommands: ["make", "make test"] });
-      const plain = f.options.containers.exec;
-      const ran: string[] = [];
-      let amended = "";
-      f.options.containers.exec = async (id, scope, command) => {
-        if (command.argv.at(-2) !== "--" || command.argv.at(-3) !== "-c") return plain(id, scope, command);
-        ran.push(command.argv.at(-1) ?? "");
-        if (kind === "changes a committed file") w.write("value.mjs", "generated again\n");
-        if (kind === "amends the commit") {
-          git(f.workspace, "commit", "--amend", "-qm", "change\n\nSigned-off-by: Build");
-          amended = git(f.workspace, "rev-parse", "HEAD");
-        }
-        return ok({
-          id: "exec",
-          stdout: (async function* () {
-            yield Buffer.from("testValue started");
-            if (late) jest.advanceTimersByTime(6000);
-          })(),
-          stderr: (async function* () {})(),
-          wait: async () => ok({ exitCode: 0, oomKilledDuringExec: false }),
-          cancel: async () => ok({ terminated: true as const, method: "container_stop" as const }),
-        });
-      };
-      const { checks, head } = await w.finish(late ? 5 * 60_000 + 5000 : undefined);
-      expect<unknown>(head).toBe(f.state.head);
-      expect(ran).toEqual(["make"]);
-      const reason = late ? "time_limit" : "commit_changed";
-      const output = late ? "testValue started" : amended ? `The current commit is now ${amended}.` : "value.mjs";
-      expect<unknown>(checks).toStrictEqual([
-        { command: "make", end: { variant: "not_finished", reason }, place: "sandbox", fromSettings: true, output },
-      ]);
-      const note = await previousNote(checks);
-      expect(note).toContain(late ? "did not finish (time limit)" : "changed committed files");
-      expect(note).toContain(`\n${output}\n`);
-    },
-  );
+  // Why: build and test share one copy, as in a CI job. What they change there must not get into the delivered commit.
+  it("delivers the submitted commit whatever the settings' commands change in their copy", async () => {
+    const w = writer(objective("Keep the API compatible."), {});
+    const { f } = w;
+    if (!(f.launch.workspace && f.state.head)) expect.unreachable();
+    f.launch.workspace.nextWriter = true;
+    const submitted = f.state.head;
+    const read = f.options.readLaunch;
+    f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), checkCommands: ["make", "make test"] });
+    const plain = f.options.containers.exec;
+    let amended = "";
+    f.options.containers.exec = async (id, scope, command) => {
+      if (command.argv.at(-2) !== "--" || command.argv.at(-3) !== "-c") return plain(id, scope, command);
+      if (command.argv.at(-1) === "make") {
+        git(f.workspace, "commit", "--amend", "-qm", "change by the build");
+        amended = git(f.workspace, "rev-parse", "HEAD");
+        w.write("value.mjs", "generated again\n");
+      } else {
+        expect(git(f.workspace, "rev-parse", "HEAD")).toBe(amended);
+        expect(readFileSync(join(f.workspace, "value.mjs"), "utf8")).toBe("generated again\n");
+      }
+      return ok({
+        id: "exec",
+        stdout: (async function* () {})(),
+        stderr: (async function* () {})(),
+        wait: async () => ok({ exitCode: 0, oomKilledDuringExec: false }),
+        cancel: async () => ok({ terminated: true as const, method: "container_stop" as const }),
+      });
+    };
+    const { checks, head, left } = await w.finish();
+    expect(amended).not.toBe(submitted);
+    expect<unknown>(head).toBe(submitted);
+    expect(left).toEqual({ head: submitted, status: "" });
+    const own = { end: passed, place: "sandbox", fromSettings: true };
+    expect<unknown>(checks).toStrictEqual([
+      { command: "make", ...own },
+      { command: "make test", ...own },
+    ]);
+  });
+
+  // Why: a command that the deadline ends is often a test that hangs, and only its output names that test.
+  it("stores what a command of the settings printed before the deadline ended it", async () => {
+    const w = writer(objective("Keep the API compatible."), {});
+    const { f } = w;
+    if (!f.launch.workspace) expect.unreachable();
+    f.launch.workspace.nextWriter = true;
+    jest.useFakeTimers();
+    const read = f.options.readLaunch;
+    f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), checkCommands: ["make", "make test"] });
+    const plain = f.options.containers.exec;
+    f.options.containers.exec = async (id, scope, command) => {
+      if (command.argv.at(-2) !== "--" || command.argv.at(-3) !== "-c") return plain(id, scope, command);
+      return ok({
+        id: "exec",
+        stdout: (async function* () {
+          yield Buffer.from("testValue started");
+          jest.advanceTimersByTime(6000);
+        })(),
+        stderr: (async function* () {})(),
+        wait: async () => ok({ exitCode: 0, oomKilledDuringExec: false }),
+        cancel: async () => ok({ terminated: true as const, method: "container_stop" as const }),
+      });
+    };
+    const { checks, head } = await w.finish(5 * 60_000 + 5000);
+    expect<unknown>(head).toBe(f.state.head);
+    const output = "testValue started";
+    const end = { variant: "not_finished", reason: "time_limit" };
+    expect<unknown>(checks).toStrictEqual([{ command: "make", end, place: "sandbox", fromSettings: true, output }]);
+    const note = await previousNote(checks);
+    expect(note).toContain("did not finish (time limit)");
+    expect(note).toContain(`\n${output}\n`);
+  });
 
   it("runs the settings' commands after the repository check and lets none pass that did not finish", async () => {
     const own = `make ${"x".repeat(2000)}`;
@@ -1506,7 +1529,6 @@ describe("repository change checks", () => {
         let exitCode = 0;
         if (program.includes("ls-tree")) result = "100644 blob 123\tpackage.json";
         else if (program.includes("show")) result = JSON.stringify({ scripts: BASE_SCRIPTS });
-        else if (program.includes("rev-parse")) result = "b".repeat(40);
         else if (last === "check:changed" || last.startsWith("make")) {
           seen.push(last);
           if (last === "check:changed") exitCode = checkExit;

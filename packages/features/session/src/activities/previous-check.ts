@@ -1,6 +1,6 @@
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
-import { isFailedCheck, unfinishedCheckText } from "@acharapakha/factory-contracts/words";
+import { isFailedCheck } from "@acharapakha/factory-contracts/words";
 import { joinLabels } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 
@@ -32,7 +32,7 @@ export async function previousCheckFailure(
   const ended =
     failed.end.variant === "exited"
       ? `exited with code ${failed.end.exitCode}`
-      : unfinishedCheckText(failed.end.reason);
+      : `did not finish (${failed.end.reason.replace("_", " ")})`;
   const result = `The factory check${named} on the previous round's commit ${ended}. Correct the failure in this round.`;
   if (output === undefined)
     return `${result}\n${failed.end.variant === "exited" ? "The check output is withheld." : "No output is shown."}`;

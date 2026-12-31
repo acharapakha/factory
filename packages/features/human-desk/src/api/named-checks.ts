@@ -9,12 +9,7 @@ export function checkLines(
   withOutput = false,
 ): string[] {
   if (!checks?.length) return ["The factory ran no sandbox checks on this commit."];
-  const reasons = {
-    time_limit: "time limit",
-    output_limit: "output limit",
-    sandbox_failed: "sandbox failed",
-    commit_changed: "commit changed",
-  } as const;
+  const reasons = { time_limit: "time limit", output_limit: "output limit", sandbox_failed: "sandbox failed" } as const;
   const lines = checks.flatMap(({ command, end, oldCode, output }) => {
     const shown = quoted(command);
     let line: string;

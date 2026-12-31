@@ -1,6 +1,5 @@
 // The stored change as lines for a terminal. No sign of it can move the cursor, turn the text around or hide a line.
 import type { ChangeSummary } from "../../generated/types/ship/ChangeSummary.ts";
-import type { CheckEnd } from "../../generated/types/ship/CheckEnd.ts";
 
 export interface ChangeText {
   readonly lines: readonly string[];
@@ -31,12 +30,6 @@ export const isFailedCheck = ({ command, end, fromSettings }: NonNullable<Change
   end.variant === "exited"
     ? end.exitCode !== 0 && (fromSettings === true || command === "pnpm run check:changed")
     : fromSettings === true;
-
-/** Why a check without an exit code gave no result for the commit. */
-export const unfinishedCheckText = (reason: Extract<CheckEnd, { variant: "not_finished" }>["reason"]) =>
-  reason === "commit_changed"
-    ? "changed committed files or the current commit, so its result does not count for the finished commit. Commit changed files, or keep the command from changing either"
-    : `did not finish (${reason.replace("_", " ")})`;
 
 /** A failed factory check in the status. The host scans exactly this text before it stores the output. */
 export const failedCheckText = ({ command, output }: { readonly command: string; readonly output?: string }) =>

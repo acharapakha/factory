@@ -1,5 +1,5 @@
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
-import { failedCheckText, isFailedCheck, unfinishedCheckText } from "@acharapakha/factory-contracts/words";
+import { failedCheckText, isFailedCheck } from "@acharapakha/factory-contracts/words";
 import { cleanText, describeFailures } from "./failed-tests.ts";
 import { loopbackProxyEnv } from "./proxy.ts";
 import { type CommandEnd, collector, commandRunner, keepAll, type Sandbox } from "./workspace-tools/container.ts";
@@ -114,7 +114,10 @@ function nameOf(command: string) {
 }
 
 function correction({ command, end }: Check, output?: string) {
-  const ended = end.variant === "exited" ? `ended with exit code ${end.exitCode}` : unfinishedCheckText(end.reason);
+  const ended =
+    end.variant === "exited"
+      ? `ended with exit code ${end.exitCode}`
+      : `did not finish (${end.reason.replace("_", " ")})`;
   const detail =
     output === undefined
       ? "  Its output is withheld."
@@ -149,9 +152,9 @@ fs.writeFileSync(path, JSON.stringify({ ...manifest, scripts }, null, 2) + "\\n"
 /**
  * Check the finished commit with the root scripts from its pinned base, then with the commands of the project's settings.
  * The first command that fails ends the checks. The repository check has no verdict if it could not finish, so the
- * others still run. A command of the settings must pass and leave the commit and its files as they are, so one that
- * could not finish or changed them counts as failed. The scan must still work after the signal, which ends only the
- * commands.
+ * others still run. A command of the settings must pass, so one that could not finish counts as failed. The settings'
+ * commands share one copy of the commit, as in a CI job, so each finds what the one before it left. The scan must still
+ * work after the signal, which ends only the commands.
  */
 export async function runChangeChecks(
   box: Sandbox,
@@ -232,27 +235,10 @@ export async function runChangeChecks(
         ? exec([file, reporterOptions(file), ...program], left, keepAll, reports, own)
         : exec(program, left, keepAll, undefined, own));
       check.end = endOf(result);
-      let changed: Buffer | undefined;
-      // It must leave the submitted commit checked out with the same files. What it built or tested can differ from that
-      // commit otherwise, and a later restore would hide it.
-      if (own !== undefined && passed(result)) {
-        const files = await git("diff", "--no-ext-diff", "--name-only", revision, "--");
-        const now = await git("rev-parse", "--verify", "HEAD^{commit}");
-        if (files.kind !== "exited" || !passed(files) || now.kind !== "exited" || !passed(now))
-          check.end = uncleanEnd();
-        else {
-          const at = now.output.head.toString().trim();
-          const moved = at === revision ? "" : `The current commit is now ${at}.\n`;
-          if (moved || files.output.head.length) {
-            changed = Buffer.concat([files.output.head, Buffer.from(moved)]);
-            check.end = { variant: "not_finished", reason: "commit_changed" };
-          }
-        }
-      }
       if (result.kind !== "container_lost" && isFailedCheck(check)) {
         // At the end of the turn the writer can't go on here. The next round gets the result with its output.
         if (!signal.aborted) ran.note = correction(check);
-        const all = changed ?? result.output.head;
+        const all = result.output.head;
         const last = all.subarray(-SHOWN_BYTES - scanMargin);
         const tail = cleanText(last);
         const xml = reports.output().head.toString();

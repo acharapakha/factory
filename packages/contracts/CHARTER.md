@@ -123,7 +123,6 @@ A draft launch workspace can also mark when another writing stage follows or whe
 - `./words` provides the shared status sentences, reasons, state labels, tracker failures, approval warnings, change and usage text, and command lines. Clients validate command arguments before formatting them. After changing the words, run `node scripts/apple-generate.ts <folder>` for the checkout of the Mac and iPhone apps.
 - `isFailedCheck(check)` of `./words` says whether a stored check of a change sends it back.
   All readers of a `ChangeSummary` use this one rule.
-  `unfinishedCheckText(reason)` says why a check without an exit code gave no result.
 - The shared status sentence reads a scheduled retry from the open work reason code and names its reason and time.
 - For an open item that went back, it names the current stage, repair round when recorded and reason ahead of the agent's estimate.
   The existing open reason code carries the repair round as `returned:repair-<number>-<kind>` with the usual optional details.

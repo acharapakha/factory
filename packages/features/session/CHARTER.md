@@ -603,9 +603,8 @@ The read-only researcher can also return a triage finding or a single test for t
   The settings' commands run like the agent's own, in the agent's home and with the same access, since an install step can put packages there.
   They may take up to an hour each and five idle minutes, and no install command runs again.
   They use the change's own scripts, and the approval's `package_commands` rule names a change to those.
-  The test finds the new files of the build.
-  A command that succeeds but changes committed files or leaves another commit checked out counts as failed with `commit_changed`, since its result can belong to something else than the finished commit.
-  Its output is then the list of those files and the other commit.
+  They run one after the other in one copy of the finished commit, as in a CI job, so the test finds everything the build left.
+  Whatever they change there, the change that is delivered is the commit that the writer finished.
   A command that the turn's deadline ends keeps what it printed for the next round.
   The first command that fails ends the checks.
   A command of the settings must pass, so one that could not finish counts as failed, while an unfinished repository check has no verdict and the others still run.

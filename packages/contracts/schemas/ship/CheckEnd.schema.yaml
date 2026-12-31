@@ -2,9 +2,7 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:ship:CheckEnd:1
 title: CheckEnd
 $comment: "lifecycle: draft."
-description: >-
-  How a command that the host ran where the writer worked ended. commit_changed means that it changed committed
-  files or left another commit checked out, so its success says nothing about the finished commit.
+description: How a command that the host ran where the writer worked ended.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -19,4 +17,4 @@ oneOf:
     required: [variant, reason]
     properties:
       variant: { const: not_finished }
-      reason: { type: string, enum: [time_limit, output_limit, sandbox_failed, commit_changed] }
+      reason: { type: string, enum: [time_limit, output_limit, sandbox_failed] }

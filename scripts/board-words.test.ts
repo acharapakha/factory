@@ -216,15 +216,7 @@ describe("board words", () => {
   it("the board puts every warning of an approval's card into its box, also one that is new", () => {
     const code = (name: string) => read(`packages/features/human-desk/src/api/${name}.ts`);
     // These are put into a line and are none of their own.
-    const parts = [
-      "pull request",
-      "time limit",
-      "output limit",
-      "sandbox failed",
-      "commit changed",
-      "commit message",
-      "file name",
-    ];
+    const parts = ["pull request", "time limit", "output limit", "sandbox failed", "commit message", "file name"];
     const written = [
       ...textsIn(part(code("card"), "const OTHER_MARKS", "/** As the wire counts")),
       ...textsIn(part(code("card"), "function describe(", "/** All facts of one card")),

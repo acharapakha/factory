@@ -2097,8 +2097,7 @@ const schema59 = {
   $id: "urn:factory:ship:CheckEnd:1",
   title: "CheckEnd",
   $comment: "lifecycle: draft.",
-  description:
-    "How a command that the host ran where the writer worked ended. commit_changed means that it changed committed files or left another commit checked out, so its success says nothing about the finished commit.",
+  description: "How a command that the host ran where the writer worked ended.",
   type: "object",
   discriminator: { propertyName: "variant" },
   oneOf: [
@@ -2114,7 +2113,7 @@ const schema59 = {
       required: ["variant", "reason"],
       properties: {
         variant: { const: "not_finished" },
-        reason: { type: "string", enum: ["time_limit", "output_limit", "sandbox_failed", "commit_changed"] },
+        reason: { type: "string", enum: ["time_limit", "output_limit", "sandbox_failed"] },
       },
     },
   ],
@@ -3555,14 +3554,7 @@ function validate24(
                           }
                           errors++;
                         }
-                        if (
-                          !(
-                            data22 === "time_limit" ||
-                            data22 === "output_limit" ||
-                            data22 === "sandbox_failed" ||
-                            data22 === "commit_changed"
-                          )
-                        ) {
+                        if (!(data22 === "time_limit" || data22 === "output_limit" || data22 === "sandbox_failed")) {
                           const err64 = {
                             instancePath: instancePath + "/checks/" + i1 + "/end/reason",
                             schemaPath: "urn:factory:ship:CheckEnd:1/oneOf/1/properties/reason/enum",
@@ -3912,14 +3904,7 @@ function validate24(
                           }
                           errors++;
                         }
-                        if (
-                          !(
-                            data29 === "time_limit" ||
-                            data29 === "output_limit" ||
-                            data29 === "sandbox_failed" ||
-                            data29 === "commit_changed"
-                          )
-                        ) {
+                        if (!(data29 === "time_limit" || data29 === "output_limit" || data29 === "sandbox_failed")) {
                           const err85 = {
                             instancePath: instancePath + "/checks/" + i1 + "/oldCode/reason",
                             schemaPath: "urn:factory:ship:CheckEnd:1/oneOf/1/properties/reason/enum",
@@ -4317,14 +4302,7 @@ function validate27(
               }
               errors++;
             }
-            if (
-              !(
-                data3 === "time_limit" ||
-                data3 === "output_limit" ||
-                data3 === "sandbox_failed" ||
-                data3 === "commit_changed"
-              )
-            ) {
+            if (!(data3 === "time_limit" || data3 === "output_limit" || data3 === "sandbox_failed")) {
               const err13 = {
                 instancePath: instancePath + "/reason",
                 schemaPath: "#/oneOf/1/properties/reason/enum",
