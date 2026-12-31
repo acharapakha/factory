@@ -296,7 +296,12 @@ describe("earlier try", () => {
       const rewrite = await judge.reviewed(first, "review", fixes);
       expect(rewrite?.planOfReview?.kind).toBe("rewrite");
       expect(rewrite?.big).toBeTrue();
-      expect(rewrite?.review.baseRevision).toBe(moved);
+      // Why: without the previous head the reviewer can't tell a regression from what was already missing.
+      expect(rewrite?.review).toMatchObject({
+        baseRevision: joined,
+        fullBaseRevision: moved,
+        previousMirror: "previous",
+      });
       delta = [{ ...file, additions: 1 }];
     }
     previous = [approved];

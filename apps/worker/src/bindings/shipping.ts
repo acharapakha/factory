@@ -492,7 +492,6 @@ export function shipping(
       return { ...input, kind: "item" };
     }
     const planOfReview = saved ?? (await decide());
-    if (planOfReview.kind === "rewrite") return { quoted, planOfReview, pair };
     return {
       quoted,
       planOfReview,

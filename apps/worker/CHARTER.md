@@ -102,6 +102,7 @@ For a review item with one objector, that reviewer alone checks the whole correc
 The other approval covers only what stayed unchanged.
 A rewrite gets a full review when source additions and deletions exceed half the sum of those counts in both versions.
 This uses the same source filter as change size and ignores whitespace-only differences for that decision.
+This full review also gets the comparison with the previous head, to see what the correction broke.
 After a conflict the reviewer gets only the resolution, compared with Git's conflicted tree, whatever its size.
 The tree marks every clashing file, so a kept file that the target deleted shows up too.
 The mark names the reviewed commit, so no content of that commit can equal it.

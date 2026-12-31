@@ -151,12 +151,26 @@ describe("host review", () => {
     expect(rules).toContain(
       "Answer two questions only. Is each point under its Required and Objections to address settled?",
     );
-    // Why: a review of the whole change can't see that the correction removed something.
-    const whole = "Count a ticket promise as broken by it";
-    expect(rules).toContain(whole);
+    // Why: what was already missing before the correction sent the change back as something it broke.
+    const unseen = "no diff of the last correction is available";
+    expect(rules).toContain(unseen);
     const correction = { ...review, fullBaseRevision: "4".repeat(40) };
     const workspace = { repository: "repo", baseRevision: head };
-    expect(reviewRules({ description: "Reviewer" }, { workspace, review: correction })).not.toContain(whole);
+    expect(reviewRules({ description: "Reviewer" }, { workspace, review: correction })).not.toContain(unseen);
+    const { diffDigest } = review;
+    const planOfReview = {
+      kind: "rewrite" as const,
+      headRevision: head,
+      diffDigest,
+      previous: "previous",
+      priorDigest: diffDigest,
+    };
+    const rewrite = reviewRules({ description: "Reviewer" }, { workspace, review: correction, planOfReview });
+    expect(rewrite).toContain(`Review the whole change from ${correction.fullBaseRevision}.`);
+    expect(rewrite).toContain(`use git diff ${review.baseRevision} ${head} to see what the last correction broke`);
+    expect(rewrite).toContain("isn't broken by the correction");
+    expect(rewrite).not.toContain(unseen);
+    expect(rewrite).not.toContain("They don't widen the rest of the review");
     expect(rules).toMatch(/put anything else you find in the summary.*new rare case.*Only a real danger still blocks/);
     const note = r.inputs[0]?.objective.text ?? "";
     expect(note).toContain(decision);
