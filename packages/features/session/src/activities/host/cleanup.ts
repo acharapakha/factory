@@ -85,9 +85,8 @@ async function restoreAccess(path: string | Buffer) {
   if ((info.mode & 0o700) !== 0o700) await chmod(path, (info.mode & 0o7777) | 0o700);
   // A command can create names that don't round-trip through UTF-8.
   const prefix = Buffer.concat([path, Buffer.from("/")]);
-  for (const entry of await readdir(path, { withFileTypes: true, encoding: "buffer" })) {
-    if (entry.isDirectory()) await restoreAccess(Buffer.concat([prefix, entry.name]));
-  }
+  // Each entry is checked with lstat above, so a link is never followed.
+  for (const name of await readdir(path, { encoding: "buffer" })) await restoreAccess(Buffer.concat([prefix, name]));
 }
 
 interface Plan {
