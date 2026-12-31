@@ -34,7 +34,7 @@ export function leftText(account: QuotaAccount | undefined, now: string): string
   if (block) return `not usable until ${minute(block.retryAt)}`;
   const left = percent(account?.readings ?? [], now).map(
     ({ kind, remaining, resetsAt }) =>
-      `${Math.floor(remaining)}% of ${kind} left, reset ${resetsAt ? minute(resetsAt) : "unknown"}`,
+      `${remaining}% of ${kind} left, reset ${resetsAt ? minute(resetsAt) : "unknown"}`,
   );
   return left.join(" and ") || "unknown";
 }
