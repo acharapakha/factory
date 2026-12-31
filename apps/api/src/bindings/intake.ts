@@ -282,7 +282,7 @@ export async function admitWithoutTracker(
   source: typeof RETRO_SOURCE | typeof SUGGESTION_SOURCE,
   chosen: WorkTypePackEntry,
   id: string,
-  objective: { text: string; labels: Labels },
+  objective: { text: string; labels: Labels; nothingReadable?: boolean },
   ready: ProjectReady,
   passed: NonNullable<Options["passed"]>,
 ) {

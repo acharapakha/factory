@@ -98,7 +98,12 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         },
         ticket: {
           identifier: "EX-0",
-          objective: { labels: { untrusted: true, sensitive: false, uSources: ["past"], sSources: [] } },
+          objective: {
+            labels:
+              mode === "retro-sensitive"
+                ? { untrusted: true, sensitive: true, uSources: ["past"], sSources: ["past"] }
+                : { untrusted: true, sensitive: false, uSources: ["past"], sSources: [] },
+          },
         },
       },
     },
@@ -418,6 +423,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
             account,
           }),
         );
+        if (mode === "retro-sensitive") record(JSON.stringify(ticket.objective));
         if (mode === "retro-refused") return { variant: "refused", reason: "quota_limited" };
         retroStarted = true;
         return { variant: "applied", resultingRef: { id: "retro-item" } };

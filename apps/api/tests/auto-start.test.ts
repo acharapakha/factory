@@ -310,6 +310,21 @@ describe("auto start", () => {
     });
   }
 
+  it("a retro over sensitive tickets only is handed over once, marked to end by itself and without their names", async () => {
+    const { events, lines } = await run("retro-sensitive", [first], true);
+    expect(events.filter((event) => event.startsWith("submit retro"))).toStrictEqual(["submit retro-2026-01-05"]);
+    const objective = JSON.parse(events.find((event) => event.startsWith('{"text":')) ?? "{}");
+    expect(objective.nothingReadable).toBe(true);
+    expect(objective.labels).toStrictEqual({
+      untrusted: true,
+      sensitive: false,
+      uSources: ["factory-retro"],
+      sSources: [],
+    });
+    expect(objective.text).not.toContain("EX-0");
+    expect(lines).toStrictEqual([started("EX-1"), started("EX-1")]);
+  });
+
   it("a refused retro is offered once and leaves the next ticket its turn", async () => {
     const { events, lines } = await run("retro-refused", [first], true);
     expect(events.filter((event) => event.startsWith("submit "))).toStrictEqual([

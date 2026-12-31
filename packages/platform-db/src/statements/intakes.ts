@@ -32,7 +32,12 @@ export interface IntakeTicket {
     readonly headRevision: string;
     readonly journalId: string;
   };
-  readonly objective: { readonly text: string; readonly labels: Labels };
+  readonly objective: {
+    readonly text: string;
+    readonly labels: Labels;
+    /** Only a retro whose agent may read none of the finished work. Its admission dismisses it. */
+    readonly nothingReadable?: boolean;
+  };
   /** Under the objective's labels. Absent for a start from before titles were kept. */
   readonly title?: string;
   readonly url?: string;
@@ -93,6 +98,7 @@ function isTicket(v: unknown): v is IntakeTicket {
   if ("title" in v && typeof v.title !== "string") return false;
   if ("url" in v && !validateWorkTicketUrl(v.url)) return false;
   if (!validateId(identifier) || !objective || typeof objective !== "object") return false;
+  if ("nothingReadable" in objective && typeof objective.nothingReadable !== "boolean") return false;
   return (
     "text" in objective &&
     typeof objective.text === "string" &&
