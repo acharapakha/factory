@@ -32,7 +32,7 @@ function directory(path: string) {
 
 function tools(settings: Settings, root: string, reader: boolean) {
   const home = real(settings.home);
-  const hidden = [".ssh", ".claude", ".codex", ".factory"].map((name) => join(home, name));
+  const hidden = [".ssh", ".claude", ".codex", ".gemini", ".factory"].map((name) => join(home, name));
   const blocked = [...settings.private, ...hidden, root].map((path) => directory(path) ?? path);
   const usr = reader ? ["/usr/bin", "/usr/lib", "/usr/libexec", "/usr/share"] : ["/usr"];
   const system = ["/bin", "/sbin", "/System", ...usr];
@@ -50,7 +50,19 @@ function tools(settings: Settings, root: string, reader: boolean) {
     const parent = dirname(path);
     // A direct child of home can hold credentials alongside bin, as in ~/.cargo.
     const tree = /^s?bin$/.test(basename(path)) && !["/", "/usr", home].includes(parent) && dirname(parent) !== home;
-    if (grant(tree ? parent : path)) entries.push(path);
+    // Homebrew and /usr/local can keep databases and logs under var.
+    const varDir = tree && directory(join(parent, "var"));
+    if (!grant(tree && !varDir ? parent : path)) continue;
+    entries.push(path);
+    if (!varDir) continue;
+    try {
+      for (const name of readdirSync(parent)) {
+        const child = directory(join(parent, name));
+        if (child && !inside(varDir, child) && !inside(child, varDir)) grant(child);
+      }
+    } catch {
+      // Keep the PATH entry even if we cannot list its siblings.
+    }
   }
   const java = directory("/Library/Java");
   if (java) grant(java);

@@ -57,6 +57,8 @@ Owns host-runner process startup, the check of its environment, and binding host
 - **Machine commands.** Project validation still refuses `environment.run: machine`.
   For a machine host the runner checks Seatbelt and process cleanup, then reads the local proxy port from the absolute path in `FACTORY_PROXY_PORT_FILE`.
   It passes the session host a machine sandbox with a filtered tool search path and a private folder under each attempt's scratch folder.
+  Toolchain grants exclude the user's `.ssh`, `.claude`, `.codex`, `.gemini` and `.factory` folders.
+  When a `bin` or `sbin` entry would grant its parent and that parent contains `var`, the runner keeps the entry on `PATH` and checks each other subfolder's real path for a separate grant.
   The writer and each recovery reader have separate process markers so a restarted runner can end them before removing their files.
 - **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
   A new sandbox reads its `allowedHosts`, or uses the legacy environment fallback if the field is absent.

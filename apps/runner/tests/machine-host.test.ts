@@ -125,6 +125,7 @@ test("PATH uses real tool folders in order without granting credentials, private
     secret,
     f.folder("user/.claude"),
     f.folder("user/.codex/bin"),
+    f.folder("user/.gemini/bin"),
     f.folder("user/.factory/bin"),
     f.folder("data/bin"),
     f.folder("proxy"),
@@ -146,6 +147,22 @@ test("PATH uses real tool folders in order without granting credentials, private
     other,
     ...(existsSync("/Library/Java") ? [realpathSync("/Library/Java")] : []),
   ]);
+});
+
+test("a toolchain with var grants only the other safe folders by real path", async () => {
+  using f = fixture();
+  const bin = f.folder("brew/bin");
+  const cellar = f.folder("brew/Cellar");
+  const external = f.folder("external");
+  symlinkSync(external, join(f.base, "brew/opt"));
+  symlinkSync(f.folder("brew/var/log"), join(f.base, "brew/log"));
+  symlinkSync(f.folder("user/.gemini"), join(f.base, "brew/login"));
+  f.settings.path = bin;
+  await machineHost(f.settings, f.deps).open(f.input);
+  const [spec] = f.specs;
+  if (!spec) expect.unreachable();
+  expect(spec.env?.PATH).toBe(bin);
+  expect(spec.toolchains.filter((path) => path.startsWith(f.base)).sort()).toEqual([bin, cellar, external].sort());
 });
 
 test("a fresh binding can end every marker, including readers, and unused folders need no cleanup", async () => {

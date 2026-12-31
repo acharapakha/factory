@@ -137,8 +137,11 @@ ${action === "usage" ? measure : "for pid in members: print(pid)"}
 /** After a restart, kill processes identified by this marker and confirm none remain. */
 export async function endMarked(marker: string, deps: MachineDeps = local): Promise<boolean> {
   try {
+    // A process can fork after the ps snapshot and exit before its marker check.
+    let empty = 0;
     for (let i = 0; i < 10; i++) {
-      if (!(await find(deps, marker, "end"))) return true;
+      empty = (await find(deps, marker, "end")) ? 0 : empty + 1;
+      if (empty === 2) return true;
       await pause(25);
     }
   } catch {

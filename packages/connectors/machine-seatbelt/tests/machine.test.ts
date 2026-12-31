@@ -9,7 +9,7 @@ const scope = { kind: "sandbox", projectId: "test", runId: "test", assignmentId:
 
 test("only the named local ports open, and shared folders and services are opt-in", () => {
   const profile = machineProfile(spec);
-  expect(profile).not.toContain("system-fcntl");
+  expect(profile).toContain("(deny system-fcntl (fcntl-command 80 110))");
   expect(profile.split("\n").filter((line) => line.includes("network-outbound"))).toEqual([
     '(allow network-outbound (remote tcp "localhost:8000"))',
     '(allow network-outbound (remote tcp "localhost:9000"))',
@@ -21,9 +21,13 @@ test("only the named local ports open, and shared folders and services are opt-i
   expect(apple).not.toMatch(/file-write\*.*tools/);
 });
 
-test("only writers can use pnpm's fixed lock folders", () => {
+test("only writers can use pnpm's lock folders and they cannot unlink entries or create symlinks", () => {
+  const regex =
+    '(regex #"^/private/tmp/pnpm-(dir-locks|modules-swaps|store-operation-locks|verify-deps-install-locks)-[0-9]+(/|$)")';
   expect(machineProfile(spec)).toContain(
-    '(allow file-read* file-write* (regex #"^/private/tmp/pnpm-(dir-locks|modules-swaps|store-operation-locks|verify-deps-install-locks)-[0-9]+(/|$)"))',
+    `(allow file-read* file-write* ${regex})
+(deny file-write-unlink ${regex})
+(deny file-write-create (require-all ${regex} (vnode-type SYMLINK)))`,
   );
   expect(machineProfile({ ...spec, localPorts: [], reader: {} })).not.toContain("pnpm-");
   const locks = "/private/tmp/pnpm-dir-locks-501";
@@ -165,11 +169,11 @@ test("the probe retries empty discovery while the child starts", async () => {
   expect(run).toHaveBeenCalledTimes(3);
 });
 
-test("after restart the marker alone identifies survivors and a failed search cannot confirm cleanup", async () => {
-  const answers = ["8", "9", ""];
+test("after restart the marker search must come up empty twice in a row", async () => {
+  const answers = ["", "9", "", ""];
   const run = mock(async () => answers.shift() ?? "unexpected");
   expect(await endMarked(spec.marker, { ...deps, run })).toBe(true);
-  expect(run).toHaveBeenCalledTimes(3);
+  expect(run).toHaveBeenCalledTimes(4);
   expect(run).toHaveBeenCalledWith("/usr/bin/python3", ["-I", "-c", expect.any(String), spec.marker, "end"]);
   expect(await endMarked(spec.marker, { ...deps, run: async () => "8" })).toBe(false);
   expect(await endMarked(spec.marker, { ...deps, run: () => Promise.reject(new Error("failed")) })).toBe(false);
@@ -177,13 +181,13 @@ test("after restart the marker alone identifies survivors and a failed search ca
 
 test("cleanup kills the direct child and repeats the search until no descendants remain", async () => {
   const spawn = () => child();
-  const answers = ["8", "9", "", ""];
-  const run = mock(async () => answers.shift() ?? "unexpected");
+  const answers = ["8", "9"];
+  const run = mock(async () => answers.shift() ?? "");
   const commands = machineCommands(spec, { ...deps, spawn, run });
   const started = await commands.exec("test", scope, { argv: ["git"] });
   expect(started.ok).toBe(true);
   expect(await commands.endAll()).toBe(true);
-  expect(run).toHaveBeenCalledTimes(3);
+  expect(run).toHaveBeenCalledTimes(4);
   expect(run).toHaveBeenCalledWith("/usr/bin/python3", ["-I", "-c", expect.any(String), spec.marker, "end"]);
   expect((await commands.exec("test", scope, { argv: ["git"] })).ok).toBe(true);
   expect(await commands.endAll()).toBe(true);
