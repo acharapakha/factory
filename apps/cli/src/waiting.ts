@@ -11,7 +11,7 @@ import {
 import type { Client, createCommands } from "./commands.ts";
 import { criticalOf } from "./critical.ts";
 import type { Outcome, Verb } from "./index.ts";
-import { summary } from "./status-text.ts";
+import { cancelCommand, summary } from "./status-text.ts";
 import { lookUntil, MAX_WAIT_SECONDS, waitSeconds } from "./wait.ts";
 
 interface Scope {
@@ -88,7 +88,12 @@ async function openQuestions({ client }: Scope, rows: readonly Row[], call: Call
 }
 
 /** Work that `status` offers an action for. */
-function stoppedWork(rows: readonly Row[], asking: ReadonlySet<string>, questionsChecked: boolean) {
+function stoppedWork(
+  rows: readonly Row[],
+  asking: ReadonlySet<string>,
+  questionsChecked: boolean,
+  project: string | undefined,
+) {
   const clock = Date.now();
   // Unset when nobody could look for a question, so that `next` says so.
   const openQuestion = questionsChecked ? false : undefined;
@@ -96,7 +101,9 @@ function stoppedWork(rows: readonly Row[], asking: ReadonlySet<string>, question
     const { itemId } = work;
     if (asking.has(itemId)) return [];
     const { now, next, action } = summary({ work, reason, progress, openApprovals: null, openQuestion }, clock);
-    return action ? [{ itemId, ticket: ticket.key, now, next }] : [];
+    if (!action) return [];
+    const cancel = action === "cancel" ? cancelCommand({ work, reason, progress }, action, project) : undefined;
+    return [{ itemId, ticket: ticket.key, now, next, ...(cancel && { cancel }) }];
   });
   return { found, more: false };
 }
@@ -163,7 +170,7 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
         part("stopped", ["ListWork"], async () => ({ found: await work(), more: false })),
       ]);
       const asking = new Set(questions.found.map(({ itemId }) => itemId));
-      const stopped = stoppedWork(workRows.found, asking, !unknown.includes("questions"));
+      const stopped = stoppedWork(workRows.found, asking, !unknown.includes("questions"), project);
       const awaitingApproval = new Set(approvals.found.map(({ itemId }) => itemId));
       const clock = Date.now();
       const retries = [];
@@ -211,10 +218,11 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
         ...steps.found.map(({ stepId, goal }) => `Step ${stepId}: ${quoted(goal)}`),
         ...retries.flatMap(({ itemId, ticket, now, next }) => [`${ticket} (${itemId}): ${now}`, `  Next: ${next}`]),
         ...stalled.map((row) => `${row.ticket} (${row.itemId}). ${notMovingLine(row, clock)}`),
-        ...stopped.found.flatMap(({ itemId, ticket, now, next }) => [
+        ...stopped.found.flatMap(({ itemId, ticket, now, next, cancel }) => [
           `Stopped ${ticket} (${itemId}): ${now}`,
           `  Next: ${next}`,
           `  See what to do: ${commandLine(project, "status", itemId)}`,
+          ...(cancel ? [`  Request cancellation: ${cancel}`] : []),
         ]),
       ];
       const end = [

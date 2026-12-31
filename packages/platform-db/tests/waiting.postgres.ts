@@ -134,9 +134,9 @@ describe("a waiting ticket", () => {
         "select preconditions#>'{start,recovery}' as recovery from public.outbox where dedupe_key='recover-execution'",
       )
     ).map(({ recovery }) => recovery);
-  const sweep = (t: Awaited<ReturnType<typeof ticket>>) =>
+  const sweep = (t: Awaited<ReturnType<typeof ticket>>, execution = "execution") =>
     recoverStageTurns(t.context, {
-      inspect: async () => ({ state: "closed", execution: "execution", runs: [] }),
+      inspect: async () => ({ state: "closed", execution, runs: [] }),
       canAbandon: async () => true,
       clean: async () => true,
       probe: async () => {},
@@ -154,6 +154,23 @@ describe("a waiting ticket", () => {
       { status: "running", visit: { stageId: "investigate" }, committedOutputs: ["brief"], publishing: false },
     ]);
     expect(await missing(t)).toEqual([]);
+  });
+
+  it("counts the restarts since the last new output", async () => {
+    const t = await ticket();
+    await started(t, { stageId: "investigate", traversalId: "traversal-one", traversalSeq: 2 }, true);
+    for (const execution of ["first", "second", "third"]) {
+      await sweep(t, execution);
+      await t.asOwner("update public.outbox set state=2 where dedupe_key=$1", [`recover-${execution}`]);
+    }
+    await t.asOwner(
+      "insert into public.stage_outputs select project_id,item_id,'traversal-one','plan',output_ref from public.stage_outputs",
+    );
+    await sweep(t, "fourth");
+    const counts = await t.asOwner(
+      "select preconditions#>'{start,recovery,earlier}' as earlier from public.outbox where dedupe_key like 'recover-%' order by created_at",
+    );
+    expect(counts.map(({ earlier }) => earlier)).toEqual([0, 1, 2, 0]);
   });
 
   it("leaves research alone while its written brief waits for the owner, and starts it again before that", async () => {

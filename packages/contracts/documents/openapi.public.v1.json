@@ -15255,6 +15255,12 @@
             "const": true
           },
           "earlierChangeResult": { "$ref": "#/components/schemas/EarlierChangeResult_v1" },
+          "providerReason": {
+            "description": "Why the latest writer that was chosen for its role got the work, and what each provider that may write had left then.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
           "failedCheck": {
             "type": "object",
             "additionalProperties": false,

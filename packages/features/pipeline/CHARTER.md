@@ -399,6 +399,7 @@ with fixed kinds and carry no turn content or decision evidence.
   Histories before `same-item-rounds` replay the old terminal path.
 - After confirmed workflow closure and cleanup, a replacement execution reconciles the stored position before resuming the same item.
   It retains the revision, traversal, activity sequence, merge and cancellation.
+  Earlier recoveries without a new output count as rounds, so the third one supplies the history for the design turn.
   Recovered research begins its rounds at `investigate` once its brief counts, and goes on publishing a plan that was already approved.
   A choice that was stored but not applied is applied to the brief it was made from, without a second brief.
   While a written brief waits for the owner's choice, research stays open without a restart, and a person can cancel it.

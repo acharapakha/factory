@@ -17,8 +17,12 @@ interface Facts {
   wrote?: string;
   /** The providers whose quota is used up for an hour. */
   empty?: string[];
-  /** The percentage left at a provider. */
-  left?: Record<string, number>;
+  /** The percentage left at a provider, with the hours until its reset where it told one. */
+  left?: Record<string, number | [percent: number, hours: number]>;
+  /** Takes the line for the status. */
+  told?: string[];
+  /** The provider that the binding lets write. */
+  pinned?: string;
   role?: "lead" | "validator";
   /** The providers of the configured profiles. */
   among?: string[];
@@ -80,6 +84,8 @@ async function choose(...cases: Facts[]) {
         wrote,
         empty = [],
         left = {},
+        told,
+        pinned,
         role = "lead",
         among = ["claude", "codex", "agy"],
         off,
@@ -110,7 +116,7 @@ async function choose(...cases: Facts[]) {
             values: {
               "user.model_profiles.{id}": profiles,
               "project.bindings.{role}": {
-                lead: { chain: among },
+                lead: { chain: pinned ? [pinned] : among },
                 validator: {
                   chain: reviewAmong.map((id) => `${id}-review`),
                   ...(distinct && { distinct_provider_from: "lead" }),
@@ -124,6 +130,7 @@ async function choose(...cases: Facts[]) {
               ),
             },
             earlier: async () => wrote,
+            explain: async (line) => told?.push(line),
             writers: async () => ({
               delegated,
               providers: twoWriters ?? (wrote ? [wrote] : []),
@@ -145,11 +152,17 @@ async function choose(...cases: Facts[]) {
                 readings:
                   rest === undefined
                     ? []
-                    : [100, rest].map((remaining, n) => ({
+                    : (typeof rest === "number" ? [100, rest] : [100, rest[0]]).map((remaining, n) => ({
                         observedAt: at(-60),
                         measurementQuality: "reported" as const,
                         evidenceRef: "reading",
-                        window: { kind: `w${n}`, unit: "percent" as const, remaining, limitReached: false },
+                        window: {
+                          kind: `w${n}`,
+                          unit: "percent" as const,
+                          remaining,
+                          limitReached: false,
+                          ...(typeof rest !== "number" && n === 1 && { resetsAt: at(3600 * rest[1]) }),
+                        },
                       })),
               };
             },
@@ -243,6 +256,7 @@ describe("choose profile", () => {
       { poolId: "agy", profileId: "agy", provider: "agy", providerAccountRef: "login", hostId: "mac", totalSlots: 2 },
     ]);
     spyOn(db, "readQuotaAccount").mockResolvedValue(undefined);
+    spyOn(db, "recordWriterChoice").mockResolvedValue({});
     const choose = schedulingActivities({
       context: { projectId },
       hostId: "mac",
@@ -275,18 +289,32 @@ describe("choose profile", () => {
     ).toMatchObject({ variant: "selected", profileId: "agy" });
   });
 
-  it("each ticket draws two providers, and the one with more quota left does the work", async () => {
+  it("each ticket draws the order of the providers, and the one with the most quota left does the work", async () => {
     const drawn = await choose(...ITEMS.map((itemId) => ({ itemId })));
     expect(new Set(drawn).size > 1).toBeTruthy();
     expect(await choose(...ITEMS.map((itemId) => ({ itemId })))).toStrictEqual(drawn);
     const left = { agy: 10, claude: 20, codex: 90 };
-    // The least is never chosen. Where codex isn't in the draw, claude has more.
-    const chosen = new Set(await choose(...ITEMS.map((itemId) => ({ itemId, left }))));
-    expect([...chosen].sort()).toStrictEqual(["claude", "codex"]);
+    expect(new Set(await choose(...ITEMS.map((itemId) => ({ itemId, left }))))).toStrictEqual(new Set(["codex"]));
     // An unknown rest ranks last but excludes nobody.
     const two = ITEMS.map((itemId) => ({ itemId, among: ["claude", "codex"], left: { codex: 1 } }));
     expect(new Set(await choose(...two))).toStrictEqual(new Set(["codex"]));
     expect(await choose({ among: ["agy"] })).toStrictEqual(["agy"]);
+  });
+
+  // Why: a small rest that must last for days is saved for reviews, and one that resets soon is used before it is lost.
+  it("the writer is chosen by what is left until the reset, and a saved provider still reviews", async () => {
+    const writes = async (more: Facts) => new Set(await choose(...ITEMS.map((itemId) => ({ itemId, ...more }))));
+    // The numbers of one day: little left until a reset six days away, much left, and nothing left.
+    const told: string[] = [];
+    const today = { left: { codex: [28, 144], claude: 82 }, empty: ["agy"] } satisfies Facts;
+    expect(await writes({ ...today, told })).toStrictEqual(new Set(["claude"]));
+    expect(await choose({ ...today, role: "validator", wrote: "claude" })).toStrictEqual(["codex-review"]);
+    expect(told[0]).toMatch(
+      /^claude, because codex is saved until its reset\. .*codex 100% of w0 left, reset unknown and 28% of w1 left, reset \d{4}-/,
+    );
+    expect(await writes({ left: { codex: [28, 144] }, empty: ["agy"] })).toStrictEqual(new Set(["claude"]));
+    expect(await writes({ left: { codex: [28, 12], claude: 82 }, empty: ["agy"] })).toStrictEqual(new Set(["codex"]));
+    expect(await writes({ ...today, pinned: "codex" })).toStrictEqual(new Set(["codex"]));
   });
 
   it("a provider without a switch works, and one that is switched off doesn't", async () => {

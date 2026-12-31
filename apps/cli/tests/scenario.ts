@@ -543,6 +543,7 @@ function replies(scenario: string) {
           earlierChangeResult: { variant: "not_applied", reason: "does not match index" },
         }),
         ...(scenario === "failed-check" && {
+          providerReason: "claude, because it wrote the change before. claude 82% left, reset unknown.",
           failedCheck: {
             command: "pnpm run check:changed",
             output: "(fail) store > keeps order [5000.10ms]\n  ^ this test timed out after 5000ms.",

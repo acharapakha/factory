@@ -126,6 +126,7 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   Until something supplies a project's setup, each start is declined with `project_not_set_up`.
 - `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents.
   It also gives the scanned output of a failed factory check on the last finished commit of an agent, which `status` shows.
+  It says why the latest writer was chosen and what each provider had left then.
   Chat logins cannot read them.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest.
   Unless the owner has taken over, `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
