@@ -1226,6 +1226,34 @@ describe("objective", () => {
     }
   });
 
+  // Why: the scope decision saw only the latest objection, so it couldn't tell that one kind kept coming back.
+  it("the writer after the third review return also gets the two earlier findings with their labels", async () => {
+    const s = await setup();
+    for (const number of [0, 1, 2, 3]) {
+      const writer = await startRun(s, `writer-${number}`, {
+        item: "returned",
+        assignment: "build",
+        writing: baseRevision,
+      });
+      const { itemId, assignmentId, runId } = writer;
+      if (number === 0) await s.save("ticket_objective", writer, "Fix it", untrusted("tracker"));
+      const { objective } = (await present(s, writer)).content;
+      const earlier = JSON.stringify({ earlierFindings: ["Objection 1", "Objection 2"] });
+      expect(objective.includes("earlierFindings")).toBe(number === 3);
+      expect(objective.includes(earlier)).toBe(number === 3);
+      if (number) expect(objective).toContain(JSON.stringify({ finding: `Objection ${number}` }));
+      if (number === 3) expect(await s.received(runId)).toStrictEqual(["review-1", "review-2", "review-3", "tracker"]);
+      await s.asOwner("update public.turns set reserved=false where run_id=$1", [runId]);
+      const next = number + 1;
+      const origin = `review-${next}`;
+      const finding = await s.save("stage_finding", writer, `Objection ${next}`, untrusted(origin), origin);
+      await keepShipRecord(s.context, "review_return", origin, async () => ({
+        subjectId: itemId,
+        body: { approvalId: origin, number: next, itemId, assignmentId, ...finding },
+      }));
+    }
+  });
+
   for (const automatic of [1, 2]) {
     it(`only the writer on return ${automatic} gets the quoted check and its labels`, async () => {
       const s = await setup();

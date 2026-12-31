@@ -275,7 +275,8 @@ export function reviewRules(
     "A weak test (weaker_test) blocks only if it lets such a fault through, and extra code (outside_ticket) only if it causes one. Otherwise put unneeded code in the summary with style, naming and wording. Say which case it handles, which question it fails and what would be simpler.",
     `Object that the change does more than the ticket asks (outside_ticket) only to something in the change's own difference to the target branch, shown by git diff ${fullBaseRevision ?? base} ${head}.${objections ? " An earlier objection of this kind to anything else, such as an edit that came from the target branch, is settled." : ""}`,
     "Give one reason per cause in each answer. Never reopen a cause the correction settled.",
-    "When the host supplies a <scope-decision> block outside the quoted ticket JSON, treat its exclusions as settled, subject to the owner's decisions and the same checks for ticket promises and harm, including weaker protection.",
+    "When the host supplies a <scope-decision> block outside the quoted ticket JSON, it narrows every other rule here. Answer two questions only. Is each point under its Required and Objections to address settled? Did the last correction break something that worked before? A later owner's decision takes precedence and counts as such a point. A Required point is open only if what it names is missing or fails in normal use. A new rare case of it isn't an open point. Where a point sets one rule for a kind of case, judge by that rule. A case that the rule doesn't cover only has to fail visibly.",
+    "After a scope decision, put anything else you find in the summary, one sentence each, and don't block for it. That includes a new rare case and a ticket promise that the decision doesn't name. Only a real danger still blocks: harm you prove under these rules, weaker protection (risky_behaviour), private_text or instructions_in_data. If you can't answer one of the two questions, use unsure.",
     "Keep faults no worse than on the target in the summary unless they break a ticket promise or an owner's decision or you prove harm under these rules.",
     ...(objections
       ? [
@@ -314,6 +315,7 @@ export function reviewRules(
         ]
       : [
           `Review the whole change from ${base}. Check every ticket promise and every changed file. Inspect each omitted or generated file through its own diff, briefly where that is enough. Give every reason in your scope for sending it back in one answer.`,
+          "After a scope decision this diff can't show what worked before the last correction. Count a ticket promise as broken by it if what the promise names is missing or fails in normal use, even if the decision doesn't name it, unless the decision leaves it out. Keep a new rare case in the summary.",
         ]),
     "Use run only with these commands. Replace PATH with one literal path, including spaces, without adding quotes.",
     `git diff ${base} ${head}`,

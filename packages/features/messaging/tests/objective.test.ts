@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { type Citation, validateItemId, validateTurnContent } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
-import { objectiveContent, returnReason } from "../src/activities/index.ts";
+import { earlierReviews, objectiveContent, returnReason } from "../src/activities/index.ts";
 
 const itemId = "item";
 if (!validateItemId(itemId)) expect.unreachable();
@@ -95,6 +95,27 @@ describe("objective", () => {
     expect(work.indexOf(quote)).toBeGreaterThan(work.indexOf("Restore the limit assertion."));
     expect(work).toContain(JSON.stringify({ finding: objection }));
     expect(objective([reviewed(1)], {}, `${text} more`).objective.split("Check the limit.")).toHaveLength(2);
+  });
+
+  // Why: the scope decision saw only the latest objection, so it couldn't tell that one kind kept coming back.
+  it("quotes the earlier reviews from the third review return on", () => {
+    const findings = ["one", "two", "three", "four"].map((id, i) => artifact(id, i));
+    const returns = findings.map((a, i) => ({ ...reviewed(i + 1), review: record(a, i + 1) }));
+    const evidence = { run, artifacts: findings };
+    expect(earlierReviews({ evidence, returns: returns.slice(0, 2) }, findings[1])).toEqual([]);
+    expect(earlierReviews({ evidence, returns: returns.slice(0, 3) }, findings[2])).toEqual(findings.slice(0, 2));
+    // After a failed check no finding of a review is quoted elsewhere.
+    expect(earlierReviews({ evidence, returns: [...returns, failed(5)] }, check)).toEqual(findings.slice(1));
+    const secret = findings.map((a) => ({ ...a, labels: { ...a.labels, sensitive: a.id === "two" } }));
+    expect(earlierReviews({ evidence: { run, artifacts: secret }, returns: returns.slice(0, 3) }, findings[2])).toEqual(
+      findings.slice(0, 1),
+    );
+
+    const start = { pushed: false, failedCheck: false, earlierFindings: ["A cut answer.", "An empty answer."] };
+    const { bytes } = objectiveContent(ticket, undefined, [], start, [], []);
+    expect(JSON.parse(bytes.toString()).objective.split("\n").at(-1)).toBe(
+      JSON.stringify({ earlierFindings: start.earlierFindings }),
+    );
   });
 
   it("uses only this round's passes and findings to explain a return", () => {

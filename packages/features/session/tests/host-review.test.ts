@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { skillDigest } from "@acharapakha/factory-contracts/digest";
+import { digest, skillDigest } from "@acharapakha/factory-contracts/digest";
+import { reviewRules } from "../src/activities/index.ts";
 import { callTool, closeHostFixtures, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 const head = "1".repeat(40);
@@ -71,15 +72,20 @@ describe("host review", () => {
       labels: { untrusted: true, sensitive: false, uSources: ["review"], sSources: [] },
     };
     f.options.roundScope = scope;
+    const earlier = JSON.stringify({ earlierFindings: ["A cut answer.", "An empty answer."] });
+    const content = { objective: `Save drafts.\n\nEarlier reviews:\n${earlier}`, messages: [] };
+    f.options.readTurn = async (input) => ({ execution: input, content });
     f.options.ask = async ({ rules, text }) => {
       if (!rules.includes("why the work keeps returning")) return '{"extra":false}';
       expect(rules).toContain("weaker protection");
+      expect(rules).toContain("set one simple rule for all of them under Objections to address");
       expect(text).toContain(objection);
+      expect(JSON.parse(text).objective).toContain(earlier);
       return decision;
     };
     const writer = await f.open();
     await writer.ready();
-    await writer.run(execution);
+    await writer.run({ ...execution, turnContentDigest: digest(content) });
     await writer.end();
     expect(f.inputs[0]?.objective.text).toContain(decision);
 
@@ -113,6 +119,51 @@ describe("host review", () => {
       expect(r.kept.map((text) => JSON.parse(text))).toEqual([variant === "rare" ? approve : blocked]);
       await reviewer.end();
     }
+  });
+
+  // Why: each new rare case sent the change back once more, although the scope was already decided.
+  it.each([
+    ["a new rare case is noted", undefined, "A third crash while the error is written leaves a temporary file."],
+    ["an open point isn't settled", "not_the_ticket", "Saving an empty draft still reports success."],
+    ["a real danger", "risky_behaviour", "The correction drops the access check, so anyone can read a draft."],
+  ])("a review after the scope decision: %s", async (_, code, finding) => {
+    const decision = [
+      "## Required",
+      "Save the draft.",
+      "## Objections to address",
+      "Every save that fails reports an error.",
+      "## Outside scope",
+      "A second crash during cleanup.",
+    ].join("\n");
+    const answer = code
+      ? { ...approve, answer: "ask_owner", reasons: [{ code, text: finding, paths: ["draft.ts"] }] }
+      : { ...approve, summary: `It reports a failed save. ${finding}` };
+    const r = reviewing(JSON.stringify(answer));
+    r.launch.rules = reviewRules(
+      { description: "Reviewer" },
+      { workspace: { repository: "repo", baseRevision: head }, review },
+    );
+    r.options.roundScope = async () => decision;
+    const reviewer = await r.open();
+    await reviewer.ready();
+    expect((await reviewer.run(execution)).variant).toBe("completed");
+    const rules = r.specs[0]?.prompt ?? "";
+    expect(rules).toContain(
+      "Answer two questions only. Is each point under its Required and Objections to address settled?",
+    );
+    // Why: a review of the whole change can't see that the correction removed something.
+    const whole = "Count a ticket promise as broken by it";
+    expect(rules).toContain(whole);
+    const correction = { ...review, fullBaseRevision: "4".repeat(40) };
+    const workspace = { repository: "repo", baseRevision: head };
+    expect(reviewRules({ description: "Reviewer" }, { workspace, review: correction })).not.toContain(whole);
+    expect(rules).toMatch(/put anything else you find in the summary.*new rare case.*Only a real danger still blocks/);
+    const note = r.inputs[0]?.objective.text ?? "";
+    expect(note).toContain(decision);
+    expect(note).toContain("notes anything else in its summary without sending the change back");
+    expect(note).not.toContain("findings that break a ticket promise");
+    expect(r.kept.map((text) => JSON.parse(text))).toEqual([answer]);
+    await reviewer.end();
   });
 
   it("does not start review when the current ticket scope is unavailable", async () => {
