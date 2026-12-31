@@ -101,7 +101,7 @@ describe("start", () => {
     const unnamed = { ...parseHostSettings(env), environment: { run: "machine" as const } };
     const settings = { ...unnamed, factoryHome: join(home, "factory") };
     let options: SessionHostOptions | undefined;
-    const open = (reason: string | null, given = settings) =>
+    const open = (reason: string | null, given: typeof unnamed = settings) =>
       openSessionHost(given, id, hostId, () => {}, undefined, undefined, undefined, {
         checkMachine: async () => reason,
         scanner: async () => ok({ scan: async () => ok([]), extractSecret: async () => ok(undefined) }),
