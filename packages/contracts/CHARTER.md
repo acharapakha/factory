@@ -107,6 +107,8 @@ A draft launch workspace can also mark when another writing stage follows or whe
   The shared status sentence uses these reports and activity times only in `now`.
 - On `getWorkReason` the SDK passes bounded lines of untrusted build output to the optional `onEnvironmentFailure` callback.
   It ignores a missing or malformed `Factory-Environment-Failure` header.
+- On an applied `takeOverWork` the SDK passes each path and expiry in `Factory-Work-Folder` to `onKeptFolder`.
+  It includes the conversation only when the next entry names `claude` or `codex` and a UUID.
 - `./words` provides the shared status sentences, reasons, state labels, tracker failures, approval warnings, change and usage text, and command lines. Clients validate command arguments before formatting them. After changing the words, run `node scripts/apple-generate.ts <folder>` for the checkout of the Mac and iPhone apps.
 - The shared status sentence reads a scheduled retry from the open work reason code and names its reason and time.
 - For an open item that went back, it names the current stage, repair round when recorded and reason ahead of the agent's estimate.

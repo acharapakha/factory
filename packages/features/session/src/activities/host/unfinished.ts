@@ -34,6 +34,19 @@ function conversationFile(host: Pick<SessionHostOptions, "root">, runId: RunId) 
   return join(host.root, `conversation-${hash(runId).slice(7)}.json`);
 }
 
+/** For the owner of a kept folder. A missing or unreadable checkpoint leaves only the folder. */
+export async function savedConversationId(root: string, runId: RunId): Promise<string | undefined> {
+  try {
+    const raw = await read(conversationFile({ root }, runId));
+    if (!raw) return;
+    const saved: Conversation | null = JSON.parse(raw);
+    const id = saved?.ref?.nativeSessionId;
+    if (typeof id === "string") return id;
+  } catch {
+    return undefined;
+  }
+}
+
 export function conversationBinding(host: SessionHostOptions, binding: LaunchBinding, account: string) {
   const { projectId, assignmentId, runId, provider, launchContentDigest, authorityCeilingRef } = binding.receipt;
   return hash(

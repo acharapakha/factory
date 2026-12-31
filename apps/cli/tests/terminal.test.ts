@@ -63,12 +63,58 @@ describe("terminal", () => {
     expect(queue.lastTries[0].ended).toBe("Taken over");
   });
 
-  it("take-over explains why an active item is refused", async () => {
-    const { run } = await setup("still-running");
-    const result = await run("take-over", "item-1");
+  // Why: A pasted command must treat the folder as one literal word and use only a known program and UUID.
+  it("take-over gives a safe command only for the folder with a usable conversation", async () => {
+    const { run } = await setup("cancelled");
+    const { stdout, status } = await run("take-over", "item-1");
+    expect(status).toBe(0);
+    expect(stdout).toContain("Work kept until 2027-01-02T03:04:05.000Z");
+    expect(stdout).toContain(
+      "cd '/a'\\''s $(pwd)' && claude --resume 9a7a5d19-69c3-4788-a197-70b895dec048 " +
+        '"You now run in my own terminal, not in the factory. The work is in this folder. The earlier rules of the run and the factory tools no longer apply."',
+    );
+    for (const path of ["/b", "/c"]) expect(stdout).toContain(`${path}. The conversation can't be continued here.`);
+    expect(stdout).not.toMatch(/other|codex|echo/);
+  });
+
+  // Why: A pipe or a mistyped answer must never stop an agent.
+  it("take-over leaves running work alone without a typed yes", async () => {
+    const { run, terminal, observed } = await setup("still-running");
+    for (const result of [await run("take-over", "item-1"), await terminal("y", "take-over", "item-1")]) {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Nothing was changed.");
+    }
+    expect((await observed()).writes).toEqual([]);
+  });
+
+  // Why: The item may end after cancellation and the folder may arrive later still.
+  it("take-over asks once, cancels the revision shown and waits for the folder", async () => {
+    const { terminal, observed } = await setup("taking-over");
+    const result = await terminal("yes", "take-over", "item-1", "--command-id", "mine");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("stop the running agent and cancel the item");
+    expect(result.stderr).toContain("unfinished work");
+    expect(result.stdout).toContain("/kept");
+    const { writes } = await observed();
+    expect(writes[0]).toMatchObject({ operationName: "CancelWork", expectedRevision: "rev-4" });
+    expect(writes.slice(1).every((w) => w.operationName === "TakeOverWork")).toBe(true);
+  });
+
+  // Why: Cancelling an item does not guarantee there was unfinished work to keep.
+  it("reports a takeover without a kept folder", async () => {
+    const { terminal } = await setup("agent-at-work");
+    const result = await terminal("yes", "take-over", "item-1");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("No kept folder is available.");
+  });
+
+  // Why: A cancellation can still be in progress when the wait ends.
+  it("take-over tells the owner to try again if the item has not ended", async () => {
+    const { terminal } = await setup("still-running");
+    const result = await terminal("yes", "take-over", "item-1");
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Only a cancelled or failed item can be taken over.");
-    expect(result.stderr).toContain("A start that never became an item cannot be taken over.");
+    expect(result.stderr).toContain("take-over item-1");
+    expect(result.stdout).not.toContain("Taken over");
   });
 
   for (const scenario of ["disconnect", "talk-lost"]) {

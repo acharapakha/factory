@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import {
   type ClientPrincipal,
+  formats,
   type NewVersion,
   type OwnerCommand,
   type RunId,
@@ -35,7 +36,11 @@ import {
   type StoredFailedCheck,
   type StoredWait,
 } from "@acharapakha/factory-features/broker/api";
-import { environmentFailure, parkedFolders } from "@acharapakha/factory-features/session/activities/host";
+import {
+  environmentFailure,
+  parkedFolders,
+  savedConversationId,
+} from "@acharapakha/factory-features/session/activities/host";
 import { CANCELLED_WORK_MS, readAgentStatus } from "@acharapakha/factory-features/session/api";
 import {
   acceptCommand,
@@ -664,10 +669,26 @@ export function workBindings(
         const until = Date.parse(item.takenOverAt) + CANCELLED_WORK_MS;
         if (until <= Date.now()) return receipt;
         const kept = await parkedFolders(join(host.data, "projects", context.projectId, "runs"));
-        const paths = runs.flatMap(({ runId }) => kept.get(runId) ?? []);
-        if (!paths.length) return receipt;
-        const header = [new Date(until).toISOString(), ...paths.map(encodeURIComponent)].join(",");
-        if (header.length > MAX_REPORTS_BYTES || !(await clean?.(paths)))
+        const root = join(host.data, context.projectId, "host");
+        const entries: string[] = [];
+        for (const { runId, program, part } of runs) {
+          const paths = kept.get(runId);
+          if (!paths) continue;
+          const session =
+            part === "worked" && (program === "claude" || program === "codex")
+              ? await savedConversationId(root, runId)
+              : undefined;
+          for (const path of paths) {
+            entries.push(path);
+            if (session && formats.uuid(session)) entries.push(`${program}:${session}`);
+          }
+        }
+        if (!entries.length) return receipt;
+        const header = [
+          new Date(until).toISOString(),
+          ...entries.map((entry) => (entry.startsWith("/") ? encodeURIComponent(entry) : entry)),
+        ].join(",");
+        if (header.length > MAX_REPORTS_BYTES || !(await clean?.(entries)))
           throw new OperationProblem(
             "POLICY_STORE_UNAVAILABLE",
             "Taken over, but the kept folder paths could not be returned.",

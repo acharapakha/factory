@@ -1577,6 +1577,7 @@ export function startedServiceTests(cli: {
     it("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
     it("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
     it("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
+    // Why: Only the instance owner can continue the writer's saved conversation in the kept folder.
     it("keeps cancelled parked work for a week and starts that week again at the first takeover", async () => {
       const { s, item_id } = await changeFixture();
       const day = 86_400_000;
@@ -1593,17 +1594,28 @@ export function startedServiceTests(cli: {
       await sweep();
       expect(fs.existsSync(path)).toBe(true);
       const take = async () => (await s.factory("take-over", item_id)).output;
-      expect(await take()).not.toContain(path);
+      const root = join(s.home, s.projectId, "host");
+      const file = join(root, `conversation-${digestBytes(Buffer.from(s.runId)).slice(7)}.json`);
+      const nativeSessionId = "019aabc0-32ef-7713-b0cf-ffbe36fa7483";
+      fs.mkdirSync(root, { recursive: true });
+      writeFileSync(file, JSON.stringify({ ref: { nativeSessionId } }));
+      const withheld = await take();
+      expect(withheld).not.toContain(path);
+      expect(withheld).not.toContain(nativeSessionId);
       s.grantInstance();
       const answer = await take();
-      expect(answer).toContain(path);
+      expect(answer).toContain(`cd '${path}' && codex resume ${nativeSessionId} "`);
       const taken = Date.parse((await s.owner.getWorkStatus(item_id)).lastTransitionAt ?? "");
       const until = new Date(taken + 7 * day).toISOString();
       expect(answer).toContain(until);
       fixtureCleanups.push(() => jest.useRealTimers());
       jest.setSystemTime(taken + 6 * day);
       await sweep();
-      expect(await take()).toContain(until);
+      writeFileSync(file, "null");
+      const forgotten = await take();
+      expect(forgotten).toContain(until);
+      expect(forgotten).toContain(path);
+      expect(forgotten).toContain("The conversation can't be continued here.");
       jest.setSystemTime(taken + 8 * day);
       await sweep();
       expect(fs.existsSync(path)).toBe(false);
@@ -1615,7 +1627,7 @@ export function startedServiceTests(cli: {
       const id = "item-1";
       await seedItem(id);
       const take = () => factory("take-over", id);
-      expect((await take()).output).toContain("Only a cancelled or failed item can be taken over.");
+      expect((await take()).output).toContain("Nothing was changed.");
       items.set(id, {
         item_id: id,
         status: "cancelled",

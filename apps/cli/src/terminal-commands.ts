@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
+import { setTimeout as pause } from "node:timers/promises";
+import { ApiError, type CallOptions, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
 import {
   commandLine,
   deliveryLine,
@@ -22,7 +23,7 @@ import { directionVerb, resultVerb } from "./result.ts";
 import type { Review } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { statusCosts } from "./spend-text.ts";
-import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
+import { endWord, type Progress, type Reason, type Usage, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
 import { suggestionsVerb } from "./suggestions.ts";
 import { answerVerb, steerVerb, talkVerb } from "./talk.ts";
@@ -668,6 +669,93 @@ function cancelVerb(commands: Commands): Verb {
   };
 }
 
+const RESUME_NOTE =
+  "You now run in my own terminal, not in the factory. The work is in this folder. The earlier rules of the run and the factory tools no longer apply.";
+
+function takeOverVerb(commands: Commands): Verb {
+  return {
+    name: "take-over",
+    summary: "Take over <item> and show any kept work. If it is still running, ask before cancelling it.",
+    options: commandOption,
+    async run(call) {
+      const { args, options, project, terminal, ask } = call;
+      const [id] = args;
+      const commandId = options["command-id"] ?? randomUUID();
+      if (args.length !== 1 || !id || !ID.test(id) || typeof commandId !== "string" || !ID.test(commandId))
+        return { status: "usage", message: `use ${PROGRAM} take-over <item> [--command-id <id>]` };
+      return commands.read(project, ["GetWorkStatus", "TakeOverWork", "GetCommand"], async (scope, request) => {
+        const work = await scope.client.getWorkStatus(id, request);
+        const running = !endWord(work);
+        if (running) {
+          if (!work.revision)
+            return {
+              status: "refused",
+              code: "request_failed",
+              sentence: "The item's revision is unknown. Nothing was changed.",
+            };
+          const question =
+            "The factory will stop the running agent and cancel the item. Only a stopped agent's unfinished work is kept in a folder. Type yes to take over:";
+          if (!terminal || (await ask(question)) !== "yes")
+            return {
+              status: "refused",
+              code: "takeover_not_confirmed",
+              sentence: "Nothing was changed. To take over, type yes at a terminal.",
+            };
+          const cancelled = await cancelVerb(commands).run({
+            ...call,
+            project: scope.project,
+            options: { revision: work.revision },
+          });
+          if (cancelled.status !== "applied") return cancelled;
+        }
+
+        const lines: string[] = [];
+        const onKeptFolder: CallOptions["onKeptFolder"] = (path, until, conversation) => {
+          if (!conversation) {
+            lines.push(`Work kept until ${until} in ${path}. The conversation can't be continued here.`);
+            return;
+          }
+          const resume = conversation.program === "claude" ? "claude --resume" : "codex resume";
+          const folder = `'${path.replaceAll("'", "'\\''")}'`;
+          lines.push(`Work kept until ${until}.`, `cd ${folder} && ${resume} ${conversation.id} "${RESUME_NOTE}"`);
+        };
+
+        // A refusal is final for its command ID. The host can still be moving the folder after an applied answer.
+        let folderRetries = 3;
+        for (let attempt = 0; ; attempt++) {
+          const outcome = await commands.submit({
+            commandId: attempt === 0 ? commandId : randomUUID(),
+            project: scope.project,
+            operation: "TakeOverWork",
+            input: { id },
+            send: (client, commandId, { id }, call) =>
+              client.takeOverWork(
+                id,
+                { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} },
+                { ...call, onKeptFolder },
+              ),
+          });
+          if (outcome.status === "applied") {
+            if (lines.length) return { ...outcome, note: "Taken over.", lines };
+            if (!running || folderRetries-- === 0)
+              return { ...outcome, note: "The takeover was recorded. No kept folder is available." };
+          } else if (running && outcome.status === "declined" && outcome.reason === "takeover_requires_end") {
+            if (attempt >= 15)
+              return {
+                status: "refused",
+                code: outcome.reason,
+                commandId: outcome.commandId,
+                sentence: `The item has not ended yet. Try again later with ${commandLine(scope.project, "take-over", id)}.`,
+              };
+          } else return outcome;
+          if (commands.clock) await commands.clock.pause(1000);
+          else await pause(1000);
+        }
+      });
+    },
+  };
+}
+
 export function terminalVerbs(commands: Commands): readonly Verb[] {
   async function showStatus(itemId: string, project: string | undefined, json: boolean, seconds?: number) {
     const shown = { json, showCosts: !json };
@@ -739,39 +827,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     stopVerb(commands),
     resumeVerb(commands),
     cancelVerb(commands),
-    {
-      name: "take-over",
-      summary: "Record that the owner took over a cancelled or failed item.",
-      options: commandOption,
-      async run({ args, options, project }) {
-        const [id] = args;
-        const commandId = options["command-id"] ?? randomUUID();
-        if (args.length !== 1 || !id || !ID.test(id) || typeof commandId !== "string")
-          return {
-            status: "usage",
-            message: `use ${PROGRAM} take-over <item> [--command-id <id>]`,
-          };
-        let note = "Taken over.";
-        const outcome = await commands.submit({
-          commandId,
-          project,
-          operation: "TakeOverWork",
-          input: { id },
-          send: (client, commandId, { id }, call) =>
-            client.takeOverWork(
-              id,
-              { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} },
-              {
-                ...call,
-                onKeptFolder(path, until) {
-                  note += ` Work kept until ${until} in ${path}`;
-                },
-              },
-            ),
-        });
-        return outcome.status === "applied" ? { ...outcome, note } : outcome;
-      },
-    },
+    takeOverVerb(commands),
     diffVerb(commands),
     resultVerb(commands),
     directionVerb(commands),

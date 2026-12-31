@@ -242,7 +242,9 @@ function replies(scenario: string) {
         const reason = staleStart
           ? "ticket_changed"
           : {
-              "still-running": "takeover_requires_end",
+              "still-running": operationName === "TakeOverWork" ? "takeover_requires_end" : undefined,
+              "taking-over":
+                operationName === "TakeOverWork" && writes.length === 2 ? "takeover_requires_end" : undefined,
               "closed-ticket": "closed_ticket",
               "open-item": "open_item:item-9",
               "missing-workflow": "workflow_missing",
@@ -1023,6 +1025,23 @@ export function terminalServer(
         ? Object.fromEntries(searchParams)
         : JSON.parse(Buffer.concat(await req.toArray()).toString());
     const value = handlers.get(name)?.(input, route.pattern.exec(pathname)?.groups ?? {}, proof);
+    if (name === "TakeOverWork" && scenario === "taking-over" && observed().writes.length >= 4)
+      res.setHeader("Factory-Work-Folder", "2027-01-02T03:04:05.000Z,%2Fkept");
+    if (name === "TakeOverWork" && scenario === "cancelled") {
+      const id = "9a7a5d19-69c3-4788-a197-70b895dec048";
+      res.setHeader(
+        "Factory-Work-Folder",
+        [
+          "2027-01-02T03:04:05.000Z",
+          encodeURIComponent("/a's $(pwd)"),
+          `claude:${id}`,
+          "%2Fb",
+          `other:${id}`,
+          "%2Fc",
+          `codex:${id};echo`,
+        ].join(","),
+      );
+    }
     if (name === "GetWorkReason" && scenario === "build-refused") {
       const output = 'Step 2/3 : RUN install\nPackage "café" failed\nUse allowedHosts: [packages.example]';
       res.setHeader("Factory-Environment-Failure", Buffer.from(output).toString("base64"));

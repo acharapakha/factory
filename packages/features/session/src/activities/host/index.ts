@@ -28,7 +28,7 @@ export { handleOutput, type OutputHost, type OutputReason, type SessionOutput } 
 export { Refusal } from "./private.ts";
 export { publishTurns } from "./publish.ts";
 export { checkPush, type PocRecord, type PushHost, type PushInput } from "./push.ts";
-export { parkedFolders, removeEndedWork } from "./unfinished.ts";
+export { parkedFolders, removeEndedWork, savedConversationId } from "./unfinished.ts";
 export {
   emptyRunFolders,
   serveWorkspaceTools,

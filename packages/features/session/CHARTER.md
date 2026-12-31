@@ -548,6 +548,7 @@ The read-only researcher can also return a triage finding or a single test for t
   Work of another run that cannot be recovered is set aside until the item ends, and the run starts clean.
   The host records the verified replacement before retiring the kept workspace.
   The runner can still remove kept work from ended runs.
+- For an owner takeover, `savedConversationId` reads only the run's native conversation ID and gives none for a missing or unreadable record.
 - `report(code, next)` gives the owner fixed advice for an unreadable program, a failed probe, a missing or refused login, or a plan limit during a turn.
   It also names the fixed code of output that the connector doesn't know or can't read.
   It never includes program output.
