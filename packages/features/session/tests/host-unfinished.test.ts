@@ -72,6 +72,7 @@ function writer(root?: string, target = execution, base = revision, provider?: s
   let captured: { tracked: string; added: string } | undefined;
   const engine = {
     unreadable: false,
+    oversized: false,
     captures: 0,
     ignoredBytes: 0,
     rejectPatch: false,
@@ -111,6 +112,9 @@ function writer(root?: string, target = execution, base = revision, provider?: s
       expect(argv[8]).toBe(command.workdir);
       expect(readFileSync(join(workspace, ".git", "config"), "utf8")).toBe("fresh");
       if (engine.unreadable) exitCode = 1;
+      else if (engine.oversized) exitCode = 83;
+      else if (!existsSync(join(path, "new")) && readFileSync(join(path, "tracked"), "utf8") === "base")
+        output = Buffer.from("0\n");
       else if (engine.ignoredBytes && /^\s*workspace_git add (?:.* )?(?:-f|--force)(?: |$)/m.test(argv[4] ?? ""))
         output = Buffer.alloc(engine.ignoredBytes);
       else {
@@ -123,6 +127,8 @@ function writer(root?: string, target = execution, base = revision, provider?: s
           `${Buffer.byteLength(patch)} ${Buffer.byteLength(pack)} ${revision}\n${pack}${patch}tracked\0${tracked}\0new\0${added}\0`,
         );
       }
+    } else if (argv.includes("--porcelain=v1")) {
+      output = existsSync(extra) ? Buffer.from("?? new\0") : undefined;
     } else if (argv[0] === "git" && argv[1] === "apply") {
       expect(stdin).toBeInstanceOf(Uint8Array);
       const { tracked, added } = JSON.parse(Buffer.from(stdin as Uint8Array).toString());
@@ -346,14 +352,13 @@ describe("unfinished writer work", () => {
       ).toMatchObject({ variant: "completed" });
       expect(next.steps.includes("restore")).toBe(continued || scenario === "refused");
       expect(next.errors).toContain(continued ? "conversation_resumed" : "conversation_replaced");
-      expect(next.inputs).toHaveLength(1);
+      expect(next.inputs).toHaveLength(scenario === "missing files" ? 1 : 2);
+      if (scenario !== "missing files") expect(next.inputs[1]?.objective.text).toContain('"new"');
       expect(next.inputs[0]?.objective.text).toContain(
         continued ? "Continue the same task from your saved conversation" : "A new agent took over because",
       );
       expect(next.inputs[0]?.objective.text.includes(objections.text)).toBe(!continued);
-      expect(next.inputs[0]?.objective.text.includes(earlier.objection)).toBe(
-        !continued && scenario !== "missing files",
-      );
+      expect(next.inputs[0]?.objective.text.includes(earlier.objection)).toBe(!continued);
       expect(status.report(retry)?.line).toContain(continued ? "continued its conversation" : "A new agent took over");
       if (scenario === "refused") {
         expect(next.steps.indexOf("close refusal")).toBeGreaterThan(next.steps.indexOf("restore"));
@@ -417,6 +422,7 @@ describe("unfinished writer work", () => {
     next.state.turn = async function* () {
       yield { type: "session.started", nativeSessionId: "native", cliVersion: next.pins.cliVersion };
       nativeOutput += 5;
+      rmSync(next.extra, { force: true });
       yield { type: "usage", quality: "exact", inputTokens: 10, cachedTokens: 0, outputTokens: 5 };
       yield { type: "turn.completed", stopReason: "end" };
     };
@@ -533,7 +539,7 @@ describe("unfinished writer work", () => {
     await host.ready();
     next.restored();
     await host.run(retry);
-    expect(next.inputs.at(-1)?.objective.text).toContain("in /workspace as uncommitted changes");
+    expect(next.inputs[0]?.objective.text).toContain("in /workspace as uncommitted changes");
   });
 
   // Why: Parking renames the workspace and must leave the saved conversation usable there.
@@ -732,6 +738,78 @@ describe("unfinished writer work", () => {
     await (await next.open()).ready();
     expect(readFileSync(next.file, "utf8")).toBe("committed");
     expect(readFileSync(next.extra, "utf8")).toBe("uncommitted");
+  });
+
+  it("parks new files that the writer leaves uncommitted after its correction", async () => {
+    const first = writer();
+    const host = await first.open();
+    await host.ready();
+    first.edit();
+
+    const result = await host.run(execution);
+    expect(result).toMatchObject({ variant: "completed", turnOutcome: "result" });
+    expect(result.wipCommit).toBeUndefined();
+    expect(first.inputs[1]?.objective.text).toContain('New files are still uncommitted:\n"new"');
+    expect(first.errors).toContain("new_files_uncommitted");
+    const [kept] = first.kept();
+    if (!kept) expect.unreachable();
+    expect(readFileSync(join(kept, "new"), "utf8")).toBe("uncommitted");
+
+    const next = writer(first.root, retry);
+    await (await next.open()).ready();
+    next.restored();
+  });
+
+  it("names the kept copy when its changes exceed the handoff limit", async () => {
+    const first = writer();
+    const host = await first.open();
+    await host.ready();
+    first.edit();
+    await host.end();
+
+    const next = writer(first.root, retry);
+    next.engine.oversized = true;
+    const interrupted = await next.open();
+    await interrupted.ready();
+    await interrupted.end();
+
+    const resumed = writer(first.root, third);
+    const nextHost = await resumed.open();
+    await nextHost.ready();
+    resumed.state.turn = async function* () {
+      resumed.edit("second oversized copy");
+      writeFileSync(resumed.extra, "second oversized file");
+      yield { type: "error", errorClass: "transient", detail: "container_lost" };
+    };
+    await expect(nextHost.run(third)).rejects.toMatchObject({ type: "turn_lost" });
+    const kept = resumed.kept().find((path) => readFileSync(join(path, "tracked"), "utf8") === "committed");
+    if (!kept) expect.unreachable();
+    expect(resumed.inputs[0]?.objective.text).toContain("exceeded the handoff size limit");
+    expect(resumed.inputs[0]?.objective.text).toContain(
+      `kept/${dirname(kept).split("/").at(-1)}/${kept.split("/").at(-1)}`,
+    );
+    expect(readFileSync(join(kept, "new"), "utf8")).toBe("uncommitted");
+    await nextHost.end();
+
+    const fourth = { ...retry, fence: { ...retry.fence, generation: 4 }, logicalTurn: turn(4) };
+    const last = writer(first.root, fourth);
+    last.engine.oversized = true;
+    const lastHost = await last.open();
+    await lastHost.ready();
+    expect(last.engine.captures).toBe(1);
+    expect(readFileSync(last.file, "utf8")).toBe("base");
+    await lastHost.run(fourth);
+    const second = last.kept().find((path) => readFileSync(join(path, "tracked"), "utf8") === "second oversized copy");
+    if (!second) expect.unreachable();
+    expect(dirname(second)).toBe(dirname(kept));
+    expect(last.inputs[0]?.objective.text).toContain("exceeded the handoff size limit");
+    expect(last.inputs[0]?.objective.text).toContain(
+      `kept/${dirname(second).split("/").at(-1)}/${second.split("/").at(-1)}`,
+    );
+    expect(readFileSync(join(second, "new"), "utf8")).toBe("second oversized file");
+    const earlier = last.kept().find((path) => readFileSync(join(path, "tracked"), "utf8") === "committed");
+    if (!earlier) expect.unreachable();
+    expect(readFileSync(join(earlier, "new"), "utf8")).toBe("uncommitted");
   });
 
   it("retains an unreadable workspace for the next recovery attempt", async () => {
@@ -1101,6 +1179,31 @@ describe("unfinished writer work", () => {
     await (await other.open()).ready();
     expect(readFileSync(other.file, "utf8")).toBe("base");
     expect(other.kept()).toHaveLength(1);
+  });
+
+  it.each(["capture", "restore"] as const)("names inherited work after a failed %s", async (failure) => {
+    const first = writer();
+    const host = await first.open();
+    await host.ready();
+    first.edit("first run");
+    await host.end();
+
+    const target = anotherRun("another-run");
+    const next = writer(first.root, target);
+    next.engine.unreadable = failure === "capture";
+    next.engine.rejectPatch = next.engine.rejectTree = failure === "restore";
+    const nextHost = await next.open();
+    await nextHost.ready();
+    expect(readFileSync(next.file, "utf8")).toBe("base");
+    const [kept] = next.kept();
+    if (!kept) expect.unreachable();
+    expect(readFileSync(join(kept, "new"), "utf8")).toBe("uncommitted");
+
+    await nextHost.run(target);
+    expect(next.inputs[0]?.objective.text).toContain("The inherited workspace could not be safely read or restored");
+    expect(next.inputs[0]?.objective.text).toContain(
+      `kept/${dirname(kept).split("/").at(-1)}/${kept.split("/").at(-1)}`,
+    );
   });
 
   it("starts clean when an earlier run's files can't be used, and hands on only its own", async () => {

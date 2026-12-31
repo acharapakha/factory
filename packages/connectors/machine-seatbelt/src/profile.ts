@@ -4,6 +4,8 @@ export interface MachineSpec {
   readonly home: string;
   readonly temp: string;
   readonly toolchains: readonly string[];
+  /** The run's skills, which a command may read but not change. */
+  readonly skills?: string;
   readonly marker: string;
   /** The only TCP ports of this machine that a command may connect to: the proxy's and the project's own. */
   readonly localPorts: readonly number[];
@@ -25,9 +27,9 @@ const system =
 const subpaths = (paths: readonly string[]) => paths.map((p) => `(subpath "${p}")`).join(" ");
 
 export function machineProfile(spec: MachineSpec, appleFolders?: readonly [string, string]): string {
-  const { workspace, cache, home, temp, marker, apple } = spec;
+  const { workspace, cache, home, temp, marker, skills, apple } = spec;
   const writable = [workspace, cache, home, temp];
-  const readable = [...system.split(" "), ...spec.toolchains];
+  const readable = [...system.split(" "), ...spec.toolchains, ...(skills ? [skills] : [])];
   if (apple) {
     if (!appleFolders?.every((p) => p.startsWith("/private/"))) throw new Error("Missing Apple folders");
     writable.push(...appleFolders);
@@ -37,6 +39,8 @@ export function machineProfile(spec: MachineSpec, appleFolders?: readonly [strin
     if (!p.startsWith("/") || /["\\\r\n\0]|\/(?:\.{1,2})?(?:\/|$)/.test(p)) throw new Error("Invalid profile path");
   }
   if ([...readable, ...writable].some((p) => inside(p, marker))) throw new Error("Marker must be private");
+  if (skills && writable.some((p) => inside(p, skills) || inside(skills, p)))
+    throw new Error("Skills must be outside the writable folders");
   return `(version 1)(deny default)
 (allow process-exec process-fork sysctl-read user-preference-read)
 (allow process-info* (target same-sandbox))

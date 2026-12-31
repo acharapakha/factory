@@ -78,6 +78,7 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
   const callers: Record<string, ClientPrincipal> = {
     owner: person,
     chat,
+    agent: { ...chat, origin: "run" },
     program,
     elsewhere,
     "second-chat": { ...chat, principalScopeId: "second-chat" },
@@ -285,7 +286,7 @@ configuration:
   // Why: whoever may ask can bring the factory to a repository. The answer must also be true after a crash.
   it("the owner and their chat ask for a project, and nobody else can", async () => {
     const { ask, as, files, folder } = await setup();
-    for (const who of ["program", "elsewhere", "stranger", "chat-of-stranger", "unverified"]) {
+    for (const who of ["agent", "program", "elsewhere", "stranger", "chat-of-stranger", "unverified"]) {
       await expect(ask(who), who).rejects.toMatchObject({ problem: { code: "access_denied" } });
       await expect(as(who).listInstanceProjects(), who).rejects.toMatchObject({ problem: { code: "access_denied" } });
     }
@@ -295,14 +296,27 @@ configuration:
     const requestId = randomUUID();
     const answer = await ask("owner", { requestId });
     expect(files().length, "stored before the answer").toBe(1);
-    expect({ ...answer, since: "" }).toStrictEqual({ requestId, name: "docs", state: "checking", since: "" });
+    expect(answer).toStrictEqual({ requestId, name: "docs", state: "checking", since: answer.since, internet: "open" });
     // The same ID from another login is another request, and the file says who asked.
-    await ask("chat", { requestId, name: "site" });
+    expect((await ask("chat", { requestId, name: "site" })).internet).toBe("listed");
     const stored = files().map((file) => JSON.parse(readFileSync(join(folder, file), "utf8")));
-    expect(stored.map(({ name, principalScopeId }) => [name, principalScopeId]).sort()).toStrictEqual([
-      ["docs", "holder"],
-      ["site", "chat-of-holder"],
+    expect(stored.map(({ name, principalScopeId: by, internet }) => [name, by, internet]).sort()).toStrictEqual([
+      ["docs", "holder", "open"],
+      ["site", "chat-of-holder", "listed"],
     ]);
+  });
+
+  it("an owner retry keeps the first decision, including a request from before the open default", async () => {
+    const { ask, folder } = await setup();
+    for (const internet of [undefined, "listed", "open"]) {
+      const requestId = randomUUID();
+      const identity = { instanceId: "instance-1", principalScopeId: "holder", requestId };
+      const file = join(folder, `${digestOf(identity).slice(7)}.request.json`);
+      const original = JSON.stringify({ ...identity, ...docs, name: "docs", since, internet });
+      writeFileSync(file, original, { mode: 0o600 });
+      expect(await ask("owner", { requestId })).toMatchObject({ since, internet: internet ?? "listed" });
+      expect(readFileSync(file, "utf8")).toBe(original);
+    }
   });
 
   it("only the verified owner can approve project hosts", async () => {
@@ -323,6 +337,8 @@ configuration:
     expect(owner?.problem).toMatchObject({ missingHosts: allowedHosts });
 
     const approval = await ask("owner", { allowedHosts });
+    expect(approval.internet).toBe("listed");
+    expect((await ask("owner", { allowedHosts: [] })).internet).toBe("listed");
     const stored = files().map((file) => JSON.parse(readFileSync(join(folder, file), "utf8")));
     expect(stored.find(({ requestId }) => requestId === approval.requestId)?.allowedHosts).toStrictEqual(allowedHosts);
     await expect(ask("owner", { requestId: approval.requestId, allowedHosts: [] })).rejects.toMatchObject({

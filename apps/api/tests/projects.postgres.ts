@@ -937,7 +937,7 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
   return { secrets, credentials, env, code, review };
 }
 
-async function find(first: string, linearTeam = "Docs", conditions?: Conditions, allowedHosts?: string[]) {
+async function find(first: string, linearTeam = "Docs", conditions?: Conditions, access?: "open" | string[]) {
   const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
   if (!login.ok) expect.unreachable();
   const {
@@ -954,7 +954,7 @@ async function find(first: string, linearTeam = "Docs", conditions?: Conditions,
     repository: "octo/docs",
     linearTeam,
     since: new Date().toISOString(),
-    ...(allowedHosts && { allowedHosts }),
+    ...(access === "open" ? { internet: "open" } : { allowedHosts: access }),
   };
   writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
   const draft = join(root, `${key}.draft.yaml`);
@@ -3403,17 +3403,20 @@ if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo
     expect(result.stdout).toMatch(/^\+new$/m);
   });
 
-  it("find refuses missing package hosts and writes only the owner's approvals into the draft", async () => {
+  it("find requires package hosts only for listed access", async () => {
     const { file, run } = project("first");
     await run();
     const packageHosts = ["registry.npmjs.org"];
-    const blocked = await find(file, "Docs", { packageHosts });
+    const open = await find(file, "Docs", { packageHosts }, "open");
+    expect((await readDraft(open.draft)).launch.internet).toBe("open");
+
+    const blocked = await find(file, "Docs", { packageHosts }, []);
     expect(blocked.found).toStrictEqual({ ok: false, code: "package_hosts_missing", missingHosts: packageHosts });
     expect(existsSync(blocked.draft)).toBe(false);
 
     const approved = await find(file, "Docs", { packageHosts }, packageHosts);
     expect(approved.found).toMatchObject({ ok: true, packageHosts, approvedHosts: packageHosts });
-    expect((await readDraft(approved.draft)).launch.allowedHosts).toStrictEqual(packageHosts);
+    expect((await readDraft(approved.draft)).launch).toMatchObject({ internet: "listed", allowedHosts: packageHosts });
   });
 
   it("find changes the repository and team while keeping review, profiles and effective denies", async () => {
@@ -3489,6 +3492,7 @@ helpers: true
       reviewApproval: true,
       helpers: false,
       criticalPaths: ["**/keys/**"],
+      internet: "listed",
       allowedHosts: [],
     });
     const missing = await find(file, "Other");

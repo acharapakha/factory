@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants, open, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { findGitHubProject } from "@acharapakha/factory-connectors/github";
+import { findGitHubProject, findGitHubRepository } from "@acharapakha/factory-connectors/github";
 import { formats, validateContract, validateId } from "@acharapakha/factory-contracts";
 import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import {
@@ -207,12 +207,15 @@ export async function findProject(
   if (!parsed.ok) return answer(invalid);
   const { project } = parsed.value;
 
-  const repository = await (outside.repository ?? findGitHubProject)(request.repository);
+  const allowedHosts = request.internet === "open" ? undefined : (request.allowedHosts ?? []);
+  const lookup = allowedHosts === undefined ? findGitHubRepository : findGitHubProject;
+  const repository = await (outside.repository ?? lookup)(request.repository);
   if (!repository.ok) return answer(repository);
   const packageHosts = "packageHosts" in repository ? repository.packageHosts : [];
-  const allowedHosts = request.allowedHosts ?? [];
-  const missingHosts = packageHosts.filter((host) => !allowedHosts.includes(host));
-  if (missingHosts.length) return answer({ ok: false, code: "package_hosts_missing", missingHosts });
+  if (allowedHosts) {
+    const missingHosts = packageHosts.filter((host) => !allowedHosts.includes(host));
+    if (missingHosts.length) return answer({ ok: false, code: "package_hosts_missing", missingHosts });
+  }
   const list = outside.team ? [] : (outside.trackers ?? (await loadTrackers(env)));
   const team = outside.team ? await outside.team(request.linearTeam) : await findTrackerTeam(request.linearTeam, list);
   if (!team.ok) return answer(teamProblem(team));
@@ -234,7 +237,7 @@ export async function findProject(
     { digest: stored.digest, values: stored.snapshot.values },
     {
       projectId,
-      allowedHosts,
+      ...(allowedHosts && { allowedHosts }),
       ...(request.providers && { providers: request.providers }),
       ...connections(codeHost, tracker),
     },
@@ -251,7 +254,7 @@ export async function findProject(
     effort: (automatic ? undefined : project.model?.effort) ?? "automatic",
     workType: project.workType,
     allowedHosts: [],
-    approvedHosts: allowedHosts,
+    ...(allowedHosts && { approvedHosts: allowedHosts }),
     ...(packageHosts.length && { packageHosts }),
     skippedPaths: result.skippedPaths,
     ...(result.questionNotice && { questionNotice: result.questionNotice }),

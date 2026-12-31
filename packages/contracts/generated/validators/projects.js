@@ -6708,6 +6708,7 @@ const schema93 = {
       "x-extensible-enum": ["checking", "setting_up", "starting", "ready", "down", "refused"],
     },
     since: { $ref: "urn:factory:common:Instant:1" },
+    internet: { type: "string", enum: ["open", "listed"] },
   },
 };
 function validate39(
@@ -6919,8 +6920,41 @@ function validate39(
         errors++;
       }
     }
+    if (data.internet !== undefined) {
+      let data4 = data.internet;
+      if (typeof data4 !== "string") {
+        const err12 = {
+          instancePath: instancePath + "/internet",
+          schemaPath: "#/properties/internet/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err12];
+        } else {
+          vErrors.push(err12);
+        }
+        errors++;
+      }
+      if (!(data4 === "open" || data4 === "listed")) {
+        const err13 = {
+          instancePath: instancePath + "/internet",
+          schemaPath: "#/properties/internet/enum",
+          keyword: "enum",
+          params: { allowedValues: schema93.properties.internet.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err13];
+        } else {
+          vErrors.push(err13);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err12 = {
+    const err14 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -6928,9 +6962,9 @@ function validate39(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err12];
+      vErrors = [err14];
     } else {
-      vErrors.push(err12);
+      vErrors.push(err14);
     }
     errors++;
   }
@@ -6938,7 +6972,7 @@ function validate39(
   return errors === 0;
 }
 validate39.evaluated = {
-  props: { requestId: true, name: true, state: true, since: true },
+  props: { requestId: true, name: true, state: true, since: true, internet: true },
   dynamicProps: false,
   dynamicItems: false,
 };

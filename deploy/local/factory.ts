@@ -67,6 +67,7 @@ import { hasReleaseManifest, readBuild, sameBuild } from "./build.ts";
 import { writeClientFile } from "./client.ts";
 import { ask, type Env, forDocker, forProgram, forStack, PLAIN, pick } from "./command.ts";
 import { connectorCommand, machineConnectors } from "./connectors.ts";
+import { machineProxy } from "./gate.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, inventory, launch } from "./launch.ts";
 import {
@@ -242,6 +243,7 @@ export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.Pro
     ...p.board(project),
     p.proxy,
     p.worker(project),
+    ...p.machineProxy(project),
     p.runner(project),
   ];
 }
@@ -474,6 +476,9 @@ export function programs(
       ready: /"ready":true/,
       withinMs: 300_000,
     } satisfies Program,
+    /** Each project has its own, so it starts and ends with the project's worker and runner. */
+    machineProxy: ({ environment }: Project): Program[] =>
+      environment?.run === "machine" ? [machineProxy(cwd, proxy, plain)] : [],
     worker: (project: Project): Program => ({
       name: "worker",
       command: [node, "apps/worker/src/main.ts"],

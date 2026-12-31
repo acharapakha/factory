@@ -20,6 +20,15 @@ test("only the named local ports open, and shared folders and services are opt-i
   expect(apple).not.toMatch(/file-write\*.*tools/);
 });
 
+test("commands can read the skills but not write to them", () => {
+  const lines = machineProfile({ ...spec, skills: "/run/skills" }).split("\n");
+  const granting = lines.filter((line) => line.includes("/run/skills"));
+  expect(granting).toEqual([expect.stringMatching(/^\(allow file-read\* .*\(subpath "\/run\/skills"\)/)]);
+  for (const skills of ["/work", "/work/skills", "/", "relative", '/"'])
+    expect(() => machineProfile({ ...spec, skills })).toThrow();
+  expect(() => machineProfile({ ...spec, home: "/run/skills/home", skills: "/run/skills" })).toThrow("Skills");
+});
+
 test("paths and ports cannot inject rules or expose the marker", () => {
   for (const marker of ['/"', "/\\", "/\n", "relative", "/work/m", "/a/../work/m"])
     expect(() => machineProfile({ ...spec, marker })).toThrow();
