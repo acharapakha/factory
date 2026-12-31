@@ -78,13 +78,21 @@ describe("an open ticket after a pack update", () => {
     let saved = true;
     let routeStage = "implement";
     let roundHistory: RoundHistory | undefined;
+    let round: { traversalId: string; baseRevision: string; reason: string } | undefined;
     let startWorkspace: { headRevision: string; journalId: string; adoptable?: true } | undefined;
     const twoWriter = twoWriterKind(workTypes, workType);
     let activeEntry = original;
     const reads: Partial<db.Reads> = {
       item: async () => ({
         workType,
-        route: [{ stageId: routeStage, traversalId: stage.traversalId, ...(roundHistory && { roundHistory }) }],
+        route: [
+          {
+            stageId: routeStage,
+            traversalId: stage.traversalId,
+            ...(round && { round }),
+            ...(roundHistory && { roundHistory }),
+          },
+        ],
         status: "running",
         manifestId: stage.itemManifestRef,
         depth: 0,
@@ -229,6 +237,11 @@ describe("an open ticket after a pack update", () => {
     activeEntry = original;
     expect((await assembled(twoWriterPacks, "single-writer-restart")).roundHistory).toEqual(roundHistory);
     roundHistory = undefined;
+    round = { traversalId: stage.traversalId, baseRevision: "c".repeat(40), reason: "base_clash:src_a.ts" };
+    expect((await assembled(twoWriterPacks, "clash-restart")).rules).toStartWith(
+      "The finished change clashes with the target branch (base_clash:src_a.ts). Your only task is to resolve the conflicts",
+    );
+    round = undefined;
     saved = false;
     expect((await assembled(updatedPacks, "legacy-session")).rules).toContain(installed.description);
   });

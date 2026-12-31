@@ -38,6 +38,14 @@ export interface LaunchContent {
        * Quoted JSON finding from the reviewer's objection to that commit.
        */
       objection?: string;
+      /**
+       * The commit of that change, where it began and the local sealed copy that holds it. The host merges it into the round's clone, so that a clash shows every conflict, and applies the diff only if that fails.
+       */
+      merge?: {
+        baseRevision: string;
+        headRevision: string;
+        mirror: string;
+      };
     };
     /**
      * A sealed change of this run. Keep start as the earlier pass for comparison.
@@ -83,6 +91,10 @@ export interface LaunchContent {
      * Recreate the conflicted tree at baseRevision from this reviewed head and fullBaseRevision.
      */
     mergeHead?: string;
+    /**
+     * Where the change at mergeHead began. The target may have dropped that commit since.
+     */
+    mergeBase?: string;
     /**
      * Sealed journal or checked join holding the last reviewed commit for the comparison only.
      */
