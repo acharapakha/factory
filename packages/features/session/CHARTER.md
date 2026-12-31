@@ -469,12 +469,13 @@ The read-only researcher can also return a triage finding or a single test for t
   Resolve repository IDs to local paths and approved hosts.
   Supply skill files as relative names, executable bits and bytes.
   Use the private content store for launch, since the run has no bound bearer yet.
-- With `machine`, the host prepares only writers with a workspace, no skills and no project environment image.
+- With `machine`, the host prepares only writers with a workspace and no project environment image.
   It refuses reviews and research before creating any run resources.
   The `ready` result echoes the launch image digest even though the host skips image checks, network creation and container startup.
-  `machine.open` receives the workspace path, the attempt's private scratch folder and the proxy environment.
+  The prompt and the file tools name the run's real skills folder instead of the container's mount.
+  `machine.open` receives the workspace path, that skills folder, the attempt's private scratch folder and the proxy environment.
   For a run with allowed hosts, the host requires a local proxy and passes its port to `open`.
-  The caller supplies an OS sandbox that enforces file access and returns its command runtime and an ID for this run.
+  The caller supplies an OS sandbox that enforces file access, lets commands read but not change the skills, and returns its command runtime and an ID for this run.
   If preparation fails after opening the sandbox, the host calls `endAll` before cleanup.
   Finishing a turn, cleanup and recovery of parked work still depend on containers.
 - Provision returns the token hash.

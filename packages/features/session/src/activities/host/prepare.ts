@@ -72,7 +72,6 @@ export async function prepare(
     requireHost(!review, "machine_review_unsupported");
     requireHost(!research, "machine_research_unsupported");
     requireHost(workspace, "machine_workspace_required");
-    requireHost(!skills.length, "machine_skills_unsupported");
     requireHost(!binding.environment, "machine_environment_unsupported");
     requireHost(content.writer, "machine_writer_required");
   }
@@ -234,6 +233,7 @@ export async function prepare(
       requireHost(folders.workspace, "mount_mismatch");
       const { runtime, containerId } = await machine.open({
         workspace: folders.workspace,
+        skills: folders.skills,
         scratch: resources.scratch,
         env,
         ...(proxyPort !== undefined && { proxyPort }),

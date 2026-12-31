@@ -21,6 +21,7 @@ The connector imports the container-runtime port and Node built-ins.
 ## Interface
 
 `machineProfile` renders the rules from the specification and, for Apple tools, the two resolved user folders.
+Commands can read the optional `skills` folder but not change it, and one that overlaps a writable folder is refused.
 `checkMachine` returns a reason for unavailability or null after testing process discovery and termination.
 `machineCommands` exposes a subset of the container-runtime port for one run per instance.
 The first call to `exec` or `stop` binds the instance to a container ID and scope, and both operations refuse any other ID or scope.

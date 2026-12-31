@@ -245,11 +245,14 @@ export function ciJobs(run: typeof commands = commands, locate: (path: string) =
       globs: ["images/**", "packages/connectors/container-docker/**", "packages/ports/src/container-runtime/**"],
     },
     images: {
-      proves: "The sandbox runs the host, proxy and workspace tools, including the ports tests.",
+      proves:
+        "The sandbox runs the host, proxy and workspace tools, including the ports tests. The proxy runs on the host.",
       globs: [
         "images/**",
         host,
         "apps/proxy/src/**",
+        "deploy/local/gate.ts",
+        "deploy/local/supervisor.ts",
         "apps/runner/src/**",
         docker,
         "scripts/git-hooks.ts",
