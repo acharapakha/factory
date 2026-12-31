@@ -344,13 +344,14 @@ describe("recovery", () => {
       await expect(f.dispatch(f.request("merge"))).rejects.toThrow(/commit_failed/);
       const show = f.hide();
       f.time.value += (receipt === "needs_owner" ? 180 : 6) * MINUTE;
+      // The queue read can lag the enqueue. Recovery must recheck after an absence recorded on that read.
+      status = "not_queued";
       expect(await f.probe("merge", "reconciling")).toMatchObject({ variant: "absent", authoritative: true });
       if (receipt === "denied") {
-        status = "not_queued";
         f.store.access.revocationClear = false;
         expect(await f.dispatch(f.request("merge"))).toMatchObject({ receiptState: "denied" });
-        status = "waiting";
       }
+      status = "waiting";
       expect(receiptOf(f, "merge")).toBe(receipt);
       const before = structuredClone([f.store.op, f.store.grant]);
       await expect(roundProbe(f, "merge")).resolves.toMatchObject({ retryable: true });

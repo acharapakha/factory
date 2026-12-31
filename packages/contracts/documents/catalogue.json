@@ -2963,7 +2963,7 @@
       "family": "ship",
       "name": "RepairStart",
       "major": 1,
-      "digest": "sha256:528104ceb12318e036d5c7ffa3d1e01c915c73bfe2668f5df280e1c689161d92"
+      "digest": "sha256:16cb080f3329907ceaec5a973411815ebf1b8806fc12e069d3f2391b2ab82d97"
     },
     "urn:factory:ship:RepairVerification:1": {
       "family": "ship",
@@ -4357,7 +4357,7 @@
       "inputDigest": "sha256:b91fe026f974c5c9eea7515dc7c380f15756989f8a2c75d2f539b107239e9d1b",
       "output": ["urn:factory:ship:RepairStart:1"],
       "outputDigests": {
-        "urn:factory:ship:RepairStart:1": "sha256:528104ceb12318e036d5c7ffa3d1e01c915c73bfe2668f5df280e1c689161d92"
+        "urn:factory:ship:RepairStart:1": "sha256:16cb080f3329907ceaec5a973411815ebf1b8806fc12e069d3f2391b2ab82d97"
       },
       "identity": "requestIdentity",
       "authority": "workflowControl",

@@ -498,7 +498,7 @@ async function repairSource(tx: Tx, input: MainVerificationRequest): Promise<Rep
   const [prior] = await tx.query(sql.latestTry, REPAIR_SOURCE, itemId);
   if (prior && validateItemId(prior.itemId)) return { variant: "started", repairItemId: prior.itemId };
   const { mode, draining } = await policy(tx);
-  if (mode !== "auto" || !(await tx.query(projectActive))[0]) return refused;
+  if (mode !== "auto" || !(await tx.query(projectActive))[0]) return { variant: "refused", reason: "admission_closed" };
   if (draining) return { variant: "refused", reason: "draining" };
   const [start] = await tx.query(sql.originalStart, original.record.intakeId, itemId, true);
   if (start?.kind !== "start" || start.itemId !== itemId || start.projectId !== input.projectId) return refused;

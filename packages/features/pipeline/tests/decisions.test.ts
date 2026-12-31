@@ -252,7 +252,7 @@ describe("decisions", () => {
         expect(start(answer, 120 * minute)).toStrictEqual({ next: "red" });
       }
       expect(start({ ...drain, reason: "evidence_changed" }, 0)).toStrictEqual({ next: "recheck" });
-      expect(start({ ...drain, reason: "ineligible" }, 0)).toStrictEqual({ next: "red" });
+      expect(start({ ...drain, reason: "ineligible" }, 0)).toStrictEqual({ next: "red", exhausted: true });
     });
 
     it("repair polls slow down after one hour and one day and stop after seven days", () => {

@@ -789,7 +789,7 @@ describe("the ship stage", () => {
         const answer = await dispatch(request);
         if (request.stepId !== "merge") return answer;
         asked += 1;
-        // Every ask but the first finds the end stored, because the broker reads it there.
+        // Every ask finds the end stored, because the broker reads it there.
         stored.push(shipping && records(shipping).at(-1)?.ciWaitUntil);
         return asked === 60 ? { ...answer, receiptState: "uncertain" } : { ...answer, recoveryRef: "ci_never_started" };
       },
@@ -803,8 +803,8 @@ describe("the ship stage", () => {
       await approve(item, "appr-1");
       if ((await item.result()).lastEscalation !== "ci_never_started") expect.unreachable();
       if (!(asked > 60 && asked <= 121)) expect.unreachable(`asked ${asked} times`);
-      const [first, end, ...later] = stored;
-      expect([first, typeof end]).toStrictEqual([undefined, "string"]);
+      const [end, ...later] = stored;
+      expect(typeof end).toBe("string");
       if (!later.every((at) => at === end)) expect.unreachable();
       expect(host.sent).toStrictEqual(PREPARED);
     });
@@ -863,6 +863,62 @@ describe("the ship stage", () => {
       expect(merges).toBe(beforeAll + 1);
     });
   });
+
+  for (const result of ["merged", "removed", "unconfirmed"] as const) {
+    it(`a pause before the first queue answer still settles expiry as ${result}`, async () => {
+      const sent = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
+      const { fakes } = codeHost(["green"]);
+      const dispatch = fakes["effect.dispatch.v1"];
+      if (!dispatch) expect.unreachable();
+      await lab.item(
+        { stagePlans },
+        {
+          ...fakes,
+          "effect.dispatch.v1": async (request) => {
+            const { operationId, stepId } = request;
+            if (stepId !== "merge") return dispatch(request);
+            sent.resolve();
+            await reply.promise;
+            return {
+              operationId,
+              stepId,
+              receiptState: "proposed",
+              recoveryRef: "in_merge_queue",
+              observationRefs: [],
+            };
+          },
+          "effect.settleRound.v1": async () =>
+            result === "merged"
+              ? { variant: "present_matching", targetRef: "tgt-merge", evidenceRef: "ev-merge" }
+              : { code: result === "removed" ? "shipment_refused" : "pending", retryable: result === "unconfirmed" },
+        },
+        async (item) => {
+          await approve(item, "appr-1");
+          await sent.promise;
+          const key = crypto.randomUUID();
+          const paused = item.command({ variant: "pause" }, key);
+          await item.until("pause accepted", ({ commands }) => Object.hasOwn(commands, key));
+          reply.resolve();
+          await paused;
+          expect(records(item).find(({ toState }) => toState === "paused")?.ciWaitUntil).toBeDefined();
+          await item.sleep("3 hours");
+          await item.called("effect.settleRound.v1");
+          await item.command({ variant: "resume" });
+          if (result === "merged") {
+            expect((await item.result()).item.tag).toBe("closed");
+            expect(item.inputs("gate.recordAccepted.v1")).toHaveLength(1);
+          } else {
+            expect((await item.result()).lastEscalation).toBe(
+              result === "removed" ? "in_merge_queue" : "merge_queue_unconfirmed",
+            );
+            expect(item.inputs("gate.recordAccepted.v1")).toHaveLength(0);
+          }
+          expect(item.inputs("effect.dispatch.v1")).toHaveLength(3);
+        },
+      );
+    });
+  }
 
   // Why: a pause must hold the merge back even when CI turns green meanwhile. A resume lets it go on, but not past
   // the limit of the wait: by then nobody may expect a merge any more.

@@ -111,6 +111,7 @@ The program never puts a file into the prompt only because the prompt names it, 
   The space at the end of a finished answer isn't shown and is told in the same way.
 - After an empty answer the program asks the model again at once, without end. The fifth in a row ends the turn with `empty_answers`.
 - A call of a name that the program doesn't have is recorded as denied. Any other line about a tool of the host ends the turn with `host_tool_answered`. The lines are read to the end for this, also after another problem or a stop.
+- The connector passes over `user_input` and the `system_message` that follows it when the program resumes an interrupted conversation.
 - The program doesn't name a call of its two resource readers: the line is of the type `unknown`. It is passed over, so a host tool with such a line would not be seen here. Only the check by hand can find one.
 - After a failure the program also writes a structured line, `AGY_ERROR`, to standard error. It decides when the result doesn't name a used-up plan itself. What the model says is never searched for a cause. Known are a used-up plan with the time until its reset, too many requests, a refused or missing login, an unavailable provider and a refused model. Others are `turn_failed`.
 - An answer step outside `ACTIVE` and `DONE` counts as broken off.

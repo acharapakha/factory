@@ -483,6 +483,7 @@ export async function finishMerge(
   run.state.merge ??= { operationId };
   const { merge } = run.state;
   merge.acceptance = acceptance;
+  if (run.state.ciWaitUntil !== null && patched("clear-settled-queue-deadline")) await run.waitsForCi(null);
   if (!merge.acceptedRevisionRef || !itemEndEnabled()) {
     const accepted = await run.finish(orNull(run.call.recordAccepted(acceptance)));
     // A stored revision proves this ship only when it names the approval just used.
@@ -530,7 +531,8 @@ async function verifyMain(
           failedOnce = undefined;
           continue;
         }
-        merge.repairFailed = true;
+        if (start.next === "poll" || "exhausted" in start || !patched("keep-repair-after-temporary-refusal"))
+          merge.repairFailed = true;
         if (start.next === "red") return leave(run, "main_failed", failed(reason));
         move(run, "repair_started");
         const { repairItemId } = start;
@@ -812,9 +814,14 @@ async function dispatchAll(
   let held: { readonly attemptId: Id; readonly times: number } | undefined;
   for (let next = nextStep(plan); next !== "done"; next = nextStep(plan)) {
     if (next === "blocked") return leave(run, "operation_stopped", escalated(`operation_${plan.tag}`, approvalId));
-    // A pause holds the next step back, but not what a void means for the stage.
-    await run.waitUntil(() => state.item.tag === "running" || state.approval?.state !== "approved");
     const stepId = next.stepKey;
+    const until = deadline?.stepId === stepId ? deadline.at : undefined;
+    const settleQueue = queued && until !== undefined && patched("settle-expired-merge-queue");
+    // A pause holds the next send back. An expired queue still needs to be settled.
+    await run.waitUntil(
+      () => state.item.tag === "running" || state.approval?.state !== "approved",
+      settleQueue ? Math.max(0, until - now()) : undefined,
+    );
     const digest = authority.digestOf(stepId);
     const step = proposal.steps.find((step) => step.stepId === stepId);
     const targetRef = step?.targetRef;
@@ -833,12 +840,26 @@ async function dispatchAll(
       if (queued) await orNull(dispatch(uuid4()));
       return lost();
     }
-    const until = deadline?.stepId === stepId ? deadline.at : undefined;
     if (until !== undefined && now() >= until) {
+      if (settleQueue) {
+        const proof = await run.finish(orNull(run.call.settleRound({ operationId, stepId, scope })));
+        if (proof && "variant" in proof && proof.variant === "present_matching" && proof.targetRef === targetRef) {
+          apply(stepId, { type: "queued_merge_verified" });
+          move(run, "all_steps_verified");
+          return "complete";
+        }
+        if (proof && "code" in proof && proof.code === "shipment_refused")
+          return leave(run, "wait_exhausted", escalated(IN_MERGE_QUEUE, approvalId));
+        // Keep the stored deadline so round recovery can retry settlement.
+        move(run, "wait_exhausted");
+        return escalated("merge_queue_unconfirmed", approvalId);
+      }
       return leave(run, "wait_exhausted", escalated(awaited ? reported(awaited) : "ci_wait_exhausted", approvalId));
     }
-    // Stored again after a call that never left: the broker reads there until when it may send.
-    if (until !== undefined) await run.waitsForCi(until);
+    // A merge can enter the queue before it answers. Store its deadline before allowing the send.
+    const timedMerge = stepId === mergeStepId && patched("persist-merge-deadline-before-dispatch");
+    const dispatchUntil = until ?? (timedMerge ? ((now() + CI_WAIT.maxMs) as Instant) : undefined);
+    if (dispatchUntil !== undefined) await run.waitsForCi(dispatchUntil);
     // Not `during`: a cancel must not leave between the dispatch and what is known of it.
     const dispatchAttemptId = held?.attemptId ?? uuid4();
     const dispatched = await orFailure(dispatch(dispatchAttemptId));
@@ -854,6 +875,10 @@ async function dispatchAll(
       // Whether it was sent is not known, and the broker only probes what it knows to be sent.
       for (const event of unanswered(now())) apply(stepId, event);
       const failure = "failure" in dispatched ? dispatched.failure : "unanswered";
+      if (timedMerge) {
+        move(run, "operation_stopped");
+        return escalated(`dispatch_${failure}`, approvalId);
+      }
       return leave(run, "operation_stopped", escalated(`dispatch_${failure}`, approvalId));
     }
     const receipt = answer.receiptState;
@@ -875,7 +900,7 @@ async function dispatchAll(
       held = undefined;
       awaited = answer.recoveryRef;
       queued ||= awaited === IN_MERGE_QUEUE;
-      const at = until ?? ((now() + CI_WAIT.maxMs) as Instant);
+      const at = dispatchUntil ?? ((now() + CI_WAIT.maxMs) as Instant);
       deadline = { stepId, at };
       await run.waitsForCi(at);
       const wait = Math.min(CI_WAIT.pollMs, at - now());
@@ -943,8 +968,17 @@ async function dispatchAll(
       return leave(run, "operation_stopped", escalated(`dispatch_answer_${receipt}`, approvalId));
     for (const event of events) apply(stepId, event);
     awaited = undefined;
-    await run.waitsForCi(null);
+    if (!timedMerge || receipt !== "uncertain") await run.waitsForCi(null);
     await prove(run, scope, operationId, { stepId, targetRef }, () => plan, apply);
+    if (timedMerge && receipt === "uncertain") {
+      const tag = plan.steps.find((step) => step.stepKey === stepId)?.receipt.tag;
+      if (tag === "verified") await run.waitsForCi(null);
+      if (tag === "proposed" && dispatchUntil !== undefined) deadline = { stepId, at: dispatchUntil };
+      if (nextStep(plan) === "blocked") {
+        move(run, "operation_stopped");
+        return escalated(`operation_${plan.tag}`, approvalId);
+      }
+    }
   }
   move(run, mergeStepId ? "all_steps_verified" : "published");
   return "complete";

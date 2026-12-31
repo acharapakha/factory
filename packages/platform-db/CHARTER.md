@@ -216,7 +216,11 @@ The machine definitions live in `machines/` and their generated tables live in `
   A refusal creates no command receipt or intake.
 - `readAdmission(context)` reads `mode`, `maxOpen`, `revision`, `draining` and every open item (`activeItemIds`, oldest first, including deliveries and merged items that wait without a place) on one snapshot. The defaults are manual, one, revision zero and open. Inactive projects always report draining. Starts waiting for the relay, paused items, items stopping and delivered items under observation still count. An empty list alone cannot certify shutdown.
 - `changeAdmission(context, request, resultingRef)` takes the same lock as a start. A verified owner can change `{ mode, maxOpen }` with `SetAdmission` or `{ draining }` with `DrainAdmission`. Each leaves the other fields alone. A change to `maxOpen` takes the label lock after the start lock to order it with grants. A change advances the revision. The resulting reference carries that revision in the stored command receipt. Lowering the limit leaves existing work alone.
-- `readRepairSource` checks the accepted revision, original admission and project policy. `submitRepair` repeats the checks under the start lock. A repair uses the original item as its synthetic source object and can exceed the open limit. It queues with returns for the next agent.
+- `readRepairSource` checks the accepted revision, original admission and project policy.
+  Manual admission and an inactive project temporarily block a repair.
+  `submitRepair` repeats the checks under the start lock.
+  A repair uses the original item as its synthetic source object and can exceed the open limit.
+  It queues with returns for the next agent.
 - `readOpenIntake(context)` gives the intake of the project's oldest open item, if there is one.
 - `isOwner(context)` tells an owner of the project from a member. `readsAsOwner(context)` is also true for a chat of the owner. Only a read may ask it. `listProjects(client)` of `openRepositories` gives the projects the client has a grant on, without the reserved one. With the second argument, `sponsor`, a login issued on behalf of that person gets the projects that person owns. A connector gets none.
 - A pending start keeps the ticket open and shows as received until the first transition.
