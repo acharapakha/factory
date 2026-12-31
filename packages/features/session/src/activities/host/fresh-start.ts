@@ -7,7 +7,7 @@ import type { Resources } from "./cleanup.ts";
 import { FINISHED_REF } from "./materialize.ts";
 import type { OutputHost } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
-import { Refusal, requireHost } from "./private.ts";
+import { interruption, Refusal, requireHost } from "./private.ts";
 import { scan, withhold } from "./scan.ts";
 import { reportWork } from "./unfinished.ts";
 import { type CommandEnd, commandRunner, type Sandbox, workspaceRoot } from "./workspace-tools/container.ts";
@@ -34,6 +34,7 @@ export async function workspaceChanges(box: Sandbox, signal: AbortSignal) {
     },
     signal,
   );
+  if (end.kind === "cancelled") throw interruption(signal);
   requireHost(
     end.kind === "exited" && end.exitCode === 0 && !end.outOfMemory && !end.output.dropped,
     "carried_work_unreadable",
@@ -218,10 +219,35 @@ function recoveryFailure(end: CommandEnd | undefined) {
   return reason === "another reason" && end?.kind === "exited" ? `Git exited with code ${end.exitCode}` : reason;
 }
 
+// Git interpolates unquoted paths (even ones containing newlines) and sometimes file contents.
+// Keep only known diagnostic text. Never copy the argument between it and the system error.
+function gitDiagnostic(output: Buffer) {
+  const line = /^(fatal|error): [^\r\n]+/m.exec(output.toString())?.[0];
+  if (!line) return;
+  const entry = /^(error: Entry) .+ (not uptodate|would be overwritten by merge)\. Cannot merge\.$/.exec(line);
+  if (entry) return `${entry[1]} <path> ${entry[2]}. Cannot merge.`;
+  const path =
+    /^(?:fatal|error): (?:unable to|cannot|could not|failed to) (?:create(?: file)?|open|unlink(?: old)?|stat|write(?! new index file)|read) /i.exec(
+      line,
+    );
+  if (path) {
+    const cause =
+      /: (?:File exists|Permission denied|Operation not permitted|No such file or directory|Device or resource busy|No space left on device|Read-only file system|Input\/output error)\.?$/.exec(
+        line,
+      );
+    return `${path[0]}<path>${cause?.[0] ?? ""}`;
+  }
+  return /^(?:fatal|error): (?:bad (?:tree )?object|not a tree object|not a valid object name|failed to unpack tree object|invalid object|index file corrupt|unable to write new index file|unpack-objects failed|pack signature mismatch|early EOF|not a git repository|detected dubious ownership in repository|unable to checkout working tree)\b/i.exec(
+    line,
+  )?.[0];
+}
+
 function treeFailure(end: CommandEnd | undefined) {
   if (end?.kind === "exited" && !end.outOfMemory) {
     if (end.exitCode === 81) return "an unmerged path could not be represented as a text conflict";
     if (end.exitCode === 82) return "a new capture would omit or change restored files";
+    const diagnostic = gitDiagnostic(end.output.head);
+    if (diagnostic) return diagnostic;
   }
   return recoveryFailure(end);
 }

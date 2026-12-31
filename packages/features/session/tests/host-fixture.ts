@@ -393,6 +393,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
     return {
       calls,
       pins: host.pins,
+      stopping: host.stopping,
       observeAgents: host.observeAgents,
       retryUsage: host.retryUsage,
       check,

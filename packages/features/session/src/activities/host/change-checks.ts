@@ -19,8 +19,8 @@ const STORED_LINES = 20;
 
 // Keep the container's proxy and certificates. Personal settings and caches belong to one invocation only.
 // The installed pnpm must work offline even when the pinned version isn't in the new home.
-// It lies in the agent's home: /tmp runs no programs, and some packages load native code from a cache in the home.
-const freshHome = `HOME=$(mktemp -d "$HOME/check.XXXXXXXXXX") || exit 1
+// The machine supplies a private TMPDIR. In a container /tmp runs no programs, so use the agent's home.
+const freshHome = (parent: "$TMPDIR" | "$HOME") => `HOME=$(mktemp -d "${parent}/check.XXXXXXXXXX") || exit 1
 export HOME
 trap 'rm -rf -- "$HOME"' EXIT
 mkdir "$HOME/tmp" || exit 1
@@ -108,10 +108,11 @@ export async function runChangeChecks(
   signal: AbortSignal,
 ): Promise<Ran | undefined> {
   const runner = commandRunner(box);
+  const wrapper = freshHome(box.runtime.endAll ? "$TMPDIR" : "$HOME");
   const until = Date.now() + LIMIT_MS;
 
   const exec = (program: string[], limitMs: number, head = 0, tail = 0) => {
-    const argv = ["bash", "-c", freshHome, "check", ...program];
+    const argv = ["bash", "-c", wrapper, "check", ...program];
     return runner.run({ argv, limitMs, keep: { head, tail } }, signal);
   };
   const git = (...args: string[]) => exec([...prepareGit, ...args], GIT_LIMIT_MS, 1024 * 1024);

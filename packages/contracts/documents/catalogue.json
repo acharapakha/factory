@@ -2369,13 +2369,13 @@
       "family": "session",
       "name": "JournalRef",
       "major": 1,
-      "digest": "sha256:90e68aa3b7985140ce859411136b0f703224352fd33e916e47c4d70938ec546c"
+      "digest": "sha256:c631498a611ddcbdf4be8789ef79cdf0fd34168fa2c2746dee1c11a0dec9c534"
     },
     "urn:factory:session:JournalRequest:1": {
       "family": "session",
       "name": "JournalRequest",
       "major": 1,
-      "digest": "sha256:4bffef3745d8205907e08b25fe0bd7e2fed8108f8c424d9788d6779f87593517"
+      "digest": "sha256:e2117fc61da7c652b0139973a227f20fc9e111c6a5e147aac57b8f0842f8366f"
     },
     "urn:factory:session:LaunchContent:1": {
       "family": "session",
@@ -5993,10 +5993,10 @@
       "callers": ["session.RunWorkflow", "recovery.ReconcileWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:JournalRequest:1",
-      "inputDigest": "sha256:4bffef3745d8205907e08b25fe0bd7e2fed8108f8c424d9788d6779f87593517",
+      "inputDigest": "sha256:e2117fc61da7c652b0139973a227f20fc9e111c6a5e147aac57b8f0842f8366f",
       "output": ["urn:factory:session:JournalRef:1"],
       "outputDigests": {
-        "urn:factory:session:JournalRef:1": "sha256:90e68aa3b7985140ce859411136b0f703224352fd33e916e47c4d70938ec546c"
+        "urn:factory:session:JournalRef:1": "sha256:c631498a611ddcbdf4be8789ef79cdf0fd34168fa2c2746dee1c11a0dec9c534"
       },
       "identity": "none",
       "authority": "workflowControl",

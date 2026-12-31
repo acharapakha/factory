@@ -572,6 +572,7 @@ describe("host journal", () => {
         throw new Error(f.root);
       };
       f.state.turn = async function* () {
+        await a.stopping();
         writing = true;
         yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
         yield { type: "turn.completed", stopReason: "end" };
@@ -601,6 +602,7 @@ describe("host journal", () => {
       const visible = await a.read();
       if (!(visible.variant === "found")) expect.unreachable();
       expect(visible.phase).toBe(cut === "directory" ? "completed" : "started");
+      expect(visible.stoppedByFactory).toBe(cut === "directory" ? undefined : true);
       expect(visible.result?.variant).toBe(cut === "directory" ? "completed" : undefined);
     });
   }
