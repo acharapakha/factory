@@ -3280,6 +3280,11 @@ const GROWING_ANSWERS = {
     since: true,
     internet: true,
   } satisfies Fields<RequestProjectResult>,
+  // Its schema doesn't look inside a setting's `value`, so no rule can tell a known field there from a newer one.
+  "urn:factory:settings:ProjectEffectiveSettings:1": {
+    projectId: true,
+    settings: { key: true, origin: true, memberOrigins: true, overridden: { member: true, origin: true } },
+  },
 } as const;
 
 /** The value without what this version doesn't know. No rule can say what a newer field means. */

@@ -236,7 +236,6 @@ describe("sdk", () => {
       fresh(order),
       fresh({ ...order, projectId: "other" }),
       fresh({ ...order, next: { variant: "ordered", itemIds: ["item-1"] } }),
-      fresh({ ...order, next: { variant: "undecided", itemIds: ["item-2"] } }),
       fresh({ ...order, holder: { variant: "held", itemId: "item-1", stageId: "ship" } }),
       Response.json(order),
     );
@@ -244,7 +243,7 @@ describe("sdk", () => {
     expect<unknown>(await client.getDeliveryOrder()).toStrictEqual(order);
     expect(requests[0]?.url).toBe(`${baseUrl}/v1/projects/proj-1/delivery-order`);
     if (requests[0]?.cache !== "no-store") expect.unreachable();
-    for (let i = 0; i < 5; i++) await expect(client.getDeliveryOrder()).rejects.toThrow(/Invalid API response/);
+    for (let i = 0; i < 4; i++) await expect(client.getDeliveryOrder()).rejects.toThrow(/Invalid API response/);
   });
 
   // Why: the outer item alone cannot vouch for the agent's text or its origin.
@@ -403,7 +402,8 @@ describe("sdk", () => {
 
     expect<unknown>(await client.listWorkWithTicketUrls({}, { onAgentReports })).toStrictEqual(page);
     expect(onAgentReports).toHaveBeenCalledWith([report]);
-    await expect(client.listWork()).rejects.toThrow("Invalid API response");
+    // The other list doesn't know the addresses. It is read all the same.
+    expect<unknown>(await client.listWork()).toStrictEqual(page);
     expect<unknown>(await client.listWork()).toStrictEqual(original);
     expect(requests.map(({ url }) => url)).toStrictEqual([
       `${baseUrl}/v1/projects/proj-1/work-with-ticket-urls`,
@@ -597,7 +597,9 @@ describe("sdk", () => {
       const response = new Response(body, { status, headers: { "content-type": media } });
       const json = spyOn(response, "json");
       replies(response);
-      await expect(client.getCommand("cmd-1")).rejects.toMatchObject({ message: `Invalid ${kind} response` });
+      await expect(client.getCommand("cmd-1")).rejects.toMatchObject({
+        message: `Invalid ${kind} response to GetCommand`,
+      });
       expect(json.mock.calls.length).toBe(0);
       if (!cancelled) expect.unreachable();
     }
@@ -612,7 +614,9 @@ describe("sdk", () => {
       new Response(null, { status: 204 }),
     );
     for (const kind of ["problem", "API", "API"])
-      await expect(client.getCommand("cmd-1")).rejects.toMatchObject({ message: `Invalid ${kind} response` });
+      await expect(client.getCommand("cmd-1")).rejects.toMatchObject({
+        message: `Invalid ${kind} response to GetCommand`,
+      });
   });
 
   // Why: A response for another target cannot be trusted even after successful decoding.
@@ -724,7 +728,7 @@ describe("sdk", () => {
       { ...gap, rows: [{ ...row, call: 2 }] },
       { ...gap, rows: [{ ...row, tool: "private/path" }] },
       { ...gap, rows: [{ ...row, call: 0 }] },
-      ...["role", "turn", "phase", "status", "callId"].map((key) => ({ ...gap, rows: [{ ...row, [key]: "private" }] })),
+      ...["elapsedMs", "phase", "status"].map((key) => ({ ...gap, rows: [{ ...row, [key]: "private" }] })),
     ];
     const rejected = [Response.json(gap), ...invalid.map(uncached)];
     replies(uncached(gap), ...rejected);

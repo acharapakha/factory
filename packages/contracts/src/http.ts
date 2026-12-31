@@ -5,6 +5,7 @@ import { validateVersionsResponse } from "../generated/validators/bootstrap.js";
 import { validateCommandReceipt } from "../generated/validators/commands.js";
 import { validateCommandId, validateId, validateInstant, validateRunId } from "../generated/validators/common.js";
 import { validateWorkProgress, validateWorkReview } from "../generated/validators/work.js";
+import { knownAnswer, type Validator } from "./answer.ts";
 import { uuid } from "./formats.ts";
 import { decodeProblemCore } from "./problems.ts";
 import { checkRules } from "./rules.ts";
@@ -108,14 +109,15 @@ function readTakeoverDetails(value: unknown, projectId: string, itemId: string):
       folders: savedFolders,
     } = value as Record<string, unknown>;
     const actor = asTakeoverActor(savedActor);
-    const progress = { projectId, itemId, pullRequest };
+    const progress = knownAnswer(validateWorkProgress, { projectId, itemId, pullRequest });
+    const lastReview = review === null ? null : knownAnswer(validateWorkReview, review);
     if (
       !actor ||
       !validateInstant(at) ||
       (branch !== null && (typeof branch !== "string" || /[\p{Cc}\p{Cf}]/u.test(branch))) ||
-      !validateWorkProgress(progress) ||
-      (review !== null &&
-        (!validateWorkReview(review) || review.projectId !== projectId || review.itemId !== itemId)) ||
+      !progress ||
+      lastReview === undefined ||
+      (lastReview && (lastReview.projectId !== projectId || lastReview.itemId !== itemId)) ||
       !Array.isArray(savedFolders)
     )
       return;
@@ -138,7 +140,7 @@ function readTakeoverDetails(value: unknown, projectId: string, itemId: string):
         });
       }
     }
-    return { actor, at, branch, pullRequest: progress.pullRequest, review, folders };
+    return { actor, at, branch, pullRequest: progress.pullRequest, review: lastReview, folders };
   } catch {
     return;
   }
@@ -204,8 +206,9 @@ function deadline(client: AbortSignal | undefined, call: CallOptions, defaultMs:
 export class ApiError extends Error {
   readonly problem: BootstrapProblem;
   readonly versions: VersionsResponse | undefined;
-  constructor(problem: BootstrapProblem, versions?: VersionsResponse) {
-    super(problem.title);
+  /** `cause` says why `versions` is missing although the client asked for them. */
+  constructor(problem: BootstrapProblem, versions?: VersionsResponse, cause?: unknown) {
+    super(problem.title, cause === undefined ? undefined : { cause });
     this.name = "ApiError";
     this.problem = problem;
     this.versions = versions;
@@ -268,7 +271,7 @@ export function transport({
     path: string,
     method: string,
     status: number,
-    validate: (value: unknown) => value is T,
+    validate: Validator<T>,
     call: CallOptions = {},
     matches?: (result: T) => boolean,
     body?: unknown,
@@ -277,11 +280,13 @@ export function transport({
       attachment,
       noStore,
       schemaId,
+      operation = "GetVersions",
     }: {
       stepUp?: ApprovalDecisionOptions["stepUp"];
       attachment?: boolean;
       noStore?: boolean;
       schemaId?: string;
+      operation?: string;
     } = {},
   ): Promise<T> {
     const signal = deadline(clientSignal, call, 30_000);
@@ -322,7 +327,7 @@ export function transport({
     }
     const media = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     const failed = response.status >= 400;
-    const invalid = failed ? "Invalid problem response" : "Invalid API response";
+    const invalid = `${failed ? "Invalid problem response" : "Invalid API response"} to ${operation}`;
     const missingAttachment = attachment && response.headers.get("Content-Disposition") !== "attachment";
     const cacheable = noStore && !hasNoStore(response);
     if (
@@ -346,44 +351,41 @@ export function transport({
       if (!problem || problem.status !== response.status || checkRules(problem).length) throw new Error(invalid);
       notify(response, secrets);
       const negotiate = !bootstrap && (problem.code === "client_too_old" || problem.code === "unsupported_version");
-      // Discovery is supplementary. Keep the original upgrade hint if it fails.
+      // Discovery is supplementary. Keep the original upgrade hint if it fails, with that failure as its cause.
+      let cause: unknown;
       const versions = negotiate
-        ? await request("/versions", "GET", 200, validateVersionsResponse, { signal }).catch(() => undefined)
+        ? await request("/versions", "GET", 200, validateVersionsResponse, { signal }).catch((error: unknown) => {
+            cause = error;
+            return undefined;
+          })
         : undefined;
       // Running out of time here is part of that failure. The caller's own abort still wins.
       if (signal.reason?.name !== "TimeoutError") signal.throwIfAborted();
       // Even a server that echoes a security header must not put it in ApiError.
       if (stepUp) {
-        const details = JSON.stringify([problem, versions]);
+        const details = JSON.stringify([problem, versions, cause]);
         if (secrets.some((secret) => details.includes(JSON.stringify(secret).slice(1, -1)))) throw new Error(invalid);
       }
-      throw new ApiError(problem, versions);
+      throw new ApiError(problem, versions, cause);
     }
     const context = {
       ...(projectId && path.startsWith("/v1/projects/") ? { projectId } : {}),
       ...(schemaId === undefined ? {} : { schemaId }),
     };
     let handoff: unknown;
-    if (
-      method === "POST" &&
-      path.endsWith("/take-over") &&
-      value &&
-      typeof value === "object" &&
-      "receipt" in value &&
-      "handoff" in value
-    ) {
-      handoff = value.handoff;
-      value = value.receipt;
-      if (
-        !hasNoStore(response) ||
-        !validateCommandReceipt(value) ||
-        value.operationName !== "TakeOverWork" ||
-        value.disposition !== "applied"
-      )
-        throw new Error(invalid);
+    if (method === "POST" && path.endsWith("/take-over") && value && typeof value === "object" && "receipt" in value) {
+      if ("handoff" in value && hasNoStore(response)) handoff = value.handoff;
+      // A complete receipt is the answer itself, whatever a newer factory adds to it. Otherwise the inner one is.
+      if (!knownAnswer(validateCommandReceipt, value)) {
+        value = value.receipt;
+        const receipt = knownAnswer(validateCommandReceipt, value);
+        if (!hasNoStore(response) || receipt?.operationName !== "TakeOverWork" || receipt.disposition !== "applied")
+          throw new Error(invalid);
+      }
     }
-    if (!validate(value) || checkRules(value, context).length) throw new Error(invalid);
-    if (matches && !matches(value)) throw new Error("Invalid response target");
+    const known = knownAnswer(validate, value);
+    if (known === undefined || checkRules(known, context).length) throw new Error(invalid);
+    if (matches && !matches(known)) throw new Error(`Invalid response target of ${operation}`);
     if (schemaId === "urn:factory:work:WorkReason:1" && call.onEnvironmentFailure) {
       const encoded = response.headers.get(ENVIRONMENT_FAILURE_HEADER);
       if (encoded && encoded.length <= 14_336) {
@@ -401,14 +403,14 @@ export function transport({
     }
     if (
       (call.onKeptFolder || handoff !== undefined) &&
-      validateCommandReceipt(value) &&
-      value.operationName === "TakeOverWork" &&
-      value.disposition === "applied"
+      validateCommandReceipt(known) &&
+      known.operationName === "TakeOverWork" &&
+      known.disposition === "applied"
     ) {
       if (handoff !== undefined) {
-        const details = value.resultingRef && readTakeoverDetails(handoff, value.projectId, value.resultingRef.id);
-        if (!details) throw new Error(invalid);
-        call.onTakeoverDetails?.(details);
+        const details = known.resultingRef && readTakeoverDetails(handoff, known.projectId, known.resultingRef.id);
+        // The takeover is recorded, so details that can't be read are left out and refuse nothing.
+        if (details) call.onTakeoverDetails?.(details);
       }
       const [until, ...entries] = response.headers.get(WORK_FOLDER_HEADER)?.split(",") ?? [];
       if (validateInstant(until)) {
@@ -437,10 +439,10 @@ export function transport({
     if (
       call.onWorkListOpenCount &&
       (schemaId === "urn:factory:work:WorkList:1" || schemaId === "urn:factory:work:WorkListWithTicketUrls:1") &&
-      value &&
-      typeof value === "object" &&
-      "items" in value &&
-      Array.isArray(value.items)
+      known &&
+      typeof known === "object" &&
+      "items" in known &&
+      Array.isArray(known.items)
     ) {
       const counts = /^(0|[1-9][0-9]{0,2})(?:\/([1-9][0-9]{0,15}))?$/.exec(
         response.headers.get(WORK_LIST_OPEN_COUNT_HEADER) ?? "",
@@ -448,7 +450,7 @@ export function transport({
       if (counts) {
         const shown = Number(counts[1]);
         const total = Number(counts[2] ?? counts[1]);
-        if (shown <= value.items.length && Number.isSafeInteger(total) && total >= shown)
+        if (shown <= known.items.length && Number.isSafeInteger(total) && total >= shown)
           call.onWorkListOpenCount(shown, total);
       }
     }
@@ -469,7 +471,8 @@ export function transport({
       }
     }
     notify(response, secrets);
-    return value;
+    // As it came, with every new field: a digest over a part of it covers those, too.
+    return value as T;
   }
   async function uploadEnrollmentSecret(
     enrollmentId: string,
@@ -527,19 +530,20 @@ export function transport({
         void response.body?.cancel().catch(() => undefined);
         throw new Error();
       }
-      const result: unknown = await response.json();
+      const answer: unknown = await response.json();
       signal.throwIfAborted();
+      const result = knownAnswer(validateCommandReceipt, answer);
       if (
-        !validateCommandReceipt(result) ||
+        !result ||
         result.projectId !== projectId ||
         result.commandId !== commandId ||
         result.operationName !== "UploadEnrollmentSecret" ||
         result.originalSchemaId !== ENROLLMENT_UPLOAD.schemaId ||
         checkRules(result).length ||
-        JSON.stringify(result).includes(JSON.stringify(nonce).slice(1, -1))
+        JSON.stringify(answer).includes(JSON.stringify(nonce).slice(1, -1))
       )
         throw new Error();
-      return result;
+      return answer as typeof result;
     } catch {
       // The upload is single use. Recover its state by command ID, including after an interrupted request.
       throw new Error("Enrollment upload failed");
