@@ -76,7 +76,7 @@ test("writers and recovery readers share home and cache but each reader has its 
     localPorts: [9123],
   });
   expect(write.env).toEqual({
-    PATH: "/usr/bin",
+    PATH: `/usr/bin:${join(root, "missing")}`,
     NODE_USE_ENV_PROXY: "1",
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "credential.helper",

@@ -61,7 +61,7 @@ test("both profiles deny process arguments and restrict process info to the same
 test("system reads under /usr are limited to the directories needed by tools, for writers and readers", () => {
   for (const profile of [machineProfile(spec), machineProfile({ ...spec, localPorts: [], reader: {} })]) {
     const reads = profile.split("\n").filter((line) => line.startsWith('(allow file-read* (literal "/")'));
-    expect(reads.join(" ").match(/\(subpath "\/usr[^"]*"\)/g)).toEqual(
+    expect([...(reads.join(" ").match(/\(subpath "\/usr[^"]*"\)/g) ?? [])]).toEqual(
       ["bin", "sbin", "lib", "libexec", "share"].map((name) => `(subpath "/usr/${name}")`),
     );
   }
