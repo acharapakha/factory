@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { validateItemId, validateProjectId } from "@acharapakha/factory-contracts";
+import { type ClientPrincipal, validateItemId, validateProjectId } from "@acharapakha/factory-contracts";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { ItemStartStore } from "@acharapakha/factory-platform-db/started-service-store";
 import {
@@ -32,9 +32,9 @@ function command(operationName: string, commandId: string, payload: CommandReque
   };
 }
 
-async function takenOver(roundBase?: string) {
+async function takenOver(roundBase?: string, agentTakesOver = false) {
   if (!validateProjectId(projectId)) throw new Error("Invalid fixture project");
-  const { context, owner, actor } = await new ItemStartStore(projectId).open({ verifiedOwnerChannel: true });
+  const { context, owner, actor, db } = await new ItemStartStore(projectId).open({ verifiedOwnerChannel: true });
   if (!validateItemId(itemId)) throw new Error("Invalid fixture item");
   const started = await submitIntake(
     owner,
@@ -111,8 +111,28 @@ async function takenOver(roundBase?: string) {
     { expectedRevision: roundBase ? 1 : 0, workType: "reviewed" },
     fact,
   );
-  expect((await takeOverWork(owner, command("TakeOverWork", "take"))).disposition).toBe("applied");
-  return { context, owner };
+  async function agent(name: string, origin: "mcp-read" | "mcp-takeover") {
+    const sponsor = { instanceId: "owners-login", actorId: "owner", kind: "human" } as const;
+    const login: ClientPrincipal = {
+      kind: "client",
+      actor: { instanceId: sponsor.instanceId, actorId: name, kind: "client", via: name, onBehalfOf: sponsor.actorId },
+      principalScopeId: name,
+      accountId: "owner",
+      clientId: name,
+      sessionId: name,
+      origin,
+      verifiedOwnerChannel: false,
+    };
+    const scope = await db.resolveScope(login, projectId, sponsor);
+    if (!scope.ok) return expect.unreachable();
+    return scope.value;
+  }
+  const delegate = await agent("delegate", "mcp-takeover");
+  expect(
+    (await takeOverWork(agentTakesOver ? delegate : owner, command("TakeOverWork", "take"), undefined, async () => {}))
+      .disposition,
+  ).toBe("applied");
+  return { context, owner, delegate, agent };
 }
 
 test("an owner can queue exactly one continuation with the returned snapshot", async () => {
@@ -137,6 +157,33 @@ test("an owner can queue exactly one continuation with the returned snapshot", a
     disposition: "declined",
     decline: { recovery: { recoveryRef: "return_requires_takeover" } },
   });
+});
+
+test("an MCP takeover login can queue a return only for its own takeover", async () => {
+  const { owner, delegate, agent } = await takenOver(undefined, true);
+  const readOnly = await agent("reader", "mcp-read");
+  const other = await agent("other", "mcp-takeover");
+  const checkLogin = async () => {};
+  const change = {
+    repository: "repo",
+    baseRevision,
+    headRevision: "b".repeat(40),
+    journalId: `returned-${"9".repeat(64)}`,
+  };
+  expect(() => takeOverWork(readOnly, command("TakeOverWork", "refused"), undefined, checkLogin)).toThrow();
+  expect(() => resolveTakenOverWork(readOnly, command("ReturnWork", "return", change), checkLogin)).toThrow();
+  expect(() => resolveTakenOverWork(delegate, command("ReturnWork", "done", "done"), checkLogin)).toThrow();
+  expect((await takeOverWork(other, command("TakeOverWork", "other"), undefined, checkLogin)).disposition).toBe(
+    "declined",
+  );
+  expect((await resolveTakenOverWork(other, command("ReturnWork", "return", change), checkLogin)).disposition).toBe(
+    "declined",
+  );
+  const request = command("ReturnWork", "return", change);
+  const first = await resolveTakenOverWork(delegate, request, checkLogin);
+  expect(first).toMatchObject({ disposition: "applied", actor: { actorId: "delegate" } });
+  expect(await resolveTakenOverWork(delegate, request, checkLogin)).toEqual(first);
+  expect(await readItem(owner, itemId)).toMatchObject({ takeoverResolution: first.resultingRef?.id });
 });
 
 test("a return after a new round uses that round's base", async () => {

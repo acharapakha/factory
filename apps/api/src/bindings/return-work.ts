@@ -5,9 +5,11 @@ import { validateCommandId, validateItemId } from "@acharapakha/factory-contract
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { mirrorPath } from "@acharapakha/factory-features/session/activities/host";
 import { readItemIntake, readProjectSetup, readTogether, resolveTakenOverWork } from "@acharapakha/factory-platform-db";
+import { chatReach } from "./chat-login.ts";
 import { chooseCodeHost, loadCodeHosts } from "./code-hosts.ts";
-import { commandRequest, openForOwner } from "./commands.ts";
+import { commandRequest, open, openForOwner } from "./commands.ts";
 import { databaseLogin, openDatabase } from "./database.ts";
+import { loginsFor } from "./logins.ts";
 import { type Env, ownerLogin, SetupProblem, setting } from "./project-operator.ts";
 
 const revision = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -201,6 +203,15 @@ const refusals: Record<string, string> = {
     "A tracker update is unsettled. Start the factory and let it settle before returning the item.",
 };
 
+export async function mcpReturnLogin(env: Env) {
+  const login = await loginsFor(env)
+    .clientAuth(env.FACTORY_TOKEN ?? "")
+    .authenticate();
+  if (!login.ok || login.value.origin !== "mcp-takeover")
+    throw new SetupProblem("Use the MCP takeover login that took over this item.");
+  return login.value;
+}
+
 export async function returnWork(
   {
     itemId,
@@ -215,18 +226,24 @@ export async function returnWork(
   },
   env: Env,
   runGit: RunGit,
+  mcp = false,
 ) {
   if (!validateItemId(itemId) || !validateCommandId(commandId))
     throw new SetupProblem("Supply a valid item ID and command ID.");
-  const owner = await ownerLogin(env);
-  if (owner.channel !== "api" && owner.channel !== "cli") throw new SetupProblem("Use the owner's terminal login.");
+  const login = mcp ? mcpReturnLogin : ownerLogin;
+  const caller = await login(env);
+  if (mcp ? source === "done" : caller.channel !== "api" && caller.channel !== "cli")
+    throw new SetupProblem(mcp ? "Supply the working folder to return." : "Use the owner's terminal login.");
   await using closing = new AsyncDisposableStack();
   const { db, close } = await openDatabase(await databaseLogin(env), 1);
   closing.defer(close);
-  const ctx = await openForOwner(db, owner, project);
-  if (!ctx) throw new SetupProblem("Cannot open the project as its owner. Check the login and project.");
+  const ctx = mcp
+    ? await open(chatReach(db, loginsFor(env).owner), caller, project)
+    : await openForOwner(db, caller, project);
+  if (!ctx) throw new SetupProblem("Cannot open the project. Check the login and project.");
   const stored = await readTogether(ctx, (read) => read.item(itemId));
-  if (!stored?.takenOverAt || stored.takeoverResolution) throw new SetupProblem(refusals.return_requires_takeover);
+  if (!stored?.takenOverAt || stored.takeoverResolution || (mcp && stored.takeoverActorId !== caller.actor.actorId))
+    throw new SetupProblem(refusals.return_requires_takeover);
   const intake = source === "done" ? undefined : await readItemIntake(ctx, itemId);
   const base = stored.route.findLast((step) => step.round)?.round?.baseRevision ?? intake?.baseRevision;
   let payload: "done" | (Awaited<ReturnType<typeof keepReturnedChange>> & { repository: string }) = "done";
@@ -254,8 +271,10 @@ export async function returnWork(
       repository: intake.repository,
     };
   }
-  if ((await ownerLogin(env)).sessionId !== owner.sessionId)
-    throw new SetupProblem("The owner login changed. Sign in again and repeat the return.");
+  const checkLogin = async () => {
+    if ((await login(env)).sessionId !== caller.sessionId)
+      throw new SetupProblem("The login changed. Sign in again and repeat the return.");
+  };
   const request = commandRequest(
     "ReturnWork",
     itemId,
@@ -263,7 +282,7 @@ export async function returnWork(
     typeof payload === "string" ? { done: true } : payload,
     "local-operator",
   );
-  const receipt = await resolveTakenOverWork(ctx, { ...request, payload });
+  const receipt = await resolveTakenOverWork(ctx, { ...request, payload }, checkLogin);
   if (receipt.disposition === "declined") {
     if (typeof payload !== "string")
       await rm(mirrorPath(root, payload.journalId), { recursive: true, force: true }).catch(() => {});

@@ -108,9 +108,16 @@ export class ItemStartStore {
       const row = this.#items.get(id);
       return row && !row.takeover_resolution && ["cancelled", "failed"].includes(row.status) ? [true] : [];
     });
-    this.#on(intakes.takeOver, (_project, id, _key) => {
+    this.#on(intakes.takeOver, (_project, id, key) => {
       const row = this.#items.get(id);
-      if (row && !row.taken_at) this.#items.set(id, { ...row, taken_at: new Date() });
+      const actor = this.#receipts.get(key)?.actor;
+      if (row && !row.taken_at)
+        this.#items.set(id, {
+          ...row,
+          taken_at: new Date(),
+          takeover_actor_id: actor?.actorId,
+          takeover_agent: actor?.via,
+        });
       return [];
     });
     this.#on(intakes.unresolvedTakeover, (id) => {

@@ -42,10 +42,35 @@ const ALLOWED: ReadonlySet<string> = new Set([
 
 export const isChat = (caller: ActorRef | ClientPrincipal): boolean => "origin" in caller && caller.origin === "chat";
 
+export const isMcp = (caller: ClientPrincipal) => caller.origin === "mcp-read" || caller.origin === "mcp-takeover";
+export const mayTakeOver = (caller: ClientPrincipal) =>
+  caller.origin === "takeover" || caller.origin === "mcp-takeover";
+
+const MCP_READS = new Set([
+  "GetCapabilities",
+  "GetProjectCapabilities",
+  "GetTicketQueue",
+  "GetTicket",
+  "ListWork",
+  "ListWorkWithTicketUrls",
+  "GetWorkStatus",
+  "GetWorkReason",
+  "GetWorkProgress",
+  "GetWorkReview",
+  "GetWorkRuns",
+  "GetDeliveryOrder",
+  "GetWorkTiming",
+]);
+
 const TAKEOVER_OPERATIONS = new Set(["GetCapabilities", "GetProjectCapabilities", "GetCommand", "TakeOverWork"]);
 
 /** Every request passes here once. A login of another kind is judged by the operation itself. */
 export function mayCall(caller: ClientPrincipal, operationId: string): boolean {
+  if (isMcp(caller))
+    return (
+      MCP_READS.has(operationId) ||
+      (mayTakeOver(caller) && (operationId === "TakeOverWork" || operationId === "GetCommand"))
+    );
   if (caller.origin === "takeover") return TAKEOVER_OPERATIONS.has(operationId);
   if (operationId === "TakeOverWork") return caller.verifiedOwnerChannel;
   return !isChat(caller) || ALLOWED.has(operationId);
@@ -63,9 +88,14 @@ export function chatReach(db: Database, owner: () => Promise<ActorRef | undefine
       db.resolveScope(
         caller,
         ref,
-        isChat(caller) || ("origin" in caller && caller.origin === "takeover") ? await owner() : sponsor,
+        "origin" in caller && (isChat(caller) || isMcp(caller) || caller.origin === "takeover")
+          ? await owner()
+          : sponsor,
       ),
     listProjects: async (caller) =>
-      db.listProjects(caller, isChat(caller) || caller.origin === "takeover" ? await owner() : undefined),
+      db.listProjects(
+        caller,
+        isChat(caller) || isMcp(caller) || caller.origin === "takeover" ? await owner() : undefined,
+      ),
   };
 }

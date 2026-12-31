@@ -267,6 +267,11 @@ With the owner's login in `FACTORY_TOKEN`, use `login create <agent> --takeover`
 Use the credential as the HTTP bearer or as `FACTORY_TOKEN` or `FACTORY_TOKEN_FILE` for `factory take-over <item> --json`.
 The grant expires after the same 30 days as a device login.
 
+`login create <program> --mcp` grants ticket and work reads on loopback, and `--mcp-takeover` also grants takeover and access to its receipts.
+Both require the owner and sponsor access to the owner’s projects.
+The local return operation accepts the latter login for a Git folder and checks that the original takeover belongs to the same actor.
+Use the original flag to renew or revoke either grant.
+
 `login list` returns JSON with device names, expiry in epoch milliseconds, revocation status and either the owner's `channel` or the intermediary's name in `via`. A login for chats also has `chats`.
 A takeover login has `takeover`.
 

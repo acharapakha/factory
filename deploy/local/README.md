@@ -403,6 +403,25 @@ An update keeps the stored mode and ticket limit. If you already use `auto` with
 
 ## Let an agent use the factory
 
+### Ticket tools for a local MCP client
+
+With the local factory and the MCP client installed, use the owner's terminal to connect a named program. Each command creates a private login file and registers a read-only MCP server in the client's user settings.
+
+```sh
+factory mcp connect claude desk-reader
+factory mcp connect codex codex-reader
+```
+
+For another stdio MCP client, run `factory mcp connect config <name>` and copy the printed entry into its MCP settings. Pass `--takeover` when connecting a program that should take over and return work. Use a distinct name for each program. The configuration carries the local installation's home, port and login file path.
+
+Use `factory_projects` to find project IDs, `factory_queue` to see tracker tickets and `factory_status` to list factory work. `factory_ticket` returns the ticket and the latest item's status and review, when present. Tool results put ticket and review text under `untrustedData`.
+
+With a takeover login, call `factory_take_over` with the item ID. If the result is pending or unknown, repeat it with the returned command ID. After editing a local Git checkout, call `factory_return_work` with the same item ID and the checkout's absolute path. Use the same login for both calls. The factory copies the change and queues a continuation through its usual return checks. If the return could not be confirmed, check the old item's status and the latest item for its ticket before retrying.
+
+Logins expire after 30 days. Run `factory mcp connect config <name>` with the original grant to renew the existing file. Use `login revoke <name> --mcp` or `login revoke <name> --mcp-takeover` with the same login root and the owner's token to withdraw a grant.
+
+### Chat tools
+
 Make a separate chat login in the terminal that has your own `FACTORY_TOKEN`. Save it in a file that only you can read or write.
 
 ```sh

@@ -68,6 +68,31 @@ describe("logins", () => {
     expect(await check(owner)).toBe("unsupported_version");
   });
 
+  it("MCP grants require the owner and retain distinct rights on renewal", async () => {
+    const { env, as, create } = setup();
+    const owner = await create("desk");
+    const issue = (name: string, flag: string, token: string) => as(token, "login", "create", name, flag);
+    const issued = await issue("reader", "--mcp", owner);
+    expect(issued.status).toBe(0);
+    const reader = issued.stdout.trim();
+    const manager = await issue("delegate", "--mcp-takeover", owner);
+    expect(manager.status).toBe(0);
+    expect((await issue("reader", "--mcp-takeover", owner)).status).toBe(1);
+    expect((await issue("delegate", "--mcp", owner)).status).toBe(1);
+    expect((await issue("delegate", "--mcp-takeover", reader)).status).toBe(1);
+    const logins = deviceLogins(env.FACTORY_LOGIN_ROOT, fileSecretStore);
+    expect(await logins.clientAuth(reader).authenticate()).toMatchObject({
+      ok: true,
+      value: { origin: "mcp-read", actor: { via: "reader" } },
+    });
+    expect(await logins.clientAuth(manager.stdout.trim()).authenticate()).toMatchObject({
+      ok: true,
+      value: { origin: "mcp-takeover", actor: { via: "delegate" } },
+    });
+    expect((await as(owner, "login", "revoke", "reader", "--mcp")).status).toBe(0);
+    expect(await logins.clientAuth(reader).authenticate()).toMatchObject({ ok: false });
+  });
+
   // The real shell has no protected handlers. Only authenticated callers reach version negotiation.
   it("operator rotation and revocation take effect on the next request, per device", async () => {
     const { env, create, run, file } = setup();

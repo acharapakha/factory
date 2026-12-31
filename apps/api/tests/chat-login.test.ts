@@ -1,9 +1,12 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { type ClientPrincipal, validateProjectId } from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
+import * as db from "@acharapakha/factory-platform-db";
+import { intakeBindings } from "../src/bindings/intake.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
 import { closeFixtures } from "./fixtures/folder.ts";
 import { baseUrl as base, service } from "./fixtures/http.ts";
+import { itemSource } from "./fixtures/items-service.ts";
 
 /** What the owner's chats may do. A new operation belongs here or below, or the first test fails. */
 const READS = [
@@ -195,6 +198,88 @@ describe("takeover login", () => {
       if (method === "POST" && operationId !== "TakeOverWork")
         expect((await post(path.replaceAll(/\{\w+\}/g, "p"), "test-grant")).status, operationId).toBe(404);
     }
+  });
+});
+
+describe("local MCP logins", () => {
+  afterEach(closeFixtures);
+
+  it.each(["mcp-read", "mcp-takeover"] as const)("reads tracker text through GetTicket with %s", async (origin) => {
+    const source = await itemSource("p");
+    const { projectId } = source.project;
+    const login: ClientPrincipal = { ...chatOf(principal("owner")), origin };
+    const active = spyOn(db, "isProjectActive").mockResolvedValue(true);
+    try {
+      const call = service(
+        {
+          clientAuth: () => ({ authenticate: async () => ({ ok: true, value: login }) }),
+          checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } },
+        },
+        intakeBindings({
+          db: {
+            async resolveScope(caller, ref) {
+              expect(caller).toEqual(login);
+              return ref === projectId ? { ok: true, value: { projectId } } : { ok: false, error: "not_found" };
+            },
+          },
+          servingBuild: "test",
+          source: async () => source,
+          ready: () => true,
+        }),
+      );
+      const headers = { authorization: "Bearer mcp-test" };
+      const response = await call("/v1/projects/p/tickets/EX-9", { headers });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        answer: { variant: "ticket", title: expect.any(String), description: "Body", comments: expect.any(Array) },
+      });
+      expect((await call("/v1/projects/other/tickets/EX-9", { headers })).status).toBe(404);
+    } finally {
+      active.mockRestore();
+    }
+  });
+
+  it("only the takeover grant reaches the takeover route and neither grant reaches other writes", async () => {
+    const owner = principal("owner");
+    const agent: ClientPrincipal = { ...chatOf(owner), origin: "mcp-takeover" };
+    const reader: ClientPrincipal = { ...chatOf(owner), origin: "mcp-read" };
+    const takeovers: ClientPrincipal[] = [];
+    const call = service(
+      {
+        clientAuth: (token) => ({
+          authenticate: async () => ({ ok: true, value: token === "delegate" ? agent : reader }),
+        }),
+      },
+      [
+        ["GetWorkStatus", () => ({ reached: true })],
+        [
+          "TakeOverWork",
+          (caller) => {
+            takeovers.push(caller);
+            return { reached: true };
+          },
+        ],
+        ...operations
+          .filter(({ method, operationId }) => method !== "GET" && operationId !== "TakeOverWork")
+          .map(({ operationId }) => [operationId, () => expect.unreachable()] as const),
+      ],
+    );
+    for (const token of ["reader", "delegate"]) {
+      const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+      expect((await call("/v1/projects/p/work/i", { headers })).status).toBe(200);
+      const post = (path: string) =>
+        call(path, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ commandId: "take", schemaId: "urn:factory:work:TakeOverWork:1", payload: {} }),
+        });
+      expect((await post("/v1/projects/p/items/i/take-over")).status).toBe(token === "reader" ? 404 : 202);
+      for (const { method, path, operationId } of operations) {
+        if (method === "POST" && operationId !== "TakeOverWork")
+          expect((await post(path.replaceAll(/\{\w+\}/g, "p"))).status, operationId).toBe(404);
+      }
+    }
+    expect(takeovers).toEqual([agent]);
   });
 });
 

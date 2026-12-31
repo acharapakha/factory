@@ -16,7 +16,7 @@ import { TAKEOVER_GRANT } from "@acharapakha/factory-contracts/words";
 import { type GatewayOptions, scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
-import { isChat, mayCall } from "./chat-login.ts";
+import { isChat, isMcp, mayCall, mayTakeOver } from "./chat-login.ts";
 import { type HttpRequest, readInput, readStepUp, type StepUp } from "./http-input.ts";
 import { isLocalCall } from "./local-call.ts";
 
@@ -308,7 +308,7 @@ export function httpHandler(
         route?.operationId === "TakeOverWork" ? TAKEOVER_GRANT : undefined,
       );
     }
-    if (route.operationId === "GetRunActions" || route.operationId === "OpenRunFolder") {
+    if (isMcp(principal) || route.operationId === "GetRunActions" || route.operationId === "OpenRunFolder") {
       const peer = request.socket.remoteAddress?.replace(/^::ffff:/, "");
       if (peer !== "127.0.0.1" && peer !== "::1") return problem(request, response, "access_denied");
     }
@@ -360,10 +360,7 @@ export function httpHandler(
     const checkLogin: CheckCommand = async () => {
       const again = await login(request, clientAuth, loginTimeout);
       if (typeof again === "string") throw new OperationProblem(again);
-      if (
-        principal.origin === "takeover" &&
-        (again.sessionId !== principal.sessionId || again.origin !== principal.origin)
-      )
+      if (mayTakeOver(principal) && (again.sessionId !== principal.sessionId || again.origin !== principal.origin))
         throw new OperationProblem("unauthenticated");
     };
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
@@ -402,7 +399,7 @@ export function httpHandler(
     if (privateText && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
     // Tracker text can hold a pasted credential. The owner can read it there, but a chat passes on what it reads.
     let answer: unknown = result;
-    if (route.operationId === "GetTicket" && isChat(principal)) {
+    if (route.operationId === "GetTicket" && (isChat(principal) || isMcp(principal))) {
       const scanned = await scan(result);
       if (scanned === "quarantined")
         answer = { ...(result as TicketText), answer: { variant: "refusal", reason: scanned } } satisfies TicketText;
@@ -415,6 +412,19 @@ export function httpHandler(
       route.operationId === "ListInstanceProjects"
     )
       response.setHeader("cache-control", "no-store");
+    if (
+      isMcp(principal) &&
+      [
+        "GetTicketQueue",
+        "ListWork",
+        "ListWorkWithTicketUrls",
+        "GetWorkReview",
+        "GetWorkProgress",
+        "GetProjectCapabilities",
+      ].includes(route.operationId) &&
+      !(await cleanResult(answer))
+    )
+      throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     if (answer instanceof JsonWithHeaders) {
       for (const [name, value] of Object.entries(answer.headers)) response.setHeader(name, value);
       answer = answer.body;

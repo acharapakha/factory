@@ -7,6 +7,10 @@ import { factoryRegistry } from "../../apps/cli/src/verbs.ts";
 import { readInstalledRelease } from "./build.ts";
 
 const launcherHelp: readonly (readonly [string, string])[] = [
+  [
+    "mcp",
+    "Serve local ticket tools with factory mcp, or connect a client with factory mcp connect <claude|codex|config> <name> [--takeover].",
+  ],
   ["up", "Start the factory on this machine and stop it on Ctrl-C: factory up [--newest-board]."],
   ["resume", "Start the last stopped local installation again: factory resume [--maintenance]."],
   ["recovery", "Check local programs and stack consistency: factory recovery."],

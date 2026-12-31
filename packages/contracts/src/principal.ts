@@ -36,7 +36,7 @@ export type ClientPrincipal = Readonly<{
         channel?: never;
       }>
     | DelegatedClient<"chat">
-    | DelegatedClient<"takeover">
+    | DelegatedClient<"takeover" | "mcp-read" | "mcp-takeover">
   );
 
 function hasKeys(value: object, keys: readonly string[]): boolean {
@@ -78,7 +78,9 @@ export function validateClientPrincipal(value: unknown): value is ClientPrincipa
       actor.kind === "client" &&
       actor.onBehalfOf !== undefined &&
       actor.via !== undefined &&
-      (origin === "chat" || (origin === "takeover" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(actor.via)));
+      (origin === "chat" ||
+        ((origin === "takeover" || origin === "mcp-read" || origin === "mcp-takeover") &&
+          /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(actor.via)));
     return (
       (delegated || origin === "human" || origin === "run" || origin === "connector") && hasKeys(value, clientKeys)
     );
