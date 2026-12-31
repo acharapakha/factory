@@ -5,7 +5,7 @@
 1.6.0 was never released. This section says what is new since 1.5.0.
 
 **Changed order of the work lists.** This comes with the version of the factory, not of the client, so older clients see it too. The first page of `listWork` and `listWorkWithTicketUrls` starts with the items that are open for admission. Then come ended ones, and later pages hold only those. Within each group the newest start stands first. Until now the newest start stood first in the whole list. The first page can hold more rows than `limit`, up to 100.
-If you relied on the newest start first, sort the rows by `startedAt` yourself. For the newest starts of all, look at the first page as a whole and not at its first row.
+If you relied on the newest start first, sort the rows by `startedAt` yourself. For the newest starts of all, look at the first page as a whole and not at its first row. An open item that ends between two requests can appear again on a later page, so keep each `status.itemId` once.
 
 **Take this version for `getWorkPath`.** Client 1.5.0 refuses the whole answer of this draft as soon as it holds one of the new fields `failedCheck` or `providerReason`.
 
@@ -32,10 +32,11 @@ If you relied on the newest start first, sort the rows by `startedAt` yourself. 
 - A change that holds text like a secret isn't pushed. The reason code is `secret_detected:<rule>`, also inside `returned:round:` and `round_retry:<Unix milliseconds>:`. Only the owner's own login can get the file as a further part, with `~` for `/`. The shared words name the rule and, when the answer has it, the file, never the text that was found.
 - `waitsFor` in the progress of an item can have the kind `standstill`: what the item waited for can't come any more, or nobody can tell. Its reason is `answer`, `restart`, `review`, `lost` or `unknown`. The shared status sentence says what the factory does about it or who has to act.
 - An outside agent with a takeover login of its own can use `takeOverWork`. Pass `onTakeoverDetails` to receive who took the item over and when, its branch, pull request, last review and kept folders, with a command to go on where there is a saved conversation.
-  For running work the answer is `accepted` first and has no details. Follow the command until it is `applied`, then send `takeOverWork` again with the same command ID to get them.
+  Taking over running work cancels it. The answer is then `accepted` first and has no details. Wait with `awaitDisposition(commandId)`. `declined` is an end, too. On `applied`, send `takeOverWork` again with the same command ID to get the details.
+  Over plain HTTP an applied answer to such a login is `{ receipt, handoff }` instead of the bare receipt, which the HTTP document doesn't say yet. The SDK takes it apart.
   The problem `POLICY_STORE_UNAVAILABLE` with the title `TAKEOVER_DETAILS_UNAVAILABLE` means that the item is taken over, but its details can't be shown.
   With the ordinary login only the owner of the installation gets `onKeptFolder`.
-- The reason `in_merge_queue` now says that the pull request was taken out of the queue. `merge_queue_unconfirmed` is new: nobody knows, so somebody has to check the pull request and remove it if it still waits. `protected_path` and `review_objection` are new, too. The shared words have a sentence for each.
+- As an end reason `in_merge_queue` now says that the pull request was taken out of the queue. In `waitsFor` it still means that the change waits there. `merge_queue_unconfirmed` is new: nobody knows, so somebody has to check the pull request and remove it if it still waits. `protected_path` and `review_objection` are new, too. The shared words have a sentence for each.
 - Pass `onTakeoverActors` to `getWorkStatus` or either list to learn who first took each item over: the owner, or an agent by its name. The entries follow the rows of the answer. A missing entry says nothing.
 
 ## 1.4.0
