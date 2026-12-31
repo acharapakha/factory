@@ -196,9 +196,10 @@ Before shipping, the factory runs `pnpm run check:changed` if the pinned base re
 Then it runs the `build` and `test` commands of `environment.commands` in the project file, where the project's agents work: in the sandbox or on this Mac.
 They must pass there without your logins, or no change of the project is shipped.
 The pull request names each command, the place and the outcome.
-If a check exits nonzero, the writer gets a correction turn.
+If a check exits nonzero, or a `build` or `test` command can't finish, the writer gets a correction turn.
 A result that is still red starts another round of the same ticket with the scanned output.
-If the check cannot finish, the pull request records that outcome.
+If `check:changed` cannot finish, the pull request records that outcome.
+Tickets that were open before you added the commands must pass them too.
 
 Everything else is refused by the service, not only by the program: an unclear change, an incomplete list, a rejection, starting or cancelling work, and reading its state. The card's title and the factory's records name the program, so its approval never looks like one of yours. `status <item>` shows it, too.
 

@@ -1532,7 +1532,7 @@ describe("items", () => {
     expect((await owner.getWorkPath(itemId)).failedCheck).toStrictEqual({ command, output });
     await finish("c".repeat(40), 0);
     expect((await owner.getWorkPath(itemId)).failedCheck).toBeUndefined();
-    await finish("d".repeat(40), 1, { command: "make test", place: "machine" });
+    await finish("d".repeat(40), 1, { command: "make test", place: "machine", fromSettings: true });
     expect((await owner.getWorkPath(itemId)).failedCheck).toStrictEqual({ command: "make test", output });
   });
 

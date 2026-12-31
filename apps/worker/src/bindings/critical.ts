@@ -73,7 +73,9 @@ export async function criticalFacts(
     files,
     paths: criticalPaths,
     ownSources,
-    commands: (change.checks ?? []).filter(({ command }) => command !== "pnpm run check:changed"),
+    commands: (change.checks ?? []).filter(
+      ({ command, fromSettings }) => fromSettings || command !== "pnpm run check:changed",
+    ),
   };
   if (!firstFailed) return facts;
   const changed = async (baseSha: string, headSha: string) => {

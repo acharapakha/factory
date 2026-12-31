@@ -1391,9 +1391,12 @@ describe("repository change checks", () => {
         const own = argv.at(-1) ?? "";
         ran.push(own);
         scripts.push(argv[2] ?? "");
-        if (own === "make") w.write("built.txt", "");
-        // The test needs what the build left.
-        else expect(existsSync(join(f.workspace, "built.txt"))).toBe(true);
+        if (own === "make") {
+          w.write("installed/built.txt", "");
+          w.write("value.mjs", "// fixed by the build only\n");
+        }
+        // The test needs what the build left, but a file that the build rewrote must not hide what was committed.
+        else expect(existsSync(join(f.workspace, "installed/built.txt"))).toBe(true);
         const broken = own === "make test" && !readFileSync(join(f.workspace, "value.mjs"), "utf8").includes("fixed");
         return ok({
           id: "exec",
@@ -1434,18 +1437,19 @@ describe("repository change checks", () => {
       expect(note).toContain("- `make test` ended with exit code 2");
       expect(note).toContain("testValue: expected 1, received 2");
       expect<unknown>(checks).toStrictEqual([
-        { command: "make", end: passed, place },
-        { command: "make test", end: passed, place },
+        { command: "make", end: passed, place, fromSettings: true },
+        { command: "make test", end: passed, place, fromSettings: true },
       ]);
       // Why: what the project's install step put into the agent's home must be there.
       for (const script of scripts) expect(script).not.toContain("check.XXXXXXXXXX");
     },
   );
 
-  it("runs the settings' commands after the repository check and names each that did not finish", async () => {
+  it("runs the settings' commands after the repository check and lets none pass that did not finish", async () => {
     const own = `make ${"x".repeat(2000)}`;
     const seen: string[] = [];
     let checkExit = 0;
+    let oom = false;
     let stop = new AbortController();
     const runtime: Parameters<typeof runChangeChecks>[0]["runtime"] = {
       async exec(_id, _scope, { argv }) {
@@ -1459,14 +1463,16 @@ describe("repository change checks", () => {
           seen.push(last);
           if (last === "check:changed") exitCode = checkExit;
           if (last === "make") stop.abort();
+          if (last === "make hang") result = "testValue started";
         }
+        const oomKilledDuringExec = oom && last === "make hang";
         return ok({
           id: "exec",
           stdout: (async function* () {
             yield Buffer.from(result);
           })(),
           stderr: (async function* () {})(),
-          wait: async () => ok({ exitCode, oomKilledDuringExec: false }),
+          wait: async () => ok({ exitCode, oomKilledDuringExec }),
           cancel: async () => ok({ terminated: true, method: "container_stop" }),
         });
       },
@@ -1488,11 +1494,28 @@ describe("repository change checks", () => {
     // The stored summary holds at most 1000 signs of a command.
     expect(all?.checks[1]?.command).toBe(`${own.slice(0, 999)}…`);
     const late = { variant: "not_finished", reason: "time_limit" } as const;
-    expect((await run(["make", "make test"]))?.checks).toEqual([
-      { command: CHECK, end: passed, place },
-      { command: "make", end: late, place },
-      { command: "make test", end: late, place },
-    ]);
+    const stopped = await run(["make", "make test"]);
+    expect(stopped).toEqual({
+      checks: [
+        { command: CHECK, end: passed, place },
+        { command: "make", end: late, place, fromSettings: true },
+      ],
+    });
+    // Why: a test that hangs or runs out of memory is no pass. The writer gets what it printed.
+    oom = true;
+    const hung = await run(["make hang", "make test"]);
+    const end = { variant: "not_finished", reason: "sandbox_failed" } as const;
+    expect(hung?.checks[1]).toEqual({
+      command: "make hang",
+      end,
+      place,
+      fromSettings: true,
+      output: "testValue started",
+    });
+    expect(hung?.checks).toHaveLength(2);
+    expect(hung?.note).toContain("- `make hang` did not finish (sandbox failed)");
+    expect(hung?.note).toContain("testValue started");
+    expect(await previousNote(hung?.checks)).toMatch(/"make hang" on .* did not finish \(sandbox failed\)/);
     checkExit = 1;
     expect((await run([own]))?.checks).toHaveLength(1);
     expect(seen).toEqual(["check:changed"]);
@@ -1500,8 +1523,10 @@ describe("repository change checks", () => {
 
   it("tells the next writer which of the settings' commands failed", async () => {
     const check = { command: "make test", end: failed, output: "broken" };
-    expect(await previousNote([{ ...check, place: "machine" }])).toContain('The factory check "make test" on');
-    // A command that an older ticket named has no place and stays evidence only.
+    expect(await previousNote([{ ...check, place: "machine", fromSettings: true }])).toContain(
+      'The factory check "make test" on',
+    );
+    // A command that an older ticket named has no such mark and stays evidence only.
     expect(await previousNote([check])).toBeUndefined();
   });
 

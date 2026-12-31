@@ -603,10 +603,13 @@ The read-only researcher can also return a triage finding or a single test for t
   The settings' commands run like the agent's own, in the agent's home and with the same access, since an install step can put packages there.
   They may take up to an hour each and five idle minutes, and no install command runs again.
   They use the change's own scripts, and the approval's `package_commands` rule names a change to those.
-  A command that fails ends the checks, and after one that could not finish the others still run.
+  Before the test, the host restores the committed files that the build rewrote and keeps its new files.
+  The first command that fails ends the checks.
+  A command of the settings must pass, so one that could not finish counts as failed, while an unfinished repository check has no verdict and the others still run.
   The summary's `checks` records each command, how it ended and its `place`: `sandbox`, or `machine` for work without a container.
+  `fromSettings` marks the settings' commands.
   A check without a place is from an older summary and can be a command that a ticket named.
-  For a nonzero exit it also carries up to 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
+  For a failed check it also carries up to 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
   The host sets `BUN_OPTIONS` so that `bun test` also writes its JUnit report, and collects the reports of all runs in the check.
   Each check collects them through a pipe in a new private folder in the run's temporary folder and deletes that folder before the writer goes on, also when the check, the collection or a scan fails.
   The pipe leads to the host over the command's error stream, so the check writes no report file that a process left by a test could move or link.

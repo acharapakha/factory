@@ -1,4 +1,5 @@
 // The stored change as lines for a terminal. No sign of it can move the cursor, turn the text around or hide a line.
+import type { ChangeSummary } from "../../generated/types/ship/ChangeSummary.ts";
 
 export interface ChangeText {
   readonly lines: readonly string[];
@@ -20,6 +21,15 @@ const code = (sign: string) => `\\u{${sign.codePointAt(0)?.toString(16) ?? ""}}`
 
 /** Somebody else's words in quotes and on one line, so they can't pass for a line of this program. */
 export const quoted = (text: string) => JSON.stringify(text).replace(UNSEEN, code);
+
+/**
+ * Whether a check sends the change back. A command of the project's settings must pass, so an unfinished one counts too.
+ * The repository check counts only when it failed. A command that an older ticket named is evidence and never counts.
+ */
+export const isFailedCheck = ({ command, end, fromSettings }: NonNullable<ChangeSummary["checks"]>[number]) =>
+  end.variant === "exited"
+    ? end.exitCode !== 0 && (fromSettings === true || command === "pnpm run check:changed")
+    : fromSettings === true;
 
 /** A failed factory check in the status. The host scans exactly this text before it stores the output. */
 export const failedCheckText = ({ command, output }: { readonly command: string; readonly output?: string }) =>

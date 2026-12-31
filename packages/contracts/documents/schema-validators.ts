@@ -1723,6 +1723,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "from",
   "fromBaseline",
   "fromNodeId",
+  "fromSettings",
   "fromState",
   "fullBaseRevision",
   "gaps",

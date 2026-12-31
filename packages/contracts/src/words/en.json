@@ -169,6 +169,7 @@
     "protected_path": "The agent's commits were refused before the push, also after several corrections. A commit changes a protected file that the finished change doesn't show, or it holds an unsafe link or one that leads to a protected file. The runner's log names the files. Start the ticket again.",
     "preparation_failed": "The factory could not prepare the agent's run. The log of the runner or of the worker names the kind of failure and the step. If neither has such a line, check that the runner runs and that the agent's program is signed in.",
     "preparation_failed:engine_unavailable": "The container engine on the runner gave no usable answer, so the factory could not prepare the agent's run. The factory tries again by itself. If this goes on, check the container engine.",
+    "preparation_failed:project_commands_unchecked": "The project's build and test commands did not pass the secret check, so the factory can't check a change with them. Take the secret out of the environment block of the project file and restart the factory.",
     "preparation_failed:host_busy": "All places on the runner are taken, so the factory could not prepare the agent's run. The factory tries again by itself.",
     "unknown_frame": "The agent's program printed something this factory doesn't know. Update the factory, then start the ticket again.",
     "program_mismatch": "The agent's program worked in a way this factory doesn't know. Update the factory, then start the ticket again.",

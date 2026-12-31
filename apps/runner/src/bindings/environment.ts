@@ -6,6 +6,7 @@ import {
 } from "@acharapakha/factory-connectors/container-docker";
 import type { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
 import {
+  Refusal,
   type SessionHostOptions,
   serveEnvironments,
   ticketEnvironment,
@@ -54,8 +55,10 @@ export function projectImages(
   const onMachine = settings.environment?.run === "machine";
   /** Its commands, once the project's text has passed the secret check. A container gets them with its pin. */
   let advice = "";
-  /** What the host runs on a finished commit. It also waits for the secret check, and always comes from the settings. */
-  let checkCommands: readonly string[] = [];
+  /** What the host runs on a finished commit. It always comes from the settings. */
+  const { build, test } = settings.environment?.commands ?? {};
+  const checkCommands = [build, test].filter((command) => command !== undefined);
+  let commandsChecked = !checkCommands.length;
   async function selected(itemId: string) {
     if (onMachine) return;
     const pin = await ticketEnvironment(root, itemId);
@@ -67,11 +70,12 @@ export function projectImages(
     return pin;
   }
   const readLaunch: SessionHostOptions["readLaunch"] = async (receipt) => {
+    // Without them a finished change would look like one of a project that has no such commands.
+    if (!commandsChecked) throw new Refusal("project_commands_unchecked");
     const launch = await readers.readLaunch(receipt);
     const pin = await selected(launch.itemId);
     const checks = checkCommands.length ? { checkCommands } : {};
-    // An item without a pin is older than the environment, and its image may lack what the commands need.
-    if (!pin) return onMachine ? { ...launch, ...(advice && { brief: advice }), ...checks } : launch;
+    if (!pin) return { ...launch, ...(advice && { brief: advice }), ...checks };
     const containers = runtime(pin.image);
     if (!containers.ok) throw new Error("Cannot approve the ticket image.");
     return { ...launch, ...checks, environment: { image: pin.image, brief: pin.brief, containers: containers.value } };
@@ -102,7 +106,7 @@ export function projectImages(
         opening.use(await serveEnvironments(host, false));
         return;
       }
-      checkCommands = [commands?.build, commands?.test].filter((command) => command !== undefined);
+      commandsChecked = true;
       const lines = Object.entries(commands ?? {}).map(([name, value]) => `${name}: ${value}`);
       const brief = lines.length ? ["The project file gives these commands.", ...lines].join("\n") : "";
       if (onMachine) {

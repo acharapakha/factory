@@ -11,6 +11,7 @@ import {
   validateResearchReport,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
+import { isFailedCheck } from "@acharapakha/factory-contracts/words";
 import type { SessionHostOptions } from "./bindings.ts";
 import { type ChangeChecks, runChangeChecks } from "./change-checks.ts";
 import type { execute } from "./execute.ts";
@@ -560,7 +561,7 @@ export async function finish(
     requireHost(facts, "facts_missing");
     const failureObservations = [...facts.failureObservations];
     if (final && start?.adoptable && !wipCommit && !isHelper && !delegating) {
-      const failed = checks?.some(({ end }) => end.variant === "exited" && end.exitCode !== 0);
+      const failed = checks?.some(isFailedCheck);
       if (!adoptedHead || failed) {
         failureObservations.push({
           logicalTurn,
