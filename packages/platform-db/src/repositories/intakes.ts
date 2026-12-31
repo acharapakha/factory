@@ -42,6 +42,7 @@ const ended = ["failed", "closed", "cancelled"];
 export const DUPLICATE_START = "duplicate_start";
 /** No place is free. The oldest holder's ID follows after a colon unless every place is reserved. */
 export const OPEN_ITEM = "open_item";
+export const MACHINE_TICKET_OPEN = "machine_ticket_open";
 /** The project got another file after the caller read its setup. */
 export const PROJECT_CHANGED = "project_changed";
 /** The start could not be handed to the item's workflow. */
@@ -172,12 +173,20 @@ async function agentPlaces(tx: Tx, active: Active, maxOpen: number) {
   return Math.max(0, limit - occupied);
 }
 
-/** A hint before asking the tracker. Each start checks again under the project and label locks. */
-export async function automaticPlaces(tx: Tx, updateWaiting: () => boolean) {
+/** A hint before asking the tracker. Zero machine places means an open ticket, so the queue can identify who is waiting. */
+export async function automaticPlaces(
+  tx: Tx,
+  updateWaiting: () => boolean,
+): Promise<number | { readonly machinePlaces: 0 | 1 }> {
   if (updateWaiting()) return 0;
   const { mode, draining, maxOpen } = await policy(tx);
   if (mode !== "auto" || draining || !(await tx.query(projectActive))[0]) return 0;
-  const { working, count } = await takenPlaces(tx, await activeTries(tx.query));
+  const active = await activeTries(tx.query);
+  if ((await tx.query(readSetup))[0]?.setup.run === "machine") {
+    if (active.length) return { machinePlaces: 0 };
+    return (await agentPlaces(tx, active, 1)) ? { machinePlaces: 1 } : 0;
+  }
+  const { working, count } = await takenPlaces(tx, active);
   return count >= maxOpen ? 0 : Math.min(maxOpen - count, await agentPlaces(tx, working, maxOpen));
 }
 
@@ -185,6 +194,7 @@ export async function automaticPlaces(tx: Tx, updateWaiting: () => boolean) {
 export function readAdmission(ctx: ProjectContext) {
   return repository(ctx).snapshot(async (tx) => ({
     ...(await policy(tx)),
+    ...((await tx.query(readSetup))[0]?.setup.run === "machine" && { maxOpen: 1 }),
     ...(!(await tx.query(projectActive))[0] && { draining: true }),
     activeItemIds: (await activeTries(tx.query)).map(({ itemId }) => itemId),
   }));
@@ -342,8 +352,8 @@ function startIntake(
       if (outage > now) return refused("provider_unavailable");
     }
     // Reading the ticket takes a while. The setup can't change any more now, because this holds the project's row.
-    if (setupDigest !== undefined && (await tx.query(readSetup))[0]?.digest !== setupDigest)
-      return refused(PROJECT_CHANGED);
+    const [setup] = await tx.query(readSetup);
+    if (setupDigest !== undefined && setup?.digest !== setupDigest) return refused(PROJECT_CHANGED);
     if (releaseId !== undefined) {
       const release = await runtimeReleaseOf(tx);
       if (!release || release.revoked) return refused(WORK_TYPE_RELEASE_MISMATCH);
@@ -362,6 +372,10 @@ function startIntake(
       (connectorInstanceId !== SUGGESTION_SOURCE || running || !(await canRetry(tx, sourceObjectId, last)))
     )
       return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
+    // A ticket still owns the machine while waiting for delivery or cleanup.
+    const machine = setup?.setup.run === "machine";
+    const [holder] = active;
+    if (machine && !running && holder) return refused(auto ? MACHINE_TICKET_OPEN : `${OPEN_ITEM}:${holder.itemId}`);
     const { working, count } = await takenPlaces(tx, active);
     if (auto) {
       if (
@@ -373,7 +387,7 @@ function startIntake(
         return refused("blocker_open");
       if (auto.blockerIds.length && (await tx.query(sql.unconfirmedBlocker, connectorInstanceId, auto.blockerIds))[0])
         return refused("blocker_unknown");
-      if (!(await agentPlaces(tx, working, maxOpen))) return refused("agent_busy");
+      if (!(await agentPlaces(tx, working, machine ? 1 : maxOpen))) return refused("agent_busy");
     }
     if (running && last.workType !== workType) return refused(`${WORK_TYPE_MISMATCH}:${last.itemId}`);
     if (!running) {

@@ -26,6 +26,7 @@ export interface ProjectSetup {
   readonly workType: string;
   readonly allowedTeamIds: readonly string[];
   readonly configuration: ProjectConfiguration;
+  readonly run?: "machine";
 }
 
 /** The owner's settings as they were read for this project. Services can't open the reserved project they live in. */
@@ -52,9 +53,10 @@ export function validOwnerLayer(value: unknown): value is OwnerLayer {
 }
 
 export function validSetup(value: unknown): value is ProjectSetup {
-  if (!mapping(value) || Object.keys(value).length !== 5) return false;
-  const { provider, profileId, workType, allowedTeamIds, configuration } = value;
+  if (!mapping(value) || Object.keys(value).length !== ("run" in value ? 6 : 5)) return false;
+  const { provider, profileId, workType, allowedTeamIds, configuration, run } = value;
   return (
+    (!("run" in value) || run === "machine") &&
     validateId(provider) &&
     validateId(profileId) &&
     validateId(workType) &&

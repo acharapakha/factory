@@ -30,6 +30,7 @@ import * as itemsSql from "../statements/items.ts";
 import * as lostSql from "../statements/lost-items.ts";
 import { itemIntervals, itemTurnTimings } from "../statements/observations.ts";
 import * as projectSql from "../statements/project-active.ts";
+import { readSetup } from "../statements/projects.ts";
 import * as relaySql from "../statements/relay.ts";
 import * as remarksSql from "../statements/remarks.ts";
 import { itemEvidence } from "../statements/run-evidence.ts";
@@ -357,6 +358,7 @@ function transaction(project: Project): ProjectTx {
       case capacitySql.waitingForSlot:
       case deliverySql.recordChannel:
       case intakesSql.lockStarts:
+      case readSetup:
       case intakesSql.supersedeTrackerUpdates:
       case intakesSql.lastTryStates:
       case lastReturns:

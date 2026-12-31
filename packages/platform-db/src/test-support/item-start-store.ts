@@ -12,6 +12,7 @@ import * as intakes from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import * as lost from "../statements/lost-items.ts";
 import { projectActive } from "../statements/project-active.ts";
+import { readSetup } from "../statements/projects.ts";
 import * as relay from "../statements/relay.ts";
 import { item as storedManifest } from "../statements/releases.ts";
 import { itemEvidence } from "../statements/run-evidence.ts";
@@ -100,6 +101,7 @@ export class ItemStartStore {
     this.#on(storedManifest, () => []);
     this.#raw(itemEvidence, () => [{ evidence: { entries: [], artifacts: [] } }]);
     this.#on(projectActive, () => [true]);
+    this.#on(readSetup, () => []);
     this.#on(intakes.lockStarts, () => []);
     this.#on(intakes.lockOrigin, () => []);
     this.#on(intakes.admissionPolicy, () => []);
