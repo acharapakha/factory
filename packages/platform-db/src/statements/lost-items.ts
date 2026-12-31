@@ -33,7 +33,7 @@ export const markMissing = declare<[string, string | null], void>(
   "callback",
   `update public.outbox set failure_code=$2 where target_ref=$1 and state=2
     and contract='urn:factory:pipeline:BoundIntakeSignal:1' and dedupe_key=payload->>'intakeId'
-    and failure_code is distinct from $2 and ($2 is not null or failure_code in ('workflow_missing','wait_review','wait_restart'))`,
+    and failure_code is distinct from $2 and ($2 is not null or failure_code in ('workflow_missing','wait_review','wait_restart','wait_expired'))`,
   () => {},
 );
 
@@ -50,8 +50,8 @@ export const noteStandstills = declare<[string], void>(
 );
 export const standstills = declare<[readonly string[]], { itemId: string; found: string }>(
   "callback",
-  `select target_ref,substr(failure_code,6) as found from public.outbox
-    where kind=1 and target_ref=any($1::varchar[]) and state=2 and (${standstill} or failure_code in ('wait_review','wait_restart'))`,
+  `select target_ref,case when failure_code='wait_expired' then 'lost' else substr(failure_code,6) end as found from public.outbox
+    where kind=1 and target_ref=any($1::varchar[]) and state=2 and (${standstill} or failure_code in ('wait_review','wait_restart','wait_expired'))`,
   ({ target_ref: itemId, found }) => {
     if (!validateId(itemId) || !validateId(found)) throw new Error("Invalid stored standstill");
     return { itemId, found };
@@ -101,13 +101,13 @@ export const restart = declare<[string, string], boolean>(
 );
 
 // Recheck under the item and run locks before stopping anything.
-export const heldForOwner = declare<[string, readonly RunId[]], boolean>(
+export const heldForOwner = declare<[string, readonly RunId[]], "held" | "expired">(
   "callback",
-  `select from public.human_steps where item_id=$1 and outcome is null
-   union all select from public.asks where run_id=any($2) and open
-   union all select from public.run_fences where run_id=any($2) and run_state->>'tag' in ('stopped','awaiting_approval')
-   limit 1`,
-  () => true,
+  `select false as expired from public.human_steps where item_id=$1 and outcome is null
+   union all select wait_until<=statement_timestamp() from public.asks where run_id=any($2) and open
+   union all select false from public.run_fences where run_id=any($2) and run_state->>'tag' in ('stopped','awaiting_approval')
+   order by expired limit 1`,
+  ({ expired }) => (expired === true ? "expired" : "held"),
 );
 
 export const otherWork = declare<[string], boolean>(
@@ -175,6 +175,12 @@ export const standing = declare<
   ), reports as (
     select r.step_id,r.report_id from public.step_reports r cross join waits
     where r.step_id=any("stepIds") and not r.step_id=any("closedStepIds") and r.disposition='pending'
+  ), pending_answers as (
+    select a.run_id,a.answer_id from public.asks a join public.run_fences f using(project_id,run_id)
+    join public.owner_remarks m on (m.project_id,m.citation_id)=(a.project_id,a.answer_id)
+    cross join waits where a.run_id=any("runIds") and f.run_state->>'tag' in ('awaiting_input','idle')
+      and m.logical_turn_seq is null and not exists(select from public.asks b
+        where (b.project_id,b.run_id)=(a.project_id,a.run_id) and b.logical_turn_seq>a.logical_turn_seq)
   ), answer as (
     select o.id,o.state=1 or greatest(o.created_at,o.delivered_at)>statement_timestamp()-interval '30 seconds' as sending
     from public.outbox o cross join waits where o.kind=1 and o.target_ref=any(array[$1::varchar]||"runIds"||"stepIds") and (
@@ -186,13 +192,11 @@ export const standing = declare<
       or (o.contract='urn:factory:pipeline:DirectionReceived:1' and o.target_ref=$1 and direction and exists(
         select from public.items_projection i where i.item_id=$1 and i.route->-1->>'traversalId'=o.payload->>'traversalId'))
       or (o.contract='urn:factory:session:MailboxWakeup:1' and o.target_ref=any("runIds") and not "runClosed" and exists(
-        select from public.asks a join public.run_fences f using(project_id,run_id)
-        where a.run_id=o.target_ref and a.answer_id=o.payload->>'eventId' and f.run_state->>'tag'='awaiting_input'
-          and not exists(select from public.asks b where (b.project_id,b.run_id)=(a.project_id,a.run_id)
-            and b.logical_turn_seq>a.logical_turn_seq))))
+        select from pending_answers where run_id=o.target_ref and answer_id=o.payload->>'eventId')))
     order by o.created_at desc,o.id limit 1
   ) select (select id from answer) as answer_id,coalesce((select sending from answer),false) as sending,
     (direction and exists(select from public.research_directions where item_id=$1))
+      or exists(select from pending_answers)
       or exists(select from public.run_fences where run_id=any("runIds") and run_state->>'tag'='awaiting_input') as expected,
     exists(select from public.approvals where item_id=$1 and state='pending')
       or exists(select from public.items_projection where item_id=$1 and status<>'running')
@@ -201,7 +205,8 @@ export const standing = declare<
       or exists(select from public.run_fences f where f.run_id=any("runIds") and (
         f.run_state->>'tag' in ('stopped','suspended','awaiting_approval')
         or (not coalesce(${ended},false) and exists(select from public.asks a
-          where (a.project_id,a.run_id)=(f.project_id,f.run_id) and a.open)))) as held from waits`,
+          where (a.project_id,a.run_id)=(f.project_id,f.run_id) and a.open
+            and (not "runClosed" or a.wait_until>statement_timestamp()))))) as held from waits`,
   ({ held, answer_id: answerId, sending, expected }) => {
     if (answerId !== null && typeof answerId !== "string") throw new Error("Invalid stored answer");
     return { held: held === true, answerId, sending: sending === true, expected: expected === true };

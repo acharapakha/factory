@@ -241,8 +241,10 @@ async function abandonTurn(tx: Tx, { runId, turn, lineage }: Reservation) {
 async function heldForAnswer(tx: Tx, { itemId, status, inspected }: LostItem, held: Held) {
   if (status === "paused" || status === "awaiting_type") return true;
   if (status !== "running") return false;
-  if (held.approvals.some((a) => a.tag === "pending") || (await tx.query(sql.heldForOwner, itemId, inspected)).length)
-    return true;
+  if (held.approvals.some((a) => a.tag === "pending")) return true;
+  const [wait] = await tx.query(sql.heldForOwner, itemId, inspected);
+  if (wait === "expired") await tx.query(sql.markMissing, itemId, "wait_expired");
+  if (wait) return true;
   const [item] = await tx.query(storedItem, itemId);
   if (item?.workType !== "research") return false;
   const visit = item.route.at(-1);

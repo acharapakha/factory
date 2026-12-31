@@ -313,7 +313,7 @@ describe("a waiting ticket", () => {
     expect(await t.look(wait)).toBeNull();
   });
 
-  it("waits for its owner until the question is answered, and then for that answer alone", async () => {
+  async function question() {
     const t = await ticket();
     await t.phase("awaiting_input");
     const run = { runIds: [t.runId] };
@@ -326,30 +326,57 @@ describe("a waiting ticket", () => {
     await asOwner("insert into public.messages values ($1,'question',$2,$3,1,$4,1,'{}')", [...turn, itemId]);
     await asOwner(
       `insert into public.asks(project_id,assignment_id,logical_turn_seq,publication_slot,ask_id,run_id,proposal,open,message_id,respondent_id,revision,opened_at,wait_until)
-       values ($1,$2,$3,1,'question',$4,'{}',true,'question','owner',1,now(),now())`,
+       values ($1,$2,$3,1,'question',$4,'{}',true,'question','owner',1,now(),now()+interval '1 hour')`,
       [...turn, runId],
     );
     expect(await t.look(run)).toBeNull();
     await started(t, { stageId: "investigate", traversalId: "traversal-one", traversalSeq: 2 });
-    const [candidate] = await readAgentRecords(t.context, []);
-    if (!candidate) expect.unreachable();
-    expect(await releaseLostAgent(t.context, candidate)).toBe(false);
+    return { t, run };
+  }
+
+  it("reports an expired question only after closure, without restarting over it", async () => {
+    const { t, run } = await question();
+    const closed = { ...run, runClosed: true };
+    expect(await t.look(closed)).toBeNull();
+    await t.asOwner("update public.asks set wait_until=opened_at");
+    expect(await t.look(run)).toBeNull();
+    expect(await t.look(closed)).toBe("lost");
     await sweep(t);
     expect(await recoveries(t)).toEqual([]);
-    await citeOwner(t, itemId, "answer", "The first one.");
-    await asOwner("insert into public.owner_remarks values ($1,'answer',$2,1,$3,$4,null)", [
-      projectId,
-      itemId,
-      runId,
-      assignmentId,
-    ]);
-    await asOwner("update public.asks set open=false,answer_id='answer',option_id='o1'");
-    expect(await t.look(run)).toBe("unknown");
-    await t.answer(MAILBOX, runId, { eventId: "answer" }, "answer");
-    await t.phase("in_turn");
-    expect(await t.look(run)).toBeNull();
-    await t.phase("awaiting_input");
-    expect(await t.look(run)).toBe("answer");
-    expect(await t.look(run)).toBeNull();
+    await noteStandstills(t.context, new Map([[t.itemId, null]]));
+    expect(await readTogether(t.context, async (read) => (await read.standstills([t.itemId])).get(t.itemId))).toBe(
+      "lost",
+    );
   });
+
+  for (const phase of ["awaiting_input", "idle"]) {
+    it(`protects the owner question in ${phase} and wakes only for its pending answer`, async () => {
+      const { t, run } = await question();
+      const { projectId, asOwner, runId, itemId, assignmentId, logicalTurn } = t;
+      await t.phase(phase);
+      const [candidate] = await readAgentRecords(t.context, []);
+      if (!candidate) expect.unreachable();
+      expect(await releaseLostAgent(t.context, candidate)).toBe(false);
+      await sweep(t);
+      expect(await recoveries(t)).toEqual([]);
+      await citeOwner(t, itemId, "answer", "The first one.");
+      await asOwner("insert into public.owner_remarks values ($1,'answer',$2,1,$3,$4,null)", [
+        projectId,
+        itemId,
+        runId,
+        assignmentId,
+      ]);
+      await asOwner("update public.asks set open=false,answer_id='answer',option_id='o1'");
+      expect(await t.look(run)).toBe("unknown");
+      await t.answer(MAILBOX, runId, { eventId: "answer" }, "answer");
+      await t.phase("in_turn");
+      expect(await t.look(run)).toBeNull();
+      await t.phase(phase);
+      expect(await t.look(run)).toBe("answer");
+      expect(await t.look(run)).toBeNull();
+      await asOwner("update public.owner_remarks set logical_turn_seq=$1", [logicalTurn.logicalTurnSeq]);
+      await t.phase("idle");
+      expect(await t.look(run)).toBeNull();
+    });
+  }
 });

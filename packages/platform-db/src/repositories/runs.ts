@@ -362,7 +362,10 @@ export function releaseLostAgent(
     const [current] = await tx.query(sql.readRun, runId);
     if (current?.revision !== revision) return false;
     if (held.state.tag === "stopped" || held.state.tag === "awaiting_approval") return false;
-    if (held.state.tag === "awaiting_input" && (await tx.query(heldForOwner, candidate.itemId, [runId])).length)
+    if (
+      (held.state.tag === "awaiting_input" || held.state.tag === "idle") &&
+      (await tx.query(heldForOwner, candidate.itemId, [runId])).length
+    )
       return false;
     if (held.active) {
       const [next] = await tx.query(sql.advanceFence, runId, generation, null, "stop", held.terminal);
