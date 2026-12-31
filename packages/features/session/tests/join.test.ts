@@ -120,6 +120,39 @@ describe("join", () => {
     }
   });
 
+  // Why: Git leaves such a file without markers, so approving it unseen would bring back what the target deleted.
+  it("shows a file that one side deleted, whichever way the clash was resolved", async () => {
+    for (const deletedBy of ["target", "change"] as const)
+      for (const kept of [true, false]) {
+        const edited = { f: NINE.replace("1", "one"), g: NINE };
+        const pair = fixture(
+          { f: NINE, g: NINE },
+          deletedBy === "target" ? edited : { f: null },
+          deletedBy === "target" ? { f: null } : edited,
+        );
+        const before = { path: pair.change, head: pair.headRevision, base: pair.baseRevision };
+        const head = pair.commit(kept ? edited : deletedBy === "target" ? {} : { f: null }, "resolve");
+        const current = { path: join(pair.source, ".git"), head, target: pair.revision };
+        const { conflictTree, files } = await reviewChanges(before, current, runGit);
+        expect(conflictTree).toBeDefined();
+        expect(files).toMatchObject([{ path: "f", status: kept ? "modified" : "deleted" }]);
+      }
+  });
+
+  // Why: the reviewer sees only what differs from the marked tree, so content that equals its mark would go unseen.
+  it("shows a kept file whose content repeats the mark", async () => {
+    const edited = NINE.replace("1", "one");
+    const pair = fixture({ f: NINE }, { f: edited }, { f: null });
+    const before = { path: pair.change, head: pair.headRevision, base: pair.baseRevision };
+    const review = (head: string) =>
+      reviewChanges(before, { path: join(pair.source, ".git"), head, target: pair.revision }, runGit);
+    const { conflictTree } = await review(pair.commit({ f: edited }, "resolve"));
+    const marked = pair.git(pair.source, "show", `${conflictTree}:f`);
+    expect(marked).toStartWith("<<<<<<< ");
+    const { files } = await review(pair.commit({ f: `${marked}\n` }, "repeat the mark"));
+    expect(files).toMatchObject([{ path: "f", status: "modified" }]);
+  });
+
   it("reproduces a fresh round on the new base only when all changed entries survive", async () => {
     for (const overlap of [true, false]) {
       const pair = fixture(
