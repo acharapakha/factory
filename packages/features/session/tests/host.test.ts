@@ -248,27 +248,29 @@ describe("host", () => {
     }
   });
 
-  it("prepares a writer on this machine and runs Git in the host workspace without a container", async () => {
+  it("prepares and finishes a writer on this machine without calling the container engine", async () => {
     const f = fixtureHost();
     f.launch.writer = true;
     f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
+    f.state.head = f.launch.workspace.baseRevision;
     f.options.repository = async () => ({ path: f.workspace, hosts: ["packages.example.org"] });
     f.options.proxy = { port: 8081, settingsFile: join(f.root, "settings.json") };
     const { containers } = f.options;
     const runtime = {
       exec: mock(containers.exec),
-      stop: containers.stop,
+      stop: mock(containers.stop),
       endAll: mock(async () => true),
       usage: async () => undefined,
     };
-    f.options.machine = { open: async () => ({ runtime, containerId: "local" }) };
+    const end = mock(async (_scratch: string) => true);
+    f.options.machine = { open: async () => ({ runtime, containerId: "local" }), end };
     const open = spyOn(f.options.machine, "open");
-    const inspect = spyOn(containers, "inspectImage");
-    const network = spyOn(containers, "createNetwork");
-    const sandbox = spyOn(containers, "createSandbox");
-    const start = spyOn(containers, "start");
+    const engineCall = mock(() => expect.unreachable("container engine called"));
+    f.options.containers = new Proxy(containers, { get: () => engineCall });
     const host = await f.open();
     await host.ready();
+    const locked = join(f.workspace, "private");
+    const outside = join(f.root, "outside");
     try {
       expect(open).toHaveBeenCalledWith({
         workspace: f.workspace,
@@ -283,8 +285,21 @@ describe("host", () => {
         { argv: ["sh", "-ec", expect.stringContaining("git config")], workdir: f.workspace },
       );
       expect(runtime.endAll).toHaveBeenCalled();
-      for (const call of [inspect, network, sandbox, start]) expect(call).not.toHaveBeenCalled();
+      mkdirSync(locked, { recursive: true });
+      mkdirSync(outside, { mode: 0o500 });
+      await fs.symlink(outside, join(locked, "link"));
+      chmodSync(locked, 0);
+      expect(await host.run(execution)).toMatchObject({ variant: "completed", turnOutcome: "result" });
+      expect(runtime.stop).toHaveBeenCalledWith("local", { kind: "sandbox", ...scope }, { timeoutMs: 0 });
+      expect(end).toHaveBeenCalledWith(firstScratch(f.root));
+      expect(statSync(outside).mode & 0o700).toBe(0o500);
+      expect(existsSync(f.workspace)).toBe(false);
+      expect(existsSync(firstScratch(f.root))).toBe(false);
+      expect(existsSync(firstMarker(f.root))).toBe(false);
+      expect(JSON.parse(readFileSync(f.options.proxy.settingsFile, "utf8")).runs).toEqual([]);
+      expect(engineCall).not.toHaveBeenCalled();
     } finally {
+      if (existsSync(locked)) chmodSync(locked, 0o700);
       await host.end();
     }
   });
@@ -324,7 +339,7 @@ describe("host", () => {
         return ok({ ...started.value, stdout: stdout() });
       },
     };
-    f.options.machine = { open: async () => ({ runtime, containerId: "local" }) };
+    f.options.machine = { open: async () => ({ runtime, containerId: "local" }), end: async () => true };
     const answers: string[] = [];
     let told = "";
     f.state.turn = async function* () {
@@ -362,7 +377,7 @@ describe("host", () => {
       diffDigest: hash("diff"),
       journalId: `journal-${"c".repeat(64)}`,
     };
-    f.options.machine = { open: async () => expect.unreachable() };
+    f.options.machine = { open: async () => expect.unreachable(), end: async () => expect.unreachable() };
     const prepare = spyOn(f.options.workspace, "prepare");
     const host = await f.open();
     expect(await host.calls["session.provision.v1"](f.receipt)).toMatchObject({

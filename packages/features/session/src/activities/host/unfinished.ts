@@ -35,14 +35,20 @@ function conversationFile(host: Pick<SessionHostOptions, "root">, runId: RunId) 
 }
 
 /** Work set aside as unread can share the writer's run ID. */
-export async function savedConversationId(root: string, runId: RunId, folder: string): Promise<string | undefined> {
+export async function savedConversationId(
+  root: string,
+  runId: RunId,
+  folder: string,
+  { strict = false } = {},
+): Promise<string | undefined> {
   try {
     const raw = await read(conversationFile({ root }, runId));
     if (!raw) return;
     const saved: Conversation | null = JSON.parse(raw);
     const id = saved?.ref?.nativeSessionId;
     if (typeof id === "string" && saved?.directory && saved.directory === (await directoryIdentity(folder))) return id;
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return undefined;
   }
 }

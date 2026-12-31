@@ -479,8 +479,16 @@ The read-only researcher can also return a triage finding or a single test for t
   `machine.open` receives the workspace path, that skills folder, the attempt's private scratch folder and the proxy environment.
   For a run with allowed hosts, the host requires a local proxy and passes its port to `open`.
   The caller supplies an OS sandbox that enforces file access, lets commands read but not change the skills, and returns its command runtime and an ID for this run.
-  If preparation fails after opening the sandbox, the host calls `endAll` before cleanup.
-  Finishing a turn, cleanup and recovery of parked work still depend on containers.
+  The host records the machine run in its cleanup plan before opening the sandbox.
+  It stops a finished writer through the sandbox runtime.
+  After closing the program and tools, cleanup calls `machine.end(scratch)` even if preparation failed or the host restarted.
+  The caller must find and end every process of this run by the scratch path alone and return true only when none remain, including when none started.
+  Without that confirmation the host revokes the proxy grant but keeps the marker and folders for another try.
+  If recovery throws on startup, the host keeps the scratch folder whose operation ID matches the marker's filename, since it may be of a machine run.
+  Once the processes have ended, the host parks unfinished work under the same conditions as for a container.
+  Before removal it restores owner access to directories in the workspace and scratch folder without following symbolic links.
+  Stopping and cleanup make no container engine calls.
+  Reading a patch from parked work still requires a container.
 - Provision returns the token hash.
   Control binds it to the project, fence and assembly.
   `binding(request)` must verify that complete binding against the live fence on every call.
@@ -583,6 +591,7 @@ The read-only researcher can also return a triage finding or a single test for t
   The runner can still remove kept work from ended runs.
 - For an owner takeover, `savedConversationId` returns the run's native conversation ID only when the kept folder's device and inode match the saved workspace.
   A missing or unreadable record or folder gives no ID.
+  The offline operator requests strict reads to distinguish an unreadable checkpoint from a missing one.
 - `report(code, next)` gives the owner fixed advice for an unreadable program, a failed probe, a missing or refused login, or a plan limit during a turn.
   It also names the fixed code of output that the connector doesn't know or can't read.
   It never includes program output.
@@ -719,6 +728,9 @@ The agent's CLI on the host has no other way to act.
 `canAbandonTurn(root, turn, lineage)` checks the host after the run workflow closes. It returns false while cleanup is pending or when an attempt sealed a completion or limit. An unreadable journal rejects the check.
 
 `removeMirrors(root, journalIds)` deletes the Git mirrors of these turns at `<root>/<journalId>.git`. The host itself calls it for a turn that is lost. For an ended item, call it on the host after the item's workflow has closed, because a push can read a mirror until then. It can be repeated, and it refuses a name that could lead out of the folder. The root itself is trusted: it is a private folder of the owner, and a link in its place is followed.
+
+`savedChanges(root, projectId, runs)` verifies the on-disk journals and returns the sealed mirror revisions for the specified project and runs.
+The offline operator uses these revisions to restore finished work before runner cleanup.
 
 `removeEndedMirrors(root, ended)` does this for every mirror in the folder whose item has ended, as `ended` says of its run. A mirror without a whole journal stays, and is returned, because nothing says whose it is.
 
