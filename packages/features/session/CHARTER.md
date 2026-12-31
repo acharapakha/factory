@@ -473,8 +473,13 @@ The read-only researcher can also return a triage finding or a single test for t
   Control binds it to the project, fence and assembly.
   `binding(request)` must verify that complete binding against the live fence on every call.
   The proxy uses a separate random credential.
-  Only the proxy hash, assigned network address and host list enter its settings file.
-  The sandbox's proxy environment bypasses the proxy for local loopback addresses.
+  Only the proxy token digest, proxy address and host list enter its settings file.
+  The proxy environment bypasses the proxy for local loopback addresses.
+- Supply `proxy` with a `settingsFile` and either a `containerId` or a `port`.
+  The host connects a container proxy to the run's network and uses its address there on port 8080.
+  With a port, it publishes `127.0.0.1` and uses that port without attaching the proxy to a network.
+  Teardown revokes either grant and disconnects only a container proxy.
+  Building a project environment requires a container proxy.
 - `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies.
   For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented.
   The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence.
