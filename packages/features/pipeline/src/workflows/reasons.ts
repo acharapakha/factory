@@ -82,6 +82,7 @@ const REASONS = {
   ci_only_skipped: "waits",
   host_unreadable: "waits",
   in_merge_queue: "waits",
+  merge_queue_unconfirmed: "waits",
   // Stages and routes.
   runtime_revoked: "waits",
   no_change_summary: "goes_back",

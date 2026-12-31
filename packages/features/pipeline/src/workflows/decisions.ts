@@ -369,7 +369,8 @@ export function legacyMainDecision(answer: MainVerification | null, elapsedMs: n
 
 export function repairStartDecision(answer: RepairStart | null, elapsedMs: number) {
   if (answer?.variant === "started") return { next: "poll", repairItemId: answer.repairItemId } as const;
-  if (elapsedMs >= CI_WAIT.maxMs || answer?.reason === "ineligible") return { next: "red" } as const;
+  if (answer?.reason === "ineligible") return { next: "red", exhausted: true } as const;
+  if (elapsedMs >= CI_WAIT.maxMs) return { next: "red" } as const;
   if (answer?.reason === "evidence_changed") return { next: "recheck" } as const;
   // Intake can recover a stored repair even if the first answer was lost.
   return { next: "retry", ms: Math.min(CI_WAIT.pollMs, CI_WAIT.maxMs - elapsedMs) } as const;

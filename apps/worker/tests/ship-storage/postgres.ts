@@ -2133,9 +2133,13 @@ describe("ship storage", () => {
       operationId,
       proposal: { scope },
     } = f;
-    expect(
-      await f.broker["effect.probe.v1"]({ operationId, scope, stepId: "merge", from: "reconciling" }),
-    ).toMatchObject({ variant: "absent", authoritative: true });
+    const probe = () => f.broker["effect.probe.v1"]({ operationId, scope, stepId: "merge", from: "reconciling" });
+    expect(await probe()).toMatchObject({ code: "queue_unsettled", retryable: true });
+
+    // A queue read can lag the enqueue and allow an absence to be stored.
+    status = "not_queued";
+    expect(await probe()).toMatchObject({ variant: "absent", authoritative: true });
+    status = "waiting";
     // The host's answer reaches the broker too late to settle the released invocation.
     reply.resolve(entry);
     await sending;

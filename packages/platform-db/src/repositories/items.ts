@@ -483,6 +483,7 @@ const OUTLINE_REASONS = new Set([
   "head_moved",
   "host_unreadable",
   "in_merge_queue",
+  "merge_queue_unconfirmed",
   "inputs_unbound",
   "invalid_brief",
   "invalid_bug_result",
