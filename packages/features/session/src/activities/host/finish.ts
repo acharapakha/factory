@@ -350,7 +350,8 @@ export async function finish(
     const ran = await runChangeChecks(
       box,
       { baseRevision: content.workspace.baseRevision, revision, commands: p.checkCommands },
-      clean,
+      // A command that the deadline ended still has output for the next round.
+      async (text) => !(await findingIn(output, text, signal).catch(() => "unavailable")),
       extra,
     );
     if (ran?.reportLeft)

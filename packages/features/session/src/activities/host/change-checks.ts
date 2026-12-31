@@ -1,5 +1,5 @@
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
-import { failedCheckText, isFailedCheck } from "@acharapakha/factory-contracts/words";
+import { failedCheckText, isFailedCheck, unfinishedCheckText } from "@acharapakha/factory-contracts/words";
 import { cleanText, describeFailures } from "./failed-tests.ts";
 import { loopbackProxyEnv } from "./proxy.ts";
 import { type CommandEnd, collector, commandRunner, keepAll, type Sandbox } from "./workspace-tools/container.ts";
@@ -114,10 +114,7 @@ function nameOf(command: string) {
 }
 
 function correction({ command, end }: Check, output?: string) {
-  const ended =
-    end.variant === "exited"
-      ? `ended with exit code ${end.exitCode}`
-      : `did not finish (${end.reason.replace("_", " ")})`;
+  const ended = end.variant === "exited" ? `ended with exit code ${end.exitCode}` : unfinishedCheckText(end.reason);
   const detail =
     output === undefined
       ? "  Its output is withheld."
@@ -152,7 +149,8 @@ fs.writeFileSync(path, JSON.stringify({ ...manifest, scripts }, null, 2) + "\\n"
 /**
  * Check the finished commit with the root scripts from its pinned base, then with the commands of the project's settings.
  * The first command that fails ends the checks. The repository check has no verdict if it could not finish, so the
- * others still run. A command of the settings must pass, so one that could not finish counts as failed.
+ * others still run. A command of the settings must pass and leave the committed files as they are, so one that could
+ * not finish or changed them counts as failed. The scan must still work after the signal, which ends only the commands.
  */
 export async function runChangeChecks(
   box: Sandbox,
@@ -182,8 +180,8 @@ export async function runChangeChecks(
   };
   const git = (...args: string[]) => exec([...prepareGit, ...args], GIT_LIMIT_MS, { head: 1024 * 1024, tail: 0 });
   const passed = (end: CommandEnd) => end.kind === "exited" && end.exitCode === 0;
-  const restore = () => git("reset", "--quiet", "--hard", revision);
-  const clean = async () => passed(await restore()) && passed(await git("clean", "-fdq"));
+  const clean = async () =>
+    passed(await git("reset", "--quiet", "--hard", revision)) && passed(await git("clean", "-fdq"));
   const sandboxFailed: End = { variant: "not_finished", reason: "sandbox_failed" };
   const setupEnd = (end: CommandEnd) => (end.kind === "exited" ? sandboxFailed : endOf(end));
 
@@ -233,10 +231,20 @@ export async function runChangeChecks(
         ? exec([file, reporterOptions(file), ...program], left, keepAll, reports, own)
         : exec(program, left, keepAll, undefined, own));
       check.end = endOf(result);
-      // After a lost sandbox or at the end of the turn the writer can't go on here. The next round gets the result.
-      if (result.kind !== "container_lost" && result.kind !== "cancelled" && isFailedCheck(check)) {
-        ran.note = correction(check);
-        const all = result.output.head;
+      let changed: Buffer | undefined;
+      // What it built or tested then differs from the commit, and a later restore would hide that.
+      if (own !== undefined && passed(result)) {
+        const files = await git("diff", "--no-ext-diff", "--name-only", revision, "--");
+        if (files.kind !== "exited" || !passed(files)) check.end = uncleanEnd();
+        else if (files.output.head.length) {
+          changed = files.output.head;
+          check.end = { variant: "not_finished", reason: "files_changed" };
+        }
+      }
+      if (result.kind !== "container_lost" && isFailedCheck(check)) {
+        // At the end of the turn the writer can't go on here. The next round gets the result with its output.
+        if (!signal.aborted) ran.note = correction(check);
+        const all = changed ?? result.output.head;
         const last = all.subarray(-SHOWN_BYTES - scanMargin);
         const tail = cleanText(last);
         const xml = reports.output().head.toString();
@@ -259,7 +267,7 @@ export async function runChangeChecks(
           failedCheckText({ command, output: stored }),
         ];
         for (const text of texts) if (!(await isClean(text))) return ran;
-        ran.note = note;
+        if (ran.note) ran.note = note;
         check.output = stored;
       }
       return ran;
@@ -302,11 +310,9 @@ export async function runChangeChecks(
     }
     if (commands.length && !failed()) {
       // The check above can leave files behind and has other root scripts.
-      let ready = !last?.reportLeft && (await clean());
-      for (const [index, own] of commands.entries()) {
+      const ready = !last?.reportLeft && (await clean());
+      for (const own of commands) {
         if (failed()) break;
-        // A test may need the new files of the build. But what the build rewrote is not in the commit.
-        if (index) ready &&= passed(await restore());
         const command = nameOf(own);
         // A report that is left could hold a protected value, so nothing more runs beside it.
         last =

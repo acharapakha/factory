@@ -2,7 +2,9 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: urn:factory:ship:CheckEnd:1
 title: CheckEnd
 $comment: "lifecycle: draft."
-description: How a command that the host ran in a sandbox ended.
+description: >-
+  How a command that the host ran where the writer worked ended. files_changed means that it changed committed files,
+  so its success says nothing about the commit.
 type: object
 discriminator: { propertyName: variant }
 oneOf:
@@ -17,4 +19,4 @@ oneOf:
     required: [variant, reason]
     properties:
       variant: { const: not_finished }
-      reason: { type: string, enum: [time_limit, output_limit, sandbox_failed] }
+      reason: { type: string, enum: [time_limit, output_limit, sandbox_failed, files_changed] }

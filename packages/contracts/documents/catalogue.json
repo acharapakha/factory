@@ -2897,7 +2897,7 @@
       "family": "ship",
       "name": "CheckEnd",
       "major": 1,
-      "digest": "sha256:daad2837b27447eec850a53f648928c372118a07191375b53bc6ff68366b57f0"
+      "digest": "sha256:4f2fe3899cd0be9fabbd44ffd45d551bad0bccfd3ffcc428bc86d27d086046d2"
     },
     "urn:factory:ship:CriticalMark:1": {
       "family": "ship",

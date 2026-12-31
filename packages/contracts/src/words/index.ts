@@ -12,7 +12,14 @@ export {
 } from "./agent-report.ts";
 export { FAILURES, failureText, looks, type State } from "./board.ts";
 export { CRITICAL, FILES, fileCountPoint, filesNamed, HARMLESS, warningsIn } from "./card-lines.ts";
-export { type ChangeText, changeText, failedCheckText, isFailedCheck, quoted } from "./change-text.ts";
+export {
+  type ChangeText,
+  changeText,
+  failedCheckText,
+  isFailedCheck,
+  quoted,
+  unfinishedCheckText,
+} from "./change-text.ts";
 export { connectorCheckNotes } from "./connector-check.ts";
 export { commandLine, missingWorkflowCommand, PROGRAM } from "./program.ts";
 export {

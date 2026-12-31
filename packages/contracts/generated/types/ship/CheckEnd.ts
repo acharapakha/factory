@@ -1,5 +1,5 @@
 /**
- * How a command that the host ran in a sandbox ended.
+ * How a command that the host ran where the writer worked ended. files_changed means that it changed committed files, so its success says nothing about the commit.
  */
 export type CheckEnd =
   | {
@@ -8,5 +8,5 @@ export type CheckEnd =
     }
   | {
       variant: "not_finished";
-      reason: "time_limit" | "output_limit" | "sandbox_failed";
+      reason: "time_limit" | "output_limit" | "sandbox_failed" | "files_changed";
     };

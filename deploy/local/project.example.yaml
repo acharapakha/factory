@@ -89,7 +89,8 @@ settings:
 # Optional. Each ticket uses the target commit at admission. Choose at most one
 # image, dockerfile or devcontainer. File paths are relative to the repository.
 # Instructions add Dockerfile lines. The agents are told the commands.
-# The factory itself runs build and test on each finished change and sends it back if one fails.
+# The factory itself runs build and test on each finished change and sends it back if one fails
+# or changes committed files.
 # run: machine runs the agents' commands on this Mac without a container. See the README before you use it.
 # readable names the folders of your own tools that such commands may read. Only you write run and readable.
 # environment:

@@ -1391,11 +1391,8 @@ describe("repository change checks", () => {
         const own = argv.at(-1) ?? "";
         ran.push(own);
         scripts.push(argv[2] ?? "");
-        if (own === "make") {
-          w.write("installed/built.txt", "");
-          w.write("value.mjs", "// fixed by the build only\n");
-        }
-        // The test needs what the build left, but a file that the build rewrote must not hide what was committed.
+        if (own === "make") w.write("installed/built.txt", "");
+        // The test needs what the build left.
         else expect(existsSync(join(f.workspace, "installed/built.txt"))).toBe(true);
         const broken = own === "make test" && !readFileSync(join(f.workspace, "value.mjs"), "utf8").includes("fixed");
         return ok({
@@ -1442,6 +1439,50 @@ describe("repository change checks", () => {
       ]);
       // Why: what the project's install step put into the agent's home must be there.
       for (const script of scripts) expect(script).not.toContain("check.XXXXXXXXXX");
+    },
+  );
+
+  // Why: a build can correct a stale file and build from it. The commit would pass although it holds the stale one.
+  // A command that the deadline ends is often a test that hangs, and only its output names that test.
+  it.each(["changes a committed file", "is ended by the deadline"])(
+    "stores why a command of the settings that %s is no pass",
+    async (kind) => {
+      const late = kind === "is ended by the deadline";
+      const w = writer(objective("Keep the API compatible."), {});
+      const { f } = w;
+      if (!f.launch.workspace) expect.unreachable();
+      f.launch.workspace.nextWriter = true;
+      if (late) jest.useFakeTimers();
+      const read = f.options.readLaunch;
+      f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), checkCommands: ["make", "make test"] });
+      const plain = f.options.containers.exec;
+      const ran: string[] = [];
+      f.options.containers.exec = async (id, scope, command) => {
+        if (command.argv.at(-2) !== "--" || command.argv.at(-3) !== "-c") return plain(id, scope, command);
+        ran.push(command.argv.at(-1) ?? "");
+        if (!late) w.write("value.mjs", "generated again\n");
+        return ok({
+          id: "exec",
+          stdout: (async function* () {
+            yield Buffer.from("testValue started");
+            if (late) jest.advanceTimersByTime(6000);
+          })(),
+          stderr: (async function* () {})(),
+          wait: async () => ok({ exitCode: 0, oomKilledDuringExec: false }),
+          cancel: async () => ok({ terminated: true as const, method: "container_stop" as const }),
+        });
+      };
+      const { checks, head } = await w.finish(late ? 5 * 60_000 + 5000 : undefined);
+      expect<unknown>(head).toBe(f.state.head);
+      expect(ran).toEqual(["make"]);
+      const reason = late ? "time_limit" : "files_changed";
+      const output = late ? "testValue started" : "value.mjs";
+      expect<unknown>(checks).toStrictEqual([
+        { command: "make", end: { variant: "not_finished", reason }, place: "sandbox", fromSettings: true, output },
+      ]);
+      const note = await previousNote(checks);
+      expect(note).toContain(late ? "did not finish (time limit)" : "changed committed files");
+      expect(note).toContain(`\n${output}\n`);
     },
   );
 
@@ -1498,7 +1539,7 @@ describe("repository change checks", () => {
     expect(stopped).toEqual({
       checks: [
         { command: CHECK, end: passed, place },
-        { command: "make", end: late, place, fromSettings: true },
+        { command: "make", end: late, place, fromSettings: true, output: "" },
       ],
     });
     // Why: a test that hangs or runs out of memory is no pass. The writer gets what it printed.
