@@ -521,6 +521,7 @@ The read-only researcher can also return a triage finding or a single test for t
   The names are scanned first, or the note says that they are withheld.
   A commit from the correction turn of the next paragraph gets the same look, unless the writer has had this correction.
   While commits stay refused, the factory check doesn't run, since it resets the workspace.
+  The correction counts only if it commits any new files left by the first go and leaves nothing uncommitted.
   A writer who takes the refused commits back altogether ends without a commit.
   The look decides nothing: `checkPush` still checks the last commit, also when the look failed or its time ended.
   If `checkPush` then refuses it as `protected_path`, the turn is lost, and `report` gets the reason with the run and the scanned names.

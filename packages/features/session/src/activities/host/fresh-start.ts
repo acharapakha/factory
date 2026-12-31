@@ -15,7 +15,7 @@ const limitMs = 30_000;
 const maxBytes = EXACT_LIMITS.maxInputBytes;
 
 /** Includes staged changes even where the worktree has been restored, and additions left untracked. */
-export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal) {
+export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal, only?: "added") {
   const end = await commandRunner(box).run(
     {
       argv: [
@@ -40,7 +40,7 @@ export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal) {
   return Buffer.from(end.output.head)
     .toString()
     .split("\0")
-    .filter(Boolean)
+    .filter((entry) => entry && (only !== "added" || entry.startsWith("??") || entry.slice(0, 2).includes("A")))
     .map((entry) => entry.slice(3));
 }
 

@@ -24,7 +24,7 @@ import { hash, Refusal, requireHost, take } from "./private.ts";
 import { checkPush, findRefusedPaths, type PushInput, type RefusedPaths } from "./push.ts";
 import { correctionForRefused, describeRefused } from "./refused-paths.ts";
 import { scan, withhold } from "./scan.ts";
-import { commandRunner } from "./workspace-tools/container.ts";
+import { commandRunner, keepAll } from "./workspace-tools/container.ts";
 
 /** Until the turn is about to be sealed, the mirror is with the turn's other folders, which every end removes. */
 const unsealed = (scratch: string, id: string) => join(scratch, `${id}.git`);
@@ -201,23 +201,6 @@ async function pushInput(
   };
 }
 
-/** What the check before the push refuses as `protected_path`. A look that fails or takes too long finds nothing. */
-async function refusedIn(
-  host: SessionHostOptions,
-  p: Prepared,
-  request: TurnExecution,
-  id: string,
-  revision: string,
-  signal: AbortSignal,
-) {
-  try {
-    const input = await pushInput(host, p, request, revision, unsealed(p.resources.scratch, `${id}-paths`));
-    return await findRefusedPaths(p.output.runGit, input, signal);
-  } catch {
-    return undefined;
-  }
-}
-
 async function freeze(
   host: SessionHostOptions,
   p: Prepared,
@@ -233,6 +216,7 @@ async function freeze(
   let summaryDigest: Digest | undefined;
   let rule: string | undefined;
   let path: string | undefined;
+  const input = await pushInput(host, p, request, revision, unsealed(resources.scratch, id));
   const checked = await checkPush(
     {
       ...p.output,
@@ -246,16 +230,17 @@ async function freeze(
         await host.stage(id, summary, diff, mirrorPath(host.root, id), summaryDigest);
       },
     },
-    {
-      ...(await pushInput(host, p, request, revision, unsealed(resources.scratch, id))),
-      ...(scope && { scope }),
-    },
+    { ...input, ...(scope && { scope }) },
     (code) => host.report(code),
     signal,
   );
   if (!checked.ok) {
     if (checked.error.kind === "protected_path") {
-      const refused = await refusedIn(host, p, request, id, revision, signal);
+      const refused = await findRefusedPaths(
+        p.output.runGit,
+        { ...input, mirrorPath: unsealed(resources.scratch, `${id}-paths`) },
+        signal,
+      ).catch(() => undefined);
       const clean = async (text: string) => !(await findingIn(p.output, text, signal).catch(() => "unavailable"));
       const described = refused ? await describeRefused(refused, clean) : "The files could not be listed.";
       host.report("protected_path", `Run ${request.fence.runId}. ${described}`);
@@ -363,12 +348,42 @@ export async function finish(
   let refused: RefusedPaths | undefined;
   /** Whether the writer's further go replaced the first. Otherwise the earlier commit is still the finished work. */
   const correct = async (note: string) => {
+    const additions = refused ? await changedWorkspacePaths(box, signal, "added") : [];
     const second = await again(note);
     quota = second?.quota ?? quota;
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
     const next =
       second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
     if (!second || !next?.final) return false;
+    if (refused) {
+      if ((await changedWorkspacePaths(box, signal)).length) return false;
+      // A clean reset can also have discarded a new file that was waiting to be committed.
+      if (additions.length) {
+        const revision = next.wipCommit ?? next.adoptedHead;
+        if (!now.wipCommit || !revision) return false;
+        const diff = await commandRunner(box).run(
+          {
+            argv: [
+              "git",
+              "diff",
+              "--name-only",
+              "--no-renames",
+              "--diff-filter=A",
+              "-z",
+              now.wipCommit,
+              revision,
+              "--",
+            ],
+            limitMs: 30_000,
+            keep: keepAll,
+          },
+          signal,
+        );
+        if (diff.kind !== "exited" || diff.exitCode !== 0 || diff.outOfMemory || diff.output.dropped) return false;
+        const added = new Set(Buffer.from(diff.output.head).toString().split("\0"));
+        if (!additions.every((path) => added.has(path))) return false;
+      }
+    }
     // Refused commits can also be taken back altogether.
     if (!(next.wipCommit || next.adoptedHead || now.adoptedHead || next.delegating || refused)) return false;
     ({ lastMessage } = second);
@@ -377,8 +392,15 @@ export async function finish(
   };
   let told = false;
   const look = async () => {
-    refused =
-      now.final && now.wipCommit ? await refusedIn(host, p, request, journalId, now.wipCommit, extra) : undefined;
+    refused = undefined;
+    if (!now.final || !now.wipCommit || extra.aborted) return;
+    try {
+      const copy = unsealed(resources.scratch, `${journalId}-paths`);
+      const input = await pushInput(host, p, request, now.wipCommit, copy);
+      refused = await findRefusedPaths(output.runGit, input, extra);
+    } catch {
+      // Only the check at freeze decides.
+    }
   };
   /** The writer gets one go for refused commits, apart from the one for everything else. */
   const correctRefused = async () => {

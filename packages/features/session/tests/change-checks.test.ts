@@ -8,7 +8,7 @@ import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { MockActivityEnvironment } from "@temporalio/testing";
 import { runChangeChecks } from "../src/activities/host/index.ts";
 import { previousCheckFailure } from "../src/activities/index.ts";
-import { git, gitCommand } from "./git.ts";
+import { git, gitCommand, workspaceCommand } from "./git.ts";
 import { closeHostFixtures, execution, fixtureHost, scope } from "./host-fixture.ts";
 import { Observer } from "./turn-observer.ts";
 
@@ -69,7 +69,9 @@ function writer(ticket: string, baseScripts: Record<string, string> = BASE_SCRIP
                 .split("\n")
                 .filter((line) => line.endsWith("\tpackage.json"))
                 .join("\n")
-            : gitCommand(f.workspace, args).toString();
+            : args[subcommand] === "status"
+              ? workspaceCommand(f.workspace, "git", args).stdout.toString()
+              : gitCommand(f.workspace, args).toString();
       } catch {
         exitCode = 1;
       }
@@ -90,7 +92,7 @@ function writer(ticket: string, baseScripts: Record<string, string> = BASE_SCRIP
       command = CHECK;
       ran.push(command);
       revisions.push(git(f.workspace, "rev-parse", "HEAD"));
-      expect(existsSync(join(f.workspace, "left.txt"))).toBe(false);
+      expect(git(f.workspace, "status", "--porcelain")).toBe("");
       expect(existsSync(join(f.workspace, "installed/package.mjs"))).toBe(true);
       const file = join(f.workspace, "tests/missing.test.mjs");
       if (!existsSync(file)) {
@@ -784,6 +786,7 @@ describe("repository change checks", () => {
       const note = w.f.inputs[1]?.objective.text ?? "";
       expect(note).toContain(JSON.stringify(path));
       expect(note).toContain(rule);
+      expect(note).toContain("Leave nothing uncommitted.");
       expect(w.f.errors).toStrictEqual([]);
     });
 
@@ -800,6 +803,34 @@ describe("repository change checks", () => {
       expect(w.f.inputs).toHaveLength(2);
       expect(w.f.errors).toStrictEqual(["protected_path"]);
       expect(w.f.advice[0]).toContain(`Run ${execution.fence.runId}. `);
+      expect(w.f.advice[0]).toContain(JSON.stringify(path));
+      expect(w.f.steps).not.toContain("stage");
+    });
+
+  it("reports the rule and files even after the correction time ends", async () => {
+    jest.useFakeTimers();
+    const { w, path } = refusedWriter("hidden", () => {});
+    const policy = w.f.options.policy;
+    w.f.options.policy = async (...args) => {
+      jest.advanceTimersByTime(6000);
+      return policy(...args);
+    };
+    await expect(w.finish(5 * 60_000 + 5000)).rejects.toMatchObject({ details: [{ reason: "protected_path" }, []] });
+    expect(w.f.inputs).toHaveLength(1);
+    expect(w.f.advice[0]).toContain("A commit changes these protected files");
+    expect(w.f.advice[0]).toContain(JSON.stringify(path));
+  });
+
+  for (const when of ["before", "during"] as const)
+    it(`refuses a correction that loses a new file left uncommitted ${when} the correction`, async () => {
+      const { w, path } = refusedWriter("hidden", ({ f, write, commit }) => {
+        git(f.workspace, "reset", "--soft", f.launch.workspace?.baseRevision ?? "");
+        if (when === "before") rmSync(join(f.workspace, "left.txt"));
+        f.state.head = commit();
+        if (when === "during") write("more.txt", "more");
+      });
+      await expect(w.finish()).rejects.toMatchObject({ details: [{ reason: "protected_path" }, []] });
+      expect(w.f.inputs).toHaveLength(2);
       expect(w.f.advice[0]).toContain(JSON.stringify(path));
       expect(w.f.steps).not.toContain("stage");
     });
@@ -880,7 +911,6 @@ describe("repository change checks", () => {
       ({ f, write, commit }) => {
         if (f.inputs.length > 2) return;
         git(f.workspace, "reset", "--soft", f.launch.workspace?.baseRevision ?? "");
-        rmSync(join(f.workspace, "left.txt"));
         write("value.mjs", `export { value } from "./added.mjs";\n`);
         f.state.head = commit();
       },

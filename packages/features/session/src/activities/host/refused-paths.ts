@@ -30,7 +30,7 @@ export function correctionForRefused({ hidden, links }: RefusedPaths, described:
       "All commits are pushed, but the approval names only the files of the finished change. So no commit may touch a protected file that the finished change leaves as it was.",
     links.length &&
       "A link must be relative, stay inside the repository, not lead back to itself, and neither be a protected path nor lead to one.",
-    "Every commit is checked, so one more commit on top doesn't help. Replace your own commits: for example, use `git reset --soft` to go back to the commit before your first one, correct the files and commit once. Never replace a commit that was already pushed. Keep the rest of your work and commit all of it.",
+    "Every commit is checked, so one more commit on top doesn't help. Replace your own commits: for example, use `git reset --soft` to go back to the commit before your first one, correct the files and commit once. Never replace a commit that was already pushed. Keep the rest of your work. Leave nothing uncommitted.",
   ]
     .filter(Boolean)
     .join("\n");
