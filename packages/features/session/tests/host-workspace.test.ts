@@ -532,12 +532,14 @@ describe("host workspace", () => {
     });
 
   it("a held change names only the rule and a clean filename in the log and journal", async () => {
-    for (const mode of ["clean", "flagged", "suffix"]) {
+    for (const [mode, path, value] of [
+      ["clean", "file", "key = invented-42"],
+      ["flagged", "file", "key = invented-42"],
+      ["suffix", "FILE.ts", "key = invented-42\nkey = invented-file"],
+      ["punctuation", "12-34.ts", "key = invented-12-34"],
+    ] as const) {
       const unsafe = mode !== "clean";
-      const f = changed(
-        mode === "suffix" ? "key = invented-42\nkey = invented-file" : "key = invented-42",
-        mode === "suffix" ? "FILE.ts" : "file",
-      );
+      const f = changed(value, path);
       const output = f.options.output;
       f.options.output = (receipt) => ({
         ...output(receipt),

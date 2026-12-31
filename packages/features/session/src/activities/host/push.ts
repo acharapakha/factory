@@ -423,11 +423,9 @@ async function oldLines({ git }: Collected, part: Part): Promise<(line: string) 
 
 function repeatsPath(path: string, found: string) {
   const name = path.toLowerCase();
-  for (let i = 0; i + 6 <= name.length; i++) {
-    if (found.includes(name.slice(i, i + 6))) return true;
-  }
-  if (name.split("/").some((segment) => segment.length < 6 && found.includes(segment))) return true;
-  return name.split(/[^a-z0-9]+/).some((piece) => piece.length >= 4 && found.includes(piece));
+  const width = Math.min(4, name.length);
+  for (let i = 0; i + width <= name.length; i++) if (found.includes(name.slice(i, i + width))) return true;
+  return false;
 }
 
 async function scanPush(
