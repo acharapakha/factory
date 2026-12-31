@@ -102,7 +102,9 @@ describe("work retry reads", () => {
       still.set(itemId, "lost");
       const waitsFor = { kind: "standstill", reason: "lost" };
       expect(await progressAlone(caller, {}, params)).toMatchObject({ waitsFor });
-      expect(await list(caller, {}, params)).toMatchObject({ items: [{ progress: { waitsFor } }] });
+      expect(listBody(await list(caller, {}, params))).toMatchObject({ items: [{ progress: { waitsFor } }] });
+      expect(await progress(caller, {}, params)).toMatchObject({ waitsFor });
+      still.clear();
       for (const kind of ["plan_publication", "workflow_missing"]) {
         if (kind === "workflow_missing") missing.add(itemId);
         expect(await progress(caller, {}, params)).toMatchObject({ waitsFor: { kind } });

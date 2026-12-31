@@ -22,7 +22,12 @@ describe("a ticket that waits", () => {
       const working = { ...state, approval: null };
       expect(waitsOf(working)).toBeNull();
       expect(waitsOf({ ...working, runs: { run: "implement-1" } })?.runIds).toEqual(["run"]);
-      const brief = { ...working, awaitedEvidence: "brief", workDefinition: { typeId: "research" } };
+      const brief = {
+        ...working,
+        nextStageId: "brief",
+        awaitedEvidence: "brief",
+        workDefinition: { typeId: "research" },
+      };
       expect(waitsOf(brief)?.direction).toBe(true);
       expect(waitsOf({ ...brief, item: { tag: "paused" } })).toBeNull();
       expect(waitsOf({ ...state, stoppedRuns: ["run"] })).toBeNull();

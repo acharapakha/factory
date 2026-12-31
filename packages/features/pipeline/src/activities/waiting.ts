@@ -5,6 +5,8 @@ export const ITEM_STATE = "pipeline.state.v1";
 
 /** The part of that state that says what the item waits for. */
 export interface WaitingState {
+  readonly effectSeq: number;
+  readonly nextStageId: string;
   readonly item: Pick<ItemState, "tag">;
   readonly tasks: Readonly<Record<string, TaskState>>;
   readonly runs: Readonly<Record<string, string>>;
@@ -22,9 +24,11 @@ export function waitsOf(state: WaitingState) {
   const { item, tasks, runs, stoppedRuns, approval, awaitedEvidence, workDefinition } = state;
   const states = Object.values(tasks);
   if (item.tag !== "running" || stoppedRuns.length || states.some(({ tag }) => tag === "waiting_quota")) return null;
-  const approvalId = approval?.state === "pending" ? approval.approvalId : null;
+  const approvalId = approval?.state === "pending" || approval?.state === "approved" ? approval.approvalId : null;
   const stepIds = states.flatMap((task) => (task.tag === "waiting_human_step" ? [task.stepId] : []));
   const runIds = Object.keys(runs);
-  const direction = awaitedEvidence !== null && workDefinition.typeId === "research";
-  return approvalId || stepIds.length || runIds.length || direction ? { approvalId, stepIds, runIds, direction } : null;
+  const direction = awaitedEvidence !== null && workDefinition.typeId === "research" && state.nextStageId === "brief";
+  return approvalId || stepIds.length || runIds.length || direction
+    ? { approvalId, ...(approval?.state === "approved" && { approved: true }), stepIds, runIds, direction }
+    : null;
 }

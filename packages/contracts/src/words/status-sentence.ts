@@ -334,6 +334,8 @@ function present(facts: Facts, at: number): Sentence {
     return { now: reasonText("workflow_missing"), next: next.workflowMissing, action: "workflow_missing" };
   if (progress.waitsFor?.kind === "standstill" && status !== "stopping") {
     const { reason } = progress.waitsFor;
+    if (reason === "review") return { now: now.standstillReview, next: next.standstillLost, action: "cancel" };
+    if (reason === "restart") return { now: now.standstillRestart, next: next.standstillAnswer };
     if (reason === "answer") return { now: now.standstillAnswer, next: next.standstillAnswer };
     if (reason === "lost") return { now: now.standstillLost, next: next.standstillLost, action: "cancel" };
     return { now: now.standstillUnknown, next: next.standstillUnknown, action: "cancel" };

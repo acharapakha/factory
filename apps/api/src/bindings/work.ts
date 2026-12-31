@@ -269,7 +269,7 @@ export function progressOf(
   const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
   const stuck = workflowMissing
     ? { kind: "workflow_missing" }
-    : standstill && !OVER.includes(item?.status ?? "received") && { kind: "standstill", reason: standstill };
+    : standstill && item?.status === "running" && { kind: "standstill", reason: standstill };
   const waitsFor = stuck
     ? stuck
     : !item || OVER.includes(item.status)
@@ -481,7 +481,8 @@ export function workBindings(
   }
 
   async function publicationWait(progress: WorkProgress) {
-    if (!host || progress.waitsFor?.kind === "workflow_missing") return progress;
+    if (!host || progress.waitsFor?.kind === "workflow_missing" || progress.waitsFor?.kind === "standstill")
+      return progress;
     const plan = await planProgress(host.data, progress.projectId, progress.itemId);
     return plan?.waitsFor ? { ...progress, waitsFor: plan.waitsFor } : progress;
   }

@@ -185,7 +185,8 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
         } else if (
           retry ||
           progress.waitsFor?.kind === "workflow_missing" ||
-          (progress.waitsFor?.kind === "standstill" && progress.waitsFor.reason === "answer")
+          (progress.waitsFor?.kind === "standstill" &&
+            (progress.waitsFor.reason === "answer" || progress.waitsFor.reason === "restart"))
         ) {
           const { now, next } = statusSentence(facts, clock);
           retries.push({ itemId, ticket: ticket.key, now, next });

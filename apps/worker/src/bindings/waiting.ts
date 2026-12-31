@@ -9,14 +9,12 @@ import {
 } from "@acharapakha/factory-platform-db";
 
 const LINES = {
-  answer: (id: string) =>
-    `Ticket ${id} stands still. The answer it waits for has already come. The factory has sent it again.`,
+  answer: (id: string) => `Ticket ${id} was waiting for an answer. Queued the stored answer for delivery.`,
   lost: (id: string) =>
     `Ticket ${id} stands still. What it waits for has ended without an answer. Nothing was changed.`,
-  unknown: (id: string) => `Ticket ${id} stands still. Cannot tell why it still waits. Nothing was changed.`,
-  unreadable: (id: string) => `Cannot tell what ticket ${id} waits for. Nothing was changed.`,
+  unknown: (id: string) => `Cannot tell what ticket ${id} waits for. Nothing was changed.`,
 };
-const UNREADABLE = { key: "unreadable", waits: "unreadable" } as const;
+const UNREADABLE = { key: "unreadable", waits: null };
 
 /**
  * Asks each open ticket what it waits for. One that waits in vain on two looks in a row is reported once per wait and
@@ -29,11 +27,11 @@ export function waitingTickets(
   report: (line: string) => void,
 ) {
   const limit = () => ({ signal, deadline: Date.now() + 10_000 });
-  let previous = new Map<string, { key: string; found?: keyof typeof LINES }>();
+  let previous = new Map<string, { key: string; found?: Standstill }>();
 
   /** Undefined for a ticket that waits for nothing from outside, and for a closed workflow, which the sweep starts again. */
   async function read(itemId: string) {
-    const snapshot = (await ask(itemId, ITEM_STATE, limit())) as (WaitingState & { effectSeq: number }) | null;
+    const snapshot = (await ask(itemId, ITEM_STATE, limit())) as WaitingState | null;
     const waits = snapshot && waitsOf(snapshot);
     if (!waits) return;
     const [runs, steps] = await Promise.all([
@@ -54,12 +52,11 @@ export function waitingTickets(
 
   async function look(itemId: string) {
     const now = await read(itemId).catch(() => UNREADABLE);
-    if (!now) return;
+    if (!now || signal.aborted) return;
     const { key, waits } = now;
     const before = previous.get(itemId);
     if (before?.key !== key) return { key };
-    const found =
-      waits === "unreadable" ? waits : await settleStandstill(context, itemId, waits).catch(() => UNREADABLE.waits);
+    const found = waits ? await settleStandstill(context, itemId, waits).catch(() => "unknown" as const) : "unknown";
     if (found && found !== before.found && !signal.aborted) report(LINES[found](itemId));
     return { key, ...(found && { found }) };
   }
@@ -67,12 +64,17 @@ export function waitingTickets(
   return async () => {
     try {
       const { activeItemIds } = await readAdmission(context);
-      const seen = await Promise.all(activeItemIds.map(async (itemId) => [itemId, await look(itemId)] as const));
-      previous = new Map(seen.flatMap(([itemId, now]) => (now ? [[itemId, now]] : [])));
-      if (signal.aborted) return;
-      const status = ({ found }: { found?: keyof typeof LINES } = {}): Standstill | null =>
-        found === "unreadable" ? "unknown" : (found ?? null);
-      await noteStandstills(context, new Map(seen.map(([itemId, now]) => [itemId, status(now)])));
+      const next = new Map<string, { key: string; found?: Standstill }>();
+      const status = new Map<string, Standstill | null>();
+      await Promise.all(
+        activeItemIds.map(async (itemId) => {
+          const now = await look(itemId);
+          if (now) next.set(itemId, now);
+          status.set(itemId, now?.found ?? null);
+        }),
+      );
+      previous = next;
+      if (!signal.aborted && status.size) await noteStandstills(context, status);
     } catch {
       if (!signal.aborted) report("Waiting tickets could not be checked. Will retry.");
     }

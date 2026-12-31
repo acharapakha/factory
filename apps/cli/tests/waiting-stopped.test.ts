@@ -113,7 +113,7 @@ describe("waiting stopped", () => {
     ]);
     const { retries, stopped } = JSON.parse((await answered.run("waiting", "--json")).stdout);
     expect(stopped).toStrictEqual([]);
-    expect(retries).toMatchObject([{ itemId: "item-1", now: expect.stringContaining("has sent the answer again") }]);
+    expect(retries).toMatchObject([{ itemId: "item-1", now: expect.stringContaining("queued the missing answer") }]);
   });
 
   it("a check the factory runs again needs no owner", async () => {

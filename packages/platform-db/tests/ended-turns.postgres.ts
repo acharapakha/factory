@@ -146,9 +146,7 @@ describe("ended turns", () => {
     await sweep();
     if (inspected !== 1) expect.unreachable();
     expect(reports).toHaveLength(2);
-    expect(reports).toContain(
-      `Cannot recover ${itemId}: missing execution ID, start or position, or its brief waits for the owner. Will retry.`,
-    );
+    expect(reports).toContain(`Cannot recover ${itemId}: missing execution ID, start or position. Will retry.`);
     expect(reports.some((line) => line.includes(runId))).toBe(true);
     expect(await readRunState(context, runId)).toStrictEqual(before);
   });

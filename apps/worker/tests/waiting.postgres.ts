@@ -32,7 +32,7 @@ async function admit({ projectId, asOwner, itemId }: Pick<LiveProject, "projectI
     },
     disposition: "observed",
   };
-  const ticket = { identifier: "T-1", objective: { text: "Do it.", labels: clean } };
+  const ticket = { identifier: "example", objective: { text: "Do it.", labels: clean } };
   await asOwner(
     "insert into public.intakes values ($1,'intake','tracker','source',1,$2,'task',$3,$4,null,null,now())",
     [projectId, itemId, JSON.stringify(record), JSON.stringify(ticket)],
@@ -92,8 +92,6 @@ describe("a waiting ticket", () => {
     await look();
     await look();
     expect(await relay()).toBeNull();
-    expect(lines).toEqual([
-      `Ticket ${itemId} stands still. The answer it waits for has already come. The factory has sent it again.`,
-    ]);
+    expect(lines).toEqual([`Ticket ${itemId} was waiting for an answer. Queued the stored answer for delivery.`]);
   });
 });

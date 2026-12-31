@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { noteStandstills, readTogether, recoverStageTurns, settleStandstill, submitDirection } from "../src/index.ts";
+import {
+  noteStandstills,
+  readAgentRecords,
+  readTogether,
+  recoverStageTurns,
+  releaseLostAgent,
+  settleStandstill,
+  submitDirection,
+} from "../src/index.ts";
 import { citeOwner, closeLiveProjects, openOwner, openProject, sealResearch, startRun } from "./live-run.ts";
 
 const APPROVAL = "urn:factory:pipeline:PipelineApprovalResolved:1";
@@ -152,7 +160,7 @@ describe("a waiting ticket", () => {
     await seal(t, "brief");
     await sweep(t);
     expect(await recoveries(t)).toEqual([]);
-    expect(await missing(t)).toEqual([t.itemId]);
+    expect(await missing(t)).toEqual([]);
     // The same visit without a finished writer has nothing for the owner to read.
     await t.phase("failed");
     await sweep(t);
@@ -166,7 +174,7 @@ describe("a waiting ticket", () => {
     await started(t, { stageId: "brief", traversalId: "traversal-one", traversalSeq: 2 });
     await seal(t, "brief");
     await sweep(t);
-    expect(await missing(t)).toEqual([t.itemId]);
+    expect(await recoveries(t)).toEqual([]);
     const { context } = await openOwner(t);
     const item = await readTogether(t.context, (read) => read.item(t.itemId));
     const answer = await submitDirection(
@@ -198,6 +206,16 @@ describe("a waiting ticket", () => {
     await seal(t, "direction");
     await sweep(t);
     expect(await recoveries(t)).toHaveLength(1);
+  });
+
+  it("leaves a finished report in review alone and says why", async () => {
+    const t = await ticket();
+    await started(t, { stageId: "review", traversalId: "traversal-one", traversalSeq: 3 }, true);
+    await sweep(t);
+    expect(await recoveries(t)).toEqual([]);
+    expect(await readTogether(t.context, async (read) => (await read.standstills([t.itemId])).get(t.itemId))).toBe(
+      "review",
+    );
   });
 
   it("goes on publishing an approved plan instead of writing it again", async () => {
@@ -268,6 +286,33 @@ describe("a waiting ticket", () => {
     expect(await t.look({ stepIds: ["step"], closedStepIds: ["step"] })).toBe("lost");
   });
 
+  it("recovers a report only after the person has answered and before the desk has judged it", async () => {
+    const t = await ticket();
+    const step = { stepIds: ["step"] };
+    await t.asOwner(
+      "insert into public.human_steps(project_id,step_id,item_id,assignment_id,owner_key,setup,state,waiter,revision) select $1,'step',$2,'a',id,'{}','with_human','waiting',1 from public.principals limit 1",
+      [t.projectId, t.itemId],
+    );
+    await t.asOwner(
+      "insert into public.step_reports(project_id,step_id,report_id,revision,outcome,received_at,disposition) values ($1,'step','report',2,'done',now(),'pending')",
+      [t.projectId],
+    );
+    await t.answer("urn:factory:human-desk:HumanReportRef:1", "step", { stepId: "step", reportId: "report" });
+    expect(await t.look(step)).toBe("answer");
+    await t.asOwner("update public.step_reports set disposition='accepted',sequence=1");
+    expect(await t.look(step)).toBeNull();
+  });
+
+  it("only wakes an approved delivery for a withdrawal", async () => {
+    const t = await ticket();
+    const wait = { approvalId: "approval", approved: true };
+    await t.answer(APPROVAL, t.itemId, { approvalId: "approval", state: "approved" });
+    expect(await t.look(wait)).toBeNull();
+    await t.answer(APPROVAL, t.itemId, { approvalId: "approval", state: "voided" });
+    expect(await t.look(wait)).toBe("answer");
+    expect(await t.look(wait)).toBeNull();
+  });
+
   it("waits for its owner until the question is answered, and then for that answer alone", async () => {
     const t = await ticket();
     await t.phase("awaiting_input");
@@ -285,6 +330,12 @@ describe("a waiting ticket", () => {
       [...turn, runId],
     );
     expect(await t.look(run)).toBeNull();
+    await started(t, { stageId: "investigate", traversalId: "traversal-one", traversalSeq: 2 });
+    const [candidate] = await readAgentRecords(t.context, []);
+    if (!candidate) expect.unreachable();
+    expect(await releaseLostAgent(t.context, candidate)).toBe(false);
+    await sweep(t);
+    expect(await recoveries(t)).toEqual([]);
     await citeOwner(t, itemId, "answer", "The first one.");
     await asOwner("insert into public.owner_remarks values ($1,'answer',$2,1,$3,$4,null)", [
       projectId,
@@ -293,6 +344,7 @@ describe("a waiting ticket", () => {
       assignmentId,
     ]);
     await asOwner("update public.asks set open=false,answer_id='answer',option_id='o1'");
+    expect(await t.look(run)).toBe("unknown");
     await t.answer(MAILBOX, runId, { eventId: "answer" }, "answer");
     await t.phase("in_turn");
     expect(await t.look(run)).toBeNull();

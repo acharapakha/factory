@@ -5,7 +5,7 @@ import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { releaseLostRun } from "../statements/capacity.ts";
 import { binding, labelSources } from "../statements/channel.ts";
-import { abandonReserved } from "../statements/lost-items.ts";
+import { abandonReserved, heldForOwner } from "../statements/lost-items.ts";
 import * as sql from "../statements/runs.ts";
 import type { Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
@@ -353,7 +353,7 @@ export function readAgentRecords(ctx: ProjectContext, present: readonly string[]
 /** The comparison confirmed closure and the host gave back its resources. A changed record wins. */
 export function releaseLostAgent(
   ctx: ProjectContext,
-  candidate: { runId: C.RunId; generation: number; revision: number },
+  candidate: { itemId: string; runId: C.RunId; generation: number; revision: number },
 ) {
   const { runId, generation, revision } = candidate;
   return repository(ctx).run(async (tx) => {
@@ -361,6 +361,9 @@ export function releaseLostAgent(
     if (!held || held.fence.generation !== generation) return false;
     const [current] = await tx.query(sql.readRun, runId);
     if (current?.revision !== revision) return false;
+    if (held.state.tag === "stopped" || held.state.tag === "awaiting_approval") return false;
+    if (held.state.tag === "awaiting_input" && (await tx.query(heldForOwner, candidate.itemId, [runId])).length)
+      return false;
     if (held.active) {
       const [next] = await tx.query(sql.advanceFence, runId, generation, null, "stop", held.terminal);
       if (next !== generation + 1) superseded();
