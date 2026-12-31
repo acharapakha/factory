@@ -97,6 +97,7 @@ interface InspectionClient extends ProjectTemporalClient {
   namespaceState(limit?: DeliveryLimit): Promise<"registered" | "missing">;
   listRunning(running: RunningWorkflow[], pageSize?: number, limit?: DeliveryLimit): Promise<void>;
   inspectDetailed(route: WorkflowRoute, limit?: DeliveryLimit): Promise<WorkflowDetails>;
+  terminate(route: WorkflowRoute, execution: string, limit: DeliveryLimit): Promise<void>;
 }
 
 export interface RunningWorkflow {
@@ -569,6 +570,12 @@ export function scopedClient(
         },
         limit ? options.updateTimeoutMs : updateTimeoutMs,
       );
+    },
+
+    async terminate(route, execution, limit) {
+      checkRoute(route);
+      if (!execution) throw new RouteMismatchError("A workflow execution ID is required");
+      await rpc(limit, () => client.workflow.getHandle(route.workflowId, execution).terminate("Owner takeover"));
     },
 
     async describe(route) {

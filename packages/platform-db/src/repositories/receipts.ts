@@ -106,7 +106,7 @@ export async function settleReceipt(tx: Tx, projectId: string, key: string, answ
 export async function disposeCommand(
   ctx: ProjectContext,
   request: CommandRequest,
-  act: (tx: Tx, key: string) => Promise<Disposed | undefined>,
+  act: (tx: Tx, key: string, receipt: CommandReceipt) => Promise<Disposed | undefined>,
 ): Promise<CommandReceipt> {
   return repository(ctx).run((tx) => disposeWithin(tx, ctx, request, act));
 }
@@ -124,7 +124,7 @@ export async function disposeWithin(
   tx: Tx,
   ctx: ProjectContext,
   request: CommandRequest,
-  act: (tx: Tx, key: string) => Promise<Disposed | undefined>,
+  act: (tx: Tx, key: string, receipt: CommandReceipt) => Promise<Disposed | undefined>,
 ): Promise<CommandReceipt> {
   const { key, proposed } = proposal(ctx, request);
   const { projectId, principalScopeId, commandId, normalizedInputDigest } = proposed;
@@ -149,7 +149,7 @@ export async function disposeWithin(
   // Only the first writer records its verified channel. A replay may come from another device.
   const { ownerChannel } = repository(ctx);
   if (ownerChannel !== undefined) await tx.query(recordChannel, projectId, key, ownerChannel);
-  const answer = await act(tx, key);
+  const answer = await act(tx, key, proposed);
   return answer ? settleReceipt(tx, projectId, key, answer) : proposed;
 }
 

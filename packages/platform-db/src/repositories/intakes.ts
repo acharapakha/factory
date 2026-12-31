@@ -12,7 +12,6 @@ import {
   validateContract,
   validateId,
   validateItemId,
-  validateTakeOverWork,
   validateWorkTicketUrl,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -20,7 +19,6 @@ import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { installedPool } from "../statements/capacity.ts";
 import * as sql from "../statements/intakes.ts";
-import { pendingShipment } from "../statements/items.ts";
 import { projectActive } from "../statements/project-active.ts";
 import { readSetup } from "../statements/projects.ts";
 import type { QuotaAccount } from "../statements/quota.ts";
@@ -70,7 +68,7 @@ interface Start {
   readonly [field: string]: unknown;
 }
 
-function itemRef(projectId: string, kind: "item" | "running_item", itemId: string, provenanceRef: string): Ref {
+export function itemRef(projectId: string, kind: "item" | "running_item", itemId: string, provenanceRef: string): Ref {
   const labels: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
   const ref = {
     projectId,
@@ -84,31 +82,6 @@ function itemRef(projectId: string, kind: "item" | "running_item", itemId: strin
   return ref;
 }
 const isRef = (value: object): value is Ref => validateContract("urn:factory:common:Ref:1", value).ok;
-
-/** The first command keeps its time, including when a repeat uses a fresh command ID. */
-export function takeOverWork(ctx: ProjectContext, request: CommandRequest) {
-  const { owner, ownerChannel } = repository(ctx);
-  if (!owner || !ownerChannel) invalid("Verified owner required");
-  const { target, payload, operationName } = request;
-  if (operationName !== "TakeOverWork" || !validateItemId(target) || !validateTakeOverWork(payload))
-    invalid("Invalid takeover");
-  return disposeCommand(ctx, request, async (tx, key) => {
-    await tx.query(sql.lockStarts, ctx.projectId);
-    if (!(await tx.query(sql.lockEndedItem, target))[0])
-      return {
-        variant: "declined",
-        decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_requires_end" } },
-      };
-    if ((await tx.query(pendingShipment, target)).length)
-      return {
-        variant: "declined",
-        decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_pending_shipment" } },
-      };
-    await tx.query(sql.takeOver, ctx.projectId, target, key);
-    await tx.query(sql.supersedeTrackerUpdates, target, "pending", "unstarted");
-    return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
-  });
-}
 
 /** Whether an item can't do anything any more, so that a new one may start. */
 export const over = (item: ReturnType<typeof sql.openTries.decode> | { status: ItemState }) =>

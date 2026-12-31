@@ -45,6 +45,7 @@ Owns per-project Temporal routing, namespace provisioning, scoped project client
   It also moves running workflows pinned by older workers to automatic upgrades.
   A server that doesn't accept the build within a minute is given up, and the error says what to do.
   The optional clock supplies the deadline signal and retry wait.
+- The local offline operator uses `connectProject` to inspect exact workflow histories and terminate their confirmed execution IDs within that project.
 - `dispatchSink(resolveClient)`: sends only declared contracts whose stored input is valid. An undeclared contract, an unknown intent kind or an invalid input is a `DispatchContractError` before Temporal is contacted.
 - `createWorkers(config)`: control and host workers.
   Refuses `"shared"` mode, duplicate queues, an empty activity list, an activity declared for the other role, and workflow sinks on a host worker.

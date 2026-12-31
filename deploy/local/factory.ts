@@ -2164,6 +2164,83 @@ export async function runProject(
   return result.status ?? 1;
 }
 
+async function takeOverStopped(
+  [itemId, commandId, project, ...extra]: readonly string[],
+  env: NodeJS.ProcessEnv,
+  system: StartSystem,
+) {
+  const at = places(undefined, env);
+  if (!itemId || !commandId || extra.length || !env.FACTORY_TOKEN || env.FACTORY_TOKEN_FILE !== undefined)
+    throw new Refused("Use take-over with the owner's terminal login.");
+  const problem = folderProblem(at.home);
+  if (problem) throw new Refused(problem);
+  const own = addresses(env);
+  if (env.FACTORY_API_URL && env.FACTORY_API_URL !== `http://${LOOPBACK}:${own.api}`)
+    throw new Refused("Offline takeover is available for this machine's local factory.");
+  const { ownerLogin, SetupProblem } = await import("../../apps/api/src/bindings/project-operator.ts");
+  const login = { FACTORY_TOKEN: env.FACTORY_TOKEN, FACTORY_LOGIN_ROOT: at.logins };
+  const owner = await ownerLogin(login).catch(() => undefined);
+  if (owner?.channel !== "api" && owner?.channel !== "cli") throw new Refused("Use the owner's terminal login.");
+  using _held = onlyStart(at);
+  if (
+    (await previousStart(at, env, "stopped", true, system.processes && { ...priorSystem, ...system.processes })).length
+  )
+    throw new Refused("Cannot verify that the factory and its previous programs have stopped.");
+  const choice = selected(at, forStack(env), undefined, system.docker);
+  const run = system.run ?? ask;
+  const compose = (...args: string[]) => stackCommand(run, choice.env, ...args);
+  const config = await compose("config", "--format", "json");
+  if (!config) throw new Refused("Cannot read the local stack settings. Check Docker Compose.");
+  const state = stackState(config, await compose("ps", "--format", "json"));
+  const temporary = state === "down";
+  let saved: ReturnType<typeof verifiedStorage>;
+  try {
+    const storage = state === "up" ? "running" : state === "down" ? "down" : "inspection";
+    saved = verifiedStorage(choice.at, config, choice.env, storage, system.docker);
+  } catch {
+    throw new Refused(
+      "Cannot verify the data and stack from the last successful setup. Check their disks and settings.",
+    );
+  }
+  const projects = saved.projectId.split(",");
+  const chosen = project ?? (projects.length === 1 ? projects[0] : undefined);
+  if (!chosen || !projects.includes(chosen))
+    throw new Refused("Select a project from the last successful start with --project.");
+  const stack = readStack(config);
+  if (choice.pair && restartRequested(at, choice.pair))
+    throw new Refused("Resume the previous maintenance stop before using takeover.");
+  const sandboxes = await run(
+    "docker",
+    ["ps", "-q", "--filter", "label=factory.run_id", "--filter", `label=factory.project_id=${chosen}`],
+    forDocker(env),
+  );
+  if (sandboxes !== "") throw new Refused("Cannot verify that the previous sandboxes have stopped. Check Docker.");
+  try {
+    if (temporary) {
+      if (
+        (await compose("up", "-d", "--wait", "--wait-timeout", "20", "--no-deps", "postgres", "temporal")) === undefined
+      )
+        throw new Refused("Cannot open the local storage services. Check PostgreSQL and Temporal.");
+      verifiedStorage(choice.at, config, choice.env, "inspection", system.docker);
+    }
+    const { offlineTakeover } = await import("../../apps/api/src/bindings/offline-takeover.ts");
+    return await offlineTakeover({ itemId, commandId, project: chosen }, at.home, {
+      ...login,
+      ...databaseEnv(choice.at, stack),
+      FACTORY_DATA_ROOT: choice.at.data,
+      TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`,
+    });
+  } catch (error) {
+    if (error instanceof SetupProblem || error instanceof Refused) throw error;
+    throw new Refused(
+      "Could not confirm the takeover. Check local storage and the takeovers directory, then repeat the command while the factory is stopped.",
+    );
+  } finally {
+    if (temporary && (await compose("stop", "temporal", "postgres")) === undefined)
+      (system.output ?? console).error("Could not stop the temporary storage services. Check Docker Compose.");
+  }
+}
+
 export async function factoryCommand(
   args: string[],
   env: NodeJS.ProcessEnv,
@@ -2182,6 +2259,7 @@ export async function factoryCommand(
         ...system.project,
         say: output.log,
       });
+    else if (command === "take-over") output.log(JSON.stringify(await takeOverStopped(rest, env, system)));
     else if (command === "update") return await updateCommand(rest, env);
     else if (command === "own") output.log(await ownCommand(rest, places(undefined, env).home));
     else if (command === "board")

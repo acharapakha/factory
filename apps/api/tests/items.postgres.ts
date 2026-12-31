@@ -32,6 +32,7 @@ import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   admitCapacitySlot,
+  confirmLost,
   fenceAttempt,
   hasOpenItems,
   type RelayTargets,
@@ -51,16 +52,18 @@ import {
   relayOnce,
   reserveTurn,
   revokeRuntimeRelease,
+  takeOverWork,
   takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { clean, closeLiveProjects, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { intakeBindings } from "../src/bindings/intake.ts";
+import { keepOfflineWork } from "../src/bindings/offline-takeover.ts";
 import { spendBindings } from "../src/bindings/spend.ts";
 import { ticketsBeforeRestart } from "../src/bindings/work.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
-import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
+import { closeFixtures, fixtureCleanups, privateRoot } from "./fixtures/folder.ts";
 import { callHandlers } from "./fixtures/handlers.ts";
 import { baseUrl as memoryUrl, serveSdk } from "./fixtures/http.ts";
 import { clientAuth, itemSource } from "./fixtures/items-service.ts";
@@ -619,6 +622,79 @@ describe("items", () => {
   afterEach(closeLiveProjects);
 
   afterEach(() => closeFixtures());
+
+  it("keeps an offline takeover after the service restarts and releases the ticket's place", async () => {
+    const project = await lostItem();
+    const { id, context, db, projectId, asOwner, intakeId } = project;
+    await recordAdmission(context, intakeId, { variant: "admitted", repository: "repo", baseRevision: "base" });
+    const { runId } = await startRun(project, "offline", { item: id.slice("item-".length) });
+    await asOwner(
+      "insert into public.stage_turns values ($1,$2,'traversal-offline','agent',1,false,true,now(),'claim',now(),null)",
+      [projectId, id],
+    );
+    await closeFixtures(); // Stop the API before the owner takes over.
+    const scope = await db.resolveScope(principal(`owner-${projectId}`), projectId);
+    if (!scope.ok) expect.unreachable();
+    const home = privateRoot();
+    const data = join(home, "data");
+    const workspace = join(data, "projects", projectId, "runs", runId, "workspace");
+    await mkdir(join(workspace, ".git"), { recursive: true });
+    await writeFile(join(workspace, "uncommitted"), "unfinished work");
+    await mkdir(join(data, projectId, "host"), { recursive: true });
+    const runs = await readTogether(scope.value, (read) => read.workRuns(id));
+    const {
+      folders: [kept],
+    } = await keepOfflineWork(home, data, projectId, id, runs);
+    const signal = AbortSignal.timeout(10_000);
+    const inspect = async () => ({ state: "closed" as const, runs: [runId] });
+    const ending = await confirmLost(scope.value, id, false, inspect, {
+      signal,
+      canAbandon: undefined,
+      reports: undefined,
+    });
+    const commandId = "offline-takeover";
+    if (!kept || typeof ending === "string" || !validateCommandId(commandId)) expect.unreachable();
+    let closed = false;
+    const receipt = await takeOverWork(
+      scope.value,
+      {
+        commandId,
+        operationName: "TakeOverWork",
+        target: id,
+        preconditions: {},
+        payload: {},
+        originalSchemaId: "urn:factory:work:TakeOverWork:1",
+        causation: { variant: "root", correlationId: commandId },
+        servingBuild: "test",
+      },
+      {
+        item: ending,
+        close: async () => {
+          closed = true;
+        },
+      },
+    );
+    expect(closed).toBe(true);
+    expect(receipt.disposition).toBe("applied");
+
+    const restarted = await setup({}, project);
+    await recoverStageTurns(context, {
+      inspect,
+      signal,
+      clean: async () => true,
+      probe: async () => {},
+      report: (line) => expect.unreachable(line),
+    });
+    expect((await restarted.owner.getWorkStatus(id)).status).toBe("taken_over");
+    expect((await readRunState(context, runId))?.state.tag).toBe("cancelled");
+    expect(await hasOpenItems(context)).toBe(false);
+    expect((await restarted.start("again")).decline?.recovery).toEqual({
+      variant: "ref",
+      recoveryRef: "ticket_taken_over",
+    });
+    await rm(workspace, { recursive: true });
+    expect(await readFile(join(kept.path, "uncommitted"), "utf8")).toBe("unfinished work");
+  });
 
   for (const end of ["cancelled", "failed"]) {
     it(`only the verified owner can take over a ${end} item and keep its publication`, async () => {
