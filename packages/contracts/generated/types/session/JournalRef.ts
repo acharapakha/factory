@@ -8,7 +8,7 @@ import type { TurnExecutionResult } from "../session/TurnExecutionResult.ts";
 import type { TurnLoss } from "../session/TurnLoss.ts";
 
 /**
- * A found turn journal includes its original fence, batch and phase, a resume reference when confirmed and the checked projection for a sealed completion or limit. The envelope supplies the digest. A missing journal still identifies the requested turn.
+ * A found turn journal includes its original fence, batch and phase, a resume reference when confirmed and the checked projection for a sealed completion or limit. The envelope supplies the digest. A missing journal still identifies the requested turn. For a missing or started journal, stoppedByFactory reports the original attempt's stop marker separately from the sealed record.
  */
 export type JournalRef =
   | {
@@ -19,6 +19,7 @@ export type JournalRef =
       fence: Fence;
       batchId: Id;
       phase: "started" | "completed" | "limit_hit" | "lost";
+      stoppedByFactory?: true;
       resumeRef?: Id;
       loss?: TurnLoss;
       result?: TurnExecutionResult;
@@ -27,6 +28,7 @@ export type JournalRef =
     }
   | {
       variant: "missing";
+      stoppedByFactory?: true;
       projectId: ProjectId;
       runId: RunId;
       logicalTurn: LogicalTurn;

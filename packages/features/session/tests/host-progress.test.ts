@@ -685,8 +685,8 @@ describe("host progress", () => {
     await host.end();
   });
 
-  for (const reason of ["stopped", "deadline"] as const)
-    it(`${reason} during capture wins and cleanup still runs`, async () => {
+  for (const reason of ["stopped", "deadline", "WORKER_SHUTDOWN"] as const)
+    it(`records the right loss and cleans up after ${reason} during capture`, async () => {
       const f = watching();
       f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
       f.launch.writer = true;
@@ -705,9 +705,10 @@ describe("host progress", () => {
       const pending = activity.run(host.run, execution);
       await taking.promise;
       const teardown = reason === "stopped" ? host.end() : undefined;
-      if (!teardown) f.advance(600);
+      if (reason === "WORKER_SHUTDOWN") activity.cancel(reason);
+      if (reason === "deadline") f.advance(600);
       await expect(pending).rejects.toMatchObject(
-        teardown
+        reason !== "deadline"
           ? { message: "stopped" }
           : {
               type: "turn_lost",
@@ -716,7 +717,7 @@ describe("host progress", () => {
       );
       await teardown;
       const journal = await host.read();
-      if (!(journal.variant === "found" && journal.loss?.reason === reason)) expect.unreachable();
+      expect(journal).toMatchObject({ loss: { reason: reason === "WORKER_SHUTDOWN" ? "progress_silent" : reason } });
       if (!f.steps.includes("workspace")) expect.unreachable();
     });
 

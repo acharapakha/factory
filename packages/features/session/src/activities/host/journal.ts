@@ -18,7 +18,7 @@ import {
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { SessionHostOptions } from "./bindings.ts";
-import { hostClean } from "./cleanup.ts";
+import { attemptPath, hostClean } from "./cleanup.ts";
 import { hash, Refusal, read, replace, requireHost } from "./private.ts";
 
 type Found = Extract<JournalRef, { variant: "found" }>;
@@ -193,7 +193,13 @@ export async function readJournal(host: SessionHostOptions, request: JournalRequ
   );
   const stored = await host.original(structuredClone(request));
   const found = await open(host.root, nameOf(logicalTurn, runId, originalAttemptId));
-  if (!found) return { variant: "missing", projectId, runId, logicalTurn };
+  async function stopMarker(generation: number | undefined) {
+    if (generation === undefined) return;
+    const path = attemptPath(host.root, { runId, attemptId: originalAttemptId, generation });
+    if ((await read(path)) === "stopped") return { stoppedByFactory: true } as const;
+  }
+  if (!found)
+    return { variant: "missing", projectId, runId, logicalTurn, ...(await stopMarker(request.originalGeneration)) };
   const { execution, record } = found;
   requireHost(
     stored &&
@@ -203,5 +209,5 @@ export async function readJournal(host: SessionHostOptions, request: JournalRequ
       (isCurrent(fence, execution.fence) || execution.fence.generation < fence.generation),
     "journal_scope",
   );
-  return record;
+  return record.phase === "started" ? { ...record, ...(await stopMarker(record.fence.generation)) } : record;
 }
