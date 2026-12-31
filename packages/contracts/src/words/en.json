@@ -155,6 +155,7 @@
     "ship_condition_unmet": "A condition for shipping was not met.",
     "not_ready": "The work was not ready.",
     "local_fix": "The change needs a fix.",
+    "review_objection": "The reviewer sent the change back.",
     "systemic_redesign": "The change needs a new design.",
     "still_active": "The problem still exists.",
     "cleared_false_positive": "The problem turned out to be none.",

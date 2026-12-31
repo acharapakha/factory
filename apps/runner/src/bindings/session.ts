@@ -355,6 +355,7 @@ export async function openSessionHost(
     ...tracing?.(key, accountEmails),
     used: answers.used,
     split: answers.split,
+    roundScope: answers.roundScope,
     async facts(execution) {
       const staged = await answers.staged(execution);
       const waiting = !Array.isArray(staged);

@@ -173,6 +173,7 @@ export interface SessionHostOptions {
     signal: AbortSignal,
   ): Promise<string | undefined>;
   split?: HostQuestions["split"];
+  roundScope?: HostQuestions["roundScope"];
   /** Keeps a checked review or research result in the project's file store. The journal covers its digest. */
   keepArtifact(bytes: Uint8Array): Promise<void>;
   /** A live notice for the owner, separate from advice about the program. */

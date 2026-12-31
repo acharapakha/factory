@@ -68,6 +68,17 @@ When publication asks for confirmation, an operator on the factory host who has 
 The data folder is the API's `FACTORY_DATA_ROOT`.
 The confirmation applies to the current creation attempt and the publisher searches again before using it.
 
+After three review objections the live round design can settle the ticket's scope.
+The API scans the decision and saves its text after the ticket's configured tracker renders the comment and before it posts it.
+When the tracker cannot publish a scope comment, the writer and reviewers continue with the ticket's existing scope.
+If publication is interrupted, the next turn retries the saved text and the tracker looks for the same marker and body before posting.
+The API records confirmation separately after the tracker confirms the comment.
+The comment explains how a ticket editor can add a Factory scope override at the end of the ticket description.
+The API checks the current description through the same team-scoped tracker before supplying a saved decision to a turn.
+A valid override replaces the saved text for that turn after the same scan, including when a publication claim has an uncertain receipt.
+The runner stops the affected turn if it cannot read or validate current scope.
+The existing owner return and decision paths keep their precedence.
+
 When a live round design splits an item, the runner requests follow-up tickets through the private live-turn endpoint.
 The API uses the parent ticket's configured tracker and team and creates the follow-ups in backlog with a reference to the parent.
 It keeps the round's plan digest and gives each follow-up a fixed marker.

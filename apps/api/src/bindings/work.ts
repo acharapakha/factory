@@ -223,7 +223,7 @@ function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Pa
 
 function retryReason(reason: string, returned: string | undefined): string {
   // The round ended with this very return, whose code says more.
-  if (reason === "sent_back" && returned) return returned;
+  if ((reason === "sent_back" || reason === "review_objection") && returned) return returned;
   // What follows the colon here are file or check names from the code host.
   const [code = reason, ...names] = reason.split(":");
   return names.length && (code === "base_clash" || code === "ci_failed") ? returnReason("round", [code]) : reason;

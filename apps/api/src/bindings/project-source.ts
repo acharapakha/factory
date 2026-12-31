@@ -20,6 +20,7 @@ type PlanCapable = TicketReader &
     | "listIssues"
     | "listWorkflowStates"
     | "createIssue"
+    | "createComment"
     | "createBlockingRelation"
     | "updateIssueStatus"
   >;
@@ -68,6 +69,8 @@ export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
     effectDeclarations: () => [],
     health: () => raw.health(),
     render(destination, payload, labels) {
+      if (payload.kind === "comment" && destination.targetRef === payload.issueId)
+        return raw.render(destination, payload, labels);
       if (payload.kind !== "create_issue" || payload.teamId !== teamId || destination.targetRef !== teamId) {
         return teamDenied();
       }
@@ -121,7 +124,16 @@ export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
       if (issue.value.teamId !== teamId || issue.value.id !== input.issueId) return teamDenied();
       return raw.updateIssueStatus(input);
     },
-    createComment: async () => teamDenied(),
+    ...(typeof raw.createComment === "function" && {
+      async createComment(input) {
+        const fields = input.rendered.renderedFields;
+        if (fields.kind !== "comment" || input.rendered.targetRef !== fields.issueId) return teamDenied();
+        const issue = await raw.getIssue({ kind: "id", id: fields.issueId });
+        if (!issue.ok) return issue;
+        if (issue.value.teamId !== teamId || issue.value.id !== fields.issueId) return teamDenied();
+        return raw.createComment?.(input) ?? teamDenied();
+      },
+    }),
     async createBlockingRelation({ issueId, relatedIssueId, clientRelationId }) {
       if (issueId === relatedIssueId) {
         return { ok: false, error: { kind: "invalid_input", field: "relatedIssueId", reason: "is the same ticket" } };

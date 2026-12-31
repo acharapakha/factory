@@ -39,7 +39,9 @@ export function liveAnswers(options: {
         (name === "timing" && !isTiming(question))
       )
         throw new Error("invalid_sample");
-      const timeout = AbortSignal.timeout(timeoutMs ?? (name === "split" ? SPLIT_ANSWER_MS + 5_000 : 15_000));
+      const timeout = AbortSignal.timeout(
+        timeoutMs ?? (name === "split" || name === "roundScope" ? SPLIT_ANSWER_MS + 5_000 : 15_000),
+      );
       const reply = await fetch(`${base}${name}`, {
         method: "POST",
         headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
@@ -72,6 +74,7 @@ export function liveAnswers(options: {
     activity: (question) => call("activity", question, answers.accepted),
     timing: (question) => call("timing", question, answers.accepted),
     split: (question) => call("split", question, answers.split),
+    roundScope: (question) => call("roundScope", question, answers.roundScope),
     used: (question) => call("used", question, answers.accepted),
   };
 }
