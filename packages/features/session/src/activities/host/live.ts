@@ -1,6 +1,7 @@
 import { type TurnExecution, validateProjectId } from "@acharapakha/factory-contracts";
 import {
   answers,
+  asksTracker,
   HOST_KEY,
   HOST_PATH,
   type HostQuestions,
@@ -39,9 +40,7 @@ export function liveAnswers(options: {
         (name === "timing" && !isTiming(question))
       )
         throw new Error("invalid_sample");
-      const timeout = AbortSignal.timeout(
-        timeoutMs ?? (name === "split" || name === "roundScope" ? SPLIT_ANSWER_MS + 5_000 : 15_000),
-      );
+      const timeout = AbortSignal.timeout(timeoutMs ?? (asksTracker(name) ? SPLIT_ANSWER_MS + 5_000 : 15_000));
       const reply = await fetch(`${base}${name}`, {
         method: "POST",
         headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
@@ -75,6 +74,7 @@ export function liveAnswers(options: {
     timing: (question) => call("timing", question, answers.accepted),
     split: (question) => call("split", question, answers.split),
     roundScope: (question) => call("roundScope", question, answers.roundScope),
+    ticket: (question) => call("ticket", question, answers.ticket),
     used: (question) => call("used", question, answers.accepted),
   };
 }

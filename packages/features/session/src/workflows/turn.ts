@@ -5,7 +5,7 @@ import {
   type TurnExecutionState,
   turnExecutionTransition,
 } from "@acharapakha/factory-domain/runs";
-import { ApplicationFailure, patched, TimeoutFailure } from "@temporalio/workflow";
+import { ActivityFailure, ApplicationFailure, patched, TimeoutFailure } from "@temporalio/workflow";
 import { type declaredCalls, failure, requireValid, workerShutdown } from "./io.ts";
 
 function validateTurnLoss(value: unknown): value is TurnLoss {
@@ -24,6 +24,18 @@ function validateTurnLoss(value: unknown): value is TurnLoss {
     typeof value.reason === "string" &&
     /^[a-z][a-z0-9_]{0,63}$/.test(value.reason)
   );
+}
+/** Why control refused the text of the turn. The same stored data gets the same answer, so no retry can help. */
+export function refusedText(error: unknown): "task_text_unsafe" | "task_text_unusable" | undefined {
+  const cause = failure(error);
+  if (
+    !(error instanceof ActivityFailure) ||
+    (error.activityType !== "messaging.bindBatch.v1" && error.activityType !== "messaging.present.v1") ||
+    !(cause instanceof ApplicationFailure) ||
+    (cause.type !== "invalid_request" && cause.type !== "access_denied")
+  )
+    return undefined;
+  return cause.details?.[0] === "unsafe" ? "task_text_unsafe" : "task_text_unusable";
 }
 export type Completion = Extract<TurnExecutionResult, { variant: "completed" }>;
 export class Turn {

@@ -22,7 +22,7 @@ import { continueAsNew, signalExternal } from "./generated/calls.ts";
 import { closed, declaredCalls, failure, id, requireValid, workerShutdown } from "./io.ts";
 import { accountOf, quotaActivities, sameAccount } from "./quota.ts";
 import { excludeStops, replacePreparation } from "./stop-patch.ts";
-import { type Completion, Turn } from "./turn.ts";
+import { type Completion, refusedText, Turn } from "./turn.ts";
 
 const MAX_QUOTA_RETRIES = 3;
 const MAX_STALE_RETRIES = 3;
@@ -1263,7 +1263,20 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       (!offered ||
         Date.parse(offered.collectUntil) <= Date.now() ||
         pending.gates.some((g) => g.triggerId === pending.collection && g.variant !== "offer"));
-    const invocation = await turn.present(io, () => interrupted() || withdrawn(), unfinished);
+    let invocation: wire.TurnExecution | undefined;
+    try {
+      invocation = await turn.present(io, () => interrupted() || withdrawn(), unfinished);
+    } catch (error) {
+      const refused = refusedText(error);
+      if (!refused || !patched("end-refused-task")) throw error;
+      if (interrupted()) return;
+      // Give the turn back. Otherwise the next run waits for it in vain and hides this reason behind its own.
+      turn.step({ type: "inbox_empty", objectiveWaiting: false });
+      const committed = await abandon("nothing_presented");
+      if (committed) return settled(committed);
+      await move({ type: "turn_lost" });
+      return end(refused, "The text of the task was refused before its agent began");
+    }
     if (interrupted()) return;
     if (!invocation) {
       turn.step({ type: "inbox_empty", objectiveWaiting: pending.asks.length > 0 });

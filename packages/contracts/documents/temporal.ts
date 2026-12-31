@@ -50,6 +50,8 @@ import type { AdmissionDismissal } from "../generated/types/intake/AdmissionDism
 import type { AdmissionResult } from "../generated/types/intake/AdmissionResult.ts";
 import type { IntakeRef } from "../generated/types/intake/IntakeRef.ts";
 import type { LinkedIntakeRequest } from "../generated/types/intake/LinkedIntakeRequest.ts";
+import type { TicketRefresh } from "../generated/types/intake/TicketRefresh.ts";
+import type { TicketRefreshRequest } from "../generated/types/intake/TicketRefreshRequest.ts";
 import type { BatchRequest } from "../generated/types/messaging/BatchRequest.ts";
 import type { BoundBatch } from "../generated/types/messaging/BoundBatch.ts";
 import type { DeliveryDisposition } from "../generated/types/messaging/DeliveryDisposition.ts";
@@ -267,6 +269,7 @@ export const activityNames = [
   "intake.admitLinked.v1",
   "intake.dismissAdmission.v1",
   "intake.prepareAdmission.v1",
+  "intake.refreshTicket.v1",
   "intake.startRepair.v1",
   "knowledge.recordAdr.v1",
   "lease.acquire.v1",
@@ -392,6 +395,7 @@ export const activities = {
   "intake.admitLinked.v1": { kind: "activity", name: "intake.admitLinked.v1", execution: "control" } as const,
   "intake.dismissAdmission.v1": { kind: "activity", name: "intake.dismissAdmission.v1", execution: "control" } as const,
   "intake.prepareAdmission.v1": { kind: "activity", name: "intake.prepareAdmission.v1", execution: "control" } as const,
+  "intake.refreshTicket.v1": { kind: "activity", name: "intake.refreshTicket.v1", execution: "control" } as const,
   "intake.startRepair.v1": { kind: "activity", name: "intake.startRepair.v1", execution: "control" } as const,
   "knowledge.recordAdr.v1": { kind: "activity", name: "knowledge.recordAdr.v1", execution: "control" } as const,
   "lease.acquire.v1": { kind: "activity", name: "lease.acquire.v1", execution: "control" } as const,
@@ -570,6 +574,7 @@ export interface AllActivities {
   readonly "intake.admitLinked.v1": (input: LinkedIntakeRequest) => Promise<AdmissionResult>;
   readonly "intake.dismissAdmission.v1": (input: AdmissionDismissal) => Promise<AdmissionAssessment>;
   readonly "intake.prepareAdmission.v1": (input: IntakeRef) => Promise<AdmissionAssessment>;
+  readonly "intake.refreshTicket.v1": (input: TicketRefreshRequest) => Promise<TicketRefresh>;
   readonly "intake.startRepair.v1": (input: MainVerificationRequest) => Promise<RepairStart>;
   readonly "knowledge.recordAdr.v1": (input: OutcomeInputs) => Promise<ArchitectureOutcomeRef>;
   readonly "lease.acquire.v1": (input: LeaseRequest) => Promise<LeaseDisposition>;

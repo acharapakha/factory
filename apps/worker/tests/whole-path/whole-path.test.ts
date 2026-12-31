@@ -14,6 +14,7 @@ import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import * as db from "@acharapakha/factory-platform-db";
 import { aRelease } from "@acharapakha/factory-testkit";
+import { ApplicationFailure } from "@temporalio/workflow";
 import { stringify } from "yaml";
 import { shipping, writesIn } from "../../src/bindings/shipping.ts";
 import {
@@ -30,7 +31,7 @@ import { startFromTicket, ticketSource } from "./intake-start.ts";
 import { assessStage, mergeOf, planShip, readRound, recordTransition, takeTurn } from "./item-stand-ins.ts";
 import { checked, Lab, type Ticket } from "./lab.ts";
 import * as run from "./run-stand-ins.ts";
-import { standIn, TABLE } from "./table.ts";
+import { type Line, standIn, TABLE } from "./table.ts";
 import { commit } from "./world.ts";
 
 /** Nothing was refused on the way, and the run gave everything back. */
@@ -266,6 +267,66 @@ describe("the whole path", () => {
           expect(await world.roundStarted.next()).toBe(reason);
           await ticket.resolve(approval, "approved");
           expect((await ticket.end()).item.tag).toBe("closed");
+          clean(ticket);
+        },
+      );
+    });
+  }
+
+  // Why: the same text is refused again every time. Trying it for ever costs slots and tells the owner nothing.
+  for (const [reason, activity, code, ...details] of [
+    ["task_text_unsafe", "messaging.bindBatch.v1", "invalid_request", "unsafe"],
+    ["task_text_unsafe", "messaging.present.v1", "access_denied", "unsafe"],
+    ["task_text_unusable", "messaging.bindBatch.v1", "invalid_request"],
+  ] as const) {
+    it(`${reason} from ${activity} gets one new attempt, then the ticket stands still until a resume`, async () => {
+      let refuses = true;
+      let refused = 0;
+      const usual = TABLE.find(({ name }) => name === activity) ?? expect.unreachable();
+      const refusing: Line = {
+        name: activity,
+        bind: (world) => {
+          const { run: bound } = usual.bind(world);
+          const apply = async (target: typeof bound, self: unknown, input: unknown[]): Promise<unknown> => {
+            if (!refuses) return Reflect.apply(target, self, input);
+            if (++refused > 5) stands.reject(new Error("The refused task is tried for ever"));
+            throw ApplicationFailure.nonRetryable("Refused words", code, ...details);
+          };
+          return { name: activity, run: new Proxy(bound, { apply }) };
+        },
+      };
+      let stands = Promise.withResolvers<{ reasonRef?: string; commandKey?: string }>();
+      const record = standIn("pipeline.recordTransition.v1", (world) => async (input) => {
+        const receipt = await recordTransition(world)(input);
+        if (input.toState === "paused") stands.resolve(input);
+        return receipt;
+      });
+      await lab.ticket(
+        TABLE.map((line) => (line.name === activity ? refusing : line.name === record.name ? record : line)),
+        async (ticket) => {
+          const { world } = ticket;
+          await ticket.start();
+          const standstill = await ticket.skipping(stands.promise);
+          expect(standstill.reasonRef).toBe(reason);
+          expect(standstill.commandKey).toBeUndefined();
+          expect(await world.roundStarted.next()).toBe(reason);
+          await ticket.delay(24 * 60 * 60_000);
+          expect(world.runs.size).toBe(2);
+          expect(world.count("session.runTurn.v1")).toBe(0);
+          expect(world.count("intake.refreshTicket.v1")).toBe(1);
+
+          // A resume puts the task together once more. The data hasn't changed, so the ticket stands still at once.
+          stands = Promise.withResolvers();
+          expect(await ticket.command("resume")).toBe(null);
+          expect((await ticket.skipping(stands.promise)).reasonRef).toBe(reason);
+          expect(world.runs.size).toBe(3);
+
+          refuses = false;
+          expect(await ticket.command("resume")).toBe(null);
+          await ticket.resolve(await ticket.asked(), "approved");
+          expect((await ticket.end()).item.tag).toBe("closed");
+          expect(world.runs.size).toBe(4);
+          expect(world.count("intake.refreshTicket.v1")).toBe(3);
           clean(ticket);
         },
       );

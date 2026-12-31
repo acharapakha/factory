@@ -67,6 +67,7 @@ describe("apps/worker process startup", () => {
     FACTORY_SANDBOX_IMAGE: "image",
     FACTORY_SCANNER: "/nowhere/scanner",
     FACTORY_ACCOUNT_FILE: "/nowhere/account",
+    FACTORY_RUNNER_URL: "http://127.0.0.1:1",
   };
 
   it("only a real start publishes its build and starts delivery and recovery", async () => {

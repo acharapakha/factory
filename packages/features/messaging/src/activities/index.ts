@@ -42,8 +42,8 @@ export interface MessagingOptions {
 }
 
 /** Ends the call for good. The workflow doesn't repeat it. */
-function refuse(code: "invalid_request" | "access_denied", message: string): never {
-  throw ApplicationFailure.nonRetryable(message, code);
+function refuse(code: "invalid_request" | "access_denied", message: string, ...why: "unsafe"[]): never {
+  throw ApplicationFailure.nonRetryable(message, code, ...why);
 }
 
 /** A stored refusal is final. Anything else, such as a database outage, can be tried again. */
@@ -61,7 +61,7 @@ function receive(evidence: RunEvidence, content: Labels) {
   const { labels } = evidence;
   const result = presentationCheck({ labels, discretionaryEgress: [] }, content, undefined, { sensitive: [] });
   if (result.kind !== "present" || withheld(evidence, result.after.labels))
-    refuse("access_denied", "Unsafe turn content");
+    refuse("access_denied", "Unsafe turn content", "unsafe");
   return result.after.labels;
 }
 
@@ -332,7 +332,7 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
     const citations = [...words, ...[...visible, ...found.remarks].map((r) => r.citation)];
     const derive = (labels: Labels) => objectiveDerivation(labels, used, helperReports, citations, received);
     if (withheld(found.evidence, derive(found.evidence.labels).labels))
-      refuse("invalid_request", "Unsafe turn content");
+      refuse("invalid_request", "Unsafe turn content", "unsafe");
     const content = objectiveContent(
       ticketText,
       reason,

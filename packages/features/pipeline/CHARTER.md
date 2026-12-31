@@ -86,6 +86,7 @@ workflow:
       - humanDesk.requestStep.v1
       - intake.dismissAdmission.v1
       - intake.prepareAdmission.v1
+      - intake.refreshTicket.v1
       - intake.startRepair.v1
       - lease.release.v1
       - pipeline.advanceDelegation.v1
@@ -380,7 +381,19 @@ with fixed kinds and carry no turn content or decision evidence.
   A new finished writer commit starts the next round immediately and resets the wait sequence.
   The workflow records the reason and next try time, and the transition activity closes open approvals before the timer starts.
   The retry appears in status once the item has entered its first stage.
-  The owner can resume or cancel during the wait.
+  The owner can pause, resume or cancel during the wait.
+  If the text of a stage's task is refused before its agent begins, the next round puts it together anew.
+  If the same refusal of that stage follows, the item pauses itself with the reason and starts no further round.
+  A resume then allows one more try.
+  A refused plan review is repeated alone, on the same report and base.
+  Right before the new attempt, and before the try after a resume, `intake.refreshTicket.v1` reads the ticket from its tracker, so both use an edit made by then.
+  The rest of the task comes from what is stored for the item at that moment.
+  While the ticket can't be read, no agent starts on the earlier text.
+  The item then waits with the reason `ticket_unread` and asks again after one minute, doubling up to ten minutes.
+  A pause during the read makes the item read the ticket again after the resume.
+  Work that the factory started by itself has no ticket and keeps its text.
+  A pause or stop before the first stage lets admission finish and pauses the item before any agent starts.
+  A resume before that lifts it.
   A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total, retained ends and recorded durations into its next run.
   Every third counted return supplies the history to the incoming writer.
   The third and subsequent automatic returns for review objections also supply the history, so a failed scope decision can be tried again.

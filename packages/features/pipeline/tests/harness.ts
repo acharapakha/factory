@@ -273,6 +273,7 @@ export function healthy(denied = () => false): Fakes {
   return {
     "intake.dismissAdmission.v1": async ({ reason }) => ({ variant: "dismissed", reasonRef: reason }),
     "intake.prepareAdmission.v1": async () => ({ variant: "admit" }),
+    "intake.refreshTicket.v1": async () => "stored",
     "checkIn.assess.v1": async () => "continue",
     "releases.resolveItemManifest.v1": async ({ projectId, itemId }) => ({
       manifestId: "man-1",

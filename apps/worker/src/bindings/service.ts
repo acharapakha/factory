@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
+import { validateItemId } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { recoverShipment } from "@acharapakha/factory-features/broker/activities";
 import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
@@ -13,6 +15,7 @@ import {
 import {
   canAbandonTurn,
   hostClean,
+  liveAnswers,
   readAccountEmails,
   requestEnvironment,
 } from "@acharapakha/factory-features/session/activities/host";
@@ -108,6 +111,17 @@ export function runControl(
   });
 }
 
+/** Only the API can reach the tracker. It answers on the address and with the key that the runner uses. */
+export async function askTicket(
+  { runnerUrl: url, database, projectId }: Pick<WorkerConfig, "runnerUrl" | "database" | "projectId">,
+  itemId: string,
+) {
+  if (!validateItemId(itemId)) throw new Error("Invalid item ID");
+  const key = await fileSecretStore({ root: database.secretsRoot }).get("runner/key");
+  if (!key.ok) throw new Error("The worker has no key for the API");
+  return liveAnswers({ url, key: key.value.revealText().trimEnd(), projectId }).ticket({ projectId, itemId });
+}
+
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
 export async function serve(config: WorkerConfig, report: (line: string) => void, outside?: Outside) {
   const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress } = config;
@@ -157,6 +171,11 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       accountEmails: () => readAccountEmails(config.accountFile),
       report,
       host,
+      currentTicket: (itemId) =>
+        askTicket(config, itemId).catch((error: Error) => {
+          report(`The current text of the ticket of item ${itemId} could not be read. Check the tracker and the API.`);
+          throw error;
+        }),
       async updateSource(itemId?: string) {
         const path = repositoryPath(dataRoot, projectId, repoId);
         // The mirror checks read access itself. Reopen the login even after a successful check.

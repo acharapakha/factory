@@ -51,6 +51,8 @@ export interface WorkerConfig {
   readonly ownRoot?: string;
   /** The folder with logins stored for the user's own connectors. */
   readonly ownSecretsRoot?: string;
+  /** Where the API answers what only it can find out, such as the current text of a ticket. */
+  readonly runnerUrl: string;
   readonly database: DatabasePlace;
 }
 
@@ -101,6 +103,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     helpers: env.FACTORY_HELPERS === "on",
     ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: folder("FACTORY_OWN_ROOT") }),
     ...(env.FACTORY_OWN_SECRETS_ROOT?.trim() && { ownSecretsRoot: folder("FACTORY_OWN_SECRETS_ROOT") }),
+    runnerUrl: setting("FACTORY_RUNNER_URL"),
     database: {
       host: setting("PGHOST"),
       port,

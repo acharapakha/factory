@@ -102,6 +102,7 @@ describe("item start", () => {
           value: { projectId: project, digest: digestBytes(bytes), size: bytes.length },
         }),
       },
+      currentTicket: async () => null,
       updateSource: async () => {
         copies++;
         return denial

@@ -18,6 +18,37 @@ describe("status text", () => {
     expect(next).toContain("confirm-plan-ticket-absent.ts");
   });
 
+  const ticketText = "That try reads a ticket's text from the tracker again, so it uses an edit made before then.";
+
+  // Why: the owner can correct the ticket during the wait and has to know that the next try uses the correction.
+  for (const reason of ["task_text_unsafe", "task_text_unusable"])
+    it(`status says that the waiting retry uses an edit of the ticket after ${reason}`, () => {
+      const endReason = roundRetryReason({ at: "2030-01-02T12:04:00.000Z", reason });
+      const text = workText(statusFacts({ status: "running", endReason, openApprovals: 0 }), now);
+      expect(text).toContain(`Next: the next try starts at 2030-01-02 12:04 UTC. ${ticketText}`);
+    });
+
+  it("status asks for the ticket and the tracker while the current text can't be read", () => {
+    const endReason = roundRetryReason({ at: "2030-01-02T12:04:00.000Z", reason: "ticket_unread" });
+    const text = workText(statusFacts({ status: "running", endReason, openApprovals: 0 }), now);
+    expect(text).toContain("Check that the ticket is open, not too long and in a team that the project allows.");
+    expect(text).toContain("Next: the next try starts at 2030-01-02 12:04 UTC.");
+  });
+
+  // Why: nothing goes on by itself here, so the owner needs the reason and both ways on, and no word of the refused text.
+  it("status names why a refused task stands still", () => {
+    const facts = statusFacts({ status: "paused", endReason: "task_text_unsafe", openApprovals: 0 });
+    const text = workText(facts, now);
+    expect(text).toStartWith("The work stands still. The factory refused the text of the task before its agent began");
+    expect(text).toContain("(task_text_unsafe)");
+    expect(text).toContain(" resume item\n");
+    expect(text).toContain(ticketText);
+    expect(text).not.toContain("the item's start");
+    // An older reason says nothing about a pause of the owner.
+    const paused = statusFacts({ status: "paused", endReason: "ci_failed", openApprovals: 0 });
+    expect(workText(paused, now)).toStartWith("The work is paused.\n");
+  });
+
   // Why: a stopped run needs both commands, even when another agent is still working.
   it("status puts a stopped run first and names the project in both commands", () => {
     const facts = statusFacts({

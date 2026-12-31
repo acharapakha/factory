@@ -2,6 +2,7 @@ import {
   type ActorRef,
   type AdmissionAssessment,
   implementActivity,
+  type Labels,
   registerActivities,
   validateItemId,
 } from "@acharapakha/factory-contracts";
@@ -12,6 +13,7 @@ import {
   type ProjectContext,
   REPAIR_SOURCE,
   readIntake,
+  readItemIntake,
   recordAdmission,
   recordItemText,
   StorageError,
@@ -38,6 +40,8 @@ export interface IntakeOptions {
   readonly updateSource: (
     itemId?: string,
   ) => Promise<Result<{ readonly repository: string; readonly baseRevision: string }, string>>;
+  /** The task text of the item's ticket as its tracker has it now, or null for work without a ticket. Throws if unread. */
+  readonly currentTicket: (itemId: string) => Promise<{ readonly text: string; readonly labels: Labels } | null>;
 }
 
 /** The project's repository could not be brought up to date, so there is no revision to start from. */
@@ -50,7 +54,14 @@ export const TICKET_NOT_STORED = "ticket_not_stored";
 
 const refuse = (message: string) => ApplicationFailure.nonRetryable(message, "invalid_request");
 
-export function intakeActivities({ context, producer, files, updateSource, readFailure }: IntakeOptions) {
+export function intakeActivities({
+  context,
+  producer,
+  files,
+  updateSource,
+  currentTicket,
+  readFailure,
+}: IntakeOptions) {
   let last: Promise<unknown> = Promise.resolve();
   /**
    * One update at a time. A try that Temporal gave up can still run here when the next one comes, and the next one
@@ -62,18 +73,22 @@ export function intakeActivities({ context, producer, files, updateSource, readF
     return next;
   }
 
-  async function storeObjective({ record, ticket, itemId }: Intake) {
+  async function storeObjective(
+    { record, ticket, itemId }: Intake,
+    artifactId = `objective-${record.intakeId}`,
+    observedAt = record.sourceEvent.observedAt,
+  ) {
     if (!validateItemId(itemId)) throw refuse("the intake names no item");
     const { text, labels } = ticket.objective;
     const bytes = Buffer.from(text);
     const digest = digestBytes(bytes);
     const put = await files.put(context.projectId, bytes, digest);
     if (!put.ok) {
-      await recordAdmission(context, record.intakeId, { variant: "held", reason: TICKET_NOT_STORED });
+      if (record.disposition !== "admitted")
+        await recordAdmission(context, record.intakeId, { variant: "held", reason: TICKET_NOT_STORED });
       throw new Error("The file store could not keep the ticket text");
     }
-    const { intakeId, sourceObject, sourceEvent } = record;
-    const artifactId = `objective-${intakeId}`;
+    const { sourceObject } = record;
     await recordItemText(
       context,
       { workflowId: artifactId, effectSeq: 0 },
@@ -90,7 +105,7 @@ export function intakeActivities({ context, producer, files, updateSource, readF
           sourceObjectId: sourceObject.sourceObjectId,
           producer,
           parentRefs: [],
-          observedAt: sourceEvent.observedAt,
+          observedAt,
           labels,
         },
       },
@@ -137,6 +152,18 @@ export function intakeActivities({ context, producer, files, updateSource, readF
 
   return registerActivities([
     implementActivity("intake.startRepair.v1", (input) => startRepair(context, input, readFailure)),
+    implementActivity("intake.refreshTicket.v1", async ({ projectId, itemId, effectSeq }) => {
+      if (projectId !== context.projectId) throw refuse("the item belongs to another project");
+      const intake = await readItemIntake(context, itemId).catch(failure);
+      if (intake?.record.disposition !== "admitted") throw refuse("the item has no admitted intake");
+      const objective = await currentTicket(itemId);
+      if (!objective) return "no_ticket";
+      // A turn is built from the text that was read last. The earlier ones stay as the evidence of earlier turns.
+      const artifactId = `objective-${intake.record.intakeId}-${effectSeq}`;
+      const current = { ...intake, ticket: { ...intake.ticket, objective } };
+      await storeObjective(current, artifactId, new Date().toISOString()).catch(failure);
+      return "stored";
+    }),
     implementActivity("intake.dismissAdmission.v1", async ({ projectId, intakeId, reason }) => {
       if (projectId !== context.projectId) throw refuse("the intake belongs to another project");
       return assess(intakeId, reason).catch(failure);

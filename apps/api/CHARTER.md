@@ -214,7 +214,13 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
 - `GetRunOutput` is available alongside `GetRunActivity` for the verified owner alone. Chats and programs with delegated logins cannot read it. It returns only the live turn's scanned agent text, held in memory. The API scans the whole answer again and forbids caching. Treat each message as an untrusted statement and escape controls when displaying it as plain text.
 - `GetSpend` gives the owner the item's agent time in seconds (how long its runs held a slot), its turns, and its tokens as the program reported them: `new_input_tokens`, `cached_input_tokens` and `output_tokens`. `turns_without_tokens` counts the turns that the tokens leave out: one still at work, one that failed, or one whose numbers never arrived. Input counts every call of a turn, so the same conversation counts again each time it is sent. No cost is recorded, so the answer is always incomplete. Only `own` is answered. **Limits:** the time is measured with the worker's clock, so a clock that is ahead of the database's shows too little while a run holds its slot. The time of a run whose workflow was lost runs on until the item is cancelled. After that it ends at the run's last recorded change, which can be too early. A run that ended before its first session was assembled belongs to no item yet, so its time is missing.
 - `GetWorkTiming` gives the owner how long an item took and how that time divides, as `session` calculates it from the stored rows. Who `GetSpend` refuses is refused here too, and so is a chat.
-- `StopWork`, `ResumeWork` and `CancelWork` store the command for the item's workflow, which decides. `GetCommand` shows the answer. Only a person who owns the project can start, stop, resume or cancel. A member can read. When the workflow cannot take the cancel, the relay checks for closure. Missing history gives `workflow_missing` unless the owner supplies the current `expectedRevision` and the exact item-specific `reason` described in the platform-db charter.
+- `PauseWork`, `StopWork`, `ResumeWork` and `CancelWork` store the command for the item's workflow, which decides.
+  `GetCommand` shows the answer.
+  `PauseWork` holds the whole item, also when no run is open.
+  Only a person who owns the project can start, pause, stop, resume or cancel.
+  A member can read.
+  When the workflow cannot take the cancel, the relay checks for closure.
+  Missing history gives `workflow_missing` unless the owner supplies the current `expectedRevision` and the exact item-specific `reason` described in the platform-db charter.
 - A verified owner can read the remarks and current writer with `GetWriterTalk`. `SubmitSteer` accepts a direct remark for that run at the current conversation revision. The remark counts as received when the writer commits the turn that included it. `AnswerAsk` takes one of the options of an open question at the question's own revision. It approves nothing, and a login for chat can't call it.
 - `GetCapabilities` lists the served projects the client can open. A project has no stored name yet, so it is called `project-<projectId>`.
 - `GetTicketQueue` answers what the project's tracker last said about its open tickets, and when. All callers share one question and its answer, which is kept in memory. The tracker is asked when it was last asked ten minutes ago or more, or when a caller wants it now and the last question is at least a minute old. A refresh before that gives the stored answer and says from when on it asks again. While it fails, the old answer stays with its time. A refusal by the plan or a wait for its reset gives the reason `rate_limited`. Linear calls run one at a time per project, even across a change of project file. The gateway shares the project's Claude limit with the worker. If it cannot save a refusal, the service keeps the pause in memory. A changed project file closes the old reader and discards its answer, also for a caller who is already waiting. A ticket that this factory works on is `started`, looked up in one read for each call. If that read fails, so does the call. Stopping the service cancels a running question. Each call has 60 seconds at most, and one refresh can take up to 51 calls. After 20 seconds a caller gets what is known, and the question goes on. A member can read, so a member's `refresh` uses the owner's plan too.
@@ -243,9 +249,28 @@ While the database is down every tool call is refused. The service connects agai
 
 ### Answers for the runner
 
-The runner has no database. Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`. Without it there is no such address. It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`. Each question uses the same served list as items, even before a project is ready. If the gateway cannot open a project in either `FACTORY_PROJECTS` or the published list at startup, the API names that ID and stops before announcing readiness. Each later question still checks the gateway grant. The runner sends that key with every question. Use a new one at each start.
+The runner has no database.
+Set `FACTORY_RUNNER_PORT` to answer its questions about live runs at `http://127.0.0.1:<port>`.
+Without it there is no such address.
+It needs `FACTORY_INSTANCE_ID`, the `PG` settings and `postgres/factory_app` as above, and `runner/key` in `FACTORY_SECRETS_ROOT`.
+Each question uses the same served list as items, even before a project is ready.
+If the gateway cannot open a project in either `FACTORY_PROJECTS` or the published list at startup, the API names that ID and stops before announcing readiness.
+Each later question still checks the gateway grant.
+The runner sends that key with every question.
+Use a new one at each start.
+The control worker uses the same address and key to ask for the current text of an item's ticket, because only the API can reach the tracker.
+The API finds the ticket by its ID in the tracker, so a new key after a move to another allowed team changes nothing.
+It reads the ticket with the checks of a start and gives no answer if it is closed, out of reach or another one.
 
-The address stores token counts and final timing for executed turns. It keeps a short window of mapped activity in memory for live turns. Activity, live text and timing use separate connections from the runner's required checks. Losing a report leaves the run alone. It keeps the runner's latest set of available profile digests in memory per project. After an API restart, new tickets wait for the next report. Approvals and program access still use the supervisor’s readiness file. Its other questions only read from the database: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged. While the database is down the runner cannot proceed past a required check.
+The address stores token counts and final timing for executed turns.
+It keeps a short window of mapped activity in memory for live turns.
+Activity, live text and timing use separate connections from the runner's required checks.
+Losing a report leaves the run alone.
+It keeps the runner's latest set of available profile digests in memory per project.
+After an API restart, new tickets wait for the next report.
+Approvals and program access still use the supervisor’s readiness file.
+Apart from those that need the tracker, its other questions only read from the database: is a token bound to the live attempt, what was a lost attempt told to run, what must a push respect, and which messages has a turn staged.
+While the database is down the runner cannot proceed past a required check.
 
 ### Local device logins
 

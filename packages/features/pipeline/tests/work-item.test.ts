@@ -258,6 +258,50 @@ describe("WorkItemWorkflow", () => {
     });
   }
 
+  // Why: a new investigation would cost an agent and hide the refusal behind a missing objection.
+  it("a refused plan review is tried once more alone, then the plan stands still", async () => {
+    const current = await Lab.open();
+    const { definition: workDefinition } = shippedType("research").entry;
+    const researcher = (id: string) => stage({ ...task(id), roleMode: "code" });
+    try {
+      await current.item(
+        {
+          workDefinition,
+          stagePlans: {
+            brief: researcher("brief"),
+            investigate: researcher("planner"),
+            review: stage(task("reviewer", "task_text_unsafe")),
+          },
+        },
+        {
+          "pipeline.assessStage.v1": async ({ requestId, planCheck: _, ...scope }) => ({
+            variant: "passed",
+            evidence: {
+              ...scope,
+              assessmentRef: requestId,
+              outputs: [{ outputId: scope.stageId === "brief" ? "brief" : "report", outputRef: requestId }],
+              checkpoints: [],
+            },
+          }),
+        },
+        async (item) => {
+          const entered = () => records(item).flatMap(({ enteredStage }) => enteredStage?.stageId ?? []);
+          await item.until("standstill", (s) => s.item.tag === "paused");
+          expect(records(item).at(-1)).toMatchObject({ toState: "paused", reasonRef: "task_text_unsafe" });
+          await item.sleep("2 days");
+          expect(entered()).toEqual(["brief", "investigate", "review", "review"]);
+          // Another round would name a newer base than the report has.
+          expect(records(item).filter((r) => r.enteredStage && r.reasonRef)).toEqual([]);
+          await item.command({ variant: "resume" });
+          await item.until("second standstill", (s) => s.item.tag === "paused" && entered().length === 5);
+          expect(entered().at(-1)).toBe("review");
+        },
+      );
+    } finally {
+      await current.env.teardown();
+    }
+  });
+
   // A stored choice belongs to the original brief, even across a failed assessment or a failed writer.
   for (const stageId of ["brief", "investigate", "review"])
     it(`recovered research resumes at the saved ${stageId} visit`, async () => {

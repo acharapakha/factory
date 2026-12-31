@@ -19,7 +19,7 @@ import { chatReach } from "./chat-login.ts";
 import { commandBindings } from "./commands.ts";
 import { databaseLogin, gateway, openDatabase, StartError } from "./database.ts";
 import { instanceProjects } from "./instance-projects.ts";
-import { intakeBindings } from "./intake.ts";
+import { currentTicket, intakeBindings } from "./intake.ts";
 import { loginsFor } from "./logins.ts";
 import { openVersions } from "./new-version.ts";
 import { ownBindings } from "./own.ts";
@@ -277,6 +277,7 @@ export async function openItems(
               },
             );
           },
+    ticket: (context: ProjectContext, itemId: string) => currentTicket(context, itemId, source),
     split:
       data === undefined
         ? undefined

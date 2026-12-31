@@ -686,6 +686,8 @@ operations:
         attempt_superseded,
         MIGRATION_REQUIRED,
         runtime_revoked,
+        quarantined,
+        scan_timeout,
       ]
     status: 202
     requiresRevision: true

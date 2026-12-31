@@ -49,6 +49,10 @@ export function readRoundRetry({ endReason }: Partial<Reason>) {
   return { at: new Date(Number(match[1])).toISOString(), reason: match[2] };
 }
 
+/** The text of a task was refused before its agent began. */
+export const isTaskRefusal = (code: string | null | undefined): code is string =>
+  code === "task_text_unsafe" || code === "task_text_unusable";
+
 type ReturnKind = "queue_check" | "check" | "unnamed_check" | "review" | "person" | "program" | "round" | "unknown";
 
 /** Why an open item went back travels in the same code. It leaves room for the time of a retry. */
@@ -375,7 +379,7 @@ function present(facts: Facts, at: number): Sentence {
           : (returnText(retry.reason) ?? reasonText(retry.reason));
     return {
       now: retry.reason.startsWith("main_") ? reason : fill(now.roundRetry, { reason }),
-      next: fill(next.roundRetry, { time: minute(retry.at) }),
+      next: fill(isTaskRefusal(retry.reason) ? next.taskRetry : next.roundRetry, { time: minute(retry.at) }),
       action: "resume",
     };
   }
@@ -400,6 +404,12 @@ function present(facts: Facts, at: number): Sentence {
     case "running":
       return running(facts, at, nobody);
     case "paused":
+      if (isTaskRefusal(endReason))
+        return {
+          now: fill(now.taskRefused, { reason: reasonText(endReason) }),
+          next: next.taskRefused,
+          action: "resume",
+        };
       return { now: now.paused, next: next.paused, action: "resume" };
     case "parked_migration":
     case "parked_runtime":

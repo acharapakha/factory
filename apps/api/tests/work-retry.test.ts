@@ -24,9 +24,15 @@ describe("work retry reads", () => {
     const itemId = "item-1";
     const roundRetry = { at: "2099-01-02T05:04:05.000Z", reason: "review_objected" };
     const stage = { stageId: "ship", traversalId: "ship-1", traversalSeq: 4 };
+    let item: { status: string; revision: number; endReason: string | null; ciWaitUntil: null } = {
+      status: "running",
+      revision: 12,
+      endReason: null,
+      ciWaitUntil: null,
+    };
     let traversal = { ...stage, roundRetry } as typeof stage & { roundRetry?: typeof roundRetry };
     const work = () => ({
-      item: { status: "running", revision: 12, endReason: null, ciWaitUntil: null },
+      item,
       traversal,
       movedAt: new Date("2099-01-02T05:03:05.000Z"),
       runs: [],
@@ -151,6 +157,11 @@ describe("work retry reads", () => {
       const waiting = await code({ kind: "round", reason: cause });
       expect(readRoundRetry({ endReason: waiting ?? "" })?.reason).toBe(`returned:round:${cause}`);
     }
+
+    // The round before was refused, too, but only the stored reason says why the item stands still.
+    item = { ...item, status: "paused", endReason: "task_text_unsafe" };
+    expect(await code({ kind: "round", reason: "task_text_unsafe" })).toBe("task_text_unsafe");
+    item = { ...item, status: "running", endReason: null };
 
     // The code host chose the check's name, so a member and a chat only get one that is public and passed the scan.
     traversal = { ...stage, traversalSeq: 6 };

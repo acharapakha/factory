@@ -20,7 +20,16 @@ import {
   recordTurnUsage,
   StorageRefusal,
 } from "@acharapakha/factory-platform-db";
-import { ask, HOST_KEY, HOST_PATH, type HostQuestions, MAX_BYTES, readJson, SPLIT_ANSWER_MS } from "../questions.ts";
+import {
+  ask,
+  asksTracker,
+  HOST_KEY,
+  HOST_PATH,
+  type HostQuestions,
+  MAX_BYTES,
+  readJson,
+  SPLIT_ANSWER_MS,
+} from "../questions.ts";
 import type { Execution } from "../samples.ts";
 import { type activityBuffer, isCurrent } from "./activity.ts";
 import type { outputBuffer } from "./output.ts";
@@ -68,6 +77,7 @@ export interface HostStoreOptions {
   ) => Promise<boolean[]>;
   readonly checked?: HostQuestions["checked"];
   readonly roundScope?: (context: ProjectContext, itemId: string, decision?: string) => Promise<string | null>;
+  readonly ticket?: (context: ProjectContext, itemId: string) => ReturnType<NonNullable<HostQuestions["ticket"]>>;
 }
 
 /**
@@ -81,6 +91,7 @@ export function hostStore({
   checked,
   split,
   roundScope,
+  ticket,
   activity,
   output,
   observations = db,
@@ -144,6 +155,9 @@ export function hostStore({
         }
         return roundScope(context, itemId, decision);
       },
+    }),
+    ...(ticket && {
+      ticket: async ({ projectId, itemId }) => ticket(await scopeOf(projectId), itemId),
     }),
     ...(split && {
       async split(question) {
@@ -281,9 +295,7 @@ export async function serveHostQuestions(
     const late = Promise.withResolvers<never>();
     const timer = setTimeout(
       () => late.reject(new Error("The store did not answer in time")),
-      (target.question === "split" || target.question === "roundScope") && limits === LIMITS
-        ? SPLIT_ANSWER_MS
-        : limits.answer,
+      asksTracker(target.question) && limits === LIMITS ? SPLIT_ANSWER_MS : limits.answer,
     );
     try {
       // JSON has no `undefined`, so a turn without a batch is sent as `null`. A lost answer can't be mistaken for it.

@@ -151,7 +151,14 @@ export interface WorkItemState extends ItemConfig {
   admission?: BoundIntakeSignal;
   roundHistory?: RoundHistory;
   roundStartedAt?: number;
-  round?: { reason: EndReason; delayMs: number; headRevision?: string; noProgress?: true; settling?: true };
+  round?: {
+    reason: EndReason;
+    delayMs: number;
+    headRevision?: string;
+    noProgress?: true;
+    settling?: true;
+    refusedAt?: string;
+  };
   roundRetry?: { at: string; reason: EndReason };
   settlingRoundReason?: EndReason;
   behind?: true;
@@ -164,6 +171,10 @@ export interface WorkItemState extends ItemConfig {
     delay?: number;
   };
   enteringRound?: boolean;
+  /** A task was refused before its agent began. The next one is put together from the ticket as the tracker has it then. */
+  refreshTicket?: true;
+  /** The owner stopped the item before its start was over. It pauses under this command before its first stage. */
+  pauseAtStart?: string;
   joinsBeforeRound?: number;
   traversalSeq: number;
   /** The last traversal that closed: a migration is checked at its boundary. Null before the first stage. */

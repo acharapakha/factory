@@ -206,12 +206,13 @@ describe("delegation run", () => {
         let cause: unknown = error;
         while (cause instanceof Error && cause.cause) cause = cause.cause;
         if (!(cause instanceof ApplicationFailure)) expect.unreachable(String(cause));
-        if (cause.type !== "invalid_request") expect.unreachable();
-        expect(cause.message).toMatch(/part 0/);
+        // The run names the refusal as its own reason, so its item can stand still for it.
+        expect(cause.type).toBe("task_text_unusable");
+        expect(cause.message).toBe("The text of the task was refused before its agent began");
         return true;
       }),
     );
     if (bindCalls !== 1) expect.unreachable();
-    if (!closing.releases.some((r) => r.reason === "interrupted")) expect.unreachable();
+    if (!closing.releases.some((r) => r.reason === "ended")) expect.unreachable();
   });
 });

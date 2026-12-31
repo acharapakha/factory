@@ -181,6 +181,8 @@ export type { SubmitIntake } from "./types/intake/SubmitIntake.ts";
 export type { TicketList } from "./types/intake/TicketList.ts";
 export type { TicketQueue } from "./types/intake/TicketQueue.ts";
 export type { TicketQueueInput } from "./types/intake/TicketQueueInput.ts";
+export type { TicketRefresh } from "./types/intake/TicketRefresh.ts";
+export type { TicketRefreshRequest } from "./types/intake/TicketRefreshRequest.ts";
 export type { TicketText } from "./types/intake/TicketText.ts";
 export type { ContractConsumer } from "./types/inventory/ContractConsumer.ts";
 export type { ContractLifecycleState } from "./types/inventory/ContractLifecycleState.ts";
@@ -802,6 +804,8 @@ export {
   validateTicketList,
   validateTicketQueue,
   validateTicketQueueInput,
+  validateTicketRefresh,
+  validateTicketRefreshRequest,
   validateTicketText,
 } from "./validators/intake.js";
 export {

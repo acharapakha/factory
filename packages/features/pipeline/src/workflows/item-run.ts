@@ -41,7 +41,7 @@ import {
   type WorkEffect,
 } from "@acharapakha/factory-domain/work";
 import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReusePolicy } from "@temporalio/workflow";
-import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "./decisions.ts";
+import { commandRefusal, failureLeadsOn, isOver, isStarting, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
 import { countsAsTry, type EndReason } from "./reasons.ts";
@@ -656,6 +656,8 @@ export class ItemRun {
       "invalid_report",
       "invalid_bug_result",
       "bug_result_withheld",
+      "task_text_unsafe",
+      "task_text_unusable",
     ] as const)
       if (endedBy(error, reason)) return this.#endsWith(reason);
     if (endedBy(error, "journal_unread")) return this.#endsWith("journal_unread");
@@ -1030,6 +1032,11 @@ export class ItemRun {
       if (command.variant === "resume" || command.variant === "stop")
         await this.#record(state.item, { commandKey: command.commandKey });
       return this.commandRun(command.runId, command.variant, cause);
+    }
+    if (isStarting(state.item) && command.variant !== "cancel" && command.variant !== "request_migration") {
+      if (command.variant === "resume") delete state.pauseAtStart;
+      else state.pauseAtStart = command.commandKey;
+      return;
     }
     switch (command.variant) {
       case "pause":
