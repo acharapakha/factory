@@ -107,7 +107,7 @@ async function buildImage(
 }
 
 const address = (root: string) => join(root, "environment.socket");
-// One bounded line per private connection. Only a completed pin can let admission continue.
+// One bounded line per private connection. Admission continues only on an answer that says ready.
 async function line(socket: Socket) {
   let text = "";
   for await (const chunk of socket.iterator({ destroyOnReturn: false })) {

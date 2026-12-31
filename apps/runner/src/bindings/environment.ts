@@ -52,6 +52,8 @@ export function projectImages(
   const reported = new Set<string>();
   /** Work on this computer runs in no image, so no ticket of such a project has one. */
   const onMachine = settings.environment?.run === "machine";
+  /** Its commands, once the project's text has passed the secret check. A container gets them with its pin. */
+  let advice = "";
   async function selected(itemId: string) {
     if (onMachine) return;
     const pin = await ticketEnvironment(root, itemId);
@@ -65,7 +67,7 @@ export function projectImages(
   const readLaunch: SessionHostOptions["readLaunch"] = async (receipt) => {
     const launch = await readers.readLaunch(receipt);
     const pin = await selected(launch.itemId);
-    if (!pin) return launch;
+    if (!pin) return advice ? { ...launch, brief: advice } : launch;
     const containers = runtime(pin.image);
     if (!containers.ok) throw new Error("Cannot approve the ticket image.");
     return { ...launch, environment: { image: pin.image, brief: pin.brief, containers: containers.value } };
@@ -96,12 +98,13 @@ export function projectImages(
         opening.use(await serveEnvironments(host, false));
         return;
       }
-      if (onMachine) {
-        opening.use(await serveEnvironments(host, "", "no-image"));
-        return;
-      }
       const lines = Object.entries(commands ?? {}).map(([name, value]) => `${name}: ${value}`);
       const brief = lines.length ? ["The project file gives these commands.", ...lines].join("\n") : "";
+      if (onMachine) {
+        advice = brief;
+        opening.use(await serveEnvironments(host, brief, "no-image"));
+        return;
+      }
       if (!setup && !Object.keys(choice).length) {
         opening.use(await serveEnvironments(host, brief));
         return;

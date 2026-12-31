@@ -407,8 +407,14 @@ describe("host", () => {
       f.options.machine = { open: async () => ({ runtime, containerId: "local" }), end };
       const open = spyOn(f.options.machine, "open");
       f.options.containers = new Proxy(containers, { get: () => () => expect.unreachable("container engine called") });
+      const read = f.options.readLaunch;
+      f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), brief: "test: swift test" });
       const host = await f.open();
       await host.ready();
+      if (kind === "review") {
+        await host.run(execution);
+        expect(f.specs[0]?.prompt).toContain("test: swift test");
+      }
       expect(open).toHaveBeenCalledWith({
         workspace: f.workspace,
         kept: f.workspace,

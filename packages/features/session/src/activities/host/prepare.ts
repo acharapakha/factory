@@ -482,7 +482,7 @@ export async function prepare(
       directory,
       content,
       skillPrompt,
-      projectBrief: binding.environment?.brief,
+      projectBrief: binding.environment?.brief ?? binding.brief,
       factoryTools: binding.factoryTools,
       folders,
       output,
