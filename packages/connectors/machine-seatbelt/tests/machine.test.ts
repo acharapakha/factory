@@ -21,6 +21,19 @@ test("only the named local ports open, and shared folders and services are opt-i
   expect(apple).not.toMatch(/file-write\*.*tools/);
 });
 
+test("only readers deny process arguments and restrict process info to the same sandbox", () => {
+  const rules = (profile: string) => profile.split("\n").filter((line) => /sysctl-read|process-info/.test(line));
+  const allow = "(allow process-exec process-fork sysctl-read user-preference-read)";
+  const sameSandbox = "(allow process-info* (target same-sandbox))";
+  expect(rules(machineProfile(spec))).toEqual([allow, sameSandbox]);
+  expect(rules(machineProfile({ ...spec, localPorts: [], reader: {} }))).toEqual([
+    allow,
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    "(deny process-info*)",
+    sameSandbox,
+  ]);
+});
+
 test("a reader has limited device access and no network, POSIX IPC or Mach lookup rules", () => {
   const profile = machineProfile({ ...spec, apple: true, localPorts: [], reader: { kept: "/kept" } });
   expect(profile).toContain("(deny system-fcntl (fcntl-command 80 110))");

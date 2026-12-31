@@ -52,9 +52,14 @@ export function machineProfile(spec: MachineSpec, appleFolders?: readonly [strin
   if (reader && folders.some((p) => inside(temp, p) || inside(p, temp)))
     throw new Error("Reader temp must be separate from read-only folders");
   const markerRule = `(allow file-read-data (literal "${marker}"))`;
+  const processRules = ["(allow process-exec process-fork sysctl-read user-preference-read)"];
+  if (reader) {
+    // KERN_PROCARGS2 needs both denials. The same-sandbox exception must come last.
+    processRules.push('(deny sysctl-read (sysctl-name-prefix "kern.procargs"))', "(deny process-info*)");
+  }
+  processRules.push("(allow process-info* (target same-sandbox))");
   const profile = `(version 1)(deny default)
-(allow process-exec process-fork sysctl-read user-preference-read)
-(allow process-info* (target same-sandbox))
+${processRules.join("\n")}
 (allow signal (target same-sandbox))
 (allow file-read-metadata)
 (allow file-read* (literal "/") ${subpaths([...readable, ...writable])})

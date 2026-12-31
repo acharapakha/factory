@@ -29,6 +29,7 @@ Readers cannot use `fcntl` commands 80 and 110 to change files through read-only
 Reader paths supplied by the host must be outside `/dev`.
 Under `/dev`, readers can read `null`, `zero`, `random`, `urandom` and the `fd` tree and write only to `null`, `tty` and the `fd` tree.
 The reader profile grants no device ioctls, POSIX shared memory or semaphores, or Mach service lookups.
+Readers cannot use `KERN_PROCARGS2` to read the arguments or environment of processes outside their sandbox.
 Readers require an empty `localPorts` list and cannot connect, bind or listen over TCP.
 `checkMachine` returns a reason for unavailability or null after testing process discovery and termination.
 `machineCommands` exposes a subset of the container-runtime port for one run per instance.
@@ -40,8 +41,8 @@ A command that needs an output scanner is refused.
 
 ## Threat model
 
-Commands can read the arguments and environment variables of other processes owned by the same user because Seatbelt does not gate that access.
-They can see that files exist through metadata.
+Outside reader mode, commands can read the arguments and environment variables of other processes owned by the same user.
+In both modes, commands can see that files exist through metadata.
 Outside reader mode, outgoing connections go only to the named local TCP ports, so the internet is reached through a proxy on one of them.
 A test server on any other port can listen but not be reached.
 Rules that open all local ports and deny some were tried: Seatbelt then leaves some denied ports open.
