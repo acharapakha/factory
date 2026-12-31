@@ -6,6 +6,7 @@ import {
 } from "@acharapakha/factory-connectors/container-docker";
 import type { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
 import {
+  Refusal,
   type SessionHostOptions,
   serveEnvironments,
   ticketEnvironment,
@@ -54,6 +55,10 @@ export function projectImages(
   const onMachine = settings.environment?.run === "machine";
   /** Its commands, once the project's text has passed the secret check. A container gets them with its pin. */
   let advice = "";
+  /** What the host runs on a finished commit. It always comes from the settings. */
+  const { build, test } = settings.environment?.commands ?? {};
+  const checkCommands = [build, test].filter((command) => command !== undefined);
+  let commandsChecked = !checkCommands.length;
   async function selected(itemId: string) {
     if (onMachine) return;
     const pin = await ticketEnvironment(root, itemId);
@@ -65,12 +70,15 @@ export function projectImages(
     return pin;
   }
   const readLaunch: SessionHostOptions["readLaunch"] = async (receipt) => {
+    // Without them a finished change would look like one of a project that has no such commands.
+    if (!commandsChecked) throw new Refusal("project_commands_unchecked");
     const launch = await readers.readLaunch(receipt);
     const pin = await selected(launch.itemId);
-    if (!pin) return advice ? { ...launch, brief: advice } : launch;
+    const checks = checkCommands.length ? { checkCommands } : {};
+    if (!pin) return { ...launch, ...(advice && { brief: advice }), ...checks };
     const containers = runtime(pin.image);
     if (!containers.ok) throw new Error("Cannot approve the ticket image.");
-    return { ...launch, environment: { image: pin.image, brief: pin.brief, containers: containers.value } };
+    return { ...launch, ...checks, environment: { image: pin.image, brief: pin.brief, containers: containers.value } };
   };
   return {
     readLaunch,
@@ -98,6 +106,7 @@ export function projectImages(
         opening.use(await serveEnvironments(host, false));
         return;
       }
+      commandsChecked = true;
       const lines = Object.entries(commands ?? {}).map(([name, value]) => `${name}: ${value}`);
       const brief = lines.length ? ["The project file gives these commands.", ...lines].join("\n") : "";
       if (onMachine) {

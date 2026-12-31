@@ -159,7 +159,7 @@ with fixed kinds and carry no turn content or decision evidence.
 - `stageChange` checks the stored final run, commit and journal for assessment and shipping.
   A published delegation requires a final, even after refusal.
   For an accepted delegation it returns the review stage required by `delegationReviewStage` or refuses the change.
-- `assessChangeCheck` returns a local fix if the repository check on a finished writer commit exited nonzero.
+- `assessChangeCheck` returns a local fix if the repository check on a finished writer commit exited nonzero, or if a command of the project's settings did not pass.
   This ends the round before shipping so the same item can start again with the checked commit and reason.
 - `./activities` exports `workflowTiming(context, namespace)` for the control worker. Its `timing.run` sink queues writes to `work_intervals` without waiting for storage.
 - `readInterruption(context, { runId, commandKey, causeRef })` of `./activities` says whether a run was stopped, let go on or cancelled: by the owner's stored command, or by its own item that gave it up. A declined command, a command for another item or run, and any other cause get no answer, and the session refuses the transition. Two things can't be checked in storage, and there the workflow is trusted: the item of a run whose first session isn't assembled yet, and the causes `workflow_failed`, `unfinishable`, `helper_time_over` and `stage_time_over`, because an item stores what follows only after its runs have closed.

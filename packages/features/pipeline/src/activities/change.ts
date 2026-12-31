@@ -1,4 +1,5 @@
 import type { ChangeSummary, StageAssessment, WorkTypePackEntry } from "@acharapakha/factory-contracts";
+import { isFailedCheck } from "@acharapakha/factory-contracts/words";
 import { delegationReviewStage } from "@acharapakha/factory-domain/work";
 import type { Reads } from "@acharapakha/factory-platform-db";
 
@@ -48,12 +49,7 @@ export async function stageChange(
   return { run, reviewStage, journalId: final.journalId };
 }
 
-/** Legacy ticket commands remain evidence. The repository check alone stops a round. */
-export function failedChangeCheck(checks: ChangeSummary["checks"]) {
-  return checks?.find(
-    ({ command, end }) => command === "pnpm run check:changed" && end.variant === "exited" && end.exitCode !== 0,
-  );
-}
+export const failedChangeCheck = (checks: ChangeSummary["checks"]) => checks?.find(isFailedCheck);
 
 /** Only the initial second writer can keep its start. The host records dirty files and failed checks on its result. */
 export async function keptStageRun(read: Reads, itemId: string, traversalId: string, runs: Runs) {

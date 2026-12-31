@@ -28,8 +28,12 @@ export function checkLines(
     if (output === undefined) return [line, "    Its output is not shown."];
     return [line, ...(output ? output.split("\n").map((each) => `    ${quoted(each)}`) : [])];
   });
-  const heading = beforeJoin
+  const machine = checks.some(({ place }) => place === "machine");
+  const onMac = beforeJoin
+    ? "The factory ran checks before the join, on the agent's commit on the Mac, and not again on this one:"
+    : "The factory ran checks on this commit on the Mac, where the agent worked:";
+  const inSandbox = beforeJoin
     ? "The factory ran sandbox checks before the join, on the agent's commit in its sandbox, and not again on this one:"
     : "The factory ran sandbox checks on this commit, in the agent's sandbox:";
-  return [heading, ...lines];
+  return [machine ? onMac : inSandbox, ...lines];
 }

@@ -53,6 +53,17 @@ describe("named checks", () => {
     expect(lines([])).toStrictEqual(none);
   });
 
+  it("results from the Mac name it as the place", () => {
+    const checks = [{ command: "swift test", end: passed, place: "machine" as const }];
+    expect(lines(checks)).toStrictEqual([
+      "The factory ran checks on this commit on the Mac, where the agent worked:",
+      '  passed: "swift test"',
+    ]);
+    expect(checkLines(checks, quoted, true)[0]).toBe(
+      "The factory ran checks before the join, on the agent's commit on the Mac, and not again on this one:",
+    );
+  });
+
   // Why: a command is text from outside and must not pass for a line of the card.
   it("every command is written by the given quoting", () => {
     const given: string[] = [];

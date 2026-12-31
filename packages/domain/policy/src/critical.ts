@@ -245,7 +245,7 @@ export function criticalChange(
   return hits;
 }
 
-/** A command that the ticket names, and how it ended on the agent's finished commit. Without an end it was not run. */
+/** A command that the ticket or the project's settings name, and how it ended on the agent's finished commit. Without an end it was not run. */
 export interface TicketCommand {
   readonly command: string;
   readonly end?: NonNullable<ChangeSummary["checks"]>[number]["end"] | undefined;
@@ -373,7 +373,7 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
       "ticket_command",
       commands === "unreadable"
         ? "The ticket could not be read, so nobody knows which commands it names."
-        : "A command that the ticket names did not pass on the agent's finished commit.",
+        : "A command that the ticket or the project's settings name did not pass on the agent's finished commit.",
       commands === "unreadable" ? ["The ticket's description"] : commands.flatMap(notPassed),
     ),
     ...reviews,

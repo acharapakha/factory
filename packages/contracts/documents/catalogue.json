@@ -2891,13 +2891,13 @@
       "family": "ship",
       "name": "ChangeSummary",
       "major": 1,
-      "digest": "sha256:e3da84745120d6ffb7b497f3255a3696f76b3728ee7955144f8dedf18c8b5c4d"
+      "digest": "sha256:037a74f487f736223dd3d8a37c3defddb7879c96dc1028a5e8f6c98d043b8e3c"
     },
     "urn:factory:ship:CheckEnd:1": {
       "family": "ship",
       "name": "CheckEnd",
       "major": 1,
-      "digest": "sha256:daad2837b27447eec850a53f648928c372118a07191375b53bc6ff68366b57f0"
+      "digest": "sha256:9f85565ced311ab9a422d7446d51b9ceeea6eba6d72123335a9c10c7a55ac629"
     },
     "urn:factory:ship:CriticalMark:1": {
       "family": "ship",

@@ -139,7 +139,9 @@ describe("session host", () => {
         if (checked) {
           if (!(mirror && result.wipCommit)) expect.unreachable();
           expect(git(mirror, "cat-file", "-t", result.wipCommit)).toBe("commit");
-          expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: { variant: "exited", exitCode: 0 } }]);
+          expect<unknown>(checks).toStrictEqual([
+            { command: CHECK, end: { variant: "exited", exitCode: 0 }, place: "sandbox" },
+          ]);
         }
       } finally {
         await a.end();

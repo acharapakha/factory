@@ -1,5 +1,5 @@
 /**
- * How a command that the host ran in a sandbox ended.
+ * How a command that the host ran where the writer worked ended.
  */
 export type CheckEnd =
   | {

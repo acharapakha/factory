@@ -589,17 +589,29 @@ The read-only researcher can also return a triage finding or a single test for t
   A run whose last fresh start ends that way fails with `protected_path`.
   The workflow logs the run and the reason of every lost turn.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
+  Then it runs the build and the test command that `readLaunch` gives as `checkCommands`, in this order.
+  They come from the project's settings, never from the change or a ticket.
   When an isolated writer finishes its assignment, the host looks for staged or untracked additions and for applied carried paths that are still dirty before running checks or accepting delegation.
   It gives the writer a correction in the same session and lists the paths after scanning them.
   The writer can commit the remaining work or restore it.
   If those paths are still dirty, the host reports the incomplete work and cleanup parks the workspace for recovery.
   For a helper, the host validates any commit against its assigned paths and includes a notice about the remaining files in the report the closing writer reads.
   For other writers, the host seals a normal completion without a change summary or delegation request, and a later round can still carry the last finished diff.
-  The command runs for up to ten minutes in a fresh home in the writer's sandbox, on the finished commit with ignored files kept and `BASE` set to the pinned revision.
+  The repository check runs for up to ten minutes in a fresh home in the writer's sandbox, on the finished commit with ignored files kept and `BASE` set to the pinned revision.
   It applies the same loopback proxy bypass to checks in existing sandboxes.
   The root scripts used during the check come from the base, including scripts called by `check:changed`.
-  The summary's `checks` records how the command ended.
-  For a nonzero exit it also carries up to 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
+  The settings' commands run like the agent's own, in the agent's home and with the same access, since an install step can put packages there.
+  They may take up to an hour each and five idle minutes, and no install command runs again.
+  They use the change's own scripts, and the approval's `package_commands` rule names a change to those.
+  They run one after the other in one copy of the finished commit, as in a CI job, so the test finds everything the build left.
+  Whatever they change there, the change that is delivered is the commit that the writer finished.
+  A command that the turn's deadline ends keeps what it printed for the next round.
+  The first command that fails ends the checks.
+  A command of the settings must pass, so one that could not finish counts as failed, while an unfinished repository check has no verdict and the others still run.
+  The summary's `checks` records each command, how it ended and its `place`: `sandbox`, or `machine` for work without a container.
+  `fromSettings` marks the settings' commands.
+  A check without a place is from an older summary and can be a command that a ticket named.
+  For a failed check it also carries up to 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
   The host sets `BUN_OPTIONS` so that `bun test` also writes its JUnit report, and collects the reports of all runs in the check.
   Each check collects them through a pipe in a new private folder in the run's temporary folder and deletes that folder before the writer goes on, also when the check, the collection or a scan fails.
   The pipe leads to the host over the command's error stream, so the check writes no report file that a process left by a test could move or link.

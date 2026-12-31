@@ -11,6 +11,7 @@ import {
   validateResearchReport,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
+import { isFailedCheck } from "@acharapakha/factory-contracts/words";
 import type { SessionHostOptions } from "./bindings.ts";
 import { type ChangeChecks, runChangeChecks } from "./change-checks.ts";
 import type { execute } from "./execute.ts";
@@ -232,7 +233,7 @@ async function freeze(
           checks?.some(({ output }) => output !== undefined) &&
           (await findingIn(p.output, text(summary), signal).catch(() => "unavailable"))
         )
-          summary = { ...checked, checks: checks.map(({ command, end }) => ({ command, end })) };
+          summary = { ...checked, checks: checks.map(({ output: _, ...check }) => check) };
         summaryDigest = hash(text(summary));
         await host.stage(id, summary, diff, mirrorPath(host.root, id), summaryDigest);
       },
@@ -346,7 +347,13 @@ export async function finish(
   const check = async ({ final, isHelper, delegating, wipCommit, adoptedHead }: typeof now) => {
     const revision = wipCommit ?? adoptedHead;
     if (!(final && revision && content.workspace) || isHelper || delegating) return undefined;
-    const ran = await runChangeChecks(box, { baseRevision: content.workspace.baseRevision, revision }, clean, extra);
+    const ran = await runChangeChecks(
+      box,
+      { baseRevision: content.workspace.baseRevision, revision, commands: p.checkCommands },
+      // A command that the deadline ended still has output for the next round.
+      async (text) => !(await findingIn(output, text, signal).catch(() => "unavailable")),
+      extra,
+    );
     if (ran?.reportLeft)
       host.report(
         "check_report_not_deleted",
@@ -555,8 +562,8 @@ export async function finish(
     requireHost(facts, "facts_missing");
     const failureObservations = [...facts.failureObservations];
     if (final && start?.adoptable && !wipCommit && !isHelper && !delegating) {
-      const end = checks?.[0]?.end;
-      if (!adoptedHead || (end?.variant === "exited" && end.exitCode !== 0)) {
+      const failed = checks?.some(isFailedCheck);
+      if (!adoptedHead || failed) {
         failureObservations.push({
           logicalTurn,
           checkId: adoptedHead ? "change_checks" : "workspace",

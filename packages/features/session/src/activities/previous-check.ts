@@ -1,5 +1,6 @@
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
+import { isFailedCheck } from "@acharapakha/factory-contracts/words";
 import { joinLabels } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 
@@ -23,13 +24,18 @@ export async function previousCheckFailure(
 ) {
   const summary = await read.changeSummary(itemId, headRevision);
   if (!summary) return undefined;
-  const failed = summary.checks?.find(
-    ({ command, end }) => command === "pnpm run check:changed" && end.variant === "exited" && end.exitCode !== 0,
-  );
-  if (failed?.end.variant !== "exited") return undefined;
+  const failed = summary.checks?.find(isFailedCheck);
+  if (!failed) return undefined;
   const output = (await sensitiveChange(read, itemId, headRevision, summary.labels)) ? undefined : failed.output;
-  const result = `The factory check on the previous round's commit exited with code ${failed.end.exitCode}. Correct the failure in this round.`;
-  if (output === undefined) return `${result}\nThe check output is withheld.`;
+  // Without a place the note keeps the text that a retry of an older round has to repeat.
+  const named = failed.place ? ` ${JSON.stringify(failed.command)}` : "";
+  const ended =
+    failed.end.variant === "exited"
+      ? `exited with code ${failed.end.exitCode}`
+      : `did not finish (${failed.end.reason.replace("_", " ")})`;
+  const result = `The factory check${named} on the previous round's commit ${ended}. Correct the failure in this round.`;
+  if (output === undefined)
+    return `${result}\n${failed.end.variant === "exited" ? "The check output is withheld." : "No output is shown."}`;
   if (output === "") return `${result}\nThe check printed nothing.`;
 
   let id = digestBytes(Buffer.from(output)).slice(7);

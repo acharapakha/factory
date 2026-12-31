@@ -1498,7 +1498,7 @@ describe("items", () => {
     const command = "pnpm run check:changed";
     const output = "(fail) store > keeps order [5000.10ms]";
     const { itemId, runId } = await startRun(project, "checked");
-    const finish = async (head: string, exitCode: number) => {
+    const finish = async (head: string, exitCode: number, check: object = { command }) => {
       const summary = {
         repository: "repo",
         baseRevision: "b".repeat(40),
@@ -1511,7 +1511,7 @@ describe("items", () => {
         labels: clean,
         checks: [
           { command: "bun test ticket.test.ts", end: { variant: "exited", exitCode: 1 }, output: "Not the factory's" },
-          { command, end: { variant: "exited", exitCode }, ...(exitCode && { output }) },
+          { ...check, end: { variant: "exited", exitCode }, ...(exitCode && { output }) },
         ],
       };
       await asOwner("insert into public.change_summaries values ($1,$2,$3,$4,$5)", [
@@ -1532,6 +1532,8 @@ describe("items", () => {
     expect((await owner.getWorkPath(itemId)).failedCheck).toStrictEqual({ command, output });
     await finish("c".repeat(40), 0);
     expect((await owner.getWorkPath(itemId)).failedCheck).toBeUndefined();
+    await finish("d".repeat(40), 1, { command: "make test", place: "machine", fromSettings: true });
+    expect((await owner.getWorkPath(itemId)).failedCheck).toStrictEqual({ command: "make test", output });
   });
 
   // A claim can come long after stage entry. Readers need its own time and must never see the claim ID.

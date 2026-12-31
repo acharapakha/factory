@@ -103,6 +103,15 @@ describe("ticket rounds", () => {
               if (!red) expect.unreachable();
               return red;
             }
+            const own = { command: "make test", end: { variant: "exited", exitCode: 1 } } as const;
+            const late = { variant: "not_finished", reason: "time_limit" } as const;
+            for (const check of [own, { ...own, end: late }, { command: "pnpm run check:changed", end: late }]) {
+              summary = [{ ...check, place: "machine", fromSettings: true }];
+              expect(await assessChangeCheck(read, scope.itemId, requestId, runs)).toMatchObject({ kind: "local_fix" });
+            }
+            // Without the mark it is a command that an older ticket named.
+            summary = [own];
+            expect(await assessChangeCheck(read, scope.itemId, requestId, runs)).toBeUndefined();
             summary = [{ command: "pnpm run check:changed", end: { variant: "not_finished", reason: "time_limit" } }];
             expect(await assessChangeCheck(read, scope.itemId, requestId, runs)).toBeUndefined();
           }

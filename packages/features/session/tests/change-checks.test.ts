@@ -308,7 +308,7 @@ describe("repository change checks", () => {
     expect(long?.note).toContain(`${end(300)}\n`);
     expect(long?.checks[0].output).toBe(`${named}\n${end(18)}`);
     withheld = "test with a failed request";
-    expect((await run())?.checks).toEqual([{ command: CHECK, end: failed }]);
+    expect((await run())?.checks).toEqual([{ command: CHECK, end: failed, place: "sandbox" }]);
     withheld = undefined;
     // The output and the report have the form that Bun 1.5.0 gives them.
     const failure = (name: string, message: string, type = "Error") =>
@@ -414,7 +414,7 @@ describe("repository change checks", () => {
     checkOutput = rest;
     // Why: a value that starts in the shown line can end in a line that is left out.
     withheld = "y\nmore &amp;";
-    expect((await run())?.checks).toEqual([{ command: CHECK, end: failed }]);
+    expect((await run())?.checks).toEqual([{ command: CHECK, end: failed, place: "sandbox" }]);
     withheld = undefined;
     // Why: runs that write at the same time can mix their reports, and then a message could get to another test.
     report = failing.replace("</testsuite></testsuites>", `${passing}</testsuite></testsuites>`);
@@ -435,7 +435,7 @@ describe("repository change checks", () => {
     expect(text).toEndWith(`\n${300 - names.length} more failed.\n${leftOut}`);
     // Why: choosing lines can join a protected value that the report holds only in pieces.
     withheld = "(fail) test 0\n  Error: é";
-    expect((await run())?.checks).toEqual([{ command: CHECK, end: failed }]);
+    expect((await run())?.checks).toEqual([{ command: CHECK, end: failed, place: "sandbox" }]);
     withheld = undefined;
     report = "";
     // Why: the writer and the owner must see only texts that passed the scan in exactly that form.
@@ -450,14 +450,14 @@ describe("repository change checks", () => {
     );
     withheld = String.raw`"line \"99\""`; // Only the status writes it so.
     expect(await run()).toEqual({
-      checks: [{ command, end: failed }],
+      checks: [{ command, end: failed, place: "sandbox" }],
       note: expect.stringContaining("Its output is withheld."),
     });
     withheld = undefined;
     lost = true;
     const unfinished = await run();
     expect(unfinished?.checks).toEqual([
-      { command: CHECK, end: { variant: "not_finished", reason: "sandbox_failed" } },
+      { command: CHECK, end: { variant: "not_finished", reason: "sandbox_failed" }, place: "sandbox" },
     ]);
     expect(await previousNote(unfinished?.checks)).toBeUndefined();
   });
@@ -613,7 +613,12 @@ describe("repository change checks", () => {
     expect(w.pinned.map((scripts) => JSON.parse(scripts))).toEqual([BASE_SCRIPTS]);
     expect(w.revisions).toEqual([w.f.state.head]);
     expect(checks).toEqual([
-      { command: CHECK, end: failed, output: "tests/affected.test.mjs: expected value 1, received 2" },
+      {
+        command: CHECK,
+        end: failed,
+        place: "sandbox",
+        output: "tests/affected.test.mjs: expected value 1, received 2",
+      },
     ]);
     expect(left).toEqual({ head: w.f.state.head, status: "" });
     for (const wrapper of w.wrappers) {
@@ -629,12 +634,12 @@ describe("repository change checks", () => {
     const lost = writer(objective("Keep the API compatible."));
     lost.state.lost = CHECK;
     expect((await lost.finish()).checks).toEqual([
-      { command: CHECK, end: { variant: "not_finished", reason: "sandbox_failed" } },
+      { command: CHECK, end: { variant: "not_finished", reason: "sandbox_failed" }, place: "sandbox" },
     ]);
     const late = writer(objective("Keep the API compatible."));
     late.state.late = true;
     expect((await late.finish()).checks).toEqual([
-      { command: CHECK, end: { variant: "not_finished", reason: "time_limit" } },
+      { command: CHECK, end: { variant: "not_finished", reason: "time_limit" }, place: "sandbox" },
     ]);
     expect(lost.f.inputs.length).toBe(1);
     expect(late.f.inputs.length).toBe(1);
@@ -655,7 +660,7 @@ describe("repository change checks", () => {
     };
     const { checks, head } = await w.finish();
     expect<unknown>([goes, head, w.used]).toStrictEqual([2, w.f.state.head, [10]]);
-    expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: passed }]);
+    expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: passed, place: "sandbox" }]);
     expect(w.f.inputs[1]?.objective.text ?? "").toMatch(/pnpm run check:changed` ended with exit code 1/);
   });
 
@@ -928,7 +933,7 @@ describe("repository change checks", () => {
       const shown = name === "shown" || name === "long" || name === "networked";
       if (shown) {
         const stored = checks?.[0]?.output ?? "";
-        expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: failed, output: stored }]);
+        expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: failed, place: "sandbox", output: stored }]);
         if (!(stored.includes("Error: the cause 2") && !/\p{Cc}/u.test(stored.replaceAll("\n", ""))))
           expect.unreachable();
         if (!(!stored.includes("early value") && !stored.includes("the cause 1"))) expect.unreachable();
@@ -940,7 +945,7 @@ describe("repository change checks", () => {
           if (!(stored.startsWith("line 495\n") && !stored.includes("line 494"))) expect.unreachable();
         }
       } else {
-        expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: failed }]);
+        expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: failed, place: "sandbox" }]);
       }
       if (w.f.inputs.length !== 2) expect.unreachable();
       const note = w.f.inputs[1]?.objective.text.split("More for the writer.")[1] ?? "";
@@ -957,7 +962,7 @@ describe("repository change checks", () => {
     const w = writer(objective("Keep the API compatible."));
     findingIn(w, (text) => text.includes('"diffDigest":') && text.includes("expected value 1"));
     const { checks } = await w.finish();
-    expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: failed }]);
+    expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: failed, place: "sandbox" }]);
   });
 
   it("when a second go commits a change that fails too, the second run's scanned output is stored", async () => {
@@ -982,7 +987,7 @@ describe("repository change checks", () => {
         expect(checks?.[0]?.output ?? "").toMatch(/Error: second run/);
         expect(checks?.[0]?.output ?? "").not.toMatch(/first run/);
       } else {
-        expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: failed }]);
+        expect<unknown>(checks).toStrictEqual([{ command: CHECK, end: failed, place: "sandbox" }]);
       }
     }
   });
@@ -1059,7 +1064,7 @@ describe("repository change checks", () => {
       expect<unknown>([goes, head, checks]).toStrictEqual([
         2,
         first,
-        [{ command: CHECK, end: failed, output: checks?.[0]?.output }],
+        [{ command: CHECK, end: failed, place: "sandbox", output: checks?.[0]?.output }],
       ]);
     }
   });
@@ -1365,6 +1370,234 @@ describe("repository change checks", () => {
     w.f.state.head = w.commit();
     expect((await w.finish()).checks).toBeUndefined();
     expect(w.ran).toEqual([]);
+  });
+
+  // Why: the writer's word is not enough. The project's own tests decide, in the place where its agents work.
+  it.each(["sandbox", "machine"] as const)(
+    "sends a broken test back although its writer says it passes (%s)",
+    async (place) => {
+      const w = writer(objective("Keep the API compatible."), {});
+      const { f } = w;
+      f.launch.writer = true;
+      const read = f.options.readLaunch;
+      f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), checkCommands: ["make", "make test"] });
+      const { containers } = f.options;
+      const plain = containers.exec;
+      const scripts: string[] = [];
+      const ran: string[] = [];
+      const exec: typeof plain = async (id, scope, command) => {
+        const { argv } = command;
+        if (argv[3] !== "check" || argv.at(-2) !== "--" || argv.at(-3) !== "-c") return plain(id, scope, command);
+        const own = argv.at(-1) ?? "";
+        ran.push(own);
+        scripts.push(argv[2] ?? "");
+        if (own === "make") w.write("installed/built.txt", "");
+        // The test needs what the build left.
+        else expect(existsSync(join(f.workspace, "installed/built.txt"))).toBe(true);
+        const broken = own === "make test" && !readFileSync(join(f.workspace, "value.mjs"), "utf8").includes("fixed");
+        return ok({
+          id: "exec",
+          stdout: (async function* () {
+            if (broken) yield Buffer.from("testValue: expected 1, received 2");
+          })(),
+          stderr: (async function* () {})(),
+          wait: async () => ok({ exitCode: broken ? 2 : 0, oomKilledDuringExec: false }),
+          cancel: async () => ok({ terminated: true as const, method: "container_stop" as const }),
+        });
+      };
+      containers.exec = exec;
+      if (place === "machine") {
+        const runtime = {
+          exec,
+          stop: containers.stop,
+          endAll: async () => true,
+          usage: async () => undefined,
+        };
+        f.options.machine = { open: async () => ({ runtime, containerId: "local" }), end: async () => true };
+      }
+      let goes = 0;
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        git(f.workspace, "reset", "--quiet", "--hard");
+        git(f.workspace, "clean", "-fdq");
+        if (++goes === 2) {
+          w.write("value.mjs", "export const value = 1; // fixed\n");
+          f.state.head = w.commit();
+        }
+        yield { type: "assistant.text", text: "All tests pass." };
+        yield { type: "turn.completed", stopReason: "end" };
+      };
+      const { checks, head } = await w.finish();
+      expect<unknown>([goes, head]).toStrictEqual([2, f.state.head]);
+      expect(ran).toEqual(["make", "make test", "make", "make test"]);
+      const note = f.inputs[1]?.objective.text ?? "";
+      expect(note).toContain("- `make test` ended with exit code 2");
+      expect(note).toContain("testValue: expected 1, received 2");
+      expect<unknown>(checks).toStrictEqual([
+        { command: "make", end: passed, place, fromSettings: true },
+        { command: "make test", end: passed, place, fromSettings: true },
+      ]);
+      // Why: what the project's install step put into the agent's home must be there.
+      for (const script of scripts) expect(script).not.toContain("check.XXXXXXXXXX");
+    },
+  );
+
+  // Why: build and test share one copy, as in a CI job. What they change there must not get into the delivered commit.
+  it("delivers the submitted commit whatever the settings' commands change in their copy", async () => {
+    const w = writer(objective("Keep the API compatible."), {});
+    const { f } = w;
+    if (!(f.launch.workspace && f.state.head)) expect.unreachable();
+    f.launch.workspace.nextWriter = true;
+    const submitted = f.state.head;
+    const read = f.options.readLaunch;
+    f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), checkCommands: ["make", "make test"] });
+    const plain = f.options.containers.exec;
+    let amended = "";
+    f.options.containers.exec = async (id, scope, command) => {
+      if (command.argv.at(-2) !== "--" || command.argv.at(-3) !== "-c") return plain(id, scope, command);
+      if (command.argv.at(-1) === "make") {
+        git(f.workspace, "commit", "--amend", "-qm", "change by the build");
+        amended = git(f.workspace, "rev-parse", "HEAD");
+        w.write("value.mjs", "generated again\n");
+      } else {
+        expect(git(f.workspace, "rev-parse", "HEAD")).toBe(amended);
+        expect(readFileSync(join(f.workspace, "value.mjs"), "utf8")).toBe("generated again\n");
+      }
+      return ok({
+        id: "exec",
+        stdout: (async function* () {})(),
+        stderr: (async function* () {})(),
+        wait: async () => ok({ exitCode: 0, oomKilledDuringExec: false }),
+        cancel: async () => ok({ terminated: true as const, method: "container_stop" as const }),
+      });
+    };
+    const { checks, head, left } = await w.finish();
+    expect(amended).not.toBe(submitted);
+    expect<unknown>(head).toBe(submitted);
+    expect(left).toEqual({ head: submitted, status: "" });
+    const own = { end: passed, place: "sandbox", fromSettings: true };
+    expect<unknown>(checks).toStrictEqual([
+      { command: "make", ...own },
+      { command: "make test", ...own },
+    ]);
+  });
+
+  // Why: a command that the deadline ends is often a test that hangs, and only its output names that test.
+  it("stores what a command of the settings printed before the deadline ended it", async () => {
+    const w = writer(objective("Keep the API compatible."), {});
+    const { f } = w;
+    if (!f.launch.workspace) expect.unreachable();
+    f.launch.workspace.nextWriter = true;
+    jest.useFakeTimers();
+    const read = f.options.readLaunch;
+    f.options.readLaunch = async (receipt) => ({ ...(await read(receipt)), checkCommands: ["make", "make test"] });
+    const plain = f.options.containers.exec;
+    f.options.containers.exec = async (id, scope, command) => {
+      if (command.argv.at(-2) !== "--" || command.argv.at(-3) !== "-c") return plain(id, scope, command);
+      return ok({
+        id: "exec",
+        stdout: (async function* () {
+          yield Buffer.from("testValue started");
+          jest.advanceTimersByTime(6000);
+        })(),
+        stderr: (async function* () {})(),
+        wait: async () => ok({ exitCode: 0, oomKilledDuringExec: false }),
+        cancel: async () => ok({ terminated: true as const, method: "container_stop" as const }),
+      });
+    };
+    const { checks, head } = await w.finish(5 * 60_000 + 5000);
+    expect<unknown>(head).toBe(f.state.head);
+    const output = "testValue started";
+    const end = { variant: "not_finished", reason: "time_limit" };
+    expect<unknown>(checks).toStrictEqual([{ command: "make", end, place: "sandbox", fromSettings: true, output }]);
+    const note = await previousNote(checks);
+    expect(note).toContain("did not finish (time limit)");
+    expect(note).toContain(`\n${output}\n`);
+  });
+
+  it("runs the settings' commands after the repository check and lets none pass that did not finish", async () => {
+    const own = `make ${"x".repeat(2000)}`;
+    const seen: string[] = [];
+    let checkExit = 0;
+    let oom = false;
+    let stop = new AbortController();
+    const runtime: Parameters<typeof runChangeChecks>[0]["runtime"] = {
+      async exec(_id, _scope, { argv }) {
+        const program = argv.slice(4);
+        const last = program.at(-1) ?? "";
+        let result = "";
+        let exitCode = 0;
+        if (program.includes("ls-tree")) result = "100644 blob 123\tpackage.json";
+        else if (program.includes("show")) result = JSON.stringify({ scripts: BASE_SCRIPTS });
+        else if (last === "check:changed" || last.startsWith("make")) {
+          seen.push(last);
+          if (last === "check:changed") exitCode = checkExit;
+          if (last === "make") stop.abort();
+          if (last === "make hang") result = "testValue started";
+        }
+        const oomKilledDuringExec = oom && last === "make hang";
+        return ok({
+          id: "exec",
+          stdout: (async function* () {
+            yield Buffer.from(result);
+          })(),
+          stderr: (async function* () {})(),
+          wait: async () => ok({ exitCode, oomKilledDuringExec }),
+          cancel: async () => ok({ terminated: true, method: "container_stop" }),
+        });
+      },
+      stop: async () => ok({ exitCode: 0, oomKillSeen: false, error: null }),
+    };
+    const run = (commands: string[]) => {
+      seen.length = 0;
+      stop = new AbortController();
+      return runChangeChecks(
+        { runtime, containerId: "sandbox", scope: { kind: "sandbox", ...scope } },
+        { baseRevision: "a".repeat(40), revision: "b".repeat(40), commands },
+        async () => true,
+        stop.signal,
+      );
+    };
+    const place = "sandbox";
+    const all = await run([own]);
+    expect(seen).toEqual(["check:changed", own]);
+    // The stored summary holds at most 1000 signs of a command.
+    expect(all?.checks[1]?.command).toBe(`${own.slice(0, 999)}…`);
+    const late = { variant: "not_finished", reason: "time_limit" } as const;
+    const stopped = await run(["make", "make test"]);
+    expect(stopped).toEqual({
+      checks: [
+        { command: CHECK, end: passed, place },
+        { command: "make", end: late, place, fromSettings: true, output: "" },
+      ],
+    });
+    // Why: a test that hangs or runs out of memory is no pass. The writer gets what it printed.
+    oom = true;
+    const hung = await run(["make hang", "make test"]);
+    const end = { variant: "not_finished", reason: "sandbox_failed" } as const;
+    expect(hung?.checks[1]).toEqual({
+      command: "make hang",
+      end,
+      place,
+      fromSettings: true,
+      output: "testValue started",
+    });
+    expect(hung?.checks).toHaveLength(2);
+    expect(hung?.note).toContain("- `make hang` did not finish (sandbox failed)");
+    expect(hung?.note).toContain("testValue started");
+    expect(await previousNote(hung?.checks)).toMatch(/"make hang" on .* did not finish \(sandbox failed\)/);
+    checkExit = 1;
+    expect((await run([own]))?.checks).toHaveLength(1);
+    expect(seen).toEqual(["check:changed"]);
+  });
+
+  it("tells the next writer which of the settings' commands failed", async () => {
+    const check = { command: "make test", end: failed, output: "broken" };
+    expect(await previousNote([{ ...check, place: "machine", fromSettings: true }])).toContain(
+      'The factory check "make test" on',
+    );
+    // A command that an older ticket named has no such mark and stays evidence only.
+    expect(await previousNote([check])).toBeUndefined();
   });
 
   // A stalled correction must not send a finished commit through recovery.

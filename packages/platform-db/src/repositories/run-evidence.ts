@@ -6,6 +6,7 @@ import {
   type RecordEvidenceInput,
   sortSet,
 } from "@acharapakha/factory-contracts/digest";
+import { isFailedCheck } from "@acharapakha/factory-contracts/words";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
 import { earlierChange, lastChecks, launchOf, providerReason } from "../statements/assemblies.ts";
@@ -469,9 +470,7 @@ export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.W
     const [result] = await tx.query(earlierChange, itemId);
     const [checks] = await tx.query(lastChecks, itemId);
     const [reason] = await tx.query(providerReason, itemId);
-    const failed = checks?.find(
-      ({ command, end }) => command === "pnpm run check:changed" && end.variant === "exited" && end.exitCode !== 0,
-    );
+    const failed = checks?.find(isFailedCheck);
     return {
       projectId: ctx.projectId,
       itemId,

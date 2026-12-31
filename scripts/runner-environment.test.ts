@@ -21,12 +21,12 @@ it("checks each project once and refuses every start without quoting unsafe text
     { commands: { install: "scan fails" } },
     { commands: { test: "make test" } },
   ]) {
-    const { root, options } = fixtureHost(undefined, undefined, undefined, cleanup);
+    const { root, options, receipt } = fixtureHost(undefined, undefined, undefined, cleanup);
     const log: string[] = [];
     const images = projectImages(
       { image, dockerSocket: "/unused", environment: { run: "container", ...fields } },
       root,
-      { readLaunch: async () => expect.unreachable() },
+      { readLaunch: async () => expect.unreachable("the launch is refused first") },
       () => expect.unreachable(),
       (line) => log.push(line),
     );
@@ -52,6 +52,9 @@ it("checks each project once and refuses every start without quoting unsafe text
     expect(await requestEnvironment(root, target)).toBe(ready);
     expect(await requestEnvironment(root, target)).toBe(ready);
     expect(scans).toBe(1);
+    // Why: an open ticket must stop too. Without the commands its change would pass as one that needs no test.
+    if (fields.commands?.test && !ready)
+      await expect(images.readLaunch(receipt)).rejects.toThrow("project_commands_unchecked");
     if (!ready) {
       expect(log).toEqual(["Take the secret out of the environment block of the project file and restart the runner."]);
     }
@@ -65,7 +68,11 @@ it("starts a ticket of a project on this computer without a pinned image", async
   const image = `sandbox-base@${hash("base")}`;
   const target = { itemId: "work", repository: "repo", baseRevision: "a".repeat(40) };
   const images = projectImages(
-    { image, dockerSocket: "/unused", environment: { run: "machine", commands: { test: "make test" } } },
+    {
+      image,
+      dockerSocket: "/unused",
+      environment: { run: "machine", commands: { install: "make deps", build: "make", test: "make test" } },
+    },
     root,
     {
       readLaunch: async () => ({
@@ -88,13 +95,17 @@ it("starts a ticket of a project on this computer without a pinned image", async
   const launched = await images.readLaunch(receipt);
   expect(launched.environment).toBeUndefined();
   // Its agents are told the project's commands all the same.
-  expect(launched.brief).toBe("The project file gives these commands.\ntest: make test");
+  expect(launched.brief).toBe(
+    "The project file gives these commands.\ninstall: make deps\nbuild: make\ntest: make test",
+  );
+  // The host runs them itself on a finished commit, but installs nothing.
+  expect(launched.checkCommands).toEqual(["make", "make test"]);
 });
 
-// Why: adding an environment must leave open tickets on the base image, without the new project's commands.
+// Why: adding an environment must leave open tickets on the base image. Their changes must pass the commands all the same.
 it("uses the factory base only for an absent pin and reports it once per item", async () => {
   await using cleanup = new AsyncDisposableStack();
-  const { root, receipt, pins, launch } = fixtureHost(undefined, undefined, undefined, cleanup);
+  const { root, options, receipt, pins, launch } = fixtureHost(undefined, undefined, undefined, cleanup);
   const image = `sandbox-base@${hash("base")}`;
   const log: string[] = [];
   const itemId = "open";
@@ -105,7 +116,10 @@ it("uses the factory base only for an absent pin and reports it once per item", 
     () => expect.unreachable(),
     (line) => log.push(line),
   );
-  expect((await images.readLaunch(receipt)).environment).toBeUndefined();
+  await images.serve({ ...options, image }, { scan: async () => ok([]) }, "runner-key", cleanup);
+  const launched = await images.readLaunch(receipt);
+  expect(launched.environment).toBeUndefined();
+  expect(launched.checkCommands).toEqual(["make test"]);
   expect(await images.image(itemId)).toBe(image);
   expect(log).toEqual([`Item open has no environment pin. Using the factory base image ${image}.`]);
 
