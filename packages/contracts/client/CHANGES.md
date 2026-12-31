@@ -16,7 +16,7 @@
 - Pass `onTrackerStatuses` to `getWorkStatus`, `listWork` or `listWorkWithTicketUrls` to learn where a taken-over ticket stands in the tracker: `open`, `done` or `cancelled`, and `readAt`. The entries follow the rows of the answer. An empty list or a missing entry means that the state is unknown.
 - The shared status sentence of work that went back begins with its stage and repair round, when they are recorded. The reason code can be `returned:repair-<number>-<kind>` besides `returned:<kind>`. An agent's percentage is now said to be of its turn.
 - In `getWriterTalk` and `getWriterConversation` a pending remark can go to the next writer of the item. The `runId` of a received remark names the run that received it, and that of an answer the run that asked.
-- The list of projects can hold `environment` (the project's own environment as JSON text, `"null"` when unset) and `proposedDevcontainer` (a file that the owner can choose). Change it with `environment` in the command that changes a project. It counts after the project restarts.
+- The list of projects can hold `environment` (the project's own environment as JSON text, `"null"` when unset) and `proposedDevcontainer` (a file that the owner can choose). In `changeProject`, `environment` replaces the whole environment, and the JSON text `null` removes it. It counts after the project restarts.
 - A start whose environment can't be prepared ends as `cancelled` with the reason `environment_refused`. Pass `onEnvironmentFailure` to `getWorkReason` to receive the last lines of the failed build. Only verified owners and their chats get them, and the callback isn't called when there are none to show. Show them as untrusted plain text.
 
 ## 1.4.0
