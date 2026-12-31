@@ -39,7 +39,7 @@ The gateway owns HTTP admission, dispatch, wire validation and input and output 
 - `gatewayStore({ db, principal, servingBuild })` returns `admit` and the handlers over the project's database. `principal` is a service identity with a grant on each project it serves.
   - `checkpoint` reads the open turn before scanning and stores at most forty steps per run for the owner. It returns only `recorded` or `enough`. The text is never evidence.
   - Only a writer assembled for delegation can stage a plan. Admission captures the open turn before scanning. A repeat gets the same request identity and a different plan in that turn gets `IDEMPOTENCY_CONFLICT`. Only the session checkpoint can publish the plan.
-  - `admit` takes the fence, then reads the live token and project denials in one statement before deciding. A database failure answers `POLICY_STORE_UNAVAILABLE`.
+  - `admit` takes the fence, then reads the live token and project denials in one statement before deciding. A database failure answers `POLICY_STORE_UNAVAILABLE` and one line, to `log` or standard error, names its kind, such as `53300`, and nothing of its message.
   - A run reads and writes its own item only. Another item, or a reference that does not resolve in its item, gets `access_denied`.
   - Every read and recording, including a replay, gets `access_denied` if the run or an entry, follow-up, citation or artifact of its item is sensitive, or if the whole snapshot cannot be checked. This check precedes selection and quote validation. The gateway cannot verify that a run has no open network tunnel.
   - A read commits the raised labels of the run before it returns content. If that write fails, nothing is returned.

@@ -21,7 +21,7 @@ import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
 import { attemptPath, type Resources, recover, retryCleanup } from "./cleanup.ts";
 import { execute, interrupted, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
-import { failed, failure, lossOf } from "./failures.ts";
+import { failed, failure, kindOf, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { freshStarts } from "./fresh-start.ts";
 import { journal, readJournal } from "./journal.ts";
@@ -360,6 +360,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         loss = lossOf(new Refusal(cancel.message === "TIMED_OUT" ? "deadline" : "turn_lost"), started);
       // Whatever else went wrong would let the run try again. After a stop, only the journal tells this.
       if (owned && p?.exposed.aborted) loss = lossOf(p.exposed.reason, started);
+      if (loss.reason === "host_failure") host.report("host_failure", `The kind of error: ${kindOf(error)}`);
       let recorded = false;
       if (started && p)
         await p.resources.step("journal_write_failed", async () => {

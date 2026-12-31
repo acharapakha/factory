@@ -30,6 +30,15 @@ services:
   postgres:
     <<: *hardened
     image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
+    # The default of 100 connections runs out under a few projects. Every pool at its limit, for 10 projects:
+    #   120  Temporal: its frontend, history, matching and worker services each hold up to
+    #        SQL_MAX_CONNS 20 and SQL_VIS_MAX_CONNS 10, set below
+    #    29  the API: three pools of 8 and one of 2, and 3 connections that check readiness
+    #   130  the workers: 13 for each project, pools of 10 and 2 and 1 that checks readiness
+    #    21  reserve: setup, commands, psql and the 3 kept for superusers
+    # Only an open connection costs memory, a few MB each.
+    # The factory leaves a stack that you started yourself as it is: `pnpm stack:up` gives it a changed limit.
+    command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-factory}
       # DEV-ONLY default password. Override it in .env; never reuse it anywhere real.
@@ -110,6 +119,10 @@ services:
       POSTGRES_SEEDS: postgres
       POSTGRES_USER: temporal
       POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-temporal-dev-only}
+      # The most connections of each service, for its data and for visibility. These are Temporal's defaults, written
+      # here because the database's max_connections is counted from them.
+      SQL_MAX_CONNS: "20"
+      SQL_VIS_MAX_CONNS: "10"
       BIND_ON_IP: 0.0.0.0
       # Its services find each other by stored addresses. A container's own changes, and a new start hangs on the old one.
       TEMPORAL_BROADCAST_ADDRESS: 127.0.0.1

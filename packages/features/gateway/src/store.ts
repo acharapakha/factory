@@ -12,6 +12,7 @@ import {
   StorageRefusal,
   stageDelegation,
   stageQuestion,
+  TransactionError,
 } from "@acharapakha/factory-platform-db";
 import type { Admission, GatewayOptions } from "./api/tools.ts";
 import { checkEvidence, deriveRecord, Refused, selectContext, selectEntries } from "./evidence.ts";
@@ -22,6 +23,8 @@ export interface GatewayStoreOptions {
   readonly principal: ActorRef;
   /** The build named in every record. */
   readonly servingBuild: string;
+  /** Takes one line for the owner's log when the database could not answer. Standard error without it. */
+  readonly log?: (line: string) => void;
 }
 
 /**
@@ -32,7 +35,20 @@ export function gatewayStore({
   db,
   principal,
   servingBuild,
+  log = console.error,
 }: GatewayStoreOptions): Pick<GatewayOptions, "admit" | "handlers"> {
+  /** Only the kind of the failure is logged: its message can quote stored values. */
+  function unavailable(error: unknown) {
+    const kind =
+      error instanceof TransactionError
+        ? (error.driverCode ?? error.code)
+        : error instanceof Error
+          ? error.name
+          : "unknown";
+    log(`A tool call got POLICY_STORE_UNAVAILABLE. The kind of error: ${kind}`);
+    return err("POLICY_STORE_UNAVAILABLE" as const);
+  }
+
   async function scopeOf({ assembly }: Admission) {
     const scope = await db.resolveScope(principal, assembly.projectId);
     if (!scope.ok) throw new Refused("access_denied");
@@ -52,7 +68,7 @@ export function gatewayStore({
           error.code === "IDEMPOTENCY_CONFLICT")
       )
         return err(error.code);
-      return err("POLICY_STORE_UNAVAILABLE" as const);
+      return unavailable(error);
     }
   }
 
@@ -77,12 +93,20 @@ export function gatewayStore({
         }
         return ok({
           ...admission,
-          checkpointTurn: async () => (await readRunState(scope.value, fence.runId))?.turn?.logicalTurn,
+          // The call reads this later, and answers with the code alone if it fails.
+          checkpointTurn: async () => {
+            try {
+              return (await readRunState(scope.value, fence.runId))?.turn?.logicalTurn;
+            } catch (error) {
+              unavailable(error);
+              throw error;
+            }
+          },
         });
       } catch (error) {
         if (error instanceof StorageRefusal)
           return err(error.code === "attempt_superseded" ? "invalid_token" : "access_denied");
-        return err("POLICY_STORE_UNAVAILABLE");
+        return unavailable(error);
       }
     },
     handlers: {

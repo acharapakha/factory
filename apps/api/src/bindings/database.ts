@@ -3,6 +3,9 @@ import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { validateActorRef } from "@acharapakha/factory-contracts";
 import { keepReady, openRepositories, readiness } from "@acharapakha/factory-platform-db";
 
+/** Connections of each of the API's pools. Each address also keeps one that checks readiness. */
+export const POOLS = { items: 8, tools: 8, runner: 8, observations: 2 } as const;
+
 /** Why the process can't start. The message may name a setting or a validated project ID. */
 export class StartError extends Error {}
 

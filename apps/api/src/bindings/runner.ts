@@ -6,7 +6,7 @@ import {
   serveHostQuestions,
 } from "@acharapakha/factory-features/session/api";
 import { openRepositories } from "@acharapakha/factory-platform-db";
-import { databaseLogin, gateway, openDatabase, optionalPort, StartError } from "./database.ts";
+import { databaseLogin, gateway, openDatabase, optionalPort, POOLS, StartError } from "./database.ts";
 import type { ProjectReadiness } from "./readiness.ts";
 import { runnerKey } from "./scan.ts";
 
@@ -38,8 +38,8 @@ export async function startRunnerAnswers(
   const key = await runnerKey(env);
   const principal = gateway(env);
   const login = await databaseLogin(env);
-  const { db, ready, close } = await openDatabase(login, 8);
-  const observations = openRepositories({ ...login, ready, max: 2 });
+  const { db, ready, close } = await openDatabase(login, POOLS.runner);
+  const observations = openRepositories({ ...login, ready, max: POOLS.observations });
   try {
     for (const projectId of projectIds) {
       if (!(await db.resolveScope(principal, projectId)).ok)
