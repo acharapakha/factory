@@ -144,6 +144,16 @@ describe("run recovery", () => {
     expect(f.executions.map((i) => i.fence.generation)).toEqual([2]);
   });
 
+  it("a stop marker on a started journal still charges a loss reported by the runner", async () => {
+    const f = fixture();
+    f.snapshot.values["run.max_recoveries"] = 0;
+    loseTurn(f, false);
+    const read = f.fakes["session.readJournal.v1"];
+    if (!read) expect.unreachable();
+    f.fakes["session.readJournal.v1"] = async (input) => ({ ...(await read(input)), stoppedByFactory: true });
+    expect(await unproven(f)).toMatchObject({ cause: "recovery_exhausted" });
+  });
+
   for (const reason of ["stopped", "host_failure"]) {
     it(`a heartbeat timeout respects the journal loss ${reason}`, async () => {
       const f = fixture();

@@ -1130,7 +1130,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const lost = handed ?? { logicalTurn, attemptId: priorFence.attemptId, hostId, stopped: false };
     // A recorded cause wins over shutdown while the host was cleaning up. A timeout alone proves no stop.
     const reason = journal?.variant === "found" && journal.phase === "lost" ? journal.loss?.reason : undefined;
-    const stopped = reason === "stopped" || (!reason && (turn.stoppedByFactory || journal?.stoppedByFactory));
+    const stopReason = reason ?? turn.reportedReason;
+    const stopped = stopReason === "stopped" || (!stopReason && (turn.stoppedByFactory || journal?.stoppedByFactory));
     if (!stopped || !freeStops) recoveries++;
     const spent = recoveries > settings.values["run.max_recoveries"];
     judge(lost, journal);

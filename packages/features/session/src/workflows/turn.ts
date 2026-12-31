@@ -34,6 +34,7 @@ export class Turn {
   // A fresh reservation has no host invocation until handoff.
   notLaunched = true;
   stoppedByFactory = false;
+  reportedReason: string | undefined;
   constructor(turn: LogicalTurn, fence: Fence) {
     this.state = { tag: "binding_batch", turn, fence };
   }
@@ -54,6 +55,7 @@ export class Turn {
       throw error;
     const loss = classifyRuntimeError(report ?? { kind: "timeout" });
     this.stoppedByFactory = workerShutdown(error);
+    this.reportedReason = report?.reason;
     this.notLaunched = !loss.inputPossiblySent;
     for (const type of loss.turnEvents) this.step({ type });
     return { ...loss, reason: report?.reason, scanDetail: report?.scanDetail };
