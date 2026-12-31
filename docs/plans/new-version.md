@@ -18,8 +18,8 @@ If the ticket list cannot be read, a `once-idle` update returns from `due` to `w
 
 The checkout launcher watches `new-version.json` after startup. The launcher and API open the same temporary file for exclusive creation, compare the saved state and rename the complete file into place. A new launcher clears an unfinished write under the start lock before the API starts.
 The launcher takes `due` once, saves `updating` with the choice and commit, and calls `factory.ts update <commit> --hand-back`.
-Only `once-idle` pauses starts. A refusal before the stop saves the end of the command's error output. An already included commit counts as success.
-Before the stop of a `once-idle` update the command saves `due` again and asks the API, which returns it to `waiting` if an agent has started meanwhile. The command then ends without a stop.
+Only `once-idle` pauses starts. In `due` and `updating` it also makes the workers refuse a slot for a new turn and hold back a merge, so nothing can begin between the last look and the stop. A refusal before the stop saves the end of the command's error output. An already included commit counts as success.
+Before the stop of a `once-idle` update the command saves `due` again and asks the API, which returns it to `waiting` if it finds an agent or a merge at work. The command then ends without a stop.
 
 The command requests the stop over IPC so an owner's signal always interrupts the update.
 The launcher releases its record and start lock and waits for the command. The command tries a full start with the usual rollback rules, then stops the successful start and waits for it to end.

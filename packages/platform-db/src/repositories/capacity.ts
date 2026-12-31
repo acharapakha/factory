@@ -160,6 +160,8 @@ export async function admitCapacitySlot(
       if (!row?.hostId) await tx.query(sql.waitPool, requestId, profileId, host);
       return heldBy.length ? { ...unavailable, heldBy } : unavailable;
     };
+    // The update looks for running agents and then stops the factory. One that began in between would be interrupted.
+    if (repository(ctx).updateBegun()) return wait([]);
     const { limit, installed } = await agentLimit(tx, (await policy(tx)).maxOpen);
     const holders = await tx.query(
       sql.holders,

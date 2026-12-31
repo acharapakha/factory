@@ -385,7 +385,7 @@ describe("one command updates the factory", () => {
     }
   });
 
-  // Why: a retry can begin during the preparation, and the stop would interrupt its agent.
+  // Why: an agent can begin just before the preparation, and the stop would interrupt its agent.
   it("asks for running work again right before the stop", async () => {
     const chosen = { state: "due", choice: "once-idle", available: NEW, changes: [] };
     for (const [found, left] of [

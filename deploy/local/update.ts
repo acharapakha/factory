@@ -211,8 +211,9 @@ function heldBack(before: Ticket, after: Ticket | undefined, ready: readonly str
 }
 
 /**
- * A ticket can start an agent during the preparation. So the choice becomes due again, and the API puts it back to
- * waiting if there is work now. Tells whether the factory may be stopped.
+ * A ticket can start an agent just before the update begins. So the choice becomes due again, and the API puts it back
+ * to waiting if there is work now. In both states no agent's turn and no merge begins, so what it finds stays true
+ * until the stop. Tells whether the factory may be stopped.
  */
 async function stillIdle({ home }: Places, version: string, to: string) {
   const updating = readVersion(version);

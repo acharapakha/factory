@@ -412,8 +412,8 @@ it("updates while a ticket waits for its next try, and the ticket goes on afterw
   serve(updated);
   expect((await client().getNewVersion()).state).toBe("updated");
   expect(updated.paused()).toBe(false);
-  // Its next try is work that a later update waits for again.
-  open.put("ONE-1", { runs: [open.run] });
+  // Its next try is work that a later update waits for again, even before its stored time is cleared.
+  open.put("ONE-1", { roundRetry, runs: [open.run] });
   origin.head = later.available;
   await updated.look();
   expect((await choose("once-idle")).answer).toMatchObject({ state: "waiting", waitingFor: [{ ticket: "ONE-1" }] });
@@ -438,6 +438,30 @@ it("waits only for an agent at work", async () => {
   expect(await why([{ ...open.run, phase: "admitting", reserved: false }])).toMatch(/slot/);
 });
 
+// Why: a pause and a question leave the present turn running, and the stop would interrupt it.
+it("waits for the running turn of a ticket that needs a person", async () => {
+  const open = openTickets();
+  const waits = async (stored: Parameters<typeof open.put>[1]) => {
+    open.put("ONE-1", { status: "paused", ...stored });
+    return (await open.tickets()).waitingFor.length > 0;
+  };
+  expect(await waits({ runs: [open.run] })).toBe(true);
+  for (const phase of ["in_turn", "idle", "admitting"])
+    expect(await waits({ runs: [{ ...open.run, phase, reserved: false }] })).toBe(false);
+  for (const phase of ["stopped", "awaiting_input"])
+    expect(await waits({ status: "running", runs: [{ ...open.run, phase }] })).toBe(false);
+  const change = spyOn(broker, "readChange");
+  const until = "2099-01-02T05:04:05.000Z";
+  const pullRequest = { variant: "none" } as const;
+  change.mockReturnValue({ pullRequest });
+  expect(await waits({ stageId: "ship", until })).toBe(true);
+  // The pause holds back what isn't sent yet.
+  change.mockReturnValue({ pullRequest, wait: { step: "proposed", kind: "checks" } });
+  expect(await waits({ stageId: "ship", until })).toBe(false);
+  change.mockReturnValue({ pullRequest, wait: { step: "denied", kind: "checks", reason: "ci_return" } });
+  expect(await waits({ stageId: "ship", until })).toBe(false);
+});
+
 // Why: the ship stage also waits before it asks for a merge and after a merge that couldn't be confirmed.
 it("waits for a change only while it is being merged", async () => {
   const open = openTickets();
@@ -454,6 +478,10 @@ it("waits for a change only while it is being merged", async () => {
   expect(await waits({ until, stageId: "implement" })).toBe(false);
   expect(await waits({ until, roundRetry })).toBe(false);
   expect(await waits({ until }, { pullRequest, wait: { step: "proposed", kind: "checks" } })).toBe(true);
+  for (const reason of ["ci_never_started", "ci_check_missing:build", "ci_only_skipped", "ci_base_failed"])
+    expect(await waits({ until }, { pullRequest, wait: { step: "proposed", kind: "checks", reason } })).toBe(false);
+  for (const reason of ["ci_failed:build", "in_merge_queue"])
+    expect(await waits({ until }, { pullRequest, wait: { step: "proposed", kind: "checks", reason } })).toBe(true);
   const unread = { step: "proposed", kind: "code_host" } as const;
   expect(await waits({ until }, { pullRequest, wait: unread })).toBe(false);
   expect(await waits({ until }, { pullRequest, wait: unread, queued: true })).toBe(true);

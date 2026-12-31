@@ -1,4 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { updateChoice } from "../src/bindings/database.ts";
 import { runControl } from "../src/bindings/service.ts";
 import { startWorker } from "../src/bindings/start.ts";
 
@@ -23,6 +27,30 @@ async function refused(env: NodeJS.ProcessEnv, reason: RegExp) {
   expect(out.started).toBe(false);
   expect(out.stderr).toMatch(reason);
 }
+
+// Why: work that begins after the last look of an update is interrupted by its stop.
+it("holds new turns and merges only from the start of an idle update", () => {
+  const data = mkdtempSync(join(tmpdir(), "update-choice-"));
+  try {
+    const { waiting, begun } = updateChoice(data);
+    expect([waiting(), begun()]).toEqual([false, false]);
+    for (const [state, choice, held] of [
+      ["waiting", "once-idle", [true, false]],
+      ["due", "once-idle", [true, true]],
+      ["updating", "once-idle", [true, true]],
+      ["updating", "now", [false, false]],
+      ["failed", undefined, [false, false]],
+    ] as const) {
+      writeFileSync(join(data, "new-version.json"), JSON.stringify({ state, choice }));
+      expect([waiting(), begun()]).toEqual([...held]);
+    }
+    writeFileSync(join(data, "new-version.json"), "{");
+    expect(waiting).toThrow(/Cannot read/);
+    expect(begun()).toBe(false);
+  } finally {
+    rmSync(data, { recursive: true });
+  }
+});
 
 describe("apps/worker process startup", () => {
   // Shared namespace mode is deferred and must fail closed before connecting.

@@ -12,6 +12,7 @@ import { DatabaseError, Pool } from "pg";
 import {
   abandonTurn,
   admitCapacitySlot,
+  effectTransaction,
   openRepositories,
   pollRelay,
   type RelayTargets,
@@ -42,6 +43,7 @@ const worker = { kind: "service", actorId: "worker", instanceId: "local" } as co
 async function session(
   respond: (sql: string, params: readonly unknown[]) => unknown[],
   onCommand: (command: string) => void = () => {},
+  updateBegun?: () => boolean,
 ) {
   const pool: {
     connect(): Promise<{
@@ -65,14 +67,18 @@ async function session(
       return { rows: respond(q.text, params) };
     },
   }));
-  const db = openRepositories({
-    host: "local",
-    port: 5432,
-    database: "factory",
-    password: { revealText: () => "test" },
-    ready: { open: true },
-    max: 1,
-  });
+  const db = openRepositories(
+    {
+      host: "local",
+      port: 5432,
+      database: "factory",
+      password: { revealText: () => "test" },
+      ready: { open: true },
+      max: 1,
+    },
+    undefined,
+    updateBegun,
+  );
   registerTestCleanup(() => db.close());
   const scope = await db.resolveScope(worker, projectId);
   if (!scope.ok) expect.unreachable();
@@ -1716,6 +1722,26 @@ describe("activity", () => {
     await expect(close()).rejects.toThrow(/stale_revision/);
   });
 
+  // Why: a merge sent after the last look of an update could be cut off by its stop.
+  it("holds a merge back once an update has begun", async () => {
+    let updating = false;
+    const ctx = await session(
+      () => [],
+      undefined,
+      () => updating,
+    );
+    const held = () =>
+      effectTransaction(
+        ctx,
+        "merge",
+        () => expect.unreachable(),
+        (draft) => draft.otherWrite(),
+      );
+    expect(await held()).toBe(false);
+    updating = true;
+    expect(await held()).toBe(true);
+  });
+
   // A waiting ticket has no slot to list. Name the sibling that already holds this item's place.
   it("only an additional helper yields to another ticket, never its resident or a closing writer", async () => {
     const fence = aFence();
@@ -1730,7 +1756,8 @@ describe("activity", () => {
     };
     let resident = false;
     let waiting = true;
-    const ctx = await session((sql) => {
+    let updating = false;
+    const respond = (sql: string) => {
       if (sql.startsWith("select * from public.run_fences"))
         return [
           {
@@ -1755,7 +1782,8 @@ describe("activity", () => {
       if (sql.includes("as account_busy")) return waiting ? [{ ...pool, account_busy: false }] : [];
       if (sql.includes("set reservation_id=")) return [{}];
       return [];
-    });
+    };
+    const ctx = await session(respond, undefined, () => updating);
     const admit = (assignmentId = "helper-writer-1") =>
       admitCapacitySlot(
         ctx,
@@ -1776,6 +1804,11 @@ describe("activity", () => {
     resident = false;
     waiting = false;
     if ((await admit()).variant !== "granted") expect.unreachable();
+    // Once an update has begun it only looks for agents that run already, so no other may start.
+    updating = true;
+    expect<unknown>(await admit("writer")).toStrictEqual({ variant: "unavailable", reason: "no_slot" });
+    updating = false;
+    if ((await admit("writer")).variant !== "granted") expect.unreachable();
   });
 });
 

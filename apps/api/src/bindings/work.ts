@@ -903,28 +903,43 @@ export function personNeeded(facts: Parameters<typeof statusSentence>[0]) {
   if (facts.work.status.startsWith("parked_") || (action && !readRoundRetry(facts.reason))) return now;
 }
 
+/** Why a check that a merge waits for doesn't run. Nothing says that it ever will. */
+const NO_CHECK_RUNS = ["ci_never_started", "ci_check_missing", "ci_only_skipped", "ci_base_failed"];
+
 /** Whether a change is on its way into the target branch. */
-function isMerging({ item, traversal }: Work, { change }: Outside) {
-  if (traversal?.stageId !== "ship" || !change) return false;
-  const { pullRequest } = change;
-  if (pullRequest.variant === "known" && pullRequest.mergeRevision !== undefined) return false;
+function isMerging({ item, traversal }: Work, { change }: Outside, needsPerson: boolean) {
   // The ship stage stores a deadline before it asks for the merge, and clears it once the answer is known.
-  // If the code host couldn't be read before anything was sent, the ticket only waits to ask again.
-  const asksAgain = change.wait?.kind === "code_host" && change.wait.step === "proposed";
-  return !!item?.ciWaitUntil && (change.queued === true || !asksAgain);
+  if (traversal?.stageId !== "ship" || !change || !item?.ciWaitUntil) return false;
+  const { pullRequest, wait, queued } = change;
+  if (pullRequest.variant === "known" && pullRequest.mergeRevision !== undefined) return false;
+  if (queued || !wait || wait.step === "sent") return true;
+  // Nothing was sent. The merge follows by itself only while its checks run and nobody holds the ticket.
+  if (needsPerson || wait.step === "denied" || wait.kind !== "checks") return false;
+  return !NO_CHECK_RUNS.includes(wait.reason?.split(":")[0] ?? "");
 }
 
-/** Why open work that needs no person doesn't delay an update. Undefined while an agent or a merge is at work. */
-function notAtWork(reason: WorkReason, work: Work, outside: Outside) {
-  // The runs of a round have ended before its retry is stored. A queue deadline can outlast the round.
-  if (readRoundRetry(reason)) return "Waits for its next try.";
-  const agent = work.runs.some(({ phase, reserved }) =>
-    // Before a turn a run can wait for a slot. Then it has no agent at work.
-    outside.waitsForSlot && !reserved && ["admitting", "idle", "in_turn"].includes(phase)
+/** Whether an agent works for this ticket. */
+function hasAgent({ runs }: Work, { waitsForSlot }: Outside, needsPerson: boolean) {
+  return runs.some(({ phase, reserved }) =>
+    // Between turns a run can wait for a slot or for a person. Then it has no agent at work.
+    (waitsForSlot || needsPerson) && !reserved && ["admitting", "idle", "in_turn"].includes(phase)
       ? false
       : isWorking(phase) || phase === "attached" || phase === "stopping",
   );
-  if (agent || isMerging(work, outside)) return;
+}
+
+/** Why an open ticket doesn't delay an update. Undefined while an agent or a merge is at work. */
+function notAtWork(facts: Parameters<typeof personNeeded>[0], work: Work, outside: Outside) {
+  const person = personNeeded(facts);
+  // Nothing moves such a ticket any more, so what is stored of its runs and its merge can be out of date.
+  if (person && (outside.workflowMissing || outside.standstill)) return person;
+  // A pause or an open question doesn't end a turn or a merge that has begun. The next try can begin before its
+  // stored time is cleared.
+  if (hasAgent(work, outside, !!person)) return;
+  // A queue deadline can outlast the round.
+  if (!person && readRoundRetry(facts.reason)) return "Waits for its next try.";
+  if (isMerging(work, outside, !!person)) return;
+  if (person) return person;
   if (outside.waitsForSlot) return "Waits for a free run slot.";
   if (work.runs.some(({ phase }) => phase === "suspended")) return "Waits until its provider can be used again.";
   return "No agent is at work, and no change is being merged.";
@@ -957,7 +972,7 @@ export function ticketsBeforeRestart(context: ProjectContext) {
         openApprovals: (await pendingApproval(itemId)) ? 1 : 0,
         openQuestion: (await read.openQuestions(itemId)).length > 0,
       };
-      const why = facts && (personNeeded(facts) ?? notAtWork(facts.reason, work, outside(itemId)));
+      const why = facts && notAtWork(facts, work, outside(itemId));
       if (why) staysOpen.push({ ...row, why });
       else waitingFor.push(row);
     }
