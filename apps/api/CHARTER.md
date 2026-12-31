@@ -362,6 +362,10 @@ The launcher calls `archiveCommand` in the process holding its exclusive start l
 Under that same lock, `offlineTakeover` checks the owner's terminal login and project grant, copies saved Git workspaces and scanned transcripts to a private directory outside the runner's cleanup root, and records the existing takeover receipt.
 Before recording the takeover, it also restores the exact commits from sealed writer mirrors into independent checkouts in that directory.
 An unreadable journal or unrestorable sealed change stops the takeover.
+The local operator's `returnWork` checks the same terminal login and project grant, copies the selected folder's Git tree into a private snapshot and records the return only after the snapshot is available.
+The launcher supplies the Git command runner to `returnWork`.
+Before copying, the operator verifies that the folder and the project's current target share the takeover round's base.
+A manual completion uses the same project grant and needs no workspace.
 For a cancelled or failed item, a missing mirror is reported as an unavailable revision and any remaining saved work can still be taken over.
 For an open item, it verifies the related Temporal executions before ending them and uses the existing lost-item cancellation transaction.
 It refuses an open shared step or missing workflow history.

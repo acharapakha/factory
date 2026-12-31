@@ -19,10 +19,12 @@ import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { installedPool } from "../statements/capacity.ts";
 import * as sql from "../statements/intakes.ts";
+import { item, pendingShipment } from "../statements/items.ts";
 import { projectActive } from "../statements/project-active.ts";
 import { readSetup } from "../statements/projects.ts";
 import type { QuotaAccount } from "../statements/quota.ts";
 import { release as storedRelease } from "../statements/releases.ts";
+import { itemLabels } from "../statements/run-evidence.ts";
 import { clock } from "../statements/step-up.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
@@ -415,7 +417,7 @@ async function saveStart(
   itemId: string,
   tryNumber: number,
   start?: Start,
-): Promise<Decision> {
+): Promise<Extract<Decision, { variant: "applied" }>> {
   const running = !start;
   const intakeId = `intake-${key}`;
   const receivedAt = new Date().toISOString();
@@ -471,6 +473,106 @@ async function saveStart(
     variant: "applied",
     resultingRef: itemRef(projectId, running ? "running_item" : "item", itemId, intakeId),
   };
+}
+
+/** Resolve an owner's takeover and, for a returned change, enqueue the continuation in one transaction. */
+export function resolveTakenOverWork(ctx: ProjectContext, request: CommandRequest) {
+  const { owner, ownerChannel } = repository(ctx);
+  if (!owner || !ownerChannel) invalid("Verified owner required");
+  const { target, payload, operationName } = request;
+  if (operationName !== "ReturnWork" || !validateItemId(target)) invalid("Invalid return");
+  const change = payload === "done" ? undefined : payload;
+  if (change !== undefined && !sql.isReturnedChange(change)) invalid("Invalid returned change");
+  const refused = (reason: string) => ({
+    variant: "declined" as const,
+    decline: { code: "invalid_request" as const, recovery: { variant: "ref" as const, recoveryRef: reason } },
+  });
+
+  return disposeCommand(ctx, request, async (tx, key) => {
+    await tx.query(sql.lockStarts, ctx.projectId);
+    if (!(await tx.query(sql.unresolvedTakeover, target))[0]) return refused("return_requires_takeover");
+    if ((await tx.query(pendingShipment, target)).length) return refused("takeover_pending_shipment");
+    const original = await intakeOf(tx, target);
+    if (!original) return refused("return_missing_intake");
+    const { connectorInstanceId, sourceObjectId } = original.record.sourceObject;
+    const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
+    if (last?.itemId !== target) return refused("return_requires_latest");
+    if (!change) {
+      await tx.query(sql.resolveTakeover, ctx.projectId, target, "done", key);
+      return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
+    }
+    const { maxOpen, draining } = await policy(tx);
+    if (draining || repository(ctx).updateWaiting() || !(await tx.query(projectActive))[0])
+      return refused("return_project_unavailable");
+    const active = await activeTries(tx.query);
+    if ((await takenPlaces(tx, active)).count >= maxOpen) return refused("return_no_place");
+    if ((await tx.query(sql.trackerStartConflict, connectorInstanceId, sourceObjectId, Number.MAX_SAFE_INTEGER)).length)
+      return refused("tracker_write_unsettled");
+    const [start] = await tx.query(sql.originalStart, original.record.intakeId, target, false);
+    const [stored] = await tx.query(item, target);
+    const base = stored?.route.findLast((step) => step.round)?.round?.baseRevision ?? original.baseRevision;
+    if (
+      start?.kind !== "start" ||
+      start.itemId !== target ||
+      start.projectId !== ctx.projectId ||
+      start.recovery ||
+      original.workType === "research" ||
+      change.repository !== original.repository ||
+      change.baseRevision !== base
+    )
+      return refused("return_missing_start");
+    const tryNumber = (last.tryNumber ?? 0) + 1;
+    const suffix = digest([ctx.projectId, connectorInstanceId, sourceObjectId, tryNumber]).slice(7);
+    const itemId = `item-${suffix}`;
+    const stagePlans = returnedPlans(start.stagePlans, suffix);
+    if (!stagePlans) return refused("return_missing_start");
+
+    if (
+      original.ticket.objective.labels.sensitive ||
+      (await tx.query(itemLabels, target)).some(({ sensitive }) => sensitive)
+    )
+      return refused("return_sensitive");
+    const { automaticRevision: _automatic, ...ticket } = original.ticket;
+    const [tracked] = ticket.tracker ? await tx.query(sql.trackerFacts, target) : [];
+    const result = await saveStart(
+      tx,
+      ctx.projectId,
+      key,
+      {
+        connectorInstanceId,
+        sourceObjectId,
+        workType: original.workType,
+        ticket: {
+          ...ticket,
+          ...(ticket.tracker && tracked && { tracker: { ...ticket.tracker, stateId: tracked.expectedStateId } }),
+          returned: change,
+        },
+      },
+      itemId,
+      tryNumber,
+      { ...start, itemId, correlationId: `corr-${suffix}`, stagePlans, waiters: [] },
+    );
+    await tx.query(sql.resolveTakeover, ctx.projectId, target, itemId, key);
+    return result;
+  });
+}
+
+/** Standard ticket starts have independent tasks. Refuse an older plan with dependencies. */
+function returnedPlans(plans: unknown, key: string) {
+  if (!plans || typeof plans !== "object" || Array.isArray(plans)) return;
+  const result: Record<string, unknown> = {};
+  let sequence = 0;
+  let ships = false;
+  for (const [stage, plan] of Object.entries(plans)) {
+    if (!plan || typeof plan !== "object" || !Array.isArray(plan.tasks)) return;
+    if (plan.tasks.some((task: unknown) => !task || typeof task !== "object" || "dependsOn" in task)) return;
+    ships ||= Array.isArray(plan.gates) && plan.gates.includes("ship_gate");
+    result[stage] = {
+      ...plan,
+      tasks: plan.tasks.map((task: object) => ({ ...task, taskId: `task-${key}-${sequence++}` })),
+    };
+  }
+  return ships ? result : undefined;
 }
 
 export const RETRO_SOURCE = "factory-retro";

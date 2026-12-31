@@ -117,15 +117,18 @@ export function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Wo
   const begins = !item && refused === undefined ? intake?.record.sourceEvent.observedAt : undefined;
   const { lastRunChangeAt } = work;
   const latest = lastRunChangeAt && (!movedAt || lastRunChangeAt > movedAt) ? lastRunChangeAt : movedAt;
-  const lastTransitionAt = item?.takenOverAt ?? latest?.toISOString() ?? begins;
+  const lastTransitionAt = item?.takeoverResolvedAt ?? item?.takenOverAt ?? latest?.toISOString() ?? begins;
   const workTypeId = item?.workType ?? intake?.workType;
   return {
     projectId,
     itemId,
     revision: String(item?.revision ?? 0),
-    status: item?.takenOverAt
-      ? "taken_over"
-      : (item?.status ?? (refused === "environment_refused" ? "cancelled" : refused ? "failed" : "received")),
+    status:
+      item?.takeoverResolution === "done"
+        ? "closed"
+        : item?.takenOverAt && !item.takeoverResolution
+          ? "taken_over"
+          : (item?.status ?? (refused === "environment_refused" ? "cancelled" : refused ? "failed" : "received")),
     ...(workTypeId !== undefined && { workTypeId }),
     ...(lastTransitionAt !== undefined && { lastTransitionAt }),
     ...(traversal?.traversalSeq !== undefined && {
@@ -319,7 +322,7 @@ export function workNotMoving(context: ProjectContext, now: number) {
 }
 
 function takeoverSource(work: Work) {
-  return work.item?.takenOverAt ? work.intake?.record.sourceObject : undefined;
+  return work.item?.takenOverAt && !work.item.takeoverResolution ? work.intake?.record.sourceObject : undefined;
 }
 
 // Both published work-list response schemas cap items at 100.

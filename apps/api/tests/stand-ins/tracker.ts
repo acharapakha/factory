@@ -143,6 +143,7 @@ export async function trackerScenario(
             status: pass <= 2 ? null : "delivered",
             accepted: pass > 2,
             takenOver: false,
+            ownerCompleted: false,
             deliveredReport: false,
             unsettledMerge: false,
           });

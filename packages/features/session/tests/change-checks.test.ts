@@ -1421,6 +1421,62 @@ describe("repository change checks", () => {
     expect(asked).toBe(false);
   });
 
+  it("seals a returned change after the writer replaces only the snapshot message", async () => {
+    const ticket = objective("Keep the owner's implementation.");
+    const w = writer(ticket, {});
+    const { f } = w;
+    const startHead = f.state.head;
+    if (!f.launch.workspace || !startHead) expect.unreachable();
+    const id = "1".repeat(64);
+    const path = join(f.root, "returned", `returned-${id}.git`);
+    mkdirSync(dirname(path));
+    git(f.workspace, "clone", "--quiet", "--bare", f.workspace, path);
+    f.launch.writer = true;
+    f.launch.workspace.start = { headRevision: startHead, journalId: `journal-${id}`, adoptable: false };
+    const prepare = f.options.workspace.prepare;
+    f.options.workspace.prepare = async (input) => {
+      expect(input.repository).toEqual({ path, baseRevision: startHead });
+      return prepare(input);
+    };
+    const exec = f.options.containers.exec;
+    f.options.containers.exec = async (id, scope, command) => {
+      if (!command.argv[4]?.includes("Send literal paths and the new index blobs")) return exec(id, scope, command);
+      const patch = git(f.workspace, "diff", command.argv[6] ?? "", "HEAD");
+      expect(patch).toContain("added.mjs");
+      return ok({
+        id: "capture",
+        stdout: (async function* () {
+          yield Buffer.from(`${Buffer.byteLength(patch)}\n${patch}added.mjs\0export const value = 2;\0`);
+        })(),
+        stderr: (async function* () {})(),
+        wait: async () => ok({ exitCode: 0, oomKilledDuringExec: false }),
+        cancel: async () => ok({ terminated: true, method: "container_stop" }),
+      });
+    };
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      git(f.workspace, "commit", "--amend", "-qm", "Export the updated value");
+      f.state.head = git(f.workspace, "rev-parse", "HEAD");
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    let summary: ChangeSummary | undefined;
+    f.options.stage = async (_id, staged) => {
+      summary = staged;
+    };
+    const host = await f.open();
+    await host.ready();
+    const activity = new MockActivityEnvironment({ startToCloseTimeoutMs: 60 * 60_000 });
+    const turnContentDigest = digest({ objective: ticket, messages: [] });
+    const result = await activity.run(host.run, { ...execution, turnContentDigest });
+    await host.end();
+    if (result.variant !== "completed") expect.unreachable();
+    expect(result.wipCommit).toBe(f.state.head);
+    expect(result.wipCommit).not.toBe(startHead);
+    expect(summary).toMatchObject({ headRevision: result.wipCommit, baseRevision: f.launch.workspace.baseRevision });
+    expect(existsSync(join(f.root, `${result.journalRef}.git`))).toBe(true);
+    expect(git(f.workspace, "rev-parse", "HEAD^{tree}")).toBe(git(f.workspace, "rev-parse", `${startHead}^{tree}`));
+  });
+
   it("lets an adoptable second writer keep a passing start commit or fix a failing one", async () => {
     const prepareSecond = (failing: boolean) => {
       const w = writer(objective("Make the tests pass."));

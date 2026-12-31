@@ -856,17 +856,31 @@ export function shipping(
       return { assignmentId, headRevision, baseRevision, diffDigest: change.summary.diffDigest };
     },
     async workspace(scope, read) {
-      const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
+      const { repository, baseRevision, ticket } = (await read.intake(scope.itemId)) ?? {};
       if (!repository || !baseRevision) return undefined;
       const item = await read.item(scope.itemId);
 
       const round = item?.route.findLast((step) => step.round)?.round;
       const fresh = !scope.delegation && round?.traversalId === scope.traversalId;
-      const start = fresh
+      const earlierStart = fresh
         ? undefined
         : scope.delegation
           ? await read.runStart(scope.delegation.parentRunId)
           : await this.earlier(scope, read);
+      const returned = ticket?.returned;
+      const seed = !scope.delegation && !earlierStart && !round?.headRevision ? returned : undefined;
+      if (seed && (round?.baseRevision ?? baseRevision) !== seed.baseRevision)
+        throw new StorageRefusal(
+          "invalid_request",
+          "Finish the change from the kept folder because the target moved before the factory could seal it.",
+        );
+      const start =
+        earlierStart ??
+        (seed && {
+          headRevision: seed.headRevision,
+          journalId: seed.journalId.replace(/^returned-/, "journal-"),
+          adoptable: false,
+        });
       const continueFrom = await read.continuation(scope.runId);
       const head = fresh && round.headRevision;
       const earlier = head && !continueFrom ? await this.carry(scope.itemId, head, read) : undefined;

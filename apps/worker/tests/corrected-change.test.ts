@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ChangeSummary, validateItemId, validateSettingsSnapshot } from "@acharapakha/factory-contracts";
+import {
+  type ChangeSummary,
+  validateItemId,
+  validateLaunchContent,
+  validateSettingsSnapshot,
+} from "@acharapakha/factory-contracts";
 import { digest, digestBytes, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { readPublication } from "@acharapakha/factory-features/broker/activities";
 import { repositoryPath } from "@acharapakha/factory-features/projects/api";
@@ -10,8 +15,49 @@ import { planPublication } from "@acharapakha/factory-features/ship/activities";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
 import { shipping } from "../src/bindings/shipping.ts";
 import { fixture, ids, proposal } from "./fixtures.ts";
-import { attempt, change, item, itemId, options, prior, read, resolver, run, stored } from "./shipping-fixture.ts";
+import {
+  attempt,
+  baseRevision,
+  change,
+  headRevision,
+  item,
+  itemId,
+  options,
+  prior,
+  read,
+  resolver,
+  run,
+  stored,
+} from "./shipping-fixture.ts";
 import { gitHistory } from "./stand-ins/code-host-programs.ts";
+
+it("starts the returned writer at the owner's exact head on its original base", async () => {
+  const returned = { repository: "repo", baseRevision, headRevision, journalId: `returned-${"9".repeat(64)}` };
+  if (!validateItemId(itemId)) expect.unreachable();
+  const launch = await resolver().workspace(
+    { itemId, traversalId: "writer", assignmentId: ids.assignmentId, runId: run.runId },
+    read({
+      intake: async () => ({ ...stored, ticket: { ...stored.ticket, returned } }),
+      continuation: async () => null,
+      earlierPass: async () => null,
+    }),
+  );
+  expect(
+    validateLaunchContent({
+      workspace: launch,
+      model: "test",
+      effort: "medium",
+      sandboxImageDigest: digest("image"),
+      skills: [],
+      rules: "Commit the returned work.",
+    }),
+  ).toBe(true);
+  expect(launch).toStrictEqual({
+    repository: "repo",
+    baseRevision,
+    start: { headRevision, journalId: `journal-${"9".repeat(64)}`, adoptable: false },
+  });
+});
 
 function required<T>(value: T | null | undefined): T {
   if (value == null) return expect.unreachable("missing shipping result");
