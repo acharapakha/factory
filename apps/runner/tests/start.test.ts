@@ -97,6 +97,7 @@ describe("start", () => {
     } = parseRunnerConfig(env);
     if (!id) expect.unreachable();
     expect(() => parseHostSettings({ ...env, FACTORY_PROXY_PORT_FILE: "relative" })).toThrow("absolute");
+    expect(parseHostSettings({ ...env, FACTORY_HOME: "/factory " }).factoryHome).toBe("/factory ");
     // Project validation still refuses machine runs. Supply the setting at the host boundary.
     const unnamed = { ...parseHostSettings(env), environment: { run: "machine" as const } };
     const settings = { ...unnamed, factoryHome: join(home, "factory") };

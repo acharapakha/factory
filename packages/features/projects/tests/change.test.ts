@@ -320,6 +320,10 @@ it("keeps the paths that only the owner names and refuses to alter them", () => 
   const environment = { run: "container", tools: "Maven" } as const;
   const kept = read(changed(before, { environment }).text).launch.environment;
   expect(kept?.readable).toEqual(["/opt/jdk"]);
+  expect(read(changed(before, { environment: null }).text).launch.environment).toEqual({
+    run: "container",
+    readable: ["/opt/jdk"],
+  });
   for (const [text, readable] of [
     [before, ["/opt/jdk", "/opt/other"]],
     [file, ["/opt/jdk"]],

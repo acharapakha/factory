@@ -62,8 +62,11 @@ function grants(settings: Settings) {
     }),
   );
   const named = (settings.readable ?? []).map((entry) => {
-    const path = existing(entry.startsWith("~/") ? join(home, entry.slice(2)) : entry);
-    if (!path || closed(path))
+    const asked = entry.startsWith("~/") ? join(home, entry.slice(2)) : entry;
+    const path = existing(asked);
+    // A hidden file in the home holds settings, often with a login, and no tool. No list names all of them.
+    const hiddenFile = (file: string) => dirname(file) === home && basename(file).startsWith(".");
+    if (!path || closed(path) || ([asked, path].some(hiddenFile) && statSync(path).isFile()))
       throw new Error(
         `environment.readable: ${entry} can't be opened to commands. Name an existing file or folder that holds no login.`,
       );

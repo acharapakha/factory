@@ -150,9 +150,9 @@ test("commands read only Homebrew's tool parts and what the owner names", async 
   f.folder("brew/config");
   symlinkSync(f.folder("brew/etc/conf"), join(f.base, "brew/opt"));
   const node = f.folder("user/.nvm/v26/bin");
-  const rc = join(f.base, "user/.toolrc");
+  const rc = join(f.base, "user/toolrc");
   writeFileSync(rc, "");
-  const settings = { ...f.settings, homebrew: [join(f.base, "brew")], readable: ["~/.nvm/v26", "~/.toolrc"] };
+  const settings = { ...f.settings, homebrew: [join(f.base, "brew")], readable: ["~/.nvm/v26", "~/toolrc"] };
   settings.path = [bin, "/usr/bin", node].join(":");
   await machineHost(settings, f.deps).open(f.input);
   const [spec] = f.specs;
@@ -200,9 +200,19 @@ test("a named path that is missing or holds a login is refused", () => {
   using f = fixture();
   f.folder("user/.ssh");
   f.folder("user/.m2/repository");
+  writeFileSync(join(f.base, "user/.pgpass"), "");
   const own = f.folder("elsewhere/factory/secrets");
   const settings = { ...f.settings, private: [dirname(own)] };
-  for (const readable of ["~/absent", "~/.ssh", "~/.m2", f.settings.home, "relative", own, dirname(dirname(own))])
+  for (const readable of [
+    "~/absent",
+    "~/.ssh",
+    "~/.m2",
+    "~/.pgpass",
+    f.settings.home,
+    "relative",
+    own,
+    dirname(dirname(own)),
+  ])
     expect(() => machineHost({ ...settings, readable: [readable] }, f.deps)).toThrow("environment.readable");
 });
 

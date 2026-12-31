@@ -29,6 +29,11 @@ import {
 } from "./session.ts";
 import { runnerTracing } from "./tracing.ts";
 
+function factoryHome(folder: string) {
+  if (!isAbsolute(folder)) throw new Error("FACTORY_HOME must be an absolute path.");
+  return folder;
+}
+
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_ACCOUNT_FILE",
@@ -213,7 +218,8 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     scanner: path("FACTORY_SCANNER"),
     ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
     ...(environment && { environment }),
-    ...(env.FACTORY_HOME !== undefined && { factoryHome: path("FACTORY_HOME") }),
+    // Not trimmed: a space at the end belongs to the folder's name, and without it the folder would stay open.
+    ...(env.FACTORY_HOME !== undefined && { factoryHome: factoryHome(env.FACTORY_HOME) }),
     helpers: env.FACTORY_HELPERS === "on",
     ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: path("FACTORY_OWN_ROOT") }),
     profiles,
