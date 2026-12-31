@@ -84,10 +84,12 @@ try {
   );
   const diff = await call("run", { command: `git diff ${baseRevision} ${headRevision}` });
   assert(diff.includes("-one") && diff.includes("+two"), diff);
+  // Nothing of Apple's developer tools stands above the change.
+  assert(!/xcodebuild|xcrun/.test(diff), diff);
   assert((await call("read_file", { path: "answer.txt" })).includes("two"));
   assert((await call("search", { pattern: "two" })).includes("answer.txt"));
 
-  // As the host reads HEAD when a turn ends, here as the first Git of a new reader: it warns on standard error.
+  // As the host reads HEAD when a turn ends, here as the first Git of a new reader, with no cache for Apple's stub.
   const fresh = await host.open({ workspace, kept: workspace, skills, scratch, env: {} });
   assert.equal(await head({ ...fresh, scope, workspaceRoot: workspace }, baseRevision), headRevision);
 

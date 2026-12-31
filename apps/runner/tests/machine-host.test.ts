@@ -5,6 +5,7 @@ import {
   mkdtempDisposableSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   statSync,
   symlinkSync,
@@ -23,7 +24,13 @@ function fixture(ended: (name: string) => boolean = () => true) {
     mkdirSync(path, { recursive: true });
     return path;
   }
-  const settings = { home: folder("user"), private: [folder("data"), folder("proxy")], path: "/usr/bin" };
+  const settings = {
+    home: folder("user"),
+    private: [folder("data"), folder("proxy")],
+    path: "/usr/bin",
+    // Without developer tools there, so that this computer's own don't change what a test sees.
+    developer: join(base, "developer"),
+  };
   const input = { scratch: folder("data/scratch"), workspace: folder("work"), skills: join(base, "skills"), env: {} };
   const specs: MachineSpec[] = [];
   const calls: string[] = [];
@@ -143,9 +150,9 @@ test("commands read only Homebrew's tool parts and what the owner names", async 
   f.folder("brew/config");
   symlinkSync(f.folder("brew/etc/conf"), join(f.base, "brew/opt"));
   const node = f.folder("user/.nvm/v26/bin");
-  const rc = join(f.base, "user/.npmrc");
+  const rc = join(f.base, "user/toolrc");
   writeFileSync(rc, "");
-  const settings = { ...f.settings, homebrew: [join(f.base, "brew")], readable: ["~/.nvm/v26", "~/.npmrc"] };
+  const settings = { ...f.settings, homebrew: [join(f.base, "brew")], readable: ["~/.nvm/v26", "~/toolrc"] };
   settings.path = [bin, "/usr/bin", node].join(":");
   await machineHost(settings, f.deps).open(f.input);
   const [spec] = f.specs;
@@ -169,15 +176,44 @@ test("a program elsewhere gets a stand-in that says what to name, and private fo
   expect(f.specs[0]?.env?.PATH).toBe(missing);
   expect(readdirSync(missing)).toEqual(["catalina"]);
   expect(readFileSync(join(missing, "catalina"), "utf8")).toContain(
-    `Name ${dirname(elsewhere)} in environment.readable in the project file.`,
+    `Name ${elsewhere} in environment.readable in the project file. If it also needs the rest of its install, name ${dirname(elsewhere)}.`,
   );
+});
+
+test("the real Git stands before Apple's stub on the command PATH", async () => {
+  using f = fixture();
+  const real = join(f.folder("developer/usr/bin"), "git");
+  writeFileSync(real, "", { mode: 0o700 });
+  await machineHost({ ...f.settings, homebrew: [] }, f.deps).open(f.input);
+  const links = join(f.input.scratch, "machine/git");
+  expect(f.specs[0]?.env?.PATH).toBe([links, "/usr/bin", join(f.input.scratch, "machine/missing")].join(":"));
+  expect(f.specs[0]?.toolchains).toContain(links);
+  expect(readlinkSync(join(links, "git"))).toBe(real);
+});
+
+test("a factory folder where every command reads is refused", () => {
+  using f = fixture();
+  expect(() => machineHost({ ...f.settings, private: ["/usr/share"] }, f.deps)).toThrow("Move the factory's folder");
 });
 
 test("a named path that is missing or holds a login is refused", () => {
   using f = fixture();
   f.folder("user/.ssh");
-  for (const readable of ["~/absent", "~/.ssh", f.settings.home, "relative"])
-    expect(() => machineHost({ ...f.settings, readable: [readable] }, f.deps)).toThrow("environment.readable");
+  f.folder("user/.m2/repository");
+  writeFileSync(join(f.base, "user/.pgpass"), "");
+  const own = f.folder("elsewhere/factory/secrets");
+  const settings = { ...f.settings, private: [dirname(own)] };
+  for (const readable of [
+    "~/absent",
+    "~/.ssh",
+    "~/.m2",
+    "~/.pgpass",
+    f.settings.home,
+    "relative",
+    own,
+    dirname(dirname(own)),
+  ])
+    expect(() => machineHost({ ...settings, readable: [readable] }, f.deps)).toThrow("environment.readable");
 });
 
 test("a fresh binding can end every marker, including readers, and unused folders need no cleanup", async () => {

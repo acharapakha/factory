@@ -236,12 +236,13 @@ export async function openSessionHost(
     const text = proxy?.portFile && (await readFile(proxy.portFile, "utf8").catch(() => "")).trim();
     if (!proxy || !text || !/^[1-9]\d{0,4}$/.test(text) || Number(text) > 65535)
       throw new Error("The local proxy port is unknown. Start the proxy first.");
+    if (!settings.factoryHome) throw new Error("The factory's folder is unknown. Set FACTORY_HOME.");
     sandbox.proxy = { port: Number(text), settingsFile: proxy.settingsFile };
     sandbox.machine = machineHost({
       path: process.env.PATH ?? "",
       home: homedir(),
       ...(settings.environment.readable && { readable: settings.environment.readable }),
-      private: [dataRoot, dirname(proxy.settingsFile)],
+      private: [settings.factoryHome, dataRoot, dirname(proxy.settingsFile)],
     });
   } else if (proxy) {
     container = (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();

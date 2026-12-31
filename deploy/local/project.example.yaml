@@ -89,6 +89,7 @@ settings:
 # Optional. Each ticket uses the target commit at admission. Choose at most one
 # image, dockerfile or devcontainer. File paths are relative to the repository.
 # Instructions add Dockerfile lines. Commands are advice for the agents.
+# readable names tools for work on this machine, which isn't built yet. Only you write it, never an agent.
 # environment:
 #   run: container
 #   dockerfile: Dockerfile

@@ -29,6 +29,11 @@ import {
 } from "./session.ts";
 import { runnerTracing } from "./tracing.ts";
 
+function factoryHome(folder: string) {
+  if (!isAbsolute(folder)) throw new Error("FACTORY_HOME must be an absolute path.");
+  return folder;
+}
+
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_ACCOUNT_FILE",
@@ -42,6 +47,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_ENVIRONMENT",
   "FACTORY_HAND_BACK_TRIAL",
   "FACTORY_HELPERS",
+  "FACTORY_HOME",
   "FACTORY_HOST_ID",
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
@@ -100,6 +106,8 @@ export interface HostSettings {
   readonly traces?: { build: string; url: string };
   readonly helpers: boolean;
   readonly environment?: ProjectEnvironment;
+  /** The factory's folder, which commands on this machine never read. */
+  readonly factoryHome?: string;
   /** The user's own folder, with the own skills of a run. */
   readonly ownRoot?: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
@@ -210,6 +218,8 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     scanner: path("FACTORY_SCANNER"),
     ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
     ...(environment && { environment }),
+    // Not trimmed: a space at the end belongs to the folder's name, and without it the folder would stay open.
+    ...(env.FACTORY_HOME !== undefined && { factoryHome: factoryHome(env.FACTORY_HOME) }),
     helpers: env.FACTORY_HELPERS === "on",
     ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: path("FACTORY_OWN_ROOT") }),
     profiles,

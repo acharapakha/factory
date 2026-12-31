@@ -1377,6 +1377,25 @@ describe("factory", () => {
     const { published } = readStack(JSON.stringify({ services }), `${JSON.stringify({ Publishers: publishers })}\n`);
     expect(published).toEqual(expect.arrayContaining([0, 50000]));
     expect(published?.filter((port) => port === 0)).toHaveLength(1);
+    // A project whose work runs on this machine is refused for either of them.
+    services.jaeger.ports.pop();
+    const onMachine = { ...machine, project: { ...machine.project, environment: { run: "machine" as const } } };
+    const up = (running = "") =>
+      plan(
+        places("/home/x/.factory"),
+        readStack(JSON.stringify({ services }), running),
+        onMachine,
+        {},
+        {
+          stackRuns: true,
+          token: "",
+          boardToken: "",
+        },
+      );
+    expect(() => up()).not.toThrow();
+    expect(() => up(JSON.stringify({ Publishers: [{ PublishedPort: 50000 }] }))).toThrow("below 49152, not 50000");
+    services.jaeger.ports.push({ target: 16686, published: "0" });
+    expect(() => up()).toThrow("below 49152, not 0");
     const runner = (enabled: string) => {
       const env = { PATH: bin, FACTORY_TELEMETRY: enabled, FACTORY_OTLP_TRACES_URL: "http://example.org/v1/traces" };
       const programs = plan(places("/home/x/.factory"), stack, machine, env, {

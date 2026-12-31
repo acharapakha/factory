@@ -7,6 +7,7 @@ import {
   readdirSync,
   realpathSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -21,6 +22,7 @@ interface Settings {
   /** Files and folders that the owner names in the project file. */
   readable?: readonly string[];
   homebrew?: readonly string[];
+  developer?: string;
 }
 
 const real = realpathSync.native;
@@ -37,11 +39,18 @@ function existing(path: string) {
   }
 }
 
+/** Where programs keep logins, in the user's home. Until the owner decides about logins, no name opens them. */
+const logins = `.ssh .claude .claude.json .codex .gemini .factory .aws .azure .config .docker .gnupg .kube .netrc .npmrc
+.pypirc .git-credentials .yarnrc.yml .cargo/credentials .cargo/credentials.toml .gem/credentials .m2/settings.xml
+.gradle/gradle.properties .terraform.d Library/Keychains Library/Cookies`.split(/\s+/);
+
 // Only a fixed list and what the owner names is readable. Guessing what else belongs to a tool opened secrets.
 function grants(settings: Settings) {
   const home = real(settings.home);
-  const hidden = [".ssh", ".claude", ".codex", ".gemini", ".factory"].map((name) => join(home, name));
-  const blocked = [...settings.private, ...hidden].map((path) => existing(path) ?? path);
+  const own = settings.private.map((path) => existing(path) ?? path);
+  const inSystem = own.find((path) => systemFolders.some((folder) => overlaps(folder, path)));
+  if (inSystem) throw new Error(`${inSystem} lies where every command can read. Move the factory's folder.`);
+  const blocked = [...own, ...logins.map((name) => existing(join(home, name)) ?? join(home, name))];
   const closed = (path: string) =>
     inside(path, home) || inside("/dev", path) || /["\\\r\n]/.test(path) || blocked.some((p) => overlaps(p, path));
   const homebrew = (settings.homebrew ?? ["/opt/homebrew", "/usr/local"]).flatMap((prefix) =>
@@ -53,10 +62,13 @@ function grants(settings: Settings) {
     }),
   );
   const named = (settings.readable ?? []).map((entry) => {
-    const path = existing(entry.startsWith("~/") ? join(home, entry.slice(2)) : entry);
-    if (!path || closed(path))
+    const asked = entry.startsWith("~/") ? join(home, entry.slice(2)) : entry;
+    const path = existing(asked);
+    // A hidden file in the home holds settings, often with a login, and no tool. No list names all of them.
+    const hiddenFile = (file: string) => dirname(file) === home && basename(file).startsWith(".");
+    if (!path || closed(path) || ([asked, path].some(hiddenFile) && statSync(path).isFile()))
       throw new Error(
-        `environment.readable: ${entry} can't be opened to commands. Name an existing file or folder that holds no login of the factory or its agents.`,
+        `environment.readable: ${entry} can't be opened to commands. Name an existing file or folder that holds no login.`,
       );
     return path;
   });
@@ -79,9 +91,22 @@ function standIn(folderPath: string, from: string, home: string) {
     const file = join(folderPath, name);
     const tool = statSync(join(from, name), { throwIfNoEntry: false });
     if (!/^[\w.+-]+$/.test(name) || !tool?.isFile() || !(tool.mode & 0o111) || existsSync(file)) continue;
-    const text = `${name} is in ${from}, which commands can't read. Name ${install} in environment.readable in the project file.`;
+    const more = install === from ? "" : ` If it also needs the rest of its install, name ${install}.`;
+    const text = `${name} is in ${from}, which commands can't read. Name ${from} in environment.readable in the project file.${more}`;
     writeFileSync(file, `#!/bin/sh\necho ${quoted(text)} >&2\nexit 126\n`, { mode: 0o500 });
   }
+}
+
+// `/usr/bin/git` is a stub that looks for the developer tools and, in a sandbox without its cache, warns on standard
+// error, which spoils what Git answers. A link to the real program in a folder before it avoids the stub.
+function gitFolder(root: string, chosen?: string) {
+  const developer = chosen ?? existing("/private/var/db/xcode_select_link") ?? "/Library/Developer/CommandLineTools";
+  const git = existing(join(developer, "usr/bin/git"));
+  if (!git) return;
+  const links = folder(join(root, "git"));
+  const link = join(links, "git");
+  if (!existsSync(link)) symlinkSync(git, link);
+  return links;
 }
 
 /** The command PATH: the readable entries of the runner's PATH in their order, then the stand-ins. */
@@ -129,8 +154,12 @@ export function machineHost(settings: Settings, deps = { machineCommands, endMar
       const cache = folder(join(root, "cache"));
       const temp = reader ? mkdtempSync(join(root, "reader-")) : folder(join(root, "temp"));
       const missing = folder(join(root, "missing"));
-      const PATH = commandPath(settings, granted, missing);
-      const toolchains = [...granted.toolchains, missing];
+      const git = gitFolder(root, settings.developer);
+      const entries = commandPath(settings, granted, missing).split(delimiter);
+      const stub = entries.indexOf("/usr/bin");
+      if (git && stub >= 0) entries.splice(stub, 0, git);
+      const PATH = entries.join(delimiter);
+      const toolchains = [...granted.toolchains, missing, ...(git ? [git] : [])];
       const id = randomUUID();
       const marker = join(root, `marker-${id}`);
       createMarker(marker);

@@ -545,7 +545,11 @@ export function programs(
         FACTORY_MCP_URL: `http://${LOOPBACK}:${own.tools}/mcp/v1`,
         FACTORY_OWN_ROOT: join(at.home, "own"),
         FACTORY_PROXY_ID_FILE: proxyIdFile(at),
-        ...(project.environment?.run === "machine" && { FACTORY_PROXY_PORT_FILE: portFile(project.projectId) }),
+        // Commands on this machine must not read anything of the factory, wherever its folder lies.
+        ...(project.environment?.run === "machine" && {
+          FACTORY_HOME: at.home,
+          FACTORY_PROXY_PORT_FILE: portFile(project.projectId),
+        }),
         FACTORY_PROXY_SETTINGS: join(proxy, settings(project.projectId)),
         FACTORY_RUNNER_KEY_FILE: join(runner, "key"),
         FACTORY_RUNNER_URL: `http://${LOOPBACK}:${own.runner}`,

@@ -24,7 +24,7 @@ import { hash, Refusal, requireHost, take } from "./private.ts";
 import { checkPush, findRefusedPaths, type PushInput, type RefusedPaths } from "./push.ts";
 import { correctionForRefused, describeRefused } from "./refused-paths.ts";
 import { scan, withhold } from "./scan.ts";
-import { collector, commandRunner, keepAll } from "./workspace-tools/container.ts";
+import { commandRunner, keepAll } from "./workspace-tools/container.ts";
 
 /** Until the turn is about to be sealed, the mirror is with the turn's other folders, which every end removes. */
 const unsealed = (scratch: string, id: string) => join(scratch, `${id}.git`);
@@ -117,9 +117,8 @@ async function keepResearch(host: SessionHostOptions, { content, receipt, output
     // Read the pinned tree itself inside the sandbox. Never follow links or read an untracked file.
     const runner = commandRunner(box);
     const read = async (args: string[]) => {
-      const keep = { head: 1048576, tail: 0 };
       const end = await runner.run(
-        { argv: ["git", ...args], limitMs: 5000, keep, errors: collector(keep) },
+        { argv: ["git", ...args], limitMs: 5000, keep: { head: 1048576, tail: 0 } },
         AbortSignal.timeout(6000),
       );
       requireHost(end.kind === "exited" && end.exitCode === 0 && !end.output.dropped, "invalid_report");
