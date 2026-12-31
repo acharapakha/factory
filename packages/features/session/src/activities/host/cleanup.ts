@@ -500,7 +500,8 @@ export async function recover(host: SessionHostOptions) {
     } catch {
       // One broken record must not prevent the cleanup of another run.
       failed = true;
-      const id = host.machine && /^active-([a-f0-9]{64})\.json$/.exec(name)?.[1];
+      // It may be of a machine run, also on a host that no longer has `machine`.
+      const id = /^active-([a-f0-9]{64})\.json$/.exec(name)?.[1];
       if (id) pending.add(join(host.root, `turns-${id}`));
     }
   }

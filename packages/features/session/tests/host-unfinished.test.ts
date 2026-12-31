@@ -232,9 +232,11 @@ describe("unfinished writer work", () => {
     writeFileSync(join(f.root, marker), "{");
     await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
     pending();
+    delete f.options.machine;
+    await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
+    pending();
     writeFileSync(join(f.root, marker), plan);
 
-    delete f.options.machine;
     await expect(f.open()).rejects.toMatchObject({ type: "host_recovery_failed" });
     pending();
     const retry = mock(async (_scratch: string) => true);
