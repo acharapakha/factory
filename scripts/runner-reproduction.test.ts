@@ -134,6 +134,7 @@ describe("runner reproduction", () => {
           containerId: "machine-test",
           runtime: {
             async exec(_id, _scope, { argv }) {
+              if (argv[1] === "--version") return execAnswer("v26.0.0\n", 0);
               const test = argv.at(-1) ?? expect.unreachable();
               return nodeReport(readFileSync(test, "utf8"), test, options.workspace);
             },

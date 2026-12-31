@@ -67,6 +67,7 @@ Owns host-runner process startup, the check of its environment, and binding host
   Test reproduction runs there too: the checkout is read-only, the run writes only its temporary folder and has no way out.
   Each kind of run has its own switch for the ports of test servers, on for test reproduction and off for writers and recovery readers.
   A run with the switch says at its start that programs listening on a port from 49152 up can be reached.
+  One command before the test measures the start-up of the sandbox, which is added to the test's time limit, and names the node that both runs must share.
   The launcher refuses a machine project when a port of the factory is that high.
   The writer and each recovery reader have separate process markers so a restarted runner can end them before removing their files.
 - **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.

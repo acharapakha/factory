@@ -7,6 +7,7 @@ import { changedPackageFiles, matchesCheckout, workspaceClone } from "@acharapak
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { REPRODUCTIONS, restoreAccess } from "@acharapakha/factory-features/session/activities/host";
 import { openScanner, scanExact } from "@acharapakha/factory-platform/scan";
+import type { ExecSpec } from "@acharapakha/factory-ports/container-runtime";
 import type {
   ReproductionTest,
   TestRefusal,
@@ -70,7 +71,10 @@ export async function recoverReproductions(
   for (const runId of runs) {
     const scope = { projectId, runId, assignmentId: runId };
     const scratch = scratchFolder(dataRoot, projectId, hostId, runId);
-    if (await lstat(scratch).catch(() => undefined)) {
+    const onThisMachine = await lstat(scratch).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (onThisMachine) {
       if (!machine || !(await endMachine(machine, scratch))) throw new Error("Test sandbox removal failed");
       if (!(await workspace.remove(scope)).ok) throw new Error("Test workspace removal failed");
       await unlink(join(folder, runId));
@@ -181,14 +185,19 @@ export async function openTestRunner(binding: Binding): Promise<TestRunner> {
     binding.report?.("This test run can reach any program on this computer that listens on a port from 49152 up.");
     const open = { workspace: root, kept: root, scratch, skills, env: {}, testPorts: true };
     const { runtime, containerId } = await machine.open(open);
-    // Compiling the port rules takes seconds, which the test's own limit must not pay.
-    return runTest(
-      ({ stopTimeoutMs: _, ...spec }) => runtime.exec(containerId, scope, spec),
-      root,
-      "machine",
-      options,
-      30_000,
-    );
+    const exec = ({ stopTimeoutMs: _, ...spec }: ExecSpec) => runtime.exec(containerId, scope, spec);
+    // Each command first compiles the port rules for some seconds, which the test's own limit must not pay. One
+    // command measures that, and names the node whose two runs can be compared.
+    const began = performance.now();
+    const signal = AbortSignal.any([AbortSignal.timeout(30_000), ...(options.signal ? [options.signal] : [])]);
+    const probe = await exec({ argv: ["node", "--version"], workdir: root, signal });
+    if (!probe.ok) return { kind: "refused", reason: "unavailable" } as const;
+    let node = "";
+    for await (const chunk of probe.value.stdout) node += Buffer.from(chunk).toString();
+    const ended = await probe.value.wait();
+    if (!ended.ok || ended.value.exitCode !== 0) return { kind: "refused", reason: "unavailable" } as const;
+    const startMs = Math.ceil(performance.now() - began);
+    return runTest(exec, root, `machine ${node.trim()}`, options, startMs);
   }
 
   async function run(revision: string, test: Candidate, signal?: AbortSignal) {

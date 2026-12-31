@@ -120,9 +120,8 @@ export function addresses(env: NodeJS.ProcessEnv) {
   };
 }
 /** A test run on this machine may connect to every port from 49152 up, for the test's own servers. */
-function keepBelowTestPorts(ports: readonly number[], env: NodeJS.ProcessEnv) {
-  const named = Object.entries(env).flatMap(([name, value]) => (/_PORT$/.test(name) ? [Number(value)] : []));
-  const high = [...ports, ...named].find((port) => port >= 49152);
+function keepBelowTestPorts(ports: readonly number[]) {
+  const high = ports.find((port) => port >= 49152);
   if (high)
     throw new Refused(`A project that runs on this machine needs the factory's ports below 49152, not ${high}.`);
 }
@@ -152,6 +151,8 @@ export interface Stack {
   readonly postgresPort: number;
   readonly temporalPort: number;
   readonly tracesPort?: number;
+  /** Every port that Compose publishes on this computer. */
+  readonly published?: readonly number[];
   readonly passwords: Readonly<Record<string, string>>;
 }
 
@@ -487,8 +488,7 @@ export function programs(
     /** Each project has its own, so it starts and ends with the project's worker and runner. */
     machineProxy: ({ environment, projectId }: Project): Program[] => {
       if (environment?.run !== "machine") return [];
-      const { postgresPort, temporalPort, tracesPort = 0 } = stack;
-      keepBelowTestPorts([own.api, own.tools, own.runner, own.board, postgresPort, temporalPort, tracesPort], env);
+      keepBelowTestPorts([own.api, own.tools, own.runner, own.board, ...(stack.published ?? [])]);
       return [machineProxy(cwd, proxy, plain, portFile(projectId))];
     },
     worker: (project: Project): Program => ({
@@ -878,6 +878,9 @@ export function readStack(config: string): Stack {
     database: services.postgres.environment.POSTGRES_DB,
     postgresPort: port("postgres"),
     temporalPort: port("temporal"),
+    published: Object.values<{ ports?: { published?: string }[] }>(services).flatMap(({ ports = [] }) =>
+      ports.map(({ published }) => Number(published)),
+    ),
     ...(tracesPort && { tracesPort: Number(tracesPort) }),
     passwords: Object.fromEntries(
       Object.entries(roles).flatMap(([name, password]) => {

@@ -1370,6 +1370,7 @@ describe("factory", () => {
       { target: 4318, published: "14318" },
     ];
     const stack = readStack(JSON.stringify({ services }));
+    expect(stack.published).toEqual(expect.arrayContaining([14317, 14318]));
     const runner = (enabled: string) => {
       const env = { PATH: bin, FACTORY_TELEMETRY: enabled, FACTORY_OTLP_TRACES_URL: "http://example.org/v1/traces" };
       const programs = plan(places("/home/x/.factory"), stack, machine, env, {
