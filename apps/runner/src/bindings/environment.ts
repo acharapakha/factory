@@ -50,7 +50,10 @@ export function projectImages(
   docker?: DockerCommand,
 ) {
   const reported = new Set<string>();
+  /** Work on this computer runs in no image, so no ticket of such a project has one. */
+  const onMachine = settings.environment?.run === "machine";
   async function selected(itemId: string) {
+    if (onMachine) return;
     const pin = await ticketEnvironment(root, itemId);
     // Admission requires a pin for new work. Items already open when the project opted in have none.
     if (!pin && settings.environment && !reported.has(itemId)) {
@@ -73,7 +76,8 @@ export function projectImages(
       return (await selected(itemId))?.image ?? settings.image;
     },
     async serve(host: SessionHostOptions, scanner: Scanner, key: string, opening: AsyncDisposableStack) {
-      const setup = await projectSetup(host, settings.environment);
+      // Setup works out the lines of an image.
+      const setup = onMachine ? undefined : await projectSetup(host, settings.environment);
       if (!settings.environment) return;
       const { commands, tools, run: _, readable: _named, ...choice } = settings.environment;
       async function clean(text: string, ...tokens: string[]) {
@@ -90,6 +94,10 @@ export function projectImages(
       if (text && !(await clean(text).catch(() => false))) {
         report("Take the secret out of the environment block of the project file and restart the runner.");
         opening.use(await serveEnvironments(host, false));
+        return;
+      }
+      if (onMachine) {
+        opening.use(await serveEnvironments(host, "", "no-image"));
         return;
       }
       const lines = Object.entries(commands ?? {}).map(([name, value]) => `${name}: ${value}`);
