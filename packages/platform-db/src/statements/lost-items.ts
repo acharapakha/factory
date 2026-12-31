@@ -38,7 +38,8 @@ export const markMissing = declare<[string, string | null], void>(
 );
 
 // Kept on the original start, as a missing workflow is. That one says more, so it is never overwritten here.
-const standstill = "failure_code in ('wait_answer','wait_lost','wait_unknown')";
+// A queued restart is said until the next look.
+const standstill = "failure_code in ('wait_answer','wait_lost','wait_unknown','wait_restart')";
 /** Each item's code, or null once it no longer stands still. */
 export const noteStandstills = declare<[string], void>(
   "callback",
@@ -51,7 +52,7 @@ export const noteStandstills = declare<[string], void>(
 export const standstills = declare<[readonly string[]], { itemId: string; found: string }>(
   "callback",
   `select target_ref,case when failure_code='wait_expired' then 'lost' else substr(failure_code,6) end as found from public.outbox
-    where kind=1 and target_ref=any($1::varchar[]) and state=2 and (${standstill} or failure_code in ('wait_review','wait_restart','wait_expired'))`,
+    where kind=1 and target_ref=any($1::varchar[]) and state=2 and (${standstill} or failure_code in ('wait_review','wait_expired'))`,
   ({ target_ref: itemId, found }) => {
     if (!validateId(itemId) || !validateId(found)) throw new Error("Invalid stored standstill");
     return { itemId, found };
