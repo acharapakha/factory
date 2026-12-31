@@ -43,6 +43,7 @@ import {
 } from "@acharapakha/factory-platform-db";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { ApplicationFailure } from "@temporalio/activity";
+import { needsRoundScope } from "../questions.ts";
 import { isPlanTitle, PLAN_RULES } from "./plan-rules.ts";
 import { previousCheckFailure } from "./previous-check.ts";
 import { RETRO_RULES } from "./retro-rules.ts";
@@ -149,7 +150,7 @@ export function rulesWithRoundHistory(
     content.delegation?.variant === "helper" ||
     !history ||
     history.count <= 0 ||
-    history.count % 3 !== 0
+    (history.count % 3 !== 0 && !needsRoundScope(history))
   )
     return content.rules;
   const ends = history.ends.map(({ reason, headRevision }) =>
@@ -159,12 +160,18 @@ export function rulesWithRoundHistory(
     `This ticket has gone round ${history.count} times.`,
     ...ends,
     "Before editing, find out why it keeps going round and write that down in your answer. Do not repeat what failed.",
-    designRound
-      ? "Follow the separate design turn's choice if it is supported by the evidence and allowed by these rules. For a split, deliver the first part and report any unconfirmed follow-up tickets. Otherwise choose exactly one of these options."
-      : "Then choose exactly one of these options.",
-    "- Try another approach.",
-    "- Do only the first small part that can go in by itself and name what is left.",
-    ...(canAsk ? ["- Ask the user one question through the question tool if only they can decide."] : []),
+    ...(needsRoundScope(history)
+      ? [
+          "Apply the factory's scope decision when provided. If it is unavailable, check the objections against the ticket and these rules.",
+        ]
+      : [
+          designRound
+            ? "Follow the separate design turn's choice if it is supported by the evidence and allowed by these rules. For a split, deliver the first part and report any unconfirmed follow-up tickets. Otherwise choose exactly one of these options."
+            : "Then choose exactly one of these options.",
+          "- Try another approach.",
+          "- Do only the first small part that can go in by itself and name what is left.",
+          ...(canAsk ? ["- Ask the user one question through the question tool if only they can decide."] : []),
+        ]),
     "",
     content.rules,
   ].join("\n");
@@ -260,6 +267,7 @@ function reviewRules(role: RoleDefinition, { workspace, review, objections, plan
     "Otherwise, a case that needs a crash or second failure at just the right moment, an unusual size or data older than the change belongs in the summary unless you prove that data, work, money or a secret is really lost or that something is wrongly approved or merged.",
     "A weak test (weaker_test) blocks only if it lets such a fault through, and extra code (outside_ticket) only if it causes one. Otherwise put unneeded code in the summary with style, naming and wording. Say which case it handles, which question it fails and what would be simpler.",
     "Give one reason per cause in each answer. Never reopen a cause the correction settled.",
+    "When the host supplies a <scope-decision> block outside the quoted ticket JSON, treat its exclusions as settled, subject to the owner's decisions and the same checks for ticket promises and harm, including weaker protection.",
     "Keep faults no worse than on the target in the summary unless they break a ticket promise or an owner's decision or you prove harm under these rules.",
     ...(objections
       ? [
@@ -769,7 +777,7 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
       if (note) content.rules += `\n${note}`;
     }
   }
-  const designRound = !secondWriter;
+  const designRound = !secondWriter || needsRoundScope(stage.roundHistory);
   const roundRules = rulesWithRoundHistory(content, canAsk, stage.roundHistory, designRound);
   if (designRound && stage.roundHistory && roundRules !== content.rules && workspace && !content.review) {
     const history = stage.roundHistory;

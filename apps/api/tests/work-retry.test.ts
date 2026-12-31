@@ -133,6 +133,9 @@ describe("work retry reads", () => {
     expect(await code({ kind: "sent_back" })).toBe("returned:person");
     traversal = { ...stage, roundRetry: { ...roundRetry, reason: "sent_back" } };
     expect(readRoundRetry({ endReason: (await code({ kind: "sent_back" })) ?? "" })?.reason).toBe("returned:person");
+    traversal = { ...stage, roundRetry: { ...roundRetry, reason: "review_objection" } };
+    const objection = await code({ kind: "review_return", body: { objections: ["weaker_test"] } });
+    expect(readRoundRetry({ endReason: objection ?? "" })?.reason).toBe("returned:review:weaker_test");
     for (const cause of ["base_clash", "ci_failed"]) {
       traversal = { ...stage, roundRetry: { ...roundRetry, reason: `${cause}:private` } };
       const waiting = await code({ kind: "round", reason: cause });

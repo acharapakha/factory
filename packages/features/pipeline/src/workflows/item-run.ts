@@ -371,15 +371,20 @@ export class ItemRun {
   ): Promise<void> {
     const { state } = this;
     const history = state.roundHistory;
+    const scopeRound =
+      returned &&
+      history?.ends.at(-1)?.reason === "review_objection" &&
+      history.ends.filter(({ reason }) => reason === "review_objection").length >= 3;
     // An end that didn't count leaves the count of an earlier one, which the writer has thought about already.
     const thinking =
-      history &&
-      history.count % 3 === 0 &&
-      (state.enteringRound || returned) &&
-      (!state.round || countsAsTry(state.round.reason));
+      scopeRound ||
+      (history &&
+        history.count % 3 === 0 &&
+        (state.enteringRound || returned) &&
+        (!state.round || countsAsTry(state.round.reason)));
     await this.#record(state.item, {
       causation: { variant: "root", correlationId: state.correlationId },
-      enteredStage: thinking ? { ...enteredStage, roundHistory: history } : enteredStage,
+      enteredStage: history && thinking ? { ...enteredStage, roundHistory: history } : enteredStage,
       ...(state.enteringRound && state.round && { reasonRef: state.round.reason }),
     });
     state.roundStartedAt ??= Date.now();

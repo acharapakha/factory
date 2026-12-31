@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import type { ReviewReturn, ReviewReturnRequest } from "@acharapakha/factory-contracts";
+import type { ReviewReturn, ReviewReturnRequest, TransitionRecordRequest } from "@acharapakha/factory-contracts";
 import { ApplicationFailure } from "@temporalio/workflow";
 import { approve, codeHost, restless } from "./code-host.ts";
 import type { Fakes } from "./contract-checks.ts";
@@ -148,11 +148,11 @@ describe("a review before approval", () => {
     });
   });
 
-  for (const corrections of [1, 4]) {
+  for (const corrections of [1, 3, 4]) {
     it(
       corrections === 1
         ? "the correction is reviewed and approved"
-        : "third and fourth objections go to the writer before approval",
+        : `${corrections} objections go to the writer before approval`,
       async () => {
         const { host, fakes } = codeHost(["green"]);
         const gate: Fakes = {
@@ -170,6 +170,20 @@ describe("a review before approval", () => {
           await item.called("approval.request.v1");
           expect(await lab.env.currentTimeMs()).toBe(startedAt);
           const state = await item.state();
+          const entries = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+          expect(entries.flatMap(({ enteredStage }) => enteredStage?.roundHistory ?? [])).toEqual(
+            Array.from({ length: Math.max(0, corrections - 2) }, (_, index) => {
+              const count = index + 3;
+              return {
+                count,
+                ends: Array.from({ length: count }, (_, round) => ({
+                  reason: "review_objection",
+                  headRevision: `head-${round + 1}`,
+                  durationMs: 0,
+                })),
+              };
+            }),
+          );
           const head = corrections + 1;
           if (state.usedApprovals.length !== 1) expect.unreachable();
           if (state.pushTried !== false) expect.unreachable();
@@ -243,7 +257,7 @@ describe("a review before approval", () => {
       const { roundRetry } = await item.until("repeated review return", (state) => !!state.roundRetry);
       expect(roundRetry).toEqual({
         at: new Date((await lab.env.currentTimeMs()) + 60_000).toISOString(),
-        reason: "sent_back",
+        reason: "review_objection",
       });
       expect(item.inputs("gate.returnReview.v1")).toHaveLength(3);
       expect(item.inputs("approval.request.v1")).toHaveLength(0);
