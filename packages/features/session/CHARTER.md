@@ -400,7 +400,13 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 - `roundScope` reads a ticket's scope decision or sends one from the existing round design turn after three review objections.
   It checks the live turn and its labels.
   Writers and reviewers get the current decision verbatim from the tracker-backed reader.
-  A later owner decision takes precedence, and reviewers still block on real harm.
+  A later owner decision takes precedence.
+  After the decision a review checks only whether its required points and open objections are settled and whether the last correction broke something.
+  A full review of a rewrite also gets the diff since the last review, so it can tell what the correction broke from what was already missing.
+  Without that diff it counts something as broken only if the code or an earlier objection shows that it worked before, and notes the rest.
+  Reviewers note any other finding in the summary and still block on real harm or weaker protection.
+  For objections of one kind that keep coming back, the design turn is told to set one rule instead of listing cases.
+  It compares the earlier review findings that the writer's objective quotes.
   If the current decision cannot be read safely, the affected turn stops before sending its objective.
 - `ticket` gives the control worker the task text of one item's ticket as its tracker has it now, or `null` for work without a ticket.
   It names no turn, because it is asked before the next one exists.

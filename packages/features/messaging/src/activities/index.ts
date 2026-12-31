@@ -28,6 +28,7 @@ import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 import { ApplicationFailure } from "@temporalio/activity";
 import {
   type DelegationObjective,
+  earlierReviews,
   objectiveContent,
   objectiveDerivation,
   returnReason,
@@ -113,7 +114,8 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
     const previous = item.route.findLast((step) => step.round)?.round?.reason;
     if (found.writes && !found.earlierPasses && previous?.split(":")[0] === "secret_detected")
       work += `\n\n${reasonText(previous)} Remove it or replace the made-up value.`;
-    const used = finding ? [ticket, finding] : [ticket];
+    const earlier = found.writes && !found.delegation ? earlierReviews(found, finding) : [];
+    const used = finding ? [ticket, finding, ...earlier] : [ticket, ...earlier];
     const received: Labels[] = [];
     const open =
       found.writes && openReview ? await readTogether(context, (read) => openReview(run.itemId, read)) : undefined;
@@ -219,6 +221,7 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
       }
     }
     const reason = finding && (await text(finding.digest));
+    const earlierFindings = await Promise.all(earlier.map(({ digest }) => text(digest)));
     if (!ticketText.trim() || (reason !== undefined && !reason.trim()))
       refuse("invalid_request", "The stored ticket text or finding is empty");
     const helperReports: RunEvidence["artifacts"][number][] = [];
@@ -343,6 +346,7 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
         additional: work,
         carryOmitted: found.carryOmitted === true,
         decided,
+        earlierFindings,
       },
       remarks,
       messages,
@@ -406,4 +410,4 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
   ]);
 }
 
-export { objectiveContent, returnReason } from "../objective.ts";
+export { earlierReviews, objectiveContent, returnReason } from "../objective.ts";

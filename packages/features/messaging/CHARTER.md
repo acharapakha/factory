@@ -46,6 +46,8 @@ The closing writer reads each helper report as quoted, untrusted text. The objec
   Within a round, only a finding recorded with a return of that round can explain a pass.
   Only the writer gets the recorded finding on the pass right after its return, matched by artifact ID, digest, assignment and return number.
   After the ticket the writer also gets the latest completed review’s safe objections once, with the reviewers’ labels, even after a failed check or a new round.
+  From the third review return on, a writer without a delegation also gets the findings of the last three review returns that aren't quoted yet, to compare them.
+  Sensitive ones are left out.
   Only an automatic return proves a push.
   Outside a round, a later ordinary finding gets the usual wording.
   A review counts all returns and its own findings, but quotes no finding.
