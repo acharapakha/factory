@@ -5,6 +5,7 @@ export interface MachineSpec {
   readonly temp: string;
   readonly toolchains: readonly string[];
   readonly marker: string;
+  readonly reader?: { readonly kept?: string };
   /** The only TCP ports of this machine that a command may connect to: the proxy's and the project's own. */
   readonly localPorts: readonly number[];
   readonly apple: boolean;
@@ -25,19 +26,26 @@ const system =
 const subpaths = (paths: readonly string[]) => paths.map((p) => `(subpath "${p}")`).join(" ");
 
 export function machineProfile(spec: MachineSpec, appleFolders?: readonly [string, string]): string {
-  const { workspace, cache, home, temp, marker, apple } = spec;
-  const writable = [workspace, cache, home, temp];
+  const { workspace, cache, home, temp, marker, apple, reader } = spec;
+  const folders = [workspace, cache, home];
+  const writable = reader ? [temp] : [...folders, temp];
   const readable = [...system.split(" "), ...spec.toolchains];
-  if (apple) {
+  if (reader) {
+    if (spec.localPorts.length) throw new Error("A reader cannot have local ports");
+    if (reader.kept !== undefined) folders.push(reader.kept);
+    readable.push(...folders);
+  } else if (apple) {
     if (!appleFolders?.every((p) => p.startsWith("/private/"))) throw new Error("Missing Apple folders");
     writable.push(...appleFolders);
-    readable.push("/Library/Preferences");
   }
+  if (apple) readable.push("/Library/Preferences");
   for (const p of [...readable, ...writable, marker]) {
     if (!p.startsWith("/") || /["\\\r\n\0]|\/(?:\.{1,2})?(?:\/|$)/.test(p)) throw new Error("Invalid profile path");
   }
   if ([...readable, ...writable].some((p) => inside(p, marker))) throw new Error("Marker must be private");
-  return `(version 1)(deny default)
+  if (reader && folders.some((p) => inside(temp, p) || inside(p, temp)))
+    throw new Error("Reader temp must be separate from read-only folders");
+  const profile = `(version 1)(deny default)
 (allow process-exec process-fork sysctl-read user-preference-read)
 (allow process-info* (target same-sandbox))
 (allow signal (target same-sandbox))
@@ -54,7 +62,9 @@ ${
   (global-name "com.apple.system.logger") (global-name "com.apple.system.notification_center")
   (global-name-prefix "com.apple.system.opendirectoryd") (global-name-prefix "com.apple.cfprefsd"))`
     : ""
-}
+}`;
+  if (reader) return profile;
+  return `${profile}
 (allow network-bind network-inbound (local tcp "localhost:*"))
 ${spec.localPorts.map((n) => `(allow network-outbound (remote tcp "localhost:${port(n)}"))`).join("\n")}`;
 }

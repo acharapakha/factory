@@ -45,8 +45,8 @@ const tools = { toolchains: [dirname(dirname(node))], apple: false, env: { PATH:
 const commands = machineCommands({ ...paths, ...tools, localPorts: [proxyPort] });
 const scope = { kind: "sandbox", projectId: "test", runId: "test", assignmentId: "test" } as const;
 
-async function run(...argv: string[]) {
-  const start = await commands.exec("test", scope, { argv });
+async function run(machine: ReturnType<typeof machineCommands>, ...argv: string[]) {
+  const start = await machine.exec("test", scope, { argv });
   assert(start.ok);
   const { stdout, stderr, wait } = start.value;
   const [out, err, end] = await Promise.all([text(stdout), text(stderr), wait()]);
@@ -68,16 +68,53 @@ try {
     console.log(child.pid);
     child.unref();
   `;
-  const pid = Number(await run(node, "-e", checks, secret));
+  const pid = Number(await run(commands, node, "-e", checks, secret));
   assert.equal(readFileSync(secret, "utf8"), "private");
   // What the command left behind is ended with the command.
   assert(pid > 1);
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-  await run("git", "init", "-q");
-  await run("git", "status");
+  await run(commands, "git", "init", "-q");
+  await run(commands, "git", "status");
   writeFileSync(join(workspace, "sample.test.js"), 'require("node:test")("sample", () => {});');
-  await run(node, "--test");
+  await run(commands, node, "--test");
 } finally {
   assert((await commands.stop("test", scope)).ok);
+}
+
+const kept = folder("kept");
+const temp = folder("reader-tmp");
+const readerMarker = join(root.path, "reader-marker");
+writeFileSync(readerMarker, "");
+writeFileSync(join(workspace, "draft"), "unfinished");
+writeFileSync(join(kept, "notes"), "saved");
+const reader = machineCommands({
+  ...paths,
+  ...tools,
+  marker: readerMarker,
+  temp,
+  reader: { kept },
+  localPorts: [],
+  env: { ...tools.env, GIT_INDEX_FILE: join(temp, "index") },
+});
+try {
+  const checks = `
+    const fs = require("node:fs"), assert = require("node:assert/strict");
+    const net = require("node:net"), { join } = require("node:path");
+    const notes = join(process.argv[1], "notes");
+    assert.equal(fs.readFileSync("draft", "utf8"), "unfinished");
+    assert.equal(fs.readFileSync(notes, "utf8"), "saved");
+    for (const file of ["draft", notes, join(process.env.HOME, "new")])
+      assert.throws(() => fs.writeFileSync(file, "changed"), {code:"EPERM"});
+    fs.writeFileSync(join(process.env.TMPDIR, "scratch"), "ok");
+    const denied = e => assert.equal(e.code, "EPERM");
+    net.connect(${proxyPort}, "127.0.0.1").on("connect", () => assert.fail()).on("error", denied);
+    net.createServer().on("error", denied).listen(0, "127.0.0.1", () => assert.fail());
+  `;
+  await run(reader, node, "-e", checks, kept);
+  assert.equal(readFileSync(join(temp, "scratch"), "utf8"), "ok");
+  const status = await run(reader, "git", "-C", workspace, "status", "--porcelain");
+  assert.match(status, /^\?\? draft$/m);
+} finally {
+  assert((await reader.stop("test", scope)).ok);
 }
 console.log("Machine command checks passed.");

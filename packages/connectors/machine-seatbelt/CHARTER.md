@@ -20,7 +20,10 @@ The connector imports the container-runtime port and Node built-ins.
 
 ## Interface
 
-`machineProfile` renders the rules from the specification and, for Apple tools, the two resolved user folders.
+`machineProfile` renders the rules from the specification and, for Apple tools outside reader mode, the two resolved user folders.
+With `reader`, commands can read the workspace, home, cache and optional `reader.kept` folder.
+The run's temporary folder (`TMPDIR`) must be separate from those folders and is the only writable tree apart from the usual entries under `/dev`.
+Readers require an empty `localPorts` list and cannot connect, bind or listen over TCP.
 `checkMachine` returns a reason for unavailability or null after testing process discovery and termination.
 `machineCommands` exposes a subset of the container-runtime port for one run per instance.
 The first call to `exec` or `stop` binds the instance to a container ID and scope, and both operations refuse any other ID or scope.
@@ -33,10 +36,10 @@ A command that needs an output scanner is refused.
 
 Commands can read the arguments and environment variables of other processes owned by the same user because Seatbelt does not gate that access.
 They can see that files exist through metadata.
-Outgoing connections go only to the named local TCP ports, so the internet is reached through a proxy on one of them.
+Outside reader mode, outgoing connections go only to the named local TCP ports, so the internet is reached through a proxy on one of them.
 A test server on any other port can listen but not be reached.
 Rules that open all local ports and deny some were tried: Seatbelt then leaves some denied ports open.
-Apple tools also share the user's temporary and cache folders with other programs.
+Outside reader mode, Apple tools also share the user's temporary and cache folders with other programs.
 
 ## State
 
