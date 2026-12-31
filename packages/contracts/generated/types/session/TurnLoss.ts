@@ -9,4 +9,5 @@ export interface TurnLoss {
   submissionPhase: "before_input" | "submitted" | "unknown";
   reason: string;
   journalId?: Id;
+  scanDetail?: string;
 }
