@@ -96,10 +96,14 @@ export interface SessionHostOptions {
     | "inspectImage"
   >;
   image: string;
-  /** One OS sandbox per run. Enforce workspace limits even when paths change and keep scratch private. */
+  /**
+   * One OS sandbox per run. Enforce workspace limits even when paths change, let commands read but never change
+   * skills, and keep scratch private.
+   */
   machine?: {
     open(options: {
       workspace: string;
+      skills: string;
       scratch: string;
       env: Readonly<Record<string, string>>;
       proxyPort?: number;

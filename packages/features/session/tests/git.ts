@@ -21,6 +21,8 @@ type Commit = { tree: string; parents: string[]; message: string };
 const blobs = new Map<string, Buffer>(),
   trees = new Map<string, Tree>(),
   commits = new Map<string, Commit>();
+/** The index files other than a repository's own. */
+const indexes = new Map<string, Tree>();
 class Repo {
   head = "";
   branch = "main";
@@ -43,6 +45,7 @@ export function failGit(next: typeof fault) {
 }
 afterEach(() => {
   repos.clear();
+  indexes.clear();
   blobs.clear();
   trees.clear();
   commits.clear();
@@ -174,9 +177,9 @@ class Exit extends Error {
     this.output = output;
   }
 }
-function merge(main: string, change: string, n: number) {
+function merge(main: string, change: string, n: number, began?: string) {
   const parents = history(main);
-  const base = treeOf(must([...history(change)].find((id) => parents.has(id))));
+  const base = treeOf(began ?? must([...history(change)].find((id) => parents.has(id))));
   const other = treeOf(change),
     result = new Map(treeOf(main)),
     clashes = [];
@@ -205,9 +208,10 @@ function merge(main: string, change: string, n: number) {
       a.length !== b.length ||
       a.length !== before.length ||
       a.some((line, i) => line !== before[i] && b[i] !== before[i] && line !== b[i])
-    )
+    ) {
       clashes.push(path);
-    else result.set(path, { mode: "100644", id: blob(Buffer.from(`${merged.join("\n")}\n`), n) });
+      if (!left && right) result.set(path, right);
+    } else result.set(path, { mode: "100644", id: blob(Buffer.from(`${merged.join("\n")}\n`), n) });
   }
   const id = treeId(result, n);
   if (clashes.length) throw new Exit([id, ...clashes, ""].join("\0"));
@@ -339,6 +343,7 @@ export function gitCommand(cwd: string, argv: readonly string[], input: Buffer =
             ? must(commits.get(revision(last.slice(0, -2)))?.parents[0])
             : revision(last);
       if (cmd !== "read-tree") r.head = id;
+      if (args.includes("--soft")) return "";
       r.staged.clear();
       restore(cwd, treeOf(id));
       return "";
@@ -356,7 +361,7 @@ export function gitCommand(cwd: string, argv: readonly string[], input: Buffer =
       return last.endsWith("^{tree}") ? must(commits.get(id)).tree : id;
     }
     case "merge-tree":
-      return merge(must(args.at(-2)), last, n);
+      return merge(must(args.at(-2)), last, n, args.find((x) => x.startsWith("--merge-base="))?.slice(13));
     case "merge-base":
       if (!history(last).has(must(args.at(-2)))) throw new Exit();
       return "";
@@ -454,6 +459,14 @@ export function gitInput(cwd: string, input: string, ...args: string[]) {
 export function git(cwd: string, ...args: string[]) {
   return gitInput(cwd, "", ...args);
 }
+function indexCommand(file: string, [step, last]: readonly string[], n: number, input: Buffer = Buffer.alloc(0)) {
+  if (step === "read-tree") indexes.set(file, new Map(treeOf(must(last))));
+  const index = must(indexes.get(file));
+  if (step === "write-tree") return treeId(index, n);
+  for (const [, mode, id, path] of input.toString().matchAll(/(\d+) (\w+)\t([^\0]+)\0/g))
+    index.set(must(path), { mode: must(mode), id: must(id) });
+  return "";
+}
 export const runGit: NonNullable<PushHost["runGit"]> = ({ args, cwd, input, maxBuffer, env }, done) => {
   // None of the repository's hooks, filters, replacement refs or user settings may affect inspection.
   expect(args.slice(0, 10)).toEqual([
@@ -502,7 +515,9 @@ export const runGit: NonNullable<PushHost["runGit"]> = ({ args, cwd, input, maxB
       done(null, Buffer.alloc(0), Buffer.alloc(0));
       return;
     }
-    const result = Buffer.from(gitCommand(cwd, cmd, input));
+    const result = Buffer.from(
+      env.GIT_INDEX_FILE ? indexCommand(env.GIT_INDEX_FILE, cmd, repo(cwd).length, input) : gitCommand(cwd, cmd, input),
+    );
     done(
       result.length > maxBuffer ? Object.assign(new Error(), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }) : null,
       result.subarray(0, maxBuffer),
@@ -513,6 +528,15 @@ export const runGit: NonNullable<PushHost["runGit"]> = ({ args, cwd, input, maxB
     done(Object.assign(error, { code: error.code }), Buffer.from(error.output), Buffer.alloc(0));
   }
 };
+
+function mergeResult(main: string, change: string, n: number, began: string) {
+  try {
+    return merge(main, change, n, began).split("\0").filter(Boolean);
+  } catch (error) {
+    if (!(error instanceof Exit)) throw error;
+    return error.output.split("\0").filter(Boolean);
+  }
+}
 
 // Capture and restore a sandbox change without running the container's shell.
 export function workspaceCommand(cwd: string, program: string, args: string[], input?: Uint8Array) {
@@ -534,6 +558,22 @@ export function workspaceCommand(cwd: string, program: string, args: string[], i
         })
         .join(""),
     );
+  }
+  if (program === "git" && args[0] === "ls-files") return reply(r.conflict);
+  if (program === "sh" && args[1]?.includes("cherry-pick")) {
+    const finished = must(r.refs.get(must(args.at(-2))));
+    const [tree, ...clashes] = mergeResult(r.head, finished, r.length, must(args.at(-1)));
+    const theirs = treeOf(finished);
+    restore(cwd, treeOf(must(tree)));
+    for (const name of clashes) {
+      const path = join(cwd, name);
+      const deleted = !treeOf(r.head).has(name);
+      r.conflict = `${deleted ? "DU" : "UU"} ${name}`;
+      if (deleted) continue;
+      const [ours, other] = [readFileSync(path, "utf8"), must(blobs.get(must(theirs.get(name)).id))];
+      writeFileSync(path, `<<<<<<<\n${ours}=======\n${other}>>>>>>>\n`);
+    }
+    return reply();
   }
   if (program === "sh" && !input) {
     git(cwd, "reset", "--hard", r.head);

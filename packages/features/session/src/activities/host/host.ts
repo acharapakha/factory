@@ -308,12 +308,11 @@ export async function createSessionHost(options: SessionHostOptions) {
         result,
         sealed: files,
         final,
-        declined,
+        preserveWork,
       } = await finish(p.resources.host, p, request, record.journalId, first, text.objective, extra, again, signal);
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
-      // The next run of the assignment goes on from what a declined one left.
-      if (final && !declined && p.resources.plan.work)
+      if (final && !preserveWork && p.resources.plan.work)
         await p.resources.saveWork({ ...p.resources.plan.work, finalJournal: record.journalId });
       await record.write(result.variant, { result, ...resumable(p) }, files);
       p.resources.trace(() => endTrace?.(false));

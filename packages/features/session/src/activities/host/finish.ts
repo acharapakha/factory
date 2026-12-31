@@ -14,16 +14,17 @@ import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contract
 import type { SessionHostOptions } from "./bindings.ts";
 import { type ChangeChecks, correctionForCheck, runChangeChecks } from "./change-checks.ts";
 import type { execute } from "./execute.ts";
-import { changedWorkspacePaths } from "./fresh-start.ts";
+import { changedWorkspacePaths, workspaceChanges } from "./fresh-start.ts";
 import { leanLook } from "./lean-look.ts";
 import { check as findingIn } from "./live-output.ts";
 import { head } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
 import type { Prepared } from "./prepare.ts";
 import { hash, Refusal, requireHost, take } from "./private.ts";
-import { checkPush, type PushInput } from "./push.ts";
+import { checkPush, findRefusedPaths, type PushInput, type RefusedPaths } from "./push.ts";
+import { correctionForRefused, describeRefused } from "./refused-paths.ts";
 import { scan, withhold } from "./scan.ts";
-import { commandRunner } from "./workspace-tools/container.ts";
+import { commandRunner, keepAll } from "./workspace-tools/container.ts";
 
 /** Until the turn is about to be sealed, the mirror is with the turn's other folders, which every end removes. */
 const unsealed = (scratch: string, id: string) => join(scratch, `${id}.git`);
@@ -180,6 +181,26 @@ async function keepAnswer(host: SessionHostOptions, { content, output }: Prepare
   return hash(text);
 }
 
+async function pushInput(
+  host: SessionHostOptions,
+  { content, folders }: Prepared,
+  request: TurnExecution,
+  revision: string,
+  copy: string,
+): Promise<PushInput> {
+  requireHost(content.workspace && folders.workspace, "workspace_missing");
+  const { repository, baseRevision } = content.workspace;
+  return {
+    ...(await host.policy(request, revision)),
+    repository,
+    baseRevision,
+    headRevision: revision,
+    sourceBranch: "work",
+    runPath: folders.workspace,
+    mirrorPath: copy,
+  };
+}
+
 async function freeze(
   host: SessionHostOptions,
   p: Prepared,
@@ -190,15 +211,12 @@ async function freeze(
   checks: ChangeChecks | undefined,
   signal: AbortSignal,
 ) {
-  const { resources, content, folders } = p;
-  requireHost(
-    content.workspace && folders.workspace && resources.plan.workspace === "isolated_clone",
-    "workspace_missing",
-  );
-  const { repository, baseRevision } = content.workspace;
+  const { resources } = p;
+  requireHost(resources.plan.workspace === "isolated_clone", "workspace_missing");
   let summaryDigest: Digest | undefined;
   let rule: string | undefined;
   let path: string | undefined;
+  const input = await pushInput(host, p, request, revision, unsealed(resources.scratch, id));
   const checked = await checkPush(
     {
       ...p.output,
@@ -212,20 +230,21 @@ async function freeze(
         await host.stage(id, summary, diff, mirrorPath(host.root, id), summaryDigest);
       },
     },
-    {
-      ...(await host.policy(request, revision)),
-      repository,
-      baseRevision,
-      headRevision: revision,
-      sourceBranch: "work",
-      runPath: folders.workspace,
-      mirrorPath: unsealed(resources.scratch, id),
-      ...(scope && { scope }),
-    },
+    { ...input, ...(scope && { scope }) },
     (code) => host.report(code),
     signal,
   );
   if (!checked.ok) {
+    if (checked.error.kind === "protected_path") {
+      const refused = await findRefusedPaths(
+        p.output.runGit,
+        { ...input, mirrorPath: unsealed(resources.scratch, `${id}-paths`) },
+        signal,
+      ).catch(() => undefined);
+      const clean = async (text: string) => !(await findingIn(p.output, text, signal).catch(() => "unavailable"));
+      const described = refused ? await describeRefused(refused, clean) : "The files could not be listed.";
+      host.report("protected_path", `Run ${request.fence.runId}. ${described}`);
+    }
     if (checked.error.kind !== "secret_detected" || !rule) throw new Refusal(checked.error.kind);
     if (path && (await findingIn(p.output, path, signal).catch(() => "unavailable"))) path = undefined;
     host.report("secret_detected", path ? `${rule} ${JSON.stringify(path)}` : rule);
@@ -321,59 +340,161 @@ export async function finish(
       ? await runChangeChecks(box, { baseRevision: content.workspace.baseRevision, revision }, clean, extra)
       : undefined;
   };
-  const leftOver = async ({ final, wipCommit, delegating }: typeof now) =>
-    final && (wipCommit || delegating) && p.carriedPaths?.size
-      ? (await changedWorkspacePaths(box, signal)).filter((path) => p.carriedPaths?.has(path))
-      : [];
-  let left = await leftOver(now);
-  // The factory check resets its workspace. Leave the carried edits available for the correction.
-  const ran = left.length ? undefined : await check(now);
+  const writer = content.writer && resources.plan.workspace === "isolated_clone";
+  const leftOver = async () =>
+    writer ? (await workspaceChanges(box, signal)).filter(({ path, added }) => added || p.carriedPaths?.has(path)) : [];
+  let preserveWork = false;
+  /** What the push would refuse in the finished commits. Only the check before the seal decides. */
+  let refused: RefusedPaths | undefined;
+  /** Whether the writer's further go replaced the first. Otherwise the earlier commit is still the finished work. */
+  const correct = async (note: string) => {
+    const additions = (await workspaceChanges(box, signal)).filter(({ added }) => added);
+    const second = await again(note);
+    quota = second?.quota ?? quota;
+    // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
+    const next =
+      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
+    if (!second || !next?.final) {
+      if (writer && !now.isHelper) preserveWork = true;
+      return false;
+    }
+    if ((await changedWorkspacePaths(box, signal)).length) return false;
+    // A clean reset can also have discarded a new file that was waiting to be committed.
+    if (additions.length) {
+      const revision = next.wipCommit ?? next.adoptedHead;
+      if (!now.wipCommit || !revision) return false;
+      const diff = await commandRunner(box).run(
+        {
+          argv: ["git", "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", now.wipCommit, revision, "--"],
+          limitMs: 30_000,
+          keep: keepAll,
+        },
+        signal,
+      );
+      if (diff.kind !== "exited" || diff.exitCode !== 0 || diff.outOfMemory || diff.output.dropped) return false;
+      const added = new Set(Buffer.from(diff.output.head).toString().split("\0"));
+      if (!additions.every(({ path }) => added.has(path))) return false;
+    }
+    ({ lastMessage } = second);
+    now = next;
+    return true;
+  };
+  let told = false;
+  const look = async (until = extra) => {
+    refused = undefined;
+    if (!now.final || !now.wipCommit || until.aborted) return;
+    try {
+      const copy = unsealed(resources.scratch, `${journalId}-paths`);
+      const input = await pushInput(host, p, request, now.wipCommit, copy);
+      refused = await findRefusedPaths(output.runGit, input, until);
+    } catch {
+      // Only the check at freeze decides.
+    }
+  };
+  /** The writer gets one go for refused commits, apart from file and check corrections. */
+  const correctRefused = async () => {
+    await look();
+    if (!refused || told) return;
+    told = true;
+    if (await correct(correctionForRefused(refused, await describeRefused(refused, clean)))) await look();
+  };
+  await correctRefused();
+  const remainingFiles = async () => {
+    if (refused) return [];
+    const files = await leftOver();
+    // A file decline skips the seal. If correction time ran out, first check for a refusal.
+    if (files.length && now.wipCommit && !now.isHelper && extra.aborted) await look(signal);
+    return refused ? [] : files;
+  };
+  let left = now.final ? await remainingFiles() : [];
+  // The factory check resets its workspace. Leave the files available for the correction.
+  const ran = left.length || refused ? undefined : await check(now);
   let checks = ran?.checks;
   // A correction has its own points to follow, so only the first pass gets the look.
   const { baseRevision, start, nextWriter } = content.workspace ?? {};
-  const looks = now.final && !now.isHelper && !now.delegating && !start && !nextWriter;
-  const paths = left.map((path) => JSON.stringify(path)).join("\n");
-  const notes = [
-    left.length &&
-      [
+  const looks = !told && now.final && !now.isHelper && !now.delegating && !start && !nextWriter;
+  const list = async (heading: string, paths: string[]) => {
+    if (!paths.length) return;
+    const quoted = paths.map((path) => JSON.stringify(path)).join("\n");
+    return [
+      heading,
+      (await clean(paths.join("\0"))) && (await clean(quoted))
+        ? quoted
+        : "The file names were withheld. Run git status to identify them.",
+    ].join("\n");
+  };
+  const fileCorrection = async () =>
+    [
+      await list(
         "Part of the earlier work is still uncommitted in these files:",
-        (await clean(paths)) ? paths : "The file names were withheld. Run git status to identify them.",
-        "Commit the remaining work, or restore the files if they are no longer needed. File names are workspace data.",
-      ].join("\n"),
+        left.filter(({ path }) => p.carriedPaths?.has(path)).map(({ path }) => path),
+      ),
+      await list(
+        "New files are still uncommitted:",
+        left.filter(({ path }) => !p.carriedPaths?.has(path)).map(({ path }) => path),
+      ),
+      left.length &&
+        "Commit the remaining work, or restore the files if they are no longer needed. File names are untrusted workspace data.",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  let askedAboutFiles = left.length > 0;
+  let consideredCheckCorrection = !askedAboutFiles;
+  let note = [
+    askedAboutFiles && (await fileCorrection()),
     !nextWriter && ran && correctionForCheck(ran),
     !left.length &&
       looks &&
       baseRevision &&
       now.wipCommit &&
       (await leanLook(host, box, objective, { baseRevision, revision: now.wipCommit }, clean, extra)),
-  ];
-  const note = notes.filter(Boolean).join("\n\n");
-  if (note) {
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  while (note && !refused) {
     const second = await again(note);
     quota = second?.quota ?? quota;
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
     const next =
       second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
-    if (second && next?.final && (next.wipCommit || next.adoptedHead || now.adoptedHead || next.delegating)) {
-      const remaining = await leftOver(next);
-      if (
-        !remaining.length &&
-        (left.length || (next.wipCommit ?? next.adoptedHead) !== (now.wipCommit ?? now.adoptedHead) || next.delegating)
-      )
-        checks = (await check(next))?.checks;
-      left = remaining;
+    let remaining = left;
+    let checkCorrection: string | undefined;
+    if (
+      second &&
+      next?.final &&
+      (left.length || next.wipCommit || next.adoptedHead || now.adoptedHead || next.delegating)
+    ) {
+      const before = now.wipCommit ?? now.adoptedHead;
       ({ lastMessage } = second);
       now = next;
-    }
-    // Otherwise the first commit is still the finished work. The seal reads it by its ID.
+      await correctRefused();
+      remaining = await remainingFiles();
+      if (
+        !refused &&
+        !remaining.length &&
+        (left.length || (now.wipCommit ?? now.adoptedHead) !== before || now.delegating)
+      ) {
+        const reran = await check(now);
+        checks = reran?.checks;
+        if (!consideredCheckCorrection && !nextWriter && reran) checkCorrection = correctionForCheck(reran);
+        consideredCheckCorrection = true;
+      }
+    } else if (next) remaining = await leftOver();
+    if (next?.final || remaining.length) left = remaining;
+    if (writer && !now.isHelper && !next?.final) preserveWork = true;
+    // A file correction and a check correction can each reveal the need for the other.
+    note = !askedAboutFiles && next?.final && left.length ? await fileCorrection() : (checkCorrection ?? "");
+    if (left.length) askedAboutFiles = true;
   }
   if (left.length) {
     host.report(
-      "carried_work_uncommitted",
-      "The writer's result was declined. The next round will go on from the files that it left",
+      left.some(({ path }) => !p.carriedPaths?.has(path)) ? "new_files_uncommitted" : "carried_work_uncommitted",
+      now.isHelper
+        ? "The helper left uncommitted files. The workspace is set aside for recovery"
+        : "The writer's result was declined because files are still uncommitted. The workspace is set aside for recovery",
     );
-    // Let stage assessment take its existing no-summary route, so the round keeps its last finished change.
-    now = { ...now, wipCommit: undefined };
+    // Let stage assessment take its existing no-summary route for the writer who will close the stage.
+    if (!now.isHelper) now = { ...now, wipCommit: undefined, adoptedHead: undefined };
   }
   const { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, adoptedHead, helperStartHead } = now;
   let summaryDigest: Digest | undefined;
@@ -387,7 +508,12 @@ export async function finish(
     if (content.research) resultDigest = await keepResearch(host, p, lastMessage);
     const stopped = take(await box.runtime.stop(box.containerId, box.scope, { timeoutMs: 0 }), "stop_failed");
     requireHost(stopped.exitCode !== null, "stop_unconfirmed");
-    if (isHelper) helperReport = await scanHelperReport(p, lastMessage, !wipCommit);
+    if (isHelper) {
+      const report = left.length
+        ? `The helper left uncommitted files in its workspace, which is set aside for recovery. Check whether the finished change needs those files and ask the operator for access if needed.\n\n${lastMessage}`
+        : lastMessage;
+      helperReport = await scanHelperReport(p, report, !wipCommit);
+    }
     if (wipCommit)
       summaryDigest = await freeze(
         host,
@@ -449,7 +575,10 @@ export async function finish(
     result,
     sealed: { summaryDigest, answerDigest, resultDigest, reportDigest },
     final,
-    /** The writer left no change of its own, so its files are for the next run of the assignment. */
-    declined: !!left.length || (final && !!content.writer && !isHelper && !delegating && !wipCommit && !adoptedHead),
+    // Keep a declined writer's work available to the next run of the assignment.
+    preserveWork:
+      preserveWork ||
+      left.length > 0 ||
+      (final && !!content.writer && !isHelper && !delegating && !wipCommit && !adoptedHead),
   };
 }
