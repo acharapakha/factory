@@ -422,9 +422,11 @@ async function oldLines({ git }: Collected, part: Part): Promise<(line: string) 
 }
 
 function repeatsPath(path: string, found: string) {
-  const name = path.toLowerCase();
+  const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/gu, "~");
+  const name = normalize(path);
+  const lines = normalize(found);
   const width = Math.min(4, name.length);
-  for (let i = 0; i + width <= name.length; i++) if (found.includes(name.slice(i, i + width))) return true;
+  for (let i = 0; i + width <= name.length; i++) if (lines.includes(name.slice(i, i + width))) return true;
   return false;
 }
 
@@ -481,7 +483,7 @@ async function scanPush(
       if (path) {
         for (const { startLine, endLine, endColumn } of result.value) {
           const found = lines.slice(startLine - 1, endLine).join("\n");
-          if (!endColumn || !found || repeatsPath(path, Buffer.from(found, "latin1").toString().toLowerCase())) {
+          if (!endColumn || !found || repeatsPath(path, Buffer.from(found, "latin1").toString())) {
             path = undefined;
             break;
           }

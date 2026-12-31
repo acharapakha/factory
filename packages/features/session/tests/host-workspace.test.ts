@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
@@ -12,7 +12,7 @@ import { askTools, closeHostFixtures, execution, fixtureHost, hash, secondEmail 
 /** A run whose agent committed one change. */
 function changed(second = "second", filename = "file") {
   const f = fixtureHost();
-  mkdirSync(f.workspace);
+  mkdirSync(join(f.workspace, dirname(filename)), { recursive: true });
   git(f.workspace, "init", "--template=", "--initial-branch=work");
   function commit(body: string) {
     writeFileSync(join(f.workspace, filename), body);
@@ -536,6 +536,7 @@ describe("host workspace", () => {
       ["clean", "file", "key = invented-42"],
       ["flagged", "file", "key = invented-42"],
       ["suffix", "FILE.ts", "key = invented-42\nkey = invented-file"],
+      ["separator", "12/34.ts", "key = invented-12~34"],
       ["punctuation", "12-34.ts", "key = invented-12-34"],
     ] as const) {
       const unsafe = mode !== "clean";
