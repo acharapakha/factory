@@ -343,6 +343,8 @@ export function parseProjectFileWithLaunch(
   const node = doc.getIn(["settings", "policy.hard_deny", questionIndex], true);
   return ok({
     project: {
+      // Stored with the setup, so that admission gives such a project one open ticket at a time.
+      ...(environment?.run === "machine" && { run: environment.run }),
       ...(questionIndex >= 0 && {
         questionLine:
           isNode(node) && node.range ? lines.linePos(node.range[0]).line : line("settings", "policy.hard_deny"),

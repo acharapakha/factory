@@ -175,31 +175,45 @@ async function agentPlaces(tx: Tx, active: Active, maxOpen: number) {
   return Math.max(0, limit - occupied);
 }
 
+/**
+ * May this project open another ticket now? Start, the automatic starter, status and a return ask here.
+ * A machine project takes another only when no ticket is open, also none in delivery or verification. That is a
+ * default for calm, not a safety rule: two at once could find a fixed port in use, and as far as the code shows damage
+ * nothing. The repair of a failed main branch is the exception: it opens beside the ticket, as it exceeds any limit.
+ */
+async function ticketRoom(tx: Tx, active: Active) {
+  const machine = (await tx.query(readSetup))[0]?.setup.run === "machine";
+  const maxOpen = machine ? 1 : (await policy(tx)).maxOpen;
+  const { working, count } = await takenPlaces(tx, active);
+  // Delivery and verification free a place, but not the machine's one.
+  return { machine, maxOpen, working, free: Math.max(0, maxOpen - (machine ? active.length : count)) };
+}
+
 /** A hint before asking the tracker. Zero machine places means an open ticket, so the queue can identify who is waiting. */
 export async function automaticPlaces(
   tx: Tx,
   updateWaiting: () => boolean,
 ): Promise<number | { readonly machinePlaces: 0 | 1 }> {
   if (updateWaiting()) return 0;
-  const { mode, draining, maxOpen } = await policy(tx);
+  const { mode, draining } = await policy(tx);
   if (mode !== "auto" || draining || !(await tx.query(projectActive))[0]) return 0;
-  const active = await activeTries(tx.query);
-  if ((await tx.query(readSetup))[0]?.setup.run === "machine") {
-    if (active.length) return { machinePlaces: 0 };
-    return (await agentPlaces(tx, active, 1)) ? { machinePlaces: 1 } : 0;
-  }
-  const { working, count } = await takenPlaces(tx, active);
-  return count >= maxOpen ? 0 : Math.min(maxOpen - count, await agentPlaces(tx, working, maxOpen));
+  const { machine, maxOpen, working, free } = await ticketRoom(tx, await activeTries(tx.query));
+  if (!free) return machine ? { machinePlaces: 0 } : 0;
+  const places = Math.min(free, await agentPlaces(tx, working, maxOpen));
+  return machine && places ? { machinePlaces: 1 } : places;
 }
 
 /** Every open item, including a start still with the relay or a delivery that waits without a place. Other work can still prevent shutdown. */
 export function readAdmission(ctx: ProjectContext) {
-  return repository(ctx).snapshot(async (tx) => ({
-    ...(await policy(tx)),
-    ...((await tx.query(readSetup))[0]?.setup.run === "machine" && { maxOpen: 1 }),
-    ...(!(await tx.query(projectActive))[0] && { draining: true }),
-    activeItemIds: (await activeTries(tx.query)).map(({ itemId }) => itemId),
-  }));
+  return repository(ctx).snapshot(async (tx) => {
+    const active = await activeTries(tx.query);
+    return {
+      ...(await policy(tx)),
+      maxOpen: (await ticketRoom(tx, active)).maxOpen,
+      ...(!(await tx.query(projectActive))[0] && { draining: true }),
+      activeItemIds: active.map(({ itemId }) => itemId),
+    };
+  });
 }
 
 /** The command receipt and the change commit together. Draining and reopening leave the owner's choices alone. */
@@ -339,7 +353,7 @@ function startIntake(
     const [activeProject] = await tx.query(projectActive);
     if (auto && !activeProject) return refused("project_suspended");
     if (!activeProject || !ready()) return { variant: "refused", reason: "project_not_ready", unroutable: true };
-    const { draining, maxOpen, mode, revision } = await policy(tx);
+    const { draining, mode, revision } = await policy(tx);
     if (draining) return refused("admission_draining");
     if (repository(ctx).updateWaiting()) return refused("update_waiting");
     if (auto) {
@@ -374,11 +388,11 @@ function startIntake(
       (connectorInstanceId !== SUGGESTION_SOURCE || running || !(await canRetry(tx, sourceObjectId, last)))
     )
       return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
-    // A ticket still owns the machine while waiting for delivery or cleanup.
-    const machine = setup?.setup.run === "machine";
+    const { machine, maxOpen, working, free } = await ticketRoom(tx, active);
     const [holder] = active;
-    if (machine && !running && holder) return refused(auto ? MACHINE_TICKET_OPEN : `${OPEN_ITEM}:${holder.itemId}`);
-    const { working, count } = await takenPlaces(tx, active);
+    // Said before the blockers: the machine's ticket is what such a project waits for.
+    if (machine && !running && !free && holder)
+      return refused(auto ? MACHINE_TICKET_OPEN : `${OPEN_ITEM}:${holder.itemId}`);
     if (auto) {
       if (
         active.some(
@@ -389,11 +403,11 @@ function startIntake(
         return refused("blocker_open");
       if (auto.blockerIds.length && (await tx.query(sql.unconfirmedBlocker, connectorInstanceId, auto.blockerIds))[0])
         return refused("blocker_unknown");
-      if (!(await agentPlaces(tx, working, machine ? 1 : maxOpen))) return refused("agent_busy");
+      if (!(await agentPlaces(tx, working, maxOpen))) return refused("agent_busy");
     }
     if (running && last.workType !== workType) return refused(`${WORK_TYPE_MISMATCH}:${last.itemId}`);
     if (!running) {
-      if (count >= maxOpen) return refused(working[0] ? `${OPEN_ITEM}:${working[0].itemId}` : OPEN_ITEM);
+      if (!free) return refused(working[0] ? `${OPEN_ITEM}:${working[0].itemId}` : OPEN_ITEM);
       if (last) {
         const [conflict] = await tx.query(
           sql.trackerStartConflict,
@@ -520,11 +534,10 @@ export function resolveTakenOverWork(ctx: ProjectContext, request: CommandReques
       await tx.query(sql.resolveTakeover, ctx.projectId, target, "done", key);
       return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
     }
-    const { maxOpen, draining } = await policy(tx);
+    const { draining } = await policy(tx);
     if (draining || repository(ctx).updateWaiting() || !(await tx.query(projectActive))[0])
       return refused("return_project_unavailable");
-    const active = await activeTries(tx.query);
-    if ((await takenPlaces(tx, active)).count >= maxOpen) return refused("return_no_place");
+    if (!(await ticketRoom(tx, await activeTries(tx.query))).free) return refused("return_no_place");
     if ((await tx.query(sql.trackerStartConflict, connectorInstanceId, sourceObjectId, Number.MAX_SAFE_INTEGER)).length)
       return refused("tracker_write_unsettled");
     const [start] = await tx.query(sql.originalStart, original.record.intakeId, target, false);

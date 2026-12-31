@@ -94,13 +94,14 @@ const changeKind = (typeId: string, gates: readonly string[] = []) => ({
 });
 
 /** The digest that setup claims the project with. The stubs end the setup there, so it writes nothing. */
-async function claimedDigest(text: string) {
+async function claimedDigest(text: string, seen?: (setup: SetupInput["project"]) => void) {
   let claimed: string | undefined;
   const host = {
     directory: {
       exclusively: <T>(work: (held: () => Promise<void>) => Promise<T>) => work(async () => {}),
-      claim: async ({ digest }: { digest: string }) => {
+      claim: async ({ digest, setup }: { digest: string; setup: SetupInput["project"] }) => {
         claimed = digest;
+        seen?.(setup);
         throw new Error("claimed");
       },
     },
@@ -216,6 +217,14 @@ describe("project", () => {
   });
 
   // Why: a chat, a service and the API write settings. Only the owner's own line in this file may switch helpers on.
+  // Why: the factory lets one ticket at a time onto the machine only if the stored setup says where the project runs.
+  it("setup records that a project runs on this machine", async () => {
+    const stored: unknown[] = [];
+    for (const extra of ["", "\nenvironment: { run: machine }"])
+      await claimedDigest(file + extra, (setup) => stored.push(setup.run));
+    expect(stored).toStrictEqual([undefined, "machine"]);
+  });
+
   it("helpers are a launch switch, not a setting", () => {
     expect(servedTools(true)).toStrictEqual(["delegate", ...SERVED_TOOLS]);
     expect(servedTools(false)).toStrictEqual(SERVED_TOOLS);
@@ -576,7 +585,14 @@ it("validates the environment only as a launch switch", () => {
   if (!parsed.ok) expect.unreachable();
   expect(parsed.value.launch.environment).toStrictEqual({ ...choice, run: "container" });
   expect(parsed.value.project).toStrictEqual(parseProject(file));
-  expect(read({ run: "machine" })).toMatchObject({ error: { message: "running on this machine isn't built yet" } });
+  expect(read({ run: "machine", commands })).toMatchObject({
+    value: { launch: { environment: { run: "machine", commands } } },
+  });
+  // Nothing of a container would reach a project without one.
+  expect(read({ run: "machine", image: "debian" })).toMatchObject({
+    error: { message: expect.stringContaining("only shape a container") },
+  });
+  expect(read({ run: "laptop" })).toMatchObject({ error: { message: "Set environment.run to container or machine." } });
   const readable = ["~/.sdkman/candidates/java", "/opt/toolchains"];
   expect(read({ readable })).toMatchObject({ value: { launch: { environment: { readable } } } });
   expect(read({ readable: ["tools"] })).toMatchObject({

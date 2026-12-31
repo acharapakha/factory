@@ -244,6 +244,15 @@ export async function openSessionHost(
       ...(settings.environment.readable && { readable: settings.environment.readable }),
       private: [settings.factoryHome, dataRoot, dirname(proxy.settingsFile)],
     });
+    const named = settings.environment.readable?.join(", ");
+    report(`Project ${projectId} runs the commands of its agents on this computer, without a container.`);
+    report(
+      `They can read the ticket's checkout, the system and developer tools, Homebrew without its etc and var, and ${named ?? "nothing else you named"}.`,
+    );
+    report("They have none of your logins, so a tool or a private registry that needs one fails.");
+    report(
+      "An agent that writes code can't call a server it starts itself. A test that reproduces a bug can reach every program here that listens on a port from 49152 up.",
+    );
   } else if (proxy) {
     container = (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();
     if (!container) throw new Error("The proxy's container is not known. Start the proxy first");

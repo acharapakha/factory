@@ -115,6 +115,9 @@ export function changeFile(
   // and one that would alter it is refused below.
   if (previous?.readable && environment !== undefined && !environment?.readable)
     environment = { ...(environment ?? { run: previous.run }), readable: previous.readable };
+  // Only the owner says that commands run without a container, or no longer do.
+  if (environment !== undefined && (environment?.run === "machine") !== (previous?.run === "machine"))
+    return err({ code: "changed_other_settings" });
   if (environment === null) doc.delete("environment");
   else if (environment) {
     // Update retained scalars in place so their comments survive replacement.

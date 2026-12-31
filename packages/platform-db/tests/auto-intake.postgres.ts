@@ -19,10 +19,12 @@ import {
   recordCapacityPool,
   recordItemTransition,
   recordRuntimeRelease,
+  resolveTakenOverWork,
   StorageRefusal,
   startDeliveryWait,
   submitIntake,
   submitRepair,
+  takeOverWork,
   takeStageTurn,
   withheld,
 } from "../src/index.ts";
@@ -150,8 +152,60 @@ async function setup(setGate: (gate: Awaited<ReturnType<typeof operatorClient>>)
       await gate.query("commit");
     }
   }
-  return { ...project, owner, command, change, automatic, auto, manual, enable, drain, race, gate, waiting };
+  return { ...project, owner, command, change, source, automatic, auto, manual, enable, drain, race, gate, waiting };
 }
+
+/** A machine project with room for two: the owner took ticket one over, and ticket two runs since. */
+async function takenOverWhileAnotherRuns(project: Awaited<ReturnType<typeof setup>>) {
+  const { context, owner, command, source, manual, enable, asOwner, projectId } = project;
+  await asOwner("update public.project_setups set setup=setup || jsonb_build_object('run','machine'::text)");
+  await enable(2);
+  // A return continues the plan of the first start, so this start carries one.
+  const first = await submitIntake(
+    owner.context,
+    { ...command("SubmitIntake"), commandId: "start-one", target: "one", payload: { ticketRef: "one" } },
+    source("one"),
+    () =>
+      ({
+        ok: true,
+        value: {
+          kind: "start",
+          itemId: "item-one-1",
+          projectId,
+          stagePlans: { implement: { tasks: [{ taskId: "writer" }] }, ship: { tasks: [], gates: ["ship_gate"] } },
+        },
+      }) as const,
+    () => expect.unreachable(),
+  );
+  if (!first.resultingRef) expect.unreachable();
+  const base = "a".repeat(40);
+  await recordAdmission(context, first.resultingRef.provenanceRef, {
+    variant: "admitted",
+    repository: "repo",
+    baseRevision: base,
+  });
+  const close = (itemId: string, status: string) =>
+    asOwner(
+      `insert into public.items_projection values
+       ($1,$2,$3,$4,0,'{"variant":"stable"}',null,'[]',4,'end')`,
+      [projectId, itemId, workType, status],
+    );
+  await close("item-one-1", "failed");
+  const takeover = { ...command("TakeOverWork"), target: "item-one-1", payload: {} };
+  expect((await takeOverWork(owner.context, takeover)).disposition).toBe("applied");
+  expect((await manual("two")).disposition).toBe("applied");
+  const change = { repository: "repo", baseRevision: base, headRevision: "b".repeat(40) };
+  const giveBack = (commandId: string) =>
+    resolveTakenOverWork(owner.context, {
+      ...command("ReturnWork"),
+      commandId,
+      target: "item-one-1",
+      payload: { ...change, journalId: `returned-${"9".repeat(64)}` },
+    });
+  return { close, giveBack };
+}
+
+const noPlace = { disposition: "declined", decline: { recovery: { recoveryRef: "return_no_place" } } };
 
 async function inDelivery(project: Awaited<ReturnType<typeof setup>>, maxOpen: number) {
   const { enable, manual, asOwner, projectId } = project;
@@ -312,6 +366,38 @@ describe("auto intake", () => {
       expect((await readAdmission(context)).activeItemIds).toEqual(["item-two-1"]);
     });
   }
+
+  // Why: merged and still being verified, a ticket takes no place, but it is still the machine's one open ticket.
+  it("starts nothing beside a machine ticket in verification", async () => {
+    const { context, auto, manual, asOwner } = await inDelivery(project, 2);
+    await asOwner("update public.project_setups set setup=setup || jsonb_build_object('run','machine'::text)");
+    await asOwner(`update public.items_projection set route='[{"stageId":"ship","traversalId":"stage"}]'`);
+    await asOwner("update public.stage_turns set active=false,released_at=now()");
+    expect(await readTogether(context, (read) => read.automaticPlaces())).toEqual({ machinePlaces: 0 });
+    expect<unknown>(await auto("two")).toStrictEqual(refused("machine_ticket_open"));
+    expect((await manual("two")).disposition).toBe("declined");
+  });
+
+  // Why: a return is a way to open a ticket too.
+  it("takes a returned change onto the machine only once no other ticket is open", async () => {
+    const { context } = project;
+    const { close, giveBack } = await takenOverWhileAnotherRuns(project);
+    expect(await giveBack("early")).toMatchObject(noPlace);
+    await close("item-two-1", "closed");
+    expect((await giveBack("later")).disposition).toBe("applied");
+    expect((await readAdmission(context)).activeItemIds).toHaveLength(1);
+  });
+
+  // Why: every way to open a ticket asks the same rule. One that answers for itself would answer differently.
+  it("gives a machine project the same answer by every way", async () => {
+    const { context, auto, manual } = project;
+    const { giveBack } = await takenOverWhileAnotherRuns(project);
+    expect(await readTogether(context, (read) => read.automaticPlaces())).toEqual({ machinePlaces: 0 });
+    expect(await readAdmission(context)).toMatchObject({ maxOpen: 1, activeItemIds: ["item-two-1"] });
+    expect<unknown>(await auto("three")).toStrictEqual(refused("machine_ticket_open"));
+    expect((await manual("three")).disposition).toBe("declined");
+    expect(await giveBack("return")).toMatchObject(noPlace);
+  });
 
   for (const other of ["automatic", "owner"]) {
     it(`an automatic start races the ${other} for two places, and draining keeps both`, async () => {

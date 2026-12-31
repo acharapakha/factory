@@ -98,12 +98,12 @@ describe("start", () => {
     if (!id) expect.unreachable();
     expect(() => parseHostSettings({ ...env, FACTORY_PROXY_PORT_FILE: "relative" })).toThrow("absolute");
     expect(parseHostSettings({ ...env, FACTORY_HOME: "/factory " }).factoryHome).toBe("/factory ");
-    // Project validation still refuses machine runs. Supply the setting at the host boundary.
     const unnamed = { ...parseHostSettings(env), environment: { run: "machine" as const } };
     const settings = { ...unnamed, factoryHome: join(home, "factory") };
     let options: SessionHostOptions | undefined;
+    const said: string[] = [];
     const open = (reason: string | null, given: typeof unnamed = settings) =>
-      openSessionHost(given, id, hostId, () => {}, undefined, undefined, undefined, {
+      openSessionHost(given, id, hostId, (line) => said.push(line), undefined, undefined, undefined, {
         checkMachine: async () => reason,
         scanner: async () => ok({ scan: async () => ok([]), extractSecret: async () => ok(undefined) }),
         observer: () => {
@@ -121,6 +121,8 @@ describe("start", () => {
     writeFileSync(portFile, "9123\n");
     await expect(open(null, unnamed)).rejects.toThrow("Set FACTORY_HOME");
     await expect(open(null)).rejects.toThrow("Host reached");
+    // The owner reads at each start what such a project gives its agents.
+    expect(said.join(" ")).toMatch(/without a container.*none of your logins.*can't call a server it starts itself/);
     expect(options?.proxy).toEqual({ port: 9123, settingsFile });
     expect(typeof options?.machine?.open).toBe("function");
     expect(typeof options?.machine?.end).toBe("function");

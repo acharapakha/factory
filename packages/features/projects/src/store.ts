@@ -554,7 +554,8 @@ async function openWork({ project, owner }: SetupInput, { repositories }: SetupH
 export function fileIdentity(given: Parsed & { readonly file?: Parsed }) {
   const project = given.file ?? given;
   const { provider, profileId, workType, allowedTeamIds, configuration, merge } = project;
-  const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration };
+  const run = "run" in project ? project.run : undefined;
+  const setup: ProjectSetup = { provider, profileId, workType, allowedTeamIds, configuration, ...(run && { run }) };
   const fileDigest = (settings: Parsed["settings"]) =>
     digest(
       json({

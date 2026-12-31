@@ -35,12 +35,17 @@ Success includes ownerProof requirements with source lines.
 Failure gives a code and line without echoing file values.
 
 The optional `environment` launch switch selects a container image source, tools described in the owner's words, extra instructions and project commands.
+With `run: machine` there is no container: it takes only commands and `readable`, and no change of the project moves it there or away.
 A change with only `tools` keeps the source, manual instructions and commands and replaces any generated setup.
 Approval writes the proposal into `instructions` only if its header still matches the description and build inputs.
 After approval the first digest in the header identifies the description, so the owner can edit the following lines.
 The runner imports the validator and `setupProposal` through `./activities/host`, which imports no project provisioning or storage code.
 The runner supplies the model question, scans, build and private proposal storage for [sandbox setup](setup.md).
 The switch stays out of stored setup.
+Only `run: machine` is stored with it, so that admission gives the project one open ticket at a time.
+That is a default for calm, not a safety rule.
+Two tickets at once could find a fixed port in use, and as far as the code shows damage nothing.
+The repair of a failed main branch is the exception and opens beside the ticket.
 
 Both parsers treat an absent `internet` as `listed` and validate `allowedHosts` against the runner's hostname grammar in that mode.
 With `internet: open` they ignore the list.

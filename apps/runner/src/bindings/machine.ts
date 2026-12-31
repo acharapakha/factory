@@ -53,11 +53,15 @@ function grants(settings: Settings) {
   const blocked = [...own, ...logins.map((name) => existing(join(home, name)) ?? join(home, name))];
   const closed = (path: string) =>
     inside(path, home) || inside("/dev", path) || /["\\\r\n]/.test(path) || blocked.some((p) => overlaps(p, path));
-  const homebrew = (settings.homebrew ?? ["/opt/homebrew", "/usr/local"]).flatMap((prefix) =>
+  const prefixes = settings.homebrew ?? ["/opt/homebrew", "/usr/local"];
+  // Settings and data of the owner's services. Only a path that names something inside them opens it.
+  const secret = prefixes.flatMap((prefix) =>
+    ["etc", "var"].map((folder) => existing(join(prefix, folder)) ?? join(prefix, folder)),
+  );
+  const homebrew = prefixes.flatMap((prefix) =>
     homebrewParts.flatMap((name) => {
       // A link could stand for any other folder.
       const part = join(prefix, name);
-      const secret = ["etc", "var"].map((folder) => existing(join(prefix, folder)) ?? join(prefix, folder));
       return existing(part) === part && !closed(part) && !secret.some((p) => overlaps(p, part)) ? [part] : [];
     }),
   );
@@ -66,9 +70,10 @@ function grants(settings: Settings) {
     const path = existing(asked);
     // A hidden file in the home holds settings, often with a login, and no tool. No list names all of them.
     const hiddenFile = (file: string) => dirname(file) === home && basename(file).startsWith(".");
-    if (!path || closed(path) || ([asked, path].some(hiddenFile) && statSync(path).isFile()))
+    const holdsSecret = !!path && secret.some((folder) => inside(path, folder));
+    if (!path || closed(path) || holdsSecret || ([asked, path].some(hiddenFile) && statSync(path).isFile()))
       throw new Error(
-        `environment.readable: ${entry} can't be opened to commands. Name an existing file or folder that holds no login.`,
+        `environment.readable: ${entry} can't be opened to commands. Name an existing file or folder that holds no login and no Homebrew etc or var.`,
       );
     return path;
   });

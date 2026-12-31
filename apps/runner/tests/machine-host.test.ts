@@ -202,8 +202,12 @@ test("a named path that is missing or holds a login is refused", () => {
   f.folder("user/.m2/repository");
   writeFileSync(join(f.base, "user/.pgpass"), "");
   const own = f.folder("elsewhere/factory/secrets");
-  const settings = { ...f.settings, private: [dirname(own)] };
+  // Holding Homebrew's settings would open them, though the start says they stay closed.
+  f.folder("brew/etc");
+  const brew = join(f.base, "brew");
+  const settings = { ...f.settings, private: [dirname(own)], homebrew: [brew] };
   for (const readable of [
+    brew,
     "~/absent",
     "~/.ssh",
     "~/.m2",

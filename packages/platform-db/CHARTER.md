@@ -243,6 +243,9 @@ The machine definitions live in `machines/` and their generated tables live in `
   One whose last try failed or was cancelled is never completed by the factory, so for it the verified tracker state is enough.
   A refusal creates no command receipt or intake.
 - `readAdmission(context)` reads `mode`, `maxOpen`, `revision`, `draining` and every open item (`activeItemIds`, oldest first, including deliveries and merged items that wait without a place) on one snapshot. The defaults are manual, one, revision zero and open. Inactive projects always report draining. Starts waiting for the relay, paused items, items stopping and delivered items under observation still count. An empty list alone cannot certify shutdown.
+  For a setup with `run: machine` it reads `maxOpen` as one, and another ticket opens only when `activeItemIds` is empty, so also not during delivery or verification.
+  That is a default for calm, not a safety rule: two at once could find a fixed port in use, and as far as the code shows damage nothing.
+  A repair is the exception.
 - `changeAdmission(context, request, resultingRef)` takes the same lock as a start. A verified owner can change `{ mode, maxOpen }` with `SetAdmission` or `{ draining }` with `DrainAdmission`. Each leaves the other fields alone. A change to `maxOpen` takes the label lock after the start lock to order it with grants. A change advances the revision. The resulting reference carries that revision in the stored command receipt. Lowering the limit leaves existing work alone.
 - `readRepairSource` checks the accepted revision, original admission and project policy.
   Manual admission and an inactive project temporarily block a repair.

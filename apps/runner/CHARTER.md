@@ -54,11 +54,13 @@ Owns host-runner process startup, the check of its environment, and binding host
   The private project file `host/setup.dockerfile` holds the successful proposal until approval, replacement or removal.
   See [setup from a description](../../packages/features/projects/setup.md).
   See [the admission paths](../../packages/features/session/environment.md).
-- **Machine commands.** Project validation still refuses `environment.run: machine`.
+- **Machine commands.** `environment.run: machine` comes from the project file. A change through the factory can't move a project there or away.
+  Each start says what such commands can read, that they have no logins and what their servers and tests can reach.
   For a machine host the runner checks Seatbelt and process cleanup, then reads the local proxy port from the absolute path in `FACTORY_PROXY_PORT_FILE`.
   It passes the session host a machine sandbox with a filtered tool search path and a private folder under each attempt's scratch folder.
   Beside the system folders of the connector, commands read only Homebrew under `/opt/homebrew` and `/usr/local` without its `etc` and `var`, and what `environment.readable` names.
   Homebrew's parts are a fixed list and a part that is a link stays closed.
+  No named path may hold Homebrew's `etc` or `var`.
   A named path is refused at start when it is missing, holds the home folder, or overlaps the factory's folders or the user's `.ssh`, `.claude`, `.codex`, `.gemini` or `.factory`.
   `environment.readable` comes from the project file, which only the owner writes. A change through the factory keeps it and can't alter it.
   A ticket of such a project gets no pinned image: the start is answered without one, and one from before is not used.
