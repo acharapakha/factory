@@ -117,7 +117,7 @@ async function keepResearch(host: SessionHostOptions, { content, receipt, output
     const runner = commandRunner(box);
     const read = async (args: string[]) => {
       const end = await runner.run(
-        { argv: ["git", ...args], workdir: "/workspace", limitMs: 5000, keep: { head: 1048576, tail: 0 } },
+        { argv: ["git", ...args], limitMs: 5000, keep: { head: 1048576, tail: 0 } },
         AbortSignal.timeout(6000),
       );
       requireHost(end.kind === "exited" && end.exitCode === 0 && !end.output.dropped, "invalid_report");

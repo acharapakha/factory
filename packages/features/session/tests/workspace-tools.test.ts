@@ -22,6 +22,8 @@ const token = randomBytes(32).toString("base64url");
 const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
 
 interface Script {
+  readonly workspaceRoot?: string;
+  endAll?(): Promise<boolean>;
   readonly hosts?: WorkspaceToolsOptions["hosts"];
   readonly monitor?: (source: string, stdout: PassThrough) => void;
   readonly monitorEnd?: "failed" | "hung";
@@ -52,6 +54,7 @@ async function serve(
   scan: WorkspaceToolsOptions["scan"] = async () => undefined,
 ) {
   const log: string[] = [];
+  const workdirs: (string | undefined)[] = [];
   const watched: string[] = [];
   let end = () => {};
   let monitor: PassThrough | undefined;
@@ -59,8 +62,17 @@ async function serve(
   let sweeps = 0;
   const stalled = script.earlySweeps !== undefined || script.sweepExit !== undefined;
   if (stalled || script.monitorEnd === "hung") jest.useFakeTimers();
+  const endProcesses = script.endAll;
   const runtime: WorkspaceToolsOptions["runtime"] = {
-    async exec(_id, _scope, { argv, stdin }: ExecSpec) {
+    ...(endProcesses && {
+      async endAll() {
+        const ended = await endProcesses();
+        if (ended) end();
+        return ended;
+      },
+    }),
+    async exec(_id, _scope, { argv, stdin, workdir }: ExecSpec) {
+      workdirs.push(workdir);
       if (!(stdin === undefined || stdin instanceof Uint8Array)) expect.unreachable();
       const sweep = argv.some((part) => part.includes("kill -KILL"));
       const lookup = argv[0] === "node" && argv[2]?.includes("refused.proxy.invalid");
@@ -85,7 +97,7 @@ async function serve(
               }
               return { ok: true, value: { exitCode: 137, oomKilledDuringExec: false } };
             },
-            cancel: async () => expect.unreachable("the sweep ends the monitor too"),
+            cancel: async () => expect.unreachable("process cleanup ends the monitor too"),
           },
         };
       }
@@ -159,6 +171,7 @@ async function serve(
       return script.watch?.(command, output);
     },
     fileRoots: script.fileRoots,
+    ...(script.workspaceRoot && { workspaceRoot: script.workspaceRoot }),
     ...(script.review && { review: script.review }),
   });
   if (!server.ok) expect.unreachable();
@@ -183,7 +196,7 @@ async function serve(
     const { result, error } = JSON.parse(await reply.text());
     return error ? `${error.code} ${error.message}` : result.content[0].text;
   }
-  return { url, log, watched, post, call, close, monitors: () => monitors, endCalls: server.value.endCalls };
+  return { url, log, workdirs, watched, post, call, close, monitors: () => monitors, endCalls: server.value.endCalls };
 }
 
 describe("workspace tools", () => {
@@ -278,6 +291,38 @@ describe("workspace tools", () => {
       expect(await call("write_file", { path: "n/f", content: "x".repeat(1024 * 1024 + 1) })).toMatch(/larger than/);
       expect(log).toStrictEqual([]);
     });
+  });
+
+  it("uses the run's workspace and ends its processes without a container sweep", async () => {
+    const workspaceRoot = "/work/a folder with ' and $";
+    let ended = 0;
+    const { call, post, log, workdirs, monitors } = await serve(cleanups, {
+      workspaceRoot,
+      hosts: "any",
+      async endAll() {
+        ended++;
+        return true;
+      },
+      output: (command, _, stdin) => {
+        if (command.includes("refused.proxy.invalid")) return "403 Refused port for docs.example.org";
+        if (command !== "file") return "";
+        const { fileRoots } = JSON.parse(Buffer.from(stdin ?? []).toString());
+        return JSON.stringify({ ok: true, text: fileRoots.workspace });
+      },
+    });
+    const list = await post({ jsonrpc: "2.0", id: "list", method: "tools/list" });
+    const descriptions = await list.text();
+    expect(descriptions).toContain(`relative to ${workspaceRoot}`);
+    expect(descriptions).toContain(`Bash command in ${workspaceRoot}`);
+    expect(descriptions).toContain("The internet is reachable over HTTP and HTTPS");
+    const answer = await call("run", { command: "pwd" });
+    expect(answer).toContain("Exit code 0");
+    expect(answer).toContain("403 Refused port for docs.example.org");
+    expect(await call("read_file", { path: "file" })).toContain(workspaceRoot);
+    expect(monitors()).toBe(1);
+    expect(workdirs).toEqual([workspaceRoot, workspaceRoot, workspaceRoot, workspaceRoot]);
+    expect(log).toEqual(["pwd", expect.stringContaining("refused.proxy.invalid"), "file"]);
+    expect(ended).toBe(3);
   });
 
   it("without /proc only an OS sandbox can use resolved names for files and grep", async () => {

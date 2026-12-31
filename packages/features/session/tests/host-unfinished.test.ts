@@ -104,7 +104,8 @@ function writer(root?: string, target = execution, base = revision, provider?: s
     if (path && argv[0] === "bash" && command.workdir === "/workspace") {
       engine.captures++;
       expect([revision, moved]).toContain(argv[6] as string);
-      expect(argv[4]).toContain("GIT_DIR=/workspace/.git GIT_WORK_TREE=/kept");
+      expect(argv[4]).toContain('GIT_DIR="$3/.git" GIT_WORK_TREE=/kept');
+      expect(argv[8]).toBe(command.workdir);
       expect(readFileSync(join(workspace, ".git", "config"), "utf8")).toBe("fresh");
       if (engine.unreadable) exitCode = 1;
       else if (engine.ignoredBytes && /^\s*workspace_git add (?:.* )?(?:-f|--force)(?: |$)/m.test(argv[4] ?? ""))
@@ -140,6 +141,7 @@ function writer(root?: string, target = execution, base = revision, provider?: s
       writeFileSync(file, base === moved ? "target edit" : "base");
       rmSync(extra, { force: true });
     } else if (argv[4]?.includes("git unpack-objects -q")) {
+      expect(argv[8]).toBe(command.workdir);
       expect(stdin).toBeInstanceOf(Uint8Array);
       const { tracked, added, untouched } = JSON.parse(Buffer.from(stdin as Uint8Array).toString());
       if (engine.rejectTree) {

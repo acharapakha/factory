@@ -118,10 +118,7 @@ export async function roundDesign(
     }
     const runner = commandRunner(p.box);
     async function textOf(argv: string[], head: number) {
-      const end = await runner.run(
-        { argv, workdir: "/workspace", limitMs: GIT_LIMIT_MS, keep: { head, tail: 0 } },
-        deadline,
-      );
+      const end = await runner.run({ argv, limitMs: GIT_LIMIT_MS, keep: { head, tail: 0 } }, deadline);
       if (end.kind !== "exited" || end.exitCode !== 0 || end.output.dropped) return undefined;
       try {
         return decode.decode(end.output.head);
@@ -290,7 +287,7 @@ export async function leanLook(
   async function diff(...args: string[]) {
     const argv = ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", ...args];
     const keep = { head: DIFF_BYTES, tail: 0 };
-    const end = await runner.run({ argv, workdir: "/workspace", limitMs: GIT_LIMIT_MS, keep }, signal);
+    const end = await runner.run({ argv, limitMs: GIT_LIMIT_MS, keep }, signal);
     if (end.kind !== "exited" || end.exitCode !== 0) throw new Error("no diff");
     const said = Buffer.from(end.output.head).toString();
     // Only whole lines, so that no scan misses a value that the cut went through.
