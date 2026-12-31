@@ -28,6 +28,13 @@ export interface PushHost extends ScanHost<PushReason> {
   stage(summary: ChangeSummary, bytes: Uint8Array): Promise<void>;
 }
 
+export interface RefusedPaths {
+  /** Protected files that a commit changes and the finished change doesn't show. */
+  readonly hidden: readonly string[];
+  /** Links that are unsafe or protected, or that lead to a protected file. */
+  readonly links: readonly string[];
+}
+
 export interface PocRecord {
   readonly commits: readonly string[];
   readonly patchIds: readonly (string | null)[];
@@ -220,12 +227,12 @@ function resolveCommitLinks(
 ) {
   const symlinks = new Set(changed);
   const targets = new Set<string>();
-  let unsafeLink = false;
+  const unsafeLink: string[] = [];
   for (const path of after.links.keys()) {
     const current = resolveLink(after, path, changed, blobs);
     if (!current.affected && !resolveLink(before, path, changed, blobs).affected) continue;
     symlinks.add(path);
-    if (!current.valid) unsafeLink = true;
+    if (!current.valid) unsafeLink.push(path);
     for (const place of current.places) targets.add(place);
   }
   return { symlinks, targets, unsafeLink };
@@ -322,22 +329,34 @@ async function collect(input: PushInput, runGit: PushHost["runGit"], joined: boo
   await git.readBlobs(missing, blobBytes);
   const symlinks = new Set<string>();
   const targets = new Set<string>();
-  let unsafeLink = false;
+  const unsafeLink = new Set<string>();
+  const pushLinks: { after: LinkTree; changed: ReadonlySet<string>; links: ReadonlySet<string> }[] = [];
   const scopePaths = new Set<string>();
   for (const change of scopeChanges) for (const file of change.files) scopePaths.add(file.path);
   let scopeUnsafeLink = false;
   for (const { change, before, after } of pairs) {
     const resolved = resolveCommitLinks(before, after, change.symlinks, blobBytes);
     if (pushChanges.has(change)) {
-      unsafeLink ||= resolved.unsafeLink;
+      pushLinks.push({ after, changed: change.symlinks, links: resolved.symlinks });
+      for (const path of resolved.unsafeLink) unsafeLink.add(path);
       for (const path of resolved.symlinks) symlinks.add(path);
       for (const target of resolved.targets) targets.add(target);
     }
     if (scopeChanges.has(change)) {
-      scopeUnsafeLink ||= resolved.unsafeLink;
+      scopeUnsafeLink ||= resolved.unsafeLink.length > 0;
       for (const path of resolved.symlinks) scopePaths.add(path);
       for (const target of resolved.targets) scopePaths.add(target);
     }
+  }
+  /** Asked only after a refusal, so a check doesn't have to keep every way of every link. */
+  function linksTo(places: ReadonlySet<string>) {
+    const leading: string[] = [];
+    for (const { after, changed, links } of pushLinks)
+      for (const path of links) {
+        if (!after.links.has(path)) continue;
+        if ([...resolveLink(after, path, changed, blobBytes).places].some((p) => places.has(p))) leading.push(path);
+      }
+    return leading;
   }
   const scopeResult = scopeChanges.size && !scopeUnsafeLink ? [...scopePaths] : undefined;
   return {
@@ -348,7 +367,8 @@ async function collect(input: PushInput, runGit: PushHost["runGit"], joined: boo
     changed,
     symlinks: [...symlinks],
     targets: [...targets],
-    unsafeLink,
+    unsafeLink: [...unsafeLink],
+    linksTo,
     scopeResult,
   };
 }
@@ -509,33 +529,43 @@ function checkScope(scope: NonNullable<PushInput["scope"]>, { scopeResult }: Col
   return ok(undefined);
 }
 
+/** The links that may lead into what these rules cover. */
+function redirects(symlinks: readonly string[], rules: readonly string[]) {
+  if (!symlinks.length) return [];
+  // A link may end at a segment boundary or anywhere inside a recursive wildcard.
+  const prefixes = new Set<string>();
+  for (const rule of rules) {
+    const glob = rule.normalize("NFKC");
+    for (const match of glob.matchAll(/\/|\*\*/g))
+      prefixes.add(glob.slice(0, match.index + (match[0] === "**" ? 2 : 0)));
+  }
+  prefixes.delete("**");
+  // All at once: matching prepares every link, and for each prefix anew that takes longer than a heartbeat may.
+  return prefixes.size > 0 ? matchProtected(symlinks, [...prefixes]) : [];
+}
+
+/** Protected files that only the commits show. */
+function historicalPaths({ protectedPaths }: PushInput, { changed, combined }: Collected) {
+  const named = new Set(combined.files.map(({ path }) => path));
+  const hits = matchProtected(changed, protectedPaths);
+  return [...new Set(hits.map(({ path }) => path))].filter((path) => !named.has(path));
+}
+
 function checkPaths(
   input: PushInput,
   { changed, symlinks, targets, unsafeLink }: Collected,
   unnamed: readonly string[],
 ): Result<Digest, PushError> {
   const { protectedPaths, maskedPaths, contractTests, amendedTests } = input;
-  function redirects(rules: readonly string[]) {
-    if (!symlinks.length) return false;
-    // A link may end at a segment boundary or anywhere inside a recursive wildcard.
-    const prefixes = new Set<string>();
-    for (const rule of rules) {
-      const glob = rule.normalize("NFKC");
-      for (const match of glob.matchAll(/\/|\*\*/g))
-        prefixes.add(glob.slice(0, match.index + (match[0] === "**" ? 2 : 0)));
-    }
-    prefixes.delete("**");
-    // All at once: matching prepares every link, and for each prefix anew that takes longer than a heartbeat may.
-    return prefixes.size > 0 && matchProtected(symlinks, [...prefixes]).length > 0;
-  }
   const masks = maskedPaths.map((root) => `${root}/**`);
-  if (matchProtected(changed, masks).length || redirects(masks)) return err({ kind: "masked_path" });
+  if (matchProtected(changed, masks).length || redirects(symlinks, masks).length) return err({ kind: "masked_path" });
   const leadsToOne = matchProtected([...symlinks, ...targets], protectedPaths).length > 0;
-  if (unsafeLink || unnamed.length || leadsToOne || redirects(protectedPaths)) return err({ kind: "protected_path" });
+  if (unsafeLink.length || unnamed.length || leadsToOne || redirects(symlinks, protectedPaths).length)
+    return err({ kind: "protected_path" });
   const tests = matchProtected(changed, contractTests);
   if (
     matchProtected(symlinks, contractTests).length ||
-    redirects(contractTests) ||
+    redirects(symlinks, contractTests).length ||
     tests.some((hit) => !("rule" in hit) || !amendedTests.includes(hit.path))
   )
     return err({ kind: "contract_unamended" });
@@ -607,10 +637,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   }
   const { combined, commits } = collected;
   const diffDigest = digestBytes(combined.patch);
-  const named = new Set(combined.files.map(({ path }) => path));
-  const historical = matchProtected(collected.changed, input.protectedPaths)
-    .map(({ path }) => path)
-    .filter((path) => !named.has(path));
+  const historical = historicalPaths(input, collected);
   const summary: ChangeSummary = {
     repository,
     baseRevision,
@@ -624,7 +651,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
       ? [
           ...combined.files,
           // The gate names these paths on the approval. The diff bytes still describe only the net change.
-          ...[...new Set(historical)].map((path) => ({
+          ...historical.map((path) => ({
             path,
             status: "modified" as const,
             additions: 0,
@@ -693,6 +720,38 @@ async function check(host: Inspector, request: PushInput): Promise<CheckResult> 
   } finally {
     const path = cleanup;
     if (path) await fs.rm(path, { recursive: true, force: true, maxRetries: 3 }).catch(() => host.left?.(path));
+  }
+}
+
+/**
+ * Names what `checkPush` refuses as `protected_path`. Nothing is scanned or kept, and it decides nothing about the
+ * push. After `signal` it reads no further.
+ */
+export async function findRefusedPaths(
+  runGit: PushHost["runGit"],
+  input: PushInput,
+  signal: AbortSignal,
+): Promise<RefusedPaths | undefined> {
+  if (!valid(input)) return undefined;
+  signal.throwIfAborted();
+  const { protectedPaths } = input;
+  let total = 0;
+  try {
+    await mkdir(input.mirrorPath, { mode: 0o700 });
+    const collected = await collect(input, runGit, false, ({ bytes }) => {
+      signal.throwIfAborted();
+      total += bytes.length;
+      if (total > MAX_SCAN_BYTES) throw new ScanOverflow(bytes);
+    });
+    const { symlinks, targets, unsafeLink, linksTo } = collected;
+    const hidden = historicalPaths(input, collected);
+    const hits = [...matchProtected(symlinks, protectedPaths), ...redirects(symlinks, protectedPaths)];
+    const reached = new Set(matchProtected(targets, protectedPaths).map(({ path }) => path));
+    const leading = reached.size ? linksTo(reached) : [];
+    const links = [...new Set([...unsafeLink, ...hits.map(({ path }) => path), ...leading])];
+    return hidden.length || links.length ? { hidden, links } : undefined;
+  } finally {
+    await fs.rm(input.mirrorPath, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 }
 

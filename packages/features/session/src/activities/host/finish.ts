@@ -21,7 +21,8 @@ import { head } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
 import type { Prepared } from "./prepare.ts";
 import { hash, Refusal, requireHost, take } from "./private.ts";
-import { checkPush, type PushInput } from "./push.ts";
+import { checkPush, findRefusedPaths, type PushInput, type RefusedPaths } from "./push.ts";
+import { correctionForRefused, describeRefused } from "./refused-paths.ts";
 import { scan, withhold } from "./scan.ts";
 import { commandRunner } from "./workspace-tools/container.ts";
 
@@ -180,6 +181,43 @@ async function keepAnswer(host: SessionHostOptions, { content, output }: Prepare
   return hash(text);
 }
 
+async function pushInput(
+  host: SessionHostOptions,
+  { content, folders }: Prepared,
+  request: TurnExecution,
+  revision: string,
+  copy: string,
+): Promise<PushInput> {
+  requireHost(content.workspace && folders.workspace, "workspace_missing");
+  const { repository, baseRevision } = content.workspace;
+  return {
+    ...(await host.policy(request, revision)),
+    repository,
+    baseRevision,
+    headRevision: revision,
+    sourceBranch: "work",
+    runPath: folders.workspace,
+    mirrorPath: copy,
+  };
+}
+
+/** What the check before the push refuses as `protected_path`. A look that fails or takes too long finds nothing. */
+async function refusedIn(
+  host: SessionHostOptions,
+  p: Prepared,
+  request: TurnExecution,
+  id: string,
+  revision: string,
+  signal: AbortSignal,
+) {
+  try {
+    const input = await pushInput(host, p, request, revision, unsealed(p.resources.scratch, `${id}-paths`));
+    return await findRefusedPaths(p.output.runGit, input, signal);
+  } catch {
+    return undefined;
+  }
+}
+
 async function freeze(
   host: SessionHostOptions,
   p: Prepared,
@@ -190,12 +228,8 @@ async function freeze(
   checks: ChangeChecks | undefined,
   signal: AbortSignal,
 ) {
-  const { resources, content, folders } = p;
-  requireHost(
-    content.workspace && folders.workspace && resources.plan.workspace === "isolated_clone",
-    "workspace_missing",
-  );
-  const { repository, baseRevision } = content.workspace;
+  const { resources } = p;
+  requireHost(resources.plan.workspace === "isolated_clone", "workspace_missing");
   let summaryDigest: Digest | undefined;
   let rule: string | undefined;
   let path: string | undefined;
@@ -213,19 +247,19 @@ async function freeze(
       },
     },
     {
-      ...(await host.policy(request, revision)),
-      repository,
-      baseRevision,
-      headRevision: revision,
-      sourceBranch: "work",
-      runPath: folders.workspace,
-      mirrorPath: unsealed(resources.scratch, id),
+      ...(await pushInput(host, p, request, revision, unsealed(resources.scratch, id))),
       ...(scope && { scope }),
     },
     (code) => host.report(code),
     signal,
   );
   if (!checked.ok) {
+    if (checked.error.kind === "protected_path") {
+      const refused = await refusedIn(host, p, request, id, revision, signal);
+      const clean = async (text: string) => !(await findingIn(p.output, text, signal).catch(() => "unavailable"));
+      const described = refused ? await describeRefused(refused, clean) : "The files could not be listed.";
+      host.report("protected_path", `Run ${request.fence.runId}. ${described}`);
+    }
     if (checked.error.kind !== "secret_detected" || !rule) throw new Refusal(checked.error.kind);
     if (path && (await findingIn(p.output, path, signal).catch(() => "unavailable"))) path = undefined;
     host.report("secret_detected", path ? `${rule} ${JSON.stringify(path)}` : rule);
@@ -325,13 +359,42 @@ export async function finish(
     final && (wipCommit || delegating) && p.carriedPaths?.size
       ? (await changedWorkspacePaths(box, signal)).filter((path) => p.carriedPaths?.has(path))
       : [];
+  /** What the push would refuse in the finished commits. Only the check before the seal decides. */
+  let refused: RefusedPaths | undefined;
+  /** Whether the writer's further go replaced the first. Otherwise the earlier commit is still the finished work. */
+  const correct = async (note: string) => {
+    const second = await again(note);
+    quota = second?.quota ?? quota;
+    // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
+    const next =
+      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
+    if (!second || !next?.final) return false;
+    // Refused commits can also be taken back altogether.
+    if (!(next.wipCommit || next.adoptedHead || now.adoptedHead || next.delegating || refused)) return false;
+    ({ lastMessage } = second);
+    now = next;
+    return true;
+  };
+  let told = false;
+  const look = async () => {
+    refused =
+      now.final && now.wipCommit ? await refusedIn(host, p, request, journalId, now.wipCommit, extra) : undefined;
+  };
+  /** The writer gets one go for refused commits, apart from the one for everything else. */
+  const correctRefused = async () => {
+    await look();
+    if (!refused || told) return;
+    told = true;
+    if (await correct(correctionForRefused(refused, await describeRefused(refused, clean)))) await look();
+  };
+  await correctRefused();
   let left = await leftOver(now);
-  // The factory check resets its workspace. Leave the carried edits available for the correction.
-  const ran = left.length ? undefined : await check(now);
+  // The factory check resets its workspace. Leave the carried edits, or a half corrected change, as they are.
+  const ran = left.length || refused ? undefined : await check(now);
   let checks = ran?.checks;
   // A correction has its own points to follow, so only the first pass gets the look.
   const { baseRevision, start, nextWriter } = content.workspace ?? {};
-  const looks = now.final && !now.isHelper && !now.delegating && !start && !nextWriter;
+  const looks = !told && now.final && !now.isHelper && !now.delegating && !start && !nextWriter;
   const paths = left.map((path) => JSON.stringify(path)).join("\n");
   const notes = [
     left.length &&
@@ -348,22 +411,16 @@ export async function finish(
       (await leanLook(host, box, objective, { baseRevision, revision: now.wipCommit }, clean, extra)),
   ];
   const note = notes.filter(Boolean).join("\n\n");
-  if (note) {
-    const second = await again(note);
-    quota = second?.quota ?? quota;
-    // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
-    const next =
-      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
-    if (second && next?.final && (next.wipCommit || next.adoptedHead || now.adoptedHead || next.delegating)) {
-      const remaining = await leftOver(next);
-      if (
-        !remaining.length &&
-        (left.length || (next.wipCommit ?? next.adoptedHead) !== (now.wipCommit ?? now.adoptedHead) || next.delegating)
-      )
-        checks = (await check(next))?.checks;
+  // Commits that are still refused had their correction.
+  if (note && !refused) {
+    const before = now.wipCommit ?? now.adoptedHead;
+    if (await correct(note)) {
+      await correctRefused();
+      const remaining = await leftOver(now);
+      const moved = (now.wipCommit ?? now.adoptedHead) !== before;
+      if (!remaining.length && !refused && (left.length || moved || now.delegating))
+        checks = (await check(now))?.checks;
       left = remaining;
-      ({ lastMessage } = second);
-      now = next;
     }
     // Otherwise the first commit is still the finished work. The seal reads it by its ID.
   }
