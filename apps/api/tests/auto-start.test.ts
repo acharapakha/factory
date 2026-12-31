@@ -44,7 +44,11 @@ async function run(mode: string, projects = [first], data = false) {
   return {
     events,
     stalled: stderr.split("\n").filter((line) => line.includes("Not moving since")),
-    lines: stderr.split("\n").filter((line) => /automatic|tickets to start|by itself|No tickets for/.test(line)),
+    lines: stderr
+      .split("\n")
+      .filter((line) =>
+        /automatic|tickets to start|by itself|No tickets for|waiting for the current ticket/.test(line),
+      ),
   };
 }
 
@@ -128,6 +132,19 @@ describe("auto start", () => {
     const { events, lines } = await run("two");
     expect(events).toStrictEqual(["minute", "queue", "submit EX-1", "submit EX-2", ...end]);
     expect(lines).toStrictEqual([started("EX-1"), started("EX-2")]);
+  });
+
+  it("a machine ticket waits for the current one and then starts automatically", async () => {
+    const { events, lines } = await run("machine-tickets");
+    expect(minutesOf(events, "submit EX-1")).toEqual([1]);
+    expect(minutesOf(events, "waiting for the machine")).toEqual([1]);
+    expect(minutesOf(events, "ended EX-1")).toEqual([5]);
+    expect(minutesOf(events, "submit EX-2")).toEqual([6]);
+    expect(lines).toEqual([
+      started("EX-1"),
+      "Ticket EX-2 is waiting for the current ticket to finish.",
+      started("EX-2"),
+    ]);
   });
 
   it("one queue read fills four places and leaves the fifth ticket waiting", async () => {

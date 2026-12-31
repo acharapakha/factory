@@ -69,6 +69,7 @@ export {
   DUPLICATE_START,
   type Intake,
   type IntakeTicket,
+  MACHINE_TICKET_OPEN,
   OPEN_ITEM,
   REPAIR_SOURCE,
   RETRO_SOURCE,

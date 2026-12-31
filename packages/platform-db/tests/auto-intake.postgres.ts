@@ -274,6 +274,45 @@ describe("auto intake", () => {
     });
   }
 
+  for (const run of ["container", "machine"]) {
+    it(`starts two free tickets according to the project's ${run} mode`, async () => {
+      const { context, enable, auto, race, asOwner, projectId, manual } = project;
+      if (run === "machine")
+        await asOwner("update public.project_setups set setup=setup || jsonb_build_object('run','machine'::text)");
+      await enable(2);
+      const places = () => readTogether(context, (read) => read.automaticPlaces());
+      expect(await places()).toEqual(run === "machine" ? { machinePlaces: 1 } : 2);
+      const [first, second] = await race(
+        () => auto(),
+        () => auto("two"),
+      );
+      if (first.variant !== "applied") expect.unreachable();
+      if (run === "container") {
+        expect(second.variant).toBe("applied");
+        expect((await readAdmission(context)).activeItemIds.toSorted()).toEqual(["item-one-1", "item-two-1"]);
+        return;
+      }
+
+      expect<unknown>(second).toStrictEqual(refused("machine_ticket_open"));
+      expect(await places()).toEqual({ machinePlaces: 0 });
+      expect((await manual("two")).disposition).toBe("declined");
+      expect(await readAdmission(context)).toMatchObject({ maxOpen: 1, activeItemIds: ["item-one-1"] });
+      await recordAdmission(context, first.resultingRef.provenanceRef, {
+        variant: "admitted",
+        repository: "repo",
+        baseRevision: "base",
+      });
+      await asOwner(
+        `insert into public.items_projection values
+         ($1,'item-one-1',$2,'closed',0,'{"variant":"stable"}',null,'[]',4,'end')`,
+        [projectId, workType],
+      );
+      expect(await places()).toEqual({ machinePlaces: 1 });
+      expect((await auto("two")).variant).toBe("applied");
+      expect((await readAdmission(context)).activeItemIds).toEqual(["item-two-1"]);
+    });
+  }
+
   for (const other of ["automatic", "owner"]) {
     it(`an automatic start races the ${other} for two places, and draining keeps both`, async () => {
       const { context, enable, auto, manual, race, drain, asOwner } = project;

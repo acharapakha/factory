@@ -21,6 +21,7 @@ describe("entries", () => {
     });
     expect(Object.keys(root)).toStrictEqual([
       "DUPLICATE_START",
+      "MACHINE_TICKET_OPEN",
       "OPEN_ITEM",
       "ProvisionError",
       "REPAIR_SOURCE",
