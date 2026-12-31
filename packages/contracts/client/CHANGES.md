@@ -4,14 +4,17 @@
 
 1.6.0 was never released. This section says what is new since 1.5.0.
 
-**Changed order:** the first page of `listWork` and `listWorkWithTicketUrls` now starts with the items that are open for admission, then come ended ones, each group with the newest start first. Later pages hold ended items only. Before, all items stood by their start. The first page can hold more rows than `limit`, up to 100. The server decides this, also for older clients, so sort by `startedAt` where the order matters.
+**Changed order of the work lists.** This comes with the version of the factory, not of the client, so older clients see it too. The first page of `listWork` and `listWorkWithTicketUrls` starts with the items that are open for admission. Then come ended ones, and later pages hold only those. Within each group the newest start stands first. Until now the newest start stood first in the whole list. The first page can hold more rows than `limit`, up to 100.
+If you relied on the newest start first, sort the rows by `startedAt` yourself. For the newest starts of all, look at the first page as a whole and not at its first row.
 
-- Pass `onWorkListOpenCount` to either list to learn how many rows at the start of the first page are open, and how many items are open in all. An older server doesn't call it.
+**Take this version for `getWorkPath`.** Client 1.5.0 refuses the whole answer of this draft as soon as it holds one of the new fields `failedCheck` or `providerReason`.
+
+- Pass `onWorkListOpenCount` to either list to learn how many rows at the start of the first page are open, and how many items are open in all. If the first number is smaller, some open items are missing and no later page has them. Keep the numbers of the first page: later pages give 0 and 0. An older server doesn't call it.
 - A project in the list that is `down` can have `downReason`: why its programs ended, and whether the factory starts them again by itself. Only the owner's own login gets it. Show it as untrusted plain text in place of the general sentence for `down`.
 - Installation owners can read the draft `getNewVersion()` and choose `now`, `once-idle` or `cancel` with `chooseNewVersion({ requestId, choice })`.
   `once-idle` pauses new starts, which then give `update_waiting`. `now` interrupts running agents. `cancel` works only while the state is `waiting` or `due`.
   Show the returned sentence, also while the state is `due` or `updating`. `running` is the commit that the factory runs, or `unknown`.
-- The draft `getWorkPath(id)` can give `failedCheck` while the last finished commit of an agent failed the factory's check. Its `output` names the failed tests with their messages. Show it as untrusted plain text with controls escaped.
+- The draft `getWorkPath(id)` can give `failedCheck` while the last finished commit of an agent failed the factory's check: its `command`, and `output` unless that was withheld. The output names the failed tests with their messages where they could be found. Show it as untrusted plain text with controls escaped, or use `failedCheckText`, which handles both cases.
 - The draft `getWorkPath(id)` can give `providerReason`: one line that says why the latest writer was chosen and what each provider that may write had left of its plan then.
 - The list of projects can say `found.approvedHosts`: the network addresses that the owner approved for an addition. They count only once it is set up. `found.allowedHosts` stays empty. `projectText` names them unless the row has a problem. `words/Words.swift` has the same sentences under the facts `hosts` (the list has an entry) and `noHosts` (the list is there and empty), with `{hosts}` for the addresses, separated by a comma and a space.
 - Owners can use the draft `getRunCommand(id)` to read the latest scanned command and output lines of the live turn. Check first that the project's capabilities list `GetRunCommand`.
@@ -28,7 +31,11 @@
 - `onKeptFolder` of `takeOverWork` gets a third value for a folder with a saved conversation of its writer: `{ program, id }`, with `claude` or `codex` as the program. Without it, that conversation can't be continued from the folder.
 - A change that holds text like a secret isn't pushed. The reason code is `secret_detected:<rule>`, also inside `returned:round:` and `round_retry:<Unix milliseconds>:`. Only the owner's own login can get the file as a further part, with `~` for `/`. The shared words name the rule and, when the answer has it, the file, never the text that was found.
 - `waitsFor` in the progress of an item can have the kind `standstill`: what the item waited for can't come any more, or nobody can tell. Its reason is `answer`, `restart`, `review`, `lost` or `unknown`. The shared status sentence says what the factory does about it or who has to act.
-- An outside agent with a takeover login of its own can use `takeOverWork`. Pass `onTakeoverDetails` to receive who took the item over and when, its branch, pull request, last review and kept folders, with a command to go on where there is a saved conversation. Other logins get `onKeptFolder` as before.
+- An outside agent with a takeover login of its own can use `takeOverWork`. Pass `onTakeoverDetails` to receive who took the item over and when, its branch, pull request, last review and kept folders, with a command to go on where there is a saved conversation.
+  For running work the answer is `accepted` first and has no details. Follow the command until it is `applied`, then send `takeOverWork` again with the same command ID to get them.
+  The problem `POLICY_STORE_UNAVAILABLE` with the title `TAKEOVER_DETAILS_UNAVAILABLE` means that the item is taken over, but its details can't be shown.
+  With the ordinary login only the owner of the installation gets `onKeptFolder`.
+- The reason `in_merge_queue` now says that the pull request was taken out of the queue. `merge_queue_unconfirmed` is new: nobody knows, so somebody has to check the pull request and remove it if it still waits. `protected_path` and `review_objection` are new, too. The shared words have a sentence for each.
 - Pass `onTakeoverActors` to `getWorkStatus` or either list to learn who first took each item over: the owner, or an agent by its name. The entries follow the rows of the answer. A missing entry says nothing.
 
 ## 1.4.0
