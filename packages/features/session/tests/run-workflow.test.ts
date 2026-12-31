@@ -237,6 +237,39 @@ describe("run workflow", () => {
     expect(writes).toStrictEqual([both, both]);
   });
 
+  // Why: after a turn Claude's stream can name a window without its share or its reset, and the choice needs both.
+  it("asks again before a choice when a fresh reading lacks a share or a reset", async () => {
+    const polls = async (window: object) => {
+      const f = fixture();
+      const run = roleRun(f);
+      f.snapshot.values["project.bindings.{role}"].lead = { chain: ["profile"] };
+      const quota = f.fakes["usage.quotaState.v1"];
+      const poll = f.fakes["session.pollQuota.v1"];
+      if (!(quota && poll)) expect.unreachable();
+      f.fakes["session.workerStatus.v1"] = async (input) => ({ ...input, profiles: [readyProfile()] });
+      f.fakes["usage.quotaState.v1"] = async (account) => ({
+        ...(await quota(account)),
+        windows: [{ kind: "seven_day", unit: "percent", limitReached: false, ...window }],
+      });
+      let asked = 0;
+      f.fakes["scheduling.chooseProfile.v1"] = async () => {
+        asked = polled;
+        return { ...selected, skipped: [] };
+      };
+      let polled = 0;
+      f.fakes["session.pollQuota.v1"] = async (input) => {
+        polled++;
+        return poll(input);
+      };
+      if ((await lab.run(run)).result.variant !== "completed") expect.unreachable();
+      return asked;
+    };
+    const resetsAt = "2099-01-01T00:00:00.000Z";
+    expect(await polls({ remaining: 82, resetsAt })).toBe(0);
+    expect(await polls({ remaining: 82 })).toBe(1);
+    expect(await polls({ unit: "unknown", resetsAt })).toBe(1);
+  });
+
   it("refuses a role choice without a current check", async () => {
     const f = fixture();
     const { provider, profileId, ...base } = f.start;

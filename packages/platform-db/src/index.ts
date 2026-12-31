@@ -179,6 +179,7 @@ export {
   recordRunEvidence,
   recordRunOutline,
   recordTurnObjective,
+  recordWriterChoice,
   withheld,
 } from "./repositories/run-evidence.ts";
 export {

@@ -8,6 +8,7 @@
   `once-idle` pauses new starts, which then give `update_waiting`. `now` interrupts running agents. `cancel` works only while the state is `waiting` or `due`.
   Show the returned sentence, also while the state is `due` or `updating`. `running` is the commit that the factory runs, or `unknown`.
 - The draft `getWorkPath(id)` can give `failedCheck` while the last finished commit of an agent failed the factory's check. Its `output` names the failed tests with their messages. Show it as untrusted plain text with controls escaped.
+- The draft `getWorkPath(id)` can give `providerReason`: one line that says why the latest writer was chosen and what each provider that may write had left of its plan then.
 - The list of projects can say `found.approvedHosts`: the network addresses that the owner approved for an addition. They count only once it is set up. `found.allowedHosts` stays empty. `projectText` names them unless the row has a problem. `words/Words.swift` has the same sentences under the facts `hosts` (the list has an entry) and `noHosts` (the list is there and empty), with `{hosts}` for the addresses, separated by a comma and a space.
 - Owners can use the draft `getRunCommand(id)` to read the latest scanned command and output lines of the live turn. Check first that the project's capabilities list `GetRunCommand`.
   Only a view with the variant `visible` has text. Show it as untrusted plain text. `withheld` and `unavailable` have none.

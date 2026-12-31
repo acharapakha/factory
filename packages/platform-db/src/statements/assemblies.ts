@@ -122,6 +122,16 @@ export const earlierChange = declare<[string], C.EarlierChangeResult | null>(
     return outcome;
   },
 );
+/** Why the latest writer that was chosen for its role got the work. A choice is numbered by its time. */
+export const providerReason = declare<[string], string>(
+  "callback",
+  `select result->>'providerReason' as reason from public.activity_results
+ where workflow_id='writer-choice/'||$1 and result is not null order by effect_seq desc limit 1`,
+  ({ reason }) => {
+    if (typeof reason !== "string") throw new Error("Invalid stored provider reason");
+    return reason;
+  },
+);
 /** The earlier-pass start commit pinned on a run's launch, if any. */
 export const runStart = declare<[string], { headRevision: string; journalId: string; adoptable?: true } | null>(
   "callback",

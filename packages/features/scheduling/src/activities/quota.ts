@@ -2,6 +2,43 @@ import { MAX_REPORTED_QUOTA_WAIT_MS } from "@acharapakha/factory-contracts/tempo
 import { parseWireInstant, profileRetryDelayMs } from "@acharapakha/factory-domain/runs";
 import type { QuotaAccount } from "@acharapakha/factory-platform-db";
 
+const WEEK_MS = 604_800_000;
+/** Half of an even share: 50 percent with a whole week to go. */
+const SAVED_BELOW = 50 / WEEK_MS;
+
+const percent = (readings: NonNullable<QuotaAccount["readings"]>, now: string) =>
+  readings.flatMap(({ window: { kind, unit, remaining, resetsAt } }) =>
+    unit === "percent" && remaining !== undefined && !(resetsAt && resetsAt <= now)
+      ? [{ kind, remaining, resetsAt }]
+      : [],
+  );
+
+/**
+ * A writer's rank: what is left for the time until the reset, in the window with the least. An unknown reset counts as a
+ * week away. Below zero is saved: little left until a reset that is known to be late. Such a one comes after a provider
+ * that hasn't told what it has left, which ranks at zero.
+ */
+function rankOf(left: ReturnType<typeof percent>, now: string): number | undefined {
+  const ranks = left.map(({ remaining, resetsAt }) => {
+    const pace = remaining / (resetsAt ? Date.parse(resetsAt) - Date.parse(now) : WEEK_MS);
+    return resetsAt && pace < SAVED_BELOW ? pace - 1 : pace;
+  });
+  return ranks.length ? Math.min(...ranks) : undefined;
+}
+
+const minute = (instant: string) => `${instant.slice(0, 16).replace("T", " ")} UTC`;
+
+/** What one provider has left, in words for the status. */
+export function leftText(account: QuotaAccount | undefined, now: string): string {
+  const { block } = allowance(account, now);
+  if (block) return `not usable until ${minute(block.retryAt)}`;
+  const left = percent(account?.readings ?? [], now).map(
+    ({ kind, remaining, resetsAt }) =>
+      `${remaining}% of ${kind} left, reset ${resetsAt ? minute(resetsAt) : "unknown"}`,
+  );
+  return left.join(" and ") || "unknown";
+}
+
 /**
  * Every block on this account must clear. After a refusal, an outage or a used-up window one run tries first. An old or
  * missing reading alone holds nobody back: some providers report their limits only during a turn.
@@ -36,12 +73,11 @@ export function allowance(account: QuotaAccount | undefined, now: string) {
     }
   }
   // The tightest window decides. One that was reset since its reading says nothing.
-  const left = readings.flatMap(({ window: { unit, remaining, resetsAt } }) =>
-    unit === "percent" && remaining !== undefined && !(resetsAt && resetsAt <= now) ? [remaining] : [],
-  );
+  const left = percent(readings, now);
   return {
     block: retryAt ? { retryAt, reason } : undefined,
     trial,
-    ...(left.length && { remaining: Math.min(...left) }),
+    ...(left.length && { remaining: Math.min(...left.map((w) => w.remaining)) }),
+    rank: rankOf(left, now),
   };
 }

@@ -504,6 +504,8 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
   `readWorkPath(ctx, itemId)` gives only a verified owner the ordered stage visits and their untrusted steps.
   A missing stage name or time is null.
   It also gives the output of a failed `pnpm run check:changed` stored with the last finished commit of an agent, and of no other command.
+  `providerReason` is the latest line that `recordWriterChoice(ctx, itemId, reason, chosenAt)` stored for the item.
+  It is there before the run has a slot or an assembly.
 - `recordItemText(ctx, identity, text)` registers the ticket text (`ticket_objective`) or the reason a stage was sent back (`stage_finding`, with the assignment as `provenance.sourceObjectId`). The text must carry the `untrusted` label. Put its bytes in the project's file store first.
 - `readTurnSources`, `recordTurnObjective` and `presentObjective` serve the messaging feature. The last one raises the run's labels in the transaction that names the content digest. `withheld` says whether labels keep content from a turn: anything sensitive does, unless every sensitive source belongs to a recorded check or review finding that sent this item’s change back.
 - `countUnreadMail(ctx, fence, check)` counts the mail of the run's assignment that no turn was shown.

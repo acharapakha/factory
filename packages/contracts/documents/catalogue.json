@@ -3575,7 +3575,7 @@
       "family": "work",
       "name": "WorkPath",
       "major": 1,
-      "digest": "sha256:9cc8ddfed983ba743c58a67578eb617b9bef772aefd21d514fe81f244c8c5aef"
+      "digest": "sha256:66b03c8b7ab1f5440d98c7e0727a9dbdf92cbb831db753568f04d7f199a8d2a9"
     },
     "urn:factory:work:WorkProgress:1": {
       "family": "work",
@@ -8102,7 +8102,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkPath:1",
-      "outputDigest": "sha256:9cc8ddfed983ba743c58a67578eb617b9bef772aefd21d514fe81f244c8c5aef"
+      "outputDigest": "sha256:66b03c8b7ab1f5440d98c7e0727a9dbdf92cbb831db753568f04d7f199a8d2a9"
     },
     {
       "operationId": "GetWorkProgress",

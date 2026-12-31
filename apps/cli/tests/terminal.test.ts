@@ -481,7 +481,7 @@ describe("terminal", () => {
   }
 
   // Why: a person must see which test holds a ticket up without searching the output.
-  it("status names the failed test and its time limit", async () => {
+  it("status says why this writer was chosen and names the failed test and its time limit", async () => {
     const { run } = await setup("failed-check");
     const plain = await run("status", "item-1");
     expect(plain.status, plain.stderr).toBe(0);
@@ -492,8 +492,11 @@ describe("terminal", () => {
         '  "  ^ this test timed out after 5000ms."',
       ].join("\n"),
     );
+    const reason = "claude, because it wrote the change before. claude 82% left, reset unknown.";
+    expect(plain.stdout.split("\n")).toContain(`Writer: ${reason}`);
     const json = await run("status", "item-1", "--json");
     expect(JSON.parse(json.stdout).failedCheck.output).toContain("store > keeps order");
+    expect(JSON.parse(json.stdout).providerReason).toBe(reason);
   });
 
   // Why: the owner pays with time and tokens. New and cached input together mislead, and so does a sum with a turn missing.
