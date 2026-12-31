@@ -11,7 +11,7 @@ export {
 } from "./agent-comparison.ts";
 export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, TurnFacts, Values } from "./bindings.ts";
 export { runChangeChecks } from "./change-checks.ts";
-export { hostClean, REPRODUCTIONS } from "./cleanup.ts";
+export { hostClean, REPRODUCTIONS, restoreAccess } from "./cleanup.ts";
 export { environmentFailure, requestEnvironment, serveEnvironments, ticketEnvironment } from "./environment.ts";
 export { reviewChanges } from "./git.ts";
 export { createSessionHost } from "./host.ts";

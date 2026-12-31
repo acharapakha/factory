@@ -79,6 +79,11 @@ describe("launch", () => {
       ]);
     }
 
+    const high = await runLaunch({ ...fixture, env: { ...fixture.env, FACTORY_PORT: "50000" } }, local, {
+      installed: states,
+    });
+    expect(String(high.failure)).toContain("ports below 49152, not 50000");
+
     answer({});
     const silent = await runLaunch(fixture, local.slice(1), { installed: states });
     expect(silent.ready).toBe(false);

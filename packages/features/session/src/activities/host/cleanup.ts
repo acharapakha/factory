@@ -72,7 +72,7 @@ function absoluteFolder(path: unknown): path is string {
 }
 
 /** Only after machine.end, when no command can swap a directory for a link between lstat and chmod. */
-async function restoreAccess(path: string | Buffer) {
+export async function restoreAccess(path: string | Buffer) {
   if (typeof path === "string") {
     requireHost(absoluteFolder(path), "invalid_run_folder");
     path = Buffer.from(path);

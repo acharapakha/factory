@@ -10,6 +10,11 @@ export interface MachineSpec {
   readonly reader?: { readonly kept?: string };
   /** The only TCP ports of this machine that a command may connect to: the proxy's and the project's own. */
   readonly localPorts: readonly number[];
+  /**
+   * Lets the run's own test servers listen and be reached, by opening the system's whole range for port 0. Every other
+   * program that listens there can be reached too.
+   */
+  readonly testPorts?: boolean;
   readonly apple: boolean;
   readonly env?: Readonly<Record<string, string>>;
 }
@@ -40,6 +45,13 @@ export const systemFolders = [
   "/Applications/Xcode.app",
   "/Library/Preferences/com.apple.dt.Xcode.plist",
 ];
+// Seatbelt has no port ranges and its deny rules for ports leak, so every port is allowed by name. A port that the
+// system chooses lies here; whoever starts a run keeps the factory's own ports below it. Compiling takes some seconds.
+const testPortRules = `(define (open-port p)
+  (if (<= p 65535) (begin (allow network-outbound (remote tcp (string-append "localhost:" (number->string p))))
+    (open-port (+ p 1)))))
+(open-port 49152)`;
+const listenRule = '(allow network-bind network-inbound (local tcp "localhost:*"))';
 const subpaths = (paths: readonly string[]) => paths.map((p) => `(subpath "${p}")`).join(" ");
 const pnpmLocks =
   "^/private/tmp/pnpm-(dir-locks|modules-swaps|store-operation-locks|verify-deps-install-locks)-[0-9]+(/|$)";
@@ -86,7 +98,7 @@ export function machineProfile(spec: MachineSpec, appleFolders?: readonly [strin
   if (reader) {
     return `${profile}
 (allow file-read* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom") (subpath "/dev/fd"))
-${markerRule}`;
+${markerRule}${spec.testPorts ? `\n${listenRule}\n${testPortRules}` : ""}`;
   }
   return `${profile}
 (allow file-read* file-write* (regex #"${pnpmLocks}"))
@@ -104,6 +116,7 @@ ${
   (global-name-prefix "com.apple.system.opendirectoryd") (global-name-prefix "com.apple.cfprefsd"))`
     : ""
 }
-(allow network-bind network-inbound (local tcp "localhost:*"))
+${listenRule}
+${spec.testPorts ? testPortRules : ""}
 ${spec.localPorts.map((n) => `(allow network-outbound (remote tcp "localhost:${port(n)}"))`).join("\n")}`;
 }

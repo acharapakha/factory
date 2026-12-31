@@ -67,6 +67,15 @@ test("system reads under /usr are limited to the directories needed by tools, fo
   }
 });
 
+test("the range for test servers opens only when asked, and never a way out", () => {
+  expect(machineProfile(spec)).not.toContain("open-port");
+  const reader = machineProfile({ ...spec, localPorts: [], reader: {}, testPorts: true });
+  expect(reader).toContain('(allow network-bind network-inbound (local tcp "localhost:*"))');
+  expect(reader).toContain("(open-port 49152)");
+  expect(reader).toContain('(remote tcp (string-append "localhost:" (number->string p)))');
+  expect(reader).not.toContain('remote tcp "');
+});
+
 test("a reader has limited device access and no network, POSIX IPC or Mach lookup rules", () => {
   const profile = machineProfile({ ...spec, apple: true, localPorts: [], reader: { kept: "/kept" } });
   expect(profile).toContain("(deny system-fcntl (fcntl-command 80 110))");
