@@ -461,7 +461,7 @@ The read-only researcher can also return a triage finding or a single test for t
   Missing evidence is named together in the prompt.
   The host scans the advice before adding it to the writer's objective and reports `round_design_failed` if the writer must diagnose the round on its own.
   With `workspace.earlier` the host lays the stored diff of the preceding round over a writer's fresh clone as uncommitted changes, with conflict markers where it clashes, and the first turn is told so, with any quoted reviewer objection.
-  A diff that is gone or can't be laid down leaves the clean clone and omits the objection.
+  A diff that is gone or can't be laid down leaves the clean clone and gives the writer the reason, the private diff reference and any objection.
   The run takes over `earlier.labels` when its assembly is stored.
   With `workspace.pushed` the host takes the last pushed commit from a sealed local copy into `refs/factory/last-pushed` without moving the checkout.
   The first turn points to the ref when the worker found fewer files in the carried change.
@@ -517,10 +517,12 @@ The read-only researcher can also return a triage finding or a single test for t
   Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store.
   Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
-  Before that check can reset the workspace, or when the writer ends with a delegation request, the host looks for paths of an applied earlier change or of recovered unfinished work that are still staged, edited or untracked.
-  It gives the writer the usual correction in the same session and lists the paths after scanning them.
+  When an isolated writer finishes its assignment, the host looks for staged or untracked additions and for applied carried paths that are still dirty before running checks or accepting delegation.
+  It gives the writer a correction in the same session and lists the paths after scanning them.
   The writer can commit the remaining work or restore it.
-  If the carried paths are still dirty, the host reports the incomplete work and seals a normal completion without a change summary or delegation request, and keeps the workspace, so the next run of the assignment goes on from it.
+  If those paths are still dirty, the host reports the incomplete work and cleanup parks the workspace for recovery.
+  For a helper, the host validates any commit against its assigned paths and includes a notice about the remaining files in the report the closing writer reads.
+  For other writers, the host seals a normal completion without a change summary or delegation request, and a later round can still carry the last finished diff.
   The command runs for up to ten minutes in a fresh home in the writer's sandbox, on the finished commit with ignored files kept and `BASE` set to the pinned revision.
   It applies the same loopback proxy bypass to checks in existing sandboxes.
   The root scripts used during the check come from the base, including scripts called by `check:changed`.
@@ -529,6 +531,7 @@ The read-only researcher can also return a triage finding or a single test for t
   The retained output prefers lines naming failed tests and check steps.
   The result is evidence of mistakes in a workspace the writer also controlled.
   A nonzero exit gives the writer one correction turn in the same session, with up to 4 KB of scanned output framed as untrusted data.
+  A file correction can precede or follow that check correction when both are needed.
   Without a clean scan the note says that the output is withheld.
   The host checks a new finished commit from that turn and otherwise keeps the first commit and result.
   Both end five minutes before the turn's time limit so the host can still seal the commit.
@@ -558,7 +561,11 @@ The read-only researcher can also return a triage finding or a single test for t
   The folder stays until the item ends, the log names it, and the status of the next agent says that it started from the last finished change.
   Work that a crash of the host cut off stays with its own run, and no other run takes it.
   If recovery of the run's own work cannot be verified, preparation fails and the kept workspace stays for a later attempt.
-  Work of another run that cannot be recovered is set aside until the item ends, and the run starts clean.
+  Work of another run that cannot be recovered is set aside until the item ends, and the run starts without those edits.
+  A handoff that exceeds the size limit also starts without those edits.
+  The writer's objective gives the reason and location of the latest retained copy for each reason in its run.
+  Older copies move aside using the existing kept-work storage.
+  If a staged addition has a different working copy, the host retains both versions in the original workspace because the handoff carries one tree.
   The host records the verified replacement before retiring the kept workspace.
   The runner can still remove kept work from ended runs.
 - For an owner takeover, `savedConversationId` returns the run's native conversation ID only when the kept folder's device and inode match the saved workspace.
