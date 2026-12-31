@@ -153,6 +153,7 @@ with fixed kinds and carry no turn content or decision evidence.
 
 - `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
 - `./activities` exports `pipelineActivities({ context, producer, servingBuild, lastChange?, refresh?, isAccepted?, writes?, workTypes?, joinLabels? })` for one project's control worker.
+- `waitsOf(snapshot)` of `./activities` names the approval, human steps and runs that a running item waits for, or null when there are none or it is held on purpose. `ITEM_STATE` is the query that gives the snapshot.
 - `stageChange` checks the stored final run, commit and journal for assessment and shipping.
   A published delegation requires a final, even after refusal.
   For an accepted delegation it returns the review stage required by `delegationReviewStage` or refuses the change.

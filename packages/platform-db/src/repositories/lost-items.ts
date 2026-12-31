@@ -378,6 +378,28 @@ export async function recoverStageTurns(
   if (!full) progress.afterRunId = "";
 }
 
+type Standstill = "answer" | "lost" | "unknown";
+
+/**
+ * Why an open item that its workflow leaves waiting stands still, or null when it may still go on or is held on purpose.
+ * `answer`: an answer is stored and no longer on its way, but the item still waits, so it is sent once more.
+ * `lost`: what it waits for has ended without one. `unknown`: no answer is stored, or the repeat didn't help either.
+ */
+export function settleStandstill(
+  ctx: ProjectContext,
+  itemId: string,
+  waits: sql.ItemWaits,
+): Promise<Standstill | null> {
+  return repository(ctx).run(async (tx) => {
+    const [found] = await tx.query(sql.standing, itemId, JSON.stringify(waits));
+    if (!found) throw new Error("Missing waits");
+    if (found.held || found.sending) return null;
+    if (found.answerId) return (await tx.query(sql.sendAgain, found.answerId))[0] ? "answer" : "unknown";
+    if (waits.runClosed || waits.closedStepIds.length) return "lost";
+    return waits.approvalId || waits.stepIds.length ? "unknown" : null;
+  });
+}
+
 const clear: Labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
 
 /** Ends the item under the locks of `holdLost`, on the owner's cancel that the receipt is of. */

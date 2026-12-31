@@ -111,6 +111,65 @@ export const itemRuns = declare<
     return { runId, unfinished: !!unfinished, unidentified: !!unidentified, foreign: other_item === true };
   },
 );
+
+/** What an open item waits for, as its workflow says. */
+export interface ItemWaits {
+  readonly approvalId: string | null;
+  readonly stepIds: readonly string[];
+  /** Those of the steps whose workflow at the desk has closed. Nobody can answer them any more. */
+  readonly closedStepIds: readonly string[];
+  readonly runIds: readonly string[];
+  /** The runs that the item waits for have closed. */
+  readonly runClosed: boolean;
+}
+
+/**
+ * `answerId`: the delivery of the newest stored answer. `sending`: it has not left yet, or only just. `held`: a person,
+ * an access or quota is what the item waits for.
+ */
+export const standing = declare<[string, string], { held: boolean; answerId: string | null; sending: boolean }>(
+  "callback",
+  `with waits as (
+    select * from jsonb_to_record($2::jsonb) as w("approvalId" varchar,"stepIds" varchar[],"closedStepIds" varchar[],
+      "runIds" varchar[],"runClosed" boolean)
+  ), answer as (
+    select o.id,o.state=1 or greatest(o.created_at,o.delivered_at)>statement_timestamp()-interval '30 seconds' as sending
+    from public.outbox o cross join waits where o.kind=1 and o.target_ref=any(array[$1::varchar]||"runIds") and (
+      (o.contract='urn:factory:pipeline:PipelineApprovalResolved:1' and o.payload->>'approvalId'="approvalId")
+      or (o.contract='urn:factory:human-desk:HumanStepClosedSignal:1' and o.payload#>>'{outcome,stepId}'=any("stepIds"))
+      or (o.contract='urn:factory:session:MailboxWakeup:1' and not "runClosed" and exists(
+        select from public.asks a join public.run_fences f using(project_id,run_id)
+        where a.run_id=o.target_ref and a.answer_id=o.payload->>'eventId' and f.run_state->>'tag'='awaiting_input'
+          and not exists(select from public.asks b where (b.project_id,b.run_id)=(a.project_id,a.run_id)
+            and b.logical_turn_seq>a.logical_turn_seq))))
+    order by o.created_at desc,o.id limit 1
+  ) select (select id from answer) as answer_id,coalesce((select sending from answer),false) as sending,
+    exists(select from public.approvals where approval_id="approvalId" and state='pending')
+      or exists(select from public.human_steps s where s.step_id=any("stepIds") and not s.step_id=any("closedStepIds")
+        and s.outcome is null)
+      or exists(select from public.run_fences f where f.run_id=any("runIds") and (
+        f.run_state->>'tag' in ('stopped','suspended','awaiting_approval')
+        or (not coalesce(${ended},false) and exists(select from public.asks a
+          where (a.project_id,a.run_id)=(f.project_id,f.run_id) and a.open)))) as held from waits`,
+  ({ held, answer_id: answerId, sending }) => {
+    if (answerId !== null && typeof answerId !== "string") throw new Error("Invalid stored answer");
+    return { held: held === true, answerId, sending: sending === true };
+  },
+);
+
+/**
+ * Hands a stored answer to its workflow once more, as a delivery of its own: the server drops a repeat of the same one.
+ * Its receiver applies an answer once, however often it comes. The key allows one repeat, which is never repeated itself.
+ */
+export const sendAgain = declare<[string], boolean>(
+  "callback",
+  `insert into public.outbox(project_id,id,kind,dedupe_key,target_ref,contract,payload,preconditions,state,created_at,next_try,attempt_count)
+   select project_id,gen_random_uuid(),1,'again-'||id,target_ref,contract,payload,preconditions,1,
+     statement_timestamp(),statement_timestamp(),0 from public.outbox where id=$1 and dedupe_key not like 'again-%'
+   on conflict (project_id,kind,target_ref,topic,dedupe_key) do nothing returning true`,
+  () => true,
+);
+
 /** An approval that opens for the item holds its row for share, so none can open after this. Never waits for a lock. */
 export const lockItem = declare<[string], void>(
   "callback",

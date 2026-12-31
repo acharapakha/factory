@@ -168,6 +168,7 @@ describe("entries", () => {
       "reviewDigest",
       "revokeRuntimeRelease",
       "scanMailbox",
+      "settleStandstill",
       "settleTrackerUpdates",
       "stageDelegation",
       "stageMessage",

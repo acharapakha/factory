@@ -58,6 +58,15 @@ The next join also removes those older than two hours that no stored join names.
 At startup and roughly every thirty seconds, the worker compares the runner's inventory with the project's run records and Temporal.
 Two consecutive looks must agree before it orders host cleanup or frees the records of a closed workflow.
 
+The same look asks the workflow of each open ticket what it waits for (`src/bindings/waiting.ts`).
+When two consecutive looks agree and the ticket hasn't moved between them, storage says whether the wait can still end.
+A ticket whose stored answer never reached it, whose awaited runs or step have ended, or whose wait nobody can explain gets one line in the log.
+A stored answer is sent to its workflow once more.
+The workflow applies an answer once, however often it comes.
+A ticket that waits for a person, an access or quota is left out.
+This look ends no wait and starts no workflow.
+**Limits:** waits on the workflow's own timers, the owner's choice of a research direction, a report that never reached the desk and the withdrawal of a given approval are not looked at.
+
 The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
 It supplies the finished writer commit separately for the comparison between rounds.
 The writer receives an eligible diff with its labels and any verified, scanned objection to the same change.

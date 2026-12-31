@@ -165,6 +165,11 @@ The machine definitions live in `machines/` and their generated tables live in `
   If a research item's workflow closes, the factory leaves the item open with a `workflow_missing` warning without restarting the workflow, and a person can cancel the item.
   Missing history blocks recovery until a later sweep can confirm closure.
   A merged item keeps its merge and needs no ticket place while it waits for the target branch or its repair.
+- `settleStandstill(context, itemId, waits)` says why an open item whose workflow still waits stands still.
+  It answers null for an open approval, human step or question, for a run that is stopped, suspended or waits for permission, and until 30 seconds after the newest answer was delivered.
+  When an answer is stored and no longer on its way, it queues that delivery once more under a key of its own and answers `answer`.
+  A repeat is never repeated: when the item still waits after it, the answer is `unknown`.
+  Otherwise it answers `lost` when the awaited runs or a step at the desk have closed without one, or `unknown` when storage can't tell.
 
 - `takeOverWork` records a verified owner's first takeover of a failed or cancelled item with the command key and time.
   It refuses takeover while a shipment is unsettled.
