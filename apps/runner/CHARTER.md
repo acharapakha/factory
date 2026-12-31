@@ -65,7 +65,7 @@ Owns host-runner process startup, the check of its environment, and binding host
   For each program in another entry a stand-in at the end of `PATH` fails with a sentence that says what to name.
   A recovery reader requires the parked workspace itself to be a directory and refuses a symbolic link in its place.
   Test reproduction runs there too: the checkout is read-only, the run writes only its temporary folder and has no way out.
-  Each kind of run has its own switch for the ports of test servers, on for test reproduction and off for writers and recovery readers.
+  Each kind of run has its own switch for the ports of test servers, on for test reproduction and off for writers, reviews, research and recovery readers.
   A run with the switch says at its start that programs listening on a port from 49152 up can be reached.
   One command before the test measures the start-up of the sandbox, which is added to the test's time limit, and names the node that both runs must share.
   The launcher refuses a machine project when a port of the factory, set or published by a running stack, is that high or not fixed.

@@ -7,7 +7,7 @@ import type { NpmRegistry, SandboxHosts, SessionHostOptions } from "./bindings.t
 import { mirror, objectId } from "./git.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { requireHost } from "./private.ts";
-import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
+import { collector, commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 import { defaultSkills } from "./workspace-tools/tools.ts";
 
 export async function localSource(
@@ -138,8 +138,10 @@ export async function stageSkills(host: SessionHostOptions, root: string, { skil
 }
 
 async function git(box: Sandbox, argv: string[]) {
+  const keep = { head: 128, tail: 0 };
   const result = await commandRunner(box).run(
-    { argv, limitMs: 15000, keep: { head: 128, tail: 0 } },
+    // The answer is standard output alone. Git on a Mac can warn on the other stream and still succeed.
+    { argv, limitMs: 15000, keep, errors: collector(keep) },
     AbortSignal.timeout(20000),
   );
   requireHost(result.kind === "exited" && result.exitCode === 0 && !result.output.dropped, "workspace_git_failed");
