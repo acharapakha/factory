@@ -3,6 +3,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempDisposableSync,
+  readdirSync,
+  readFileSync,
   realpathSync,
   statSync,
   symlinkSync,
@@ -122,128 +124,50 @@ test("a reader refuses a link or file in place of the parked workspace", async (
   expect(f.specs[0]?.reader).toEqual({ kept });
 });
 
-test("PATH uses real tool folders in order without granting credentials, private trees or their parents", async () => {
-  using f = fixture();
-  const brew = f.folder("opt/homebrew/sbin");
-  const libexec = f.folder("opt/homebrew/libexec");
-  const node = f.folder("user/.nvm/versions/node/v26/bin");
-  const lib = f.folder("user/.nvm/versions/node/v26/lib");
-  // A global npm setting can hold a registry token.
-  f.folder("user/.nvm/versions/node/v26/etc");
-  const cargo = f.folder("user/.cargo/bin");
-  const bin = f.folder("user/bin");
-  const other = f.folder("tools");
-  const link = join(f.base, "linked");
-  symlinkSync(node, link);
-  const secret = join(f.base, "secret");
-  symlinkSync(f.folder("user/.ssh/bin"), secret);
-  f.settings.private.push(f.folder("shared/private"));
-  const sharedLib = f.folder("shared/lib");
-  // A private folder beside them does not close the public parts of an install.
-  const shared = f.folder("shared/bin");
-  f.settings.path = [
-    "/",
-    f.base,
-    f.settings.home,
-    ".",
-    "relative",
-    join(f.base, "missing"),
-    brew,
-    "/usr/bin",
-    link,
-    cargo,
-    bin,
-    secret,
-    f.folder("user/.claude"),
-    f.folder("user/.codex/bin"),
-    f.folder("user/.gemini/bin"),
-    f.folder("user/.factory/bin"),
-    f.folder("data/bin"),
-    f.folder("proxy"),
-    f.folder('bad"path/bin'),
-    f.folder("bad\\path"),
-    shared,
-    other,
-  ].join(":");
-  await machineHost(f.settings, f.deps).open(f.input);
-  const [spec] = f.specs;
-  if (!spec) expect.unreachable();
-  expect(spec.localPorts).toEqual([]);
-  expect(spec.env?.PATH).toBe([brew, "/usr/bin", node, cargo, bin, shared, other].join(":"));
-  expect(spec.toolchains).toEqual([
-    brew,
-    libexec,
-    node,
-    lib,
-    cargo,
-    bin,
-    shared,
-    sharedLib,
-    other,
-    ...(existsSync("/Library/Java") ? [realpathSync("/Library/Java")] : []),
-  ]);
-});
-
-test("bin and sbin alone or in a project grant only the PATH entry", async () => {
-  using f = fixture();
-  const entries = [f.folder("user/projects/service/bin")];
-  for (const marker of [".git", "package.json", ".env"]) {
-    const project = `user/projects/with-${marker}`;
-    f.folder(`${project}/lib`);
-    writeFileSync(join(f.base, project, marker), "");
-    entries.push(f.folder(`${project}/sbin`));
-  }
-  f.settings.path = entries.join(":");
-  await machineHost(f.settings, f.deps).open(f.input);
-  const [spec] = f.specs;
-  expect(spec?.env?.PATH).toBe(f.settings.path);
-  expect(spec?.toolchains.filter((path) => path.startsWith(f.base))).toEqual(entries);
-});
-
-test("an install with var opens only its own tool parts and public certificates, never through a link", async () => {
+test("commands read only Homebrew's tool parts and what the owner names", async () => {
   using f = fixture();
   const bin = f.folder("brew/bin");
-  f.folder("brew/.git");
-  f.folder("brew/config");
   const cellar = f.folder("brew/Cellar");
-  const certs = f.folder("brew/etc/ca-certificates");
-  const publicCerts = f.folder("brew/etc/openssl@3/certs");
-  const keys = f.folder("brew/etc/openssl@3/private");
-  const pem = join(f.base, "brew/etc/openssl@3/cert.pem");
-  const config = join(f.base, "brew/etc/openssl@3/openssl.cnf");
-  writeFileSync(pem, "");
-  writeFileSync(config, "");
-  const other = f.folder("brew/etc/openssl");
-  symlinkSync(keys, join(other, "certs"));
-  const key = join(keys, "key.pem");
-  writeFileSync(key, "");
-  symlinkSync(key, join(other, "openssl.cnf"));
-  const service = f.folder("brew/etc/service");
-  symlinkSync(service, join(f.base, "brew/service"));
-  symlinkSync(service, join(f.base, "brew/etc/openssl-link"));
-  const external = f.folder("external");
-  symlinkSync(external, join(f.base, "brew/opt"));
-  symlinkSync(join(f.base, "brew/config"), join(f.base, "brew/conf"));
-  symlinkSync(f.folder("brew/var/log"), join(f.base, "brew/log"));
-  symlinkSync(f.folder("user/.gemini"), join(f.base, "brew/login"));
-  f.settings.path = bin;
-  await machineHost(f.settings, f.deps).open(f.input);
+  f.folder("brew/etc");
+  f.folder("brew/var");
+  f.folder("brew/config");
+  symlinkSync(f.folder("brew/etc/conf"), join(f.base, "brew/opt"));
+  const node = f.folder("user/.nvm/v26/bin");
+  const rc = join(f.base, "user/.npmrc");
+  writeFileSync(rc, "");
+  const settings = { ...f.settings, homebrew: [join(f.base, "brew")], readable: ["~/.nvm/v26", "~/.npmrc"] };
+  settings.path = [bin, "/usr/bin", node].join(":");
+  await machineHost(settings, f.deps).open(f.input);
   const [spec] = f.specs;
-  if (!spec) expect.unreachable();
-  expect(spec.env?.PATH).toBe(bin);
-  expect(spec.toolchains.filter((path) => path.startsWith(f.base)).sort()).toEqual(
-    [bin, cellar, certs, publicCerts, pem, config].sort(),
+  const missing = join(f.input.scratch, "machine/missing");
+  expect(spec?.toolchains).toEqual([bin, cellar, dirname(node), rc, missing]);
+  expect(spec?.env?.PATH).toBe([bin, "/usr/bin", node, missing].join(":"));
+});
+
+test("a program elsewhere gets a stand-in that says what to name, and private folders get none", async () => {
+  using f = fixture();
+  const elsewhere = f.folder("tomcat/bin");
+  f.folder("tomcat/conf");
+  writeFileSync(join(elsewhere, "catalina"), "", { mode: 0o700 });
+  writeFileSync(join(elsewhere, "notes"), "", { mode: 0o600 });
+  const login = f.folder("user/.claude/bin");
+  writeFileSync(join(login, "claude"), "", { mode: 0o700 });
+  f.settings.path = [elsewhere, login].join(":");
+  await machineHost({ ...f.settings, homebrew: [] }, f.deps).open(f.input);
+  const missing = join(f.input.scratch, "machine/missing");
+  expect(f.specs[0]?.toolchains).toEqual([missing]);
+  expect(f.specs[0]?.env?.PATH).toBe(missing);
+  expect(readdirSync(missing)).toEqual(["catalina"]);
+  expect(readFileSync(join(missing, "catalina"), "utf8")).toContain(
+    `Name ${dirname(elsewhere)} in environment.readable in the project file.`,
   );
 });
 
-test("a part that holds the install's linked etc stays closed", async () => {
+test("a named path that is missing or holds a login is refused", () => {
   using f = fixture();
-  const bin = f.folder("brew/bin");
-  f.folder("brew/var");
-  symlinkSync(f.folder("brew/conf"), join(f.base, "brew/etc"));
-  f.settings.path = bin;
-  await machineHost(f.settings, f.deps).open(f.input);
-  expect(f.specs[0]?.toolchains.filter((path) => path.startsWith(f.base))).toEqual([bin]);
+  f.folder("user/.ssh");
+  for (const readable of ["~/absent", "~/.ssh", f.settings.home, "relative"])
+    expect(() => machineHost({ ...f.settings, readable: [readable] }, f.deps)).toThrow("environment.readable");
 });
 
 test("a fresh binding can end every marker, including readers, and unused folders need no cleanup", async () => {

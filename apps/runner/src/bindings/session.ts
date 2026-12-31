@@ -240,6 +240,7 @@ export async function openSessionHost(
     sandbox.machine = machineHost({
       path: process.env.PATH ?? "",
       home: homedir(),
+      ...(settings.environment.readable && { readable: settings.environment.readable }),
       private: [dataRoot, dirname(proxy.settingsFile)],
     });
   } else if (proxy) {

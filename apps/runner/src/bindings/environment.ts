@@ -75,7 +75,7 @@ export function projectImages(
     async serve(host: SessionHostOptions, scanner: Scanner, key: string, opening: AsyncDisposableStack) {
       const setup = await projectSetup(host, settings.environment);
       if (!settings.environment) return;
-      const { commands, tools, run: _, ...choice } = settings.environment;
+      const { commands, tools, run: _, readable: _named, ...choice } = settings.environment;
       async function clean(text: string, ...tokens: string[]) {
         const bytes = Buffer.from(text);
         const exact = scanExact(bytes, [

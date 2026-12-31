@@ -7,6 +7,8 @@ export interface ProjectEnvironment {
   readonly devcontainer?: string;
   readonly tools?: string;
   readonly instructions?: string;
+  /** What commands on this machine may read besides the fixed list. The project file can't set it until then. */
+  readonly readable?: readonly string[];
   readonly commands?: { readonly install?: string; readonly build?: string; readonly test?: string };
 }
 

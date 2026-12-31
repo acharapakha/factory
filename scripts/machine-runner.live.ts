@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempDisposableSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { machineHost } from "../apps/runner/src/bindings/machine.ts";
 import { checkMachine } from "../packages/connectors/machine-seatbelt/src/index.ts";
@@ -16,7 +16,9 @@ function folder(name: string) {
   mkdirSync(path);
   return path;
 }
-const settings = { path: process.env.PATH ?? "", home: homedir(), private: [root.path] };
+// The node that runs this may lie anywhere, so it is named as an owner would.
+const readable = [dirname(dirname(process.execPath))];
+const settings = { path: process.env.PATH ?? "", home: homedir(), private: [root.path], readable };
 const host = machineHost(settings);
 const scope = { kind: "sandbox", projectId: "test", runId: "test", assignmentId: "test" } as const;
 const scratch = folder("scratch");

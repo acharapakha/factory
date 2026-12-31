@@ -25,7 +25,8 @@ In both modes, commands can read the optional `skills` folder but cannot change 
 The profile rejects a `skills` folder that overlaps a writable folder.
 Neither readers nor writers can use `fcntl` commands 80 and 110 to change files through read-only descriptors.
 With `reader`, commands can read the workspace, home, cache and optional `reader.kept` folder.
-Under `/usr`, readers get system read access only to `/usr/bin`, `/usr/lib`, `/usr/libexec` and `/usr/share`, so `/usr/local` stays private unless the host grants it separately.
+`systemFolders` lists what every command may read of the system.
+Under `/usr` that is only `bin`, `sbin`, `lib`, `libexec` and `share`, so `/usr/local` stays private unless the host grants parts of it.
 The run's temporary folder (`TMPDIR`) must be separate from those folders and is the only writable tree outside `/dev`.
 Reader paths supplied by the host must be outside `/dev`.
 Under `/dev`, readers can read `null`, `zero`, `random`, `urandom` and the `fd` tree and write only to `null`, `tty` and the `fd` tree.

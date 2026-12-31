@@ -58,16 +58,13 @@ test("both profiles deny process arguments and restrict process info to the same
   expect(rules(machineProfile({ ...spec, localPorts: [], reader: {} }))).toEqual(expected);
 });
 
-test("only readers limit system reads under /usr to the directories needed by tools", () => {
-  expect(machineProfile(spec)).toContain('(subpath "/usr")');
-  const profile = machineProfile({ ...spec, localPorts: [], reader: {} });
-  const reads = profile.split("\n").filter((line) => line.includes("file-read"));
-  expect(reads.join(" ").match(/\(subpath "\/usr[^"]*"\)/g)).toEqual([
-    '(subpath "/usr/bin")',
-    '(subpath "/usr/lib")',
-    '(subpath "/usr/libexec")',
-    '(subpath "/usr/share")',
-  ]);
+test("system reads under /usr are limited to the directories needed by tools, for writers and readers", () => {
+  for (const profile of [machineProfile(spec), machineProfile({ ...spec, localPorts: [], reader: {} })]) {
+    const reads = profile.split("\n").filter((line) => line.startsWith('(allow file-read* (literal "/")'));
+    expect(reads.join(" ").match(/\(subpath "\/usr[^"]*"\)/g)).toEqual(
+      ["bin", "sbin", "lib", "libexec", "share"].map((name) => `(subpath "/usr/${name}")`),
+    );
+  }
 });
 
 test("a reader has limited device access and no network, POSIX IPC or Mach lookup rules", () => {

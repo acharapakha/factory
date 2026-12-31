@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -10,105 +11,91 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
-import { endMarked, machineCommands } from "@acharapakha/factory-connectors/machine-seatbelt";
+import { endMarked, machineCommands, systemFolders } from "@acharapakha/factory-connectors/machine-seatbelt";
 import type { SessionHostOptions } from "@acharapakha/factory-features/session/activities/host";
 
 interface Settings {
   path: string;
   home: string;
   private: readonly string[];
+  /** Files and folders that the owner names in the project file. */
+  readable?: readonly string[];
+  homebrew?: readonly string[];
 }
 
 const real = realpathSync.native;
 const inside = (root: string, path: string) => root === "/" || path === root || path.startsWith(`${root}/`);
 const overlaps = (a: string, b: string) => inside(a, b) || inside(b, a);
+/** Homebrew without its `etc` and `var`, which hold service settings, keys, databases and logs. */
+const homebrewParts = "bin sbin lib libexec include share opt Cellar Caskroom Frameworks".split(" ");
 
-function directory(path: string) {
+function existing(path: string) {
   try {
-    if (isAbsolute(path) && statSync(path).isDirectory()) return real(path);
+    if (isAbsolute(path)) return real(path);
   } catch {
-    // An unavailable PATH entry gives no access.
+    // What is not there gives no access.
   }
 }
 
-// What Homebrew, Node, JDK, Go and Python installs need beside `bin`.
-const installParts = [
-  ..."bin sbin lib libexec include share opt Cellar Caskroom Frameworks".split(" "),
-  ..."conf jmods release src pkg go.env VERSION Resources Python".split(" "),
-];
-
-function toolInstall(parent: string) {
-  if (!directory(join(parent, "lib")) && !directory(join(parent, "libexec"))) return false;
-  try {
-    return [".git", "package.json", ".env"].every((name) => !lstatSync(join(parent, name), { throwIfNoEntry: false }));
-  } catch {
-    return false;
-  }
-}
-
-function tools(settings: Settings, root: string, reader: boolean) {
+// Only a fixed list and what the owner names is readable. Guessing what else belongs to a tool opened secrets.
+function grants(settings: Settings) {
   const home = real(settings.home);
   const hidden = [".ssh", ".claude", ".codex", ".gemini", ".factory"].map((name) => join(home, name));
-  const blocked = [...settings.private, ...hidden, root].map((path) => directory(path) ?? path);
-  const usr = reader ? ["/usr/bin", "/usr/lib", "/usr/libexec", "/usr/share"] : ["/usr"];
-  const system = ["/bin", "/sbin", "/System", ...usr];
-  const toolchains = new Set<string>();
-  function grant(path: string) {
-    if (inside(path, home) || inside("/dev", path) || /["\\\r\n]/.test(path)) return false;
-    if (blocked.some((p) => overlaps(p, path))) return false;
-    if (!system.some((p) => inside(p, path))) toolchains.add(path);
-    return true;
+  const blocked = [...settings.private, ...hidden].map((path) => existing(path) ?? path);
+  const closed = (path: string) =>
+    inside(path, home) || inside("/dev", path) || /["\\\r\n]/.test(path) || blocked.some((p) => overlaps(p, path));
+  const homebrew = (settings.homebrew ?? ["/opt/homebrew", "/usr/local"]).flatMap((prefix) =>
+    homebrewParts.flatMap((name) => {
+      // A link could stand for any other folder.
+      const part = join(prefix, name);
+      const secret = ["etc", "var"].map((folder) => existing(join(prefix, folder)) ?? join(prefix, folder));
+      return existing(part) === part && !closed(part) && !secret.some((p) => overlaps(p, part)) ? [part] : [];
+    }),
+  );
+  const named = (settings.readable ?? []).map((entry) => {
+    const path = existing(entry.startsWith("~/") ? join(home, entry.slice(2)) : entry);
+    if (!path || closed(path))
+      throw new Error(
+        `environment.readable: ${entry} can't be opened to commands. Name an existing file or folder that holds no login of the factory or its agents.`,
+      );
+    return path;
+  });
+  return { toolchains: [...new Set([...homebrew, ...named])], closed };
+}
+
+const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+
+// A tool in a closed folder would only be "not found". A stand-in of the same name says what to do instead.
+function standIn(folderPath: string, from: string, home: string) {
+  const parent = dirname(from);
+  const install = /^s?bin$/.test(basename(from)) && parent !== home && dirname(parent) !== home ? parent : from;
+  let names: string[];
+  try {
+    names = readdirSync(from);
+  } catch {
+    return;
   }
+  for (const name of names) {
+    const file = join(folderPath, name);
+    const tool = statSync(join(from, name), { throwIfNoEntry: false });
+    if (!/^[\w.+-]+$/.test(name) || !tool?.isFile() || !(tool.mode & 0o111) || existsSync(file)) continue;
+    const text = `${name} is in ${from}, which commands can't read. Name ${install} in environment.readable in the project file.`;
+    writeFileSync(file, `#!/bin/sh\necho ${quoted(text)} >&2\nexit 126\n`, { mode: 0o500 });
+  }
+}
+
+/** The command PATH: the readable entries of the runner's PATH in their order, then the stand-ins. */
+function commandPath(settings: Settings, { toolchains, closed }: ReturnType<typeof grants>, missing: string) {
+  const readable = [...systemFolders, ...toolchains];
   const entries: string[] = [];
   for (const entry of settings.path.split(delimiter)) {
-    const path = directory(entry);
-    if (!path || path.includes(delimiter) || (reader && path === "/usr")) continue;
-    const parent = dirname(path);
-    // A direct child of home can hold credentials alongside bin, as in ~/.cargo.
-    const tree =
-      /^s?bin$/.test(basename(path)) &&
-      !["/", "/usr", home].includes(parent) &&
-      dirname(parent) !== home &&
-      (directory(join(parent, "var")) || toolInstall(parent));
-    if (!grant(path)) continue;
-    entries.push(path);
-    if (!tree) continue;
-    // The install itself can hold service settings, tokens, databases and logs, so only its tool parts open.
-    const etc = directory(join(parent, "etc"));
-    const closed = [etc, directory(join(parent, "var"))].filter((folder) => folder !== undefined);
-    for (const name of installParts) {
-      try {
-        // A link could stand for any other folder, such as a project's `conf -> config`.
-        const part = join(parent, name);
-        if (real(part) === part && !closed.some((folder) => overlaps(folder, part))) grant(part);
-      } catch {
-        // This install has no such part.
-      }
-    }
-    if (!etc) continue;
-    try {
-      for (const name of readdirSync(etc)) {
-        if (name !== "ca-certificates" && !name.startsWith("openssl")) continue;
-        const tls = join(etc, name);
-        if (directory(tls) !== tls) continue;
-        if (name === "ca-certificates") {
-          grant(tls);
-          continue;
-        }
-        // OpenSSL keeps private keys beside these public files.
-        for (const part of ["certs", "cert.pem", "openssl.cnf"]) {
-          const item = join(tls, part);
-          const info = lstatSync(item, { throwIfNoEntry: false });
-          if ((part === "certs" ? info?.isDirectory() : info?.isFile()) && real(item) === item) grant(item);
-        }
-      }
-    } catch {
-      // Tools still run without the certificates of this install.
-    }
+    const path = existing(entry);
+    if (!path || path.includes(delimiter) || !statSync(path).isDirectory()) continue;
+    if (readable.some((p) => inside(p, path))) entries.push(path);
+    // A login or factory folder is never suggested.
+    else if (!closed(path)) standIn(missing, path, real(settings.home));
   }
-  const java = directory("/Library/Java");
-  if (java) grant(java);
-  return { PATH: entries.join(delimiter), toolchains: [...toolchains] };
+  return [...entries, missing].join(delimiter);
 }
 
 function folder(path: string) {
@@ -129,6 +116,7 @@ export function machineHost(
   deps = { machineCommands, endMarked },
 ): NonNullable<SessionHostOptions["machine"]> {
   const opened = new Map<string, ReturnType<typeof machineCommands>[]>();
+  const granted = grants(settings);
   return {
     async open({ workspace, skills, scratch, kept, env, proxyPort }) {
       const reader = kept === undefined ? undefined : { kept: join(real(dirname(kept)), basename(kept)) };
@@ -138,7 +126,9 @@ export function machineHost(
       const home = folder(join(root, "home"));
       const cache = folder(join(root, "cache"));
       const temp = reader ? mkdtempSync(join(root, "reader-")) : folder(join(root, "temp"));
-      const { PATH, toolchains } = tools(settings, root, reader !== undefined);
+      const missing = folder(join(root, "missing"));
+      const PATH = commandPath(settings, granted, missing);
+      const toolchains = [...granted.toolchains, missing];
       const id = randomUUID();
       const marker = join(root, `marker-${id}`);
       createMarker(marker);

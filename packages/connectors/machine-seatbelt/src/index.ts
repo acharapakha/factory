@@ -14,9 +14,9 @@ import type {
   ExecHandle,
   ExecSpec,
 } from "@acharapakha/factory-ports/container-runtime";
-import { inside, type MachineSpec, machineProfile } from "./profile.ts";
+import { inside, type MachineSpec, machineProfile, systemFolders } from "./profile.ts";
 
-export { type MachineSpec, machineProfile };
+export { type MachineSpec, machineProfile, systemFolders };
 
 const sandbox = "/usr/bin/sandbox-exec";
 const python = "/usr/bin/python3";
