@@ -294,12 +294,12 @@ export function instanceProjects({
   };
 
   function answer(entry: Entry): RequestProjectResult {
-    const { requestId, name, since } = entry.request;
+    const { requestId, name, since, internet = "listed" } = entry.request;
     const publication = readiness.publication();
     const state = stateOf(entry, publication ?? nothing);
     // Without the launcher's word the project may be running, even if the launcher itself has died.
     if (state === "down" && !publication) throw unavailable();
-    return { requestId, name, state, since: entry.state?.since ?? since };
+    return { requestId, name, state, since: entry.state?.since ?? since, internet };
   }
 
   async function keep(
@@ -307,6 +307,7 @@ export function instanceProjects({
     caller: ClientPrincipal,
     input: RequestProjectInput,
     name: string,
+    internet: "open" | "listed",
     checkLogin: CheckCommand | undefined,
   ) {
     const { requestId, ...details } = input;
@@ -322,7 +323,7 @@ export function instanceProjects({
     if (closedBecause(readiness.publication())) throw unavailable();
     if (entriesIn(folder).filter(unfinished).length >= MAX_UNFINISHED) throw unavailable();
     const since = new Date().toISOString();
-    const { status, request } = await store(folder, { ...identity, ...details, name, since });
+    const { status, request } = await store(folder, { ...identity, ...details, name, since, internet });
     if (status === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
     return answer({ request, state: undefined });
   }
@@ -333,11 +334,13 @@ export function instanceProjects({
     if (!(await mayAsk(caller))) return undefined;
     await check?.();
     if (!validateRequestProjectInput(input)) throw new OperationProblem("invalid_request");
-    if (input.allowedHosts !== undefined && (isChat(caller) || !caller.verifiedOwnerChannel)) return undefined;
+    const mayGrantHosts = caller.verifiedOwnerChannel && !isChat(caller);
+    if (input.allowedHosts !== undefined && !mayGrantHosts) return undefined;
+    const internet = mayGrantHosts && input.allowedHosts === undefined ? "open" : "listed";
     const name = input.name ?? nameOf(input.repository);
     if (!name) throw new OperationProblem("invalid_request");
     if (!folder) throw unavailable();
-    const next = last.then(() => keep(folder, caller, input, name, checkLogin));
+    const next = last.then(() => keep(folder, caller, input, name, internet, checkLogin));
     last = next.catch(() => {});
     return next.catch((error: unknown) => {
       // What the file system says can name a private path.

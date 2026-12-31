@@ -335,7 +335,7 @@ describe("project requests", () => {
 
   it("a change is kept like a request to add a project, and must name something to change", async () => {
     if (!validateProjectId(projectId)) expect.unreachable();
-    const { repository: _repository, linearTeam: _team, ...identity } = request;
+    const { repository: _repository, linearTeam: _team, internet: _internet, ...identity } = request;
     const change: ProjectRequest = { ...identity, change: { projectId, linearTeams: ["Docs", "Web"], effort: "low" } };
     if ((await store(folder, change)).status !== "stored") expect.unreachable();
     if ((await store(folder, { ...change, since: new Date().toISOString() })).status !== "existing")
