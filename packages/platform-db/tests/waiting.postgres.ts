@@ -299,6 +299,11 @@ describe("a waiting ticket", () => {
     );
     await t.answer("urn:factory:human-desk:HumanReportRef:1", "step", { stepId: "step", reportId: "report" });
     expect(await t.look(step)).toBe("answer");
+    await started(t, { stageId: "investigate", traversalId: "traversal-one", traversalSeq: 2 });
+    await sweep(t);
+    expect(await readTogether(t.context, async (read) => (await read.standstills([t.itemId])).get(t.itemId))).toBe(
+      "lost",
+    );
     await t.asOwner("update public.step_reports set disposition='accepted',sequence=1");
     expect(await t.look(step)).toBeNull();
   });

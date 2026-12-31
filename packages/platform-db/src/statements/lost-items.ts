@@ -103,7 +103,8 @@ export const restart = declare<[string, string], boolean>(
 // Recheck under the item and run locks before stopping anything.
 export const heldForOwner = declare<[string, readonly RunId[]], "held" | "expired">(
   "callback",
-  `select false as expired from public.human_steps where item_id=$1 and outcome is null
+  `select exists(select from public.step_reports r where r.step_id=s.step_id and r.disposition='pending') as expired
+   from public.human_steps s where s.item_id=$1 and s.outcome is null
    union all select wait_until<=statement_timestamp() from public.asks where run_id=any($2) and open
    union all select false from public.run_fences where run_id=any($2) and run_state->>'tag' in ('stopped','awaiting_approval')
    order by expired limit 1`,
