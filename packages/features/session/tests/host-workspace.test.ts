@@ -10,13 +10,13 @@ import { git } from "./git.ts";
 import { askTools, closeHostFixtures, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 /** A run whose agent committed one change. */
-function changed(second = "second") {
+function changed(second = "second", filename = "file") {
   const f = fixtureHost();
   mkdirSync(f.workspace);
   git(f.workspace, "init", "--template=", "--initial-branch=work");
   function commit(body: string) {
-    writeFileSync(join(f.workspace, "file"), body);
-    git(f.workspace, "add", "file");
+    writeFileSync(join(f.workspace, filename), body);
+    git(f.workspace, "add", filename);
     git(f.workspace, "commit", "-qm", "change");
     return git(f.workspace, "rev-parse", "HEAD");
   }
@@ -534,7 +534,10 @@ describe("host workspace", () => {
   it("a held change names only the rule and a clean filename in the log and journal", async () => {
     for (const mode of ["clean", "flagged", "suffix"]) {
       const unsafe = mode !== "clean";
-      const f = changed(mode === "suffix" ? "key = invented-42\nkey = invented-FILE" : "key = invented-42");
+      const f = changed(
+        mode === "suffix" ? "key = invented-42\nkey = invented-file" : "key = invented-42",
+        mode === "suffix" ? "FILE.ts" : "file",
+      );
       const output = f.options.output;
       f.options.output = (receipt) => ({
         ...output(receipt),

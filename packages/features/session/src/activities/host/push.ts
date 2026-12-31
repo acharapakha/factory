@@ -426,7 +426,8 @@ function repeatsPath(path: string, found: string) {
   for (let i = 0; i + 6 <= name.length; i++) {
     if (found.includes(name.slice(i, i + 6))) return true;
   }
-  return name.split("/").some((segment) => segment.length < 6 && found.includes(segment));
+  if (name.split("/").some((segment) => segment.length < 6 && found.includes(segment))) return true;
+  return name.split(/[^a-z0-9]+/).some((piece) => piece.length >= 4 && found.includes(piece));
 }
 
 async function scanPush(
