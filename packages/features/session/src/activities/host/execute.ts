@@ -31,7 +31,8 @@ export const WORKSPACE_TOOLS = WORKSPACE_TOOL_NAMES.map(sandboxTool);
 export class RuntimeLoss extends Error {
   readonly classification: TurnLoss["errorClass"];
   constructor(kind: TurnLoss["errorClass"], detail: string) {
-    super(REASON_CODE.test(detail) ? detail : "runtime_error");
+    // Only the host can report a stop.
+    super(detail !== "stopped" && REASON_CODE.test(detail) ? detail : "runtime_error");
     this.classification = kind;
   }
 }

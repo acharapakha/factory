@@ -173,7 +173,10 @@ The `runState` query reports the current run state tag.
 The `slotHeldBy` query names the runs that hold the slot this one waits for.
 
 An agent turn interrupted by worker shutdown follows the same journal and fence recovery as a timed-out turn.
+Worker shutdown and a stop recorded by the host cost no recovery, but a heartbeat timeout alone still counts.
+On the runner's stop signal, `stopping()` marks prepared attempts so that a turn still on the queue can tell a stop from a crash.
 Other run activities that exhaust their retries with `WorkerShutdown` are scheduled again with the same input.
+When the host has already issued or closed the attempt and cannot repeat preparation, the workflow tries once with a fresh fence.
 A new turn that meets a stranded reservation waits up to sixty times for five seconds before returning the conflict.
 Patch markers preserve the previous behaviour when replaying earlier history.
 

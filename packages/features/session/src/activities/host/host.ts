@@ -72,6 +72,7 @@ export async function createSessionHost(options: SessionHostOptions) {
   const observe = host.observer && observations(host.observer);
   const fresh = freshStarts(host);
   const runs = new Map<string, Run>();
+  let stopping = false;
   const occupied = new Set<Run>();
   const reproductions = queue();
   /** A reproduction takes a place like a session. It has no run, and it ends by itself. */
@@ -229,6 +230,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (!p) {
         requireHost(logicalTurn.projectId === host.projectId, "receipt_mismatch");
         const result = await sealed();
+        if (!result && (await read(attemptPath(root, fence))) === "stopped") throw new Refusal("stopped");
         requireHost(result, "turn_lost");
         const authorized = await host.readTurn(structuredClone(request));
         requireHost(isDeepStrictEqual(authorized.execution, request), "attempt_superseded");
@@ -343,6 +345,10 @@ export async function createSessionHost(options: SessionHostOptions) {
       // The owner or deadline can still interrupt while the program closes, a tool finishes or work is captured.
       if (stall && stop.aborted) loss = lossOf(interruption(stop), started);
       const stopped = loss.reason === "stopped";
+      // The SDK also cancels a late activity whose heartbeat expired. Only an explicit stop is free.
+      const cancel = stop.reason;
+      if (stopped && cancel instanceof CancelledFailure && !["CANCELLED", "WORKER_SHUTDOWN"].includes(cancel.message))
+        loss = lossOf(new Refusal(cancel.message === "TIMED_OUT" ? "deadline" : "turn_lost"), started);
       // Whatever else went wrong would let the run try again. After a stop, only the journal tells this.
       if (owned && p?.exposed.aborted) loss = lossOf(p.exposed.reason, started);
       let recorded = false;
@@ -359,7 +365,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (carried) fresh.keep(request.fence.runId, carried);
       // Cleanup already in progress leaves its pending resources for teardown.
       const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
-      if (stopped) {
+      if (stopped && p) {
         const cancelled = new CancelledFailure("stopped");
         cancelled.stack = "stopped";
         throw cancelled;
@@ -434,7 +440,14 @@ export async function createSessionHost(options: SessionHostOptions) {
         return check.probe(request);
       }),
     ),
-    implementActivity("session.provision.v1", (request) => inRun(request.runId, (run) => provision(run, request))),
+    implementActivity("session.provision.v1", async (request) => {
+      const result = await inRun(request.runId, (run) => provision(run, request));
+      // The draining worker cannot hand out a session. Let Temporal retry on the next worker.
+      const reason = asyncLocalStorage.getStore()?.cancellationSignal.reason;
+      if (reason instanceof CancelledFailure && reason.message === "WORKER_SHUTDOWN") throw reason;
+      if (stopping) throw failure("WorkerShutdown");
+      return result;
+    }),
     implementActivity("session.runTurn.v1", async (request) => {
       const record = journal(root, request);
       const usage = attemptUsage(host, request, record.journalId, send);
@@ -650,6 +663,15 @@ export async function createSessionHost(options: SessionHostOptions) {
 
   return {
     activities,
+    async stopping() {
+      stopping = true;
+      // A turn still on the queue has no activity to cancel and no journal. Keep the stop with its issued token.
+      await Promise.all(
+        Array.from(runs.values(), async ({ active }) => {
+          if (active) await replace(attemptPath(root, active.receipt), "stopped");
+        }),
+      );
+    },
     observeAgents,
     retryUsage,
     needsProbe: (profileId: string) => !!profiles.get(profileId)?.probe,

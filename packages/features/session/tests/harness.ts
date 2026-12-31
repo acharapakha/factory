@@ -324,9 +324,14 @@ function timingSink(intervals: RunInterval[]) {
 
 export class Lab {
   env!: MemoryTemporal;
-  async open() {
-    const path = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
-    this.env = new MemoryTemporal(await workflowBundle(path, [path]), activityNames);
+  private path = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
+  async open(legacy = false) {
+    const previous = fileURLToPath(new URL("./pre-stop-patch.ts", import.meta.url));
+    const bundle = await workflowBundle(this.path, [this.path], legacy ? ["./stop-patch.ts", previous] : undefined);
+    this.env = new MemoryTemporal(bundle, activityNames);
+  }
+  async replayWithCurrent(workflowId: string, runId: string) {
+    await this.env.replayWithBundle(workflowId, runId, await workflowBundle(this.path, [this.path]), activityNames);
   }
   handle(f: ReturnType<typeof fixture>) {
     return this.env.client.workflow.getHandle(`run/${f.start.runId}`);
@@ -397,9 +402,9 @@ export class Lab {
 export const lab = new Lab();
 
 /** Isolate runs that continue as new. */
-export async function ownLab() {
+export async function ownLab(legacy = false) {
   const own = new Lab();
-  await own.open();
+  await own.open(legacy);
   cleanups.defer(() => own.env.teardown());
   return own;
 }

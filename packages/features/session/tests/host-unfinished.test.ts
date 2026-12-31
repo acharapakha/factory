@@ -73,7 +73,7 @@ function writer(root?: string, target = execution, base = revision, provider?: s
     ignoredBytes: 0,
     rejectPatch: false,
     skipPatch: false,
-    rejectTree: false,
+    rejectTree: "",
     conflicts: false,
     ignoresNew: false,
   };
@@ -146,7 +146,8 @@ function writer(root?: string, target = execution, base = revision, provider?: s
       const { tracked, added, untouched } = JSON.parse(Buffer.from(stdin as Uint8Array).toString());
       if (engine.rejectTree) {
         writeFileSync(file, "incomplete recovery");
-        exitCode = 1;
+        exitCode = 128;
+        error = engine.rejectTree;
       } else {
         engine.conflicts = argv[6] !== base;
         writeFileSync(file, engine.conflicts && argv[4].includes("git merge-file") ? markedEdit : tracked);
@@ -763,12 +764,18 @@ describe("unfinished writer work", () => {
 
     const next = writer(first.root, retry);
     next.engine.rejectPatch = true;
-    next.engine.rejectTree = true;
+    next.engine.rejectTree =
+      "private content\nfatal: Unable to create '/private/a file/index.lock': File exists.\nprivate context";
     const nextHost = await next.open();
     expect(await nextHost.calls["session.provision.v1"](next.receipt)).toMatchObject({
       variant: "provision_failed",
       failingCheck: "unfinished_work_unusable",
     });
+    expect(next.advice.join(" ")).toContain("fatal: Unable to create <path>: File exists.");
+    next.engine.rejectTree = "error: unable to unlink old /private/a file: Device or resource busy\nfatal: private";
+    await nextHost.calls["session.provision.v1"](next.receipt);
+    expect(next.advice.join(" ")).toContain("error: unable to unlink old <path>: Device or resource busy");
+    expect(next.advice.join(" ")).not.toContain("private");
     await nextHost.end();
     const [kept] = next.kept();
     expect(kept).toBeDefined();

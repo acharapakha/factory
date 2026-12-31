@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import type { JournalRequest } from "@acharapakha/factory-contracts";
+import { Context } from "@temporalio/activity";
 import { ApplicationFailure, CancelledFailure } from "@temporalio/workflow";
 import {
   askFirst,
@@ -53,6 +54,95 @@ describe("run recovery", () => {
   beforeAll(() => lab.open());
 
   afterAll(() => lab.env.teardown());
+
+  it("replays an open history that already charged a shutdown against the limit", async () => {
+    const old = await ownLab(true);
+    const f = fixture();
+    f.snapshot.values["run.max_recoveries"] = 0;
+    endTurnByStop(f, async () => {});
+    f.fakes["session.runTurn.v1"] = async (i) => {
+      f.executions.push(i);
+      throw ApplicationFailure.nonRetryable("shutdown", "WorkerShutdown");
+    };
+    let replayed = false;
+    f.hooks.transition = async ({ toState }) => {
+      if (toState !== "failed") return;
+      const execution = Context.current().info.workflowExecution;
+      if (!execution) expect.unreachable();
+      await old.replayWithCurrent(execution.workflowId, execution.runId);
+      replayed = true;
+    };
+    expect((await old.run(f)).result).toMatchObject({ cause: "recovery_exhausted" });
+    expect(replayed).toBe(true);
+  });
+
+  it("replays an open run across worker stops without spending a recovery", async () => {
+    const f = fixture();
+    f.snapshot.values["run.max_recoveries"] = 0;
+    f.fakes["session.runTurn.v1"] = async (i) => {
+      if (f.executions.push(i) === 1) throw ApplicationFailure.nonRetryable("shutdown", "WorkerShutdown");
+      await lab.env.replay(lab.handle(f).workflowId);
+      if (f.executions.length === 2)
+        throw ApplicationFailure.nonRetryable("lost", "turn_lost", {
+          kind: "runtime_error",
+          errorClass: "transient",
+          submissionPhase: "before_input",
+          reason: "stopped",
+        });
+      return completion(i);
+    };
+    f.fakes["session.readJournal.v1"] = async ({ projectId, runId, logicalTurn }) => {
+      // The first loss is already in history, but the recovery decision is still ahead.
+      await lab.env.replay(lab.handle(f).workflowId);
+      return { variant: "missing", projectId, runId, logicalTurn };
+    };
+    expect((await lab.run(f)).result.variant).toBe("completed");
+    expect(f.executions.map((i) => i.fence.generation)).toEqual([1, 2, 3]);
+  });
+
+  for (const reason of ["stopped", "host_failure"]) {
+    it(`a heartbeat timeout respects the journal loss ${reason}`, async () => {
+      const f = fixture();
+      f.snapshot.values["run.max_recoveries"] = 0;
+      endTurnByStop(f, async () => {}, reason);
+      f.fakes["session.runTurn.v1"] = async (i) => {
+        if (f.executions.push(i) === 1) await lab.env.sleep("31s");
+        return completion(i);
+      };
+      const { result } = await lab.run(f);
+      expect(result.variant).toBe(reason === "stopped" ? "completed" : "failed");
+    });
+  }
+
+  for (const repeated of [false, true])
+    it(`replaces an interrupted preparation under a new fence (repeated refusal: ${repeated})`, async () => {
+      const f = fixture();
+      loseTurn(f, false);
+      const provision = f.fakes["session.provision.v1"];
+      if (!provision) expect.unreachable();
+      const generations: number[] = [];
+      f.fakes["session.provision.v1"] = async (i) => {
+        generations.push(i.generation);
+        if (generations.length === 2) throw ApplicationFailure.nonRetryable("shutdown", "WorkerShutdown");
+        if (generations.length === 3 || (repeated && generations.length === 4))
+          return {
+            variant: "provision_failed",
+            failingCheck: "turn_lost",
+            problem: {
+              type: "urn:factory:problem:invalid_request",
+              title: "Refused",
+              status: 400,
+              code: "invalid_request",
+              retryable: false,
+              correlationId: "refused",
+            },
+          };
+        return provision(i);
+      };
+      if (repeated) expect(await unproven(f)).toMatchObject({ cause: "recovery_exhausted" });
+      else expect((await lab.run(f)).result.variant).toBe("completed");
+      expect(generations).toEqual([1, 2, 2, 3]);
+    });
 
   // Why: a checkpoint won by another writer carries the next objective even after empty disclosure or loss.
   for (const lost of [true, false])

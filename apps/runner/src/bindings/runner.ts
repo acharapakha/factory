@@ -411,9 +411,18 @@ export async function runRunner(
 ) {
   await using lifetime = new AsyncDisposableStack();
   const checks = await checkReports(settings.live, config.projectIds, report);
-  const { stop, connected } = reporting(checks);
+  const { stop: withdraw, connected } = reporting(checks);
+  const hosts: (() => Promise<void>)[] = [];
+  let recorded: Promise<unknown> | undefined;
+  const stop = () => {
+    void withdraw();
+    recorded ??= Promise.allSettled(hosts.map((notify) => notify()));
+  };
   try {
-    const registrations = await hostRegistrations(config, settings, report, checks, lifetime, dependencies);
+    const registrations = await hostRegistrations(config, settings, report, checks, lifetime, {
+      ...dependencies,
+      session: { ...dependencies.session, onStop: (notify) => hosts.push(notify) },
+    });
     const served = registrations.map(({ projectId }) => projectId);
     // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
     process.once("SIGINT", stop);
@@ -428,7 +437,7 @@ export async function runRunner(
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
-    await stop();
+    await Promise.all([withdraw(), recorded]);
   }
 }
 
