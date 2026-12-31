@@ -1,11 +1,13 @@
 import { afterEach, expect, it } from "bun:test";
+import { validateItemId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { type IntakeOptions, intakeActivities } from "@acharapakha/factory-features/intake/activities";
 import { readTicket } from "@acharapakha/factory-features/intake/api";
 import { messagingActivities } from "@acharapakha/factory-features/messaging/activities";
 import { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
-import { readRunEvidence, submitIntake } from "@acharapakha/factory-platform-db";
-import { clean, closeLiveProjects, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
+import { retroObjective } from "@acharapakha/factory-features/session/api";
+import { RETRO_SOURCE, readRunEvidence, submitIntake } from "@acharapakha/factory-platform-db";
+import { clean, closeLiveProjects, openProject, startRun, untrusted } from "@acharapakha/factory-platform-db/live-run";
 import type { ArtifactStore } from "@acharapakha/factory-ports/artifact-store";
 
 afterEach(closeLiveProjects);
@@ -176,4 +178,100 @@ it("a refused task is put together anew with the ticket text that the tracker ha
     expect(await other({ ...refresh, effectSeq: 11 }).catch((error: Error) => error.message)).toBe(end);
   }
   expect(await count()).toEqual(before);
+});
+
+// Why: one sensitive ticket used to mark the whole text of a retro, so its first turn was refused and it stood still.
+it("a retro beside a sensitive ticket gets its first turn, and the marks of what was left out would refuse it", async () => {
+  const project = await openProject();
+  const { projectId, context, actor } = project;
+  const stored = new Map<string, Uint8Array>();
+  const files: Pick<ArtifactStore, "put" | "get"> = {
+    async put(projectId, bytes) {
+      const digest = digestBytes(bytes);
+      stored.set(digest, bytes);
+      return { ok: true, value: { projectId, digest, size: bytes.length } };
+    },
+    async get(projectId, digest) {
+      const value = stored.get(digest);
+      return value ? { ok: true, value } : { ok: false, error: { kind: "not_found", projectId, digest } };
+    },
+  };
+  const now = Date.parse("2026-01-12T00:00:00.000Z");
+  const sensitive = { ...untrusted("hidden-3"), sensitive: true, sSources: ["hidden-3"] };
+  const ended = (key: string, labels = untrusted(key)) => {
+    if (!validateItemId(key)) expect.unreachable();
+    return {
+      projectId,
+      itemId: key,
+      ticket: key,
+      key,
+      labels,
+      status: "failed" as const,
+      endReason: "spend_limit",
+      startMs: now - 7_200_000,
+      endMs: now - 3_600_000,
+      timing: { intervals: [], turns: [] },
+      attempts: [{ counts: { newInputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 1 } }],
+      returns: [],
+      joins: 0,
+      summary: null,
+    };
+  };
+  const objective = await retroObjective(
+    [ended("EX-1"), ended("EX-2"), ended("hidden-3", sensitive)],
+    now,
+    async () => null,
+  );
+  const intake = intakeActivities({
+    context,
+    producer: actor,
+    files,
+    updateSource: async () => ({ ok: true, value: { repository: "repo", baseRevision: "a".repeat(40) } }),
+    currentTicket: async () => null,
+  });
+  const messaging = messagingActivities({ context, files });
+  const client = await project.openAsClient();
+  const firstTurn = async (name: string, objective: Parameters<typeof submitIntake>[2]["ticket"]["objective"]) => {
+    const receipt = await submitIntake(
+      client,
+      {
+        commandId: name,
+        operationName: "SubmitIntake",
+        target: name,
+        preconditions: {},
+        payload: { ticketRef: name },
+        originalSchemaId: "urn:factory:intake:SubmitIntake:1",
+        causation: { variant: "root", correlationId: name },
+        servingBuild: "test",
+      },
+      {
+        connectorInstanceId: RETRO_SOURCE,
+        sourceObjectId: name,
+        ticket: { identifier: name, objective },
+        workType: "retro",
+      },
+      () => ({ ok: true, value: { itemId: `item-${name}` } }),
+      () => ({ code: "invalid_request", recovery: { variant: "none" } }),
+    );
+    const intakeId = receipt.resultingRef?.provenanceRef ?? "";
+    expect(await intake["intake.prepareAdmission.v1"]({ projectId, intakeId })).toStrictEqual({ variant: "admit" });
+    const { logicalTurn, fence } = await startRun(project, name);
+    const batch = await messaging["messaging.bindBatch.v1"]({ logicalTurn, fence });
+    if (batch.variant !== "objective_only") expect.unreachable();
+    const shown = await messaging["messaging.present.v1"]({ logicalTurn, fence, batchId: batch.batchId });
+    if (shown.variant !== "objective_only") expect.unreachable();
+    return new TextDecoder().decode(stored.get(shown.turnContentDigest));
+  };
+
+  const shown = await firstTurn("retro-1", objective);
+  expect(shown).toContain("EX-1");
+  expect(shown).toContain('omittedSensitive\\":{\\"items\\":1');
+  expect(shown).not.toContain("hidden-3");
+
+  await project.asOwner("update public.items_projection set status='closed' where item_id='item-retro-1'");
+  const labels = { ...sensitive, uSources: [...objective.labels.uSources, ...sensitive.uSources].sort() };
+  await expect(firstTurn("retro-2", { ...objective, labels })).rejects.toMatchObject({
+    nonRetryable: true,
+    details: ["unsafe"],
+  });
 });

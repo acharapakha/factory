@@ -279,7 +279,7 @@ describe("retro", () => {
     expect(labels).toStrictEqual({ untrusted: true, sensitive: false, uSources: ["factory-retro"], sSources: [] });
     expect(text).not.toContain("hidden");
     const data = JSON.parse(text.split("\n")[1] ?? "");
-    expect(data.omittedSensitive).toEqual({ items: 1, summaries: 1, objections: 0, suggestionTitles: 1 });
+    expect(data.omittedSensitive).toEqual({ items: 1, summaries: 1, objections: 1, suggestionTitles: 1 });
     expect(data.lastWeek.addedLines).toEqual({ value: 5, tries: 1 });
     expect(data.tickets).toEqual([]);
     expect(data.suggestions).toEqual([{ id: "retro.1", state: "done", number: "returns", before: 2, after: 1 }]);
@@ -309,7 +309,7 @@ describe("retro", () => {
     expect(objective.text).not.toMatch(/hidden|Objection to EX-2/);
     expect(objective.nothingReadable).toBeUndefined();
     const data = JSON.parse(objective.text.split("\n")[1] ?? "");
-    expect(data.omittedSensitive).toEqual({ items: 1, summaries: 0, objections: 1, suggestionTitles: 0 });
+    expect(data.omittedSensitive).toEqual({ items: 1, summaries: 0, objections: 2, suggestionTitles: 0 });
     expect(data.tickets.map(({ key }: { key: string }) => key)).toEqual(["EX-1", "EX-2"]);
     expect(data.lastWeek.tries).toBe(3);
 

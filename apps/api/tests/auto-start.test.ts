@@ -302,6 +302,7 @@ describe("auto start", () => {
     ["retro-empty", "a retro needs an ended ticket"],
     ["retro-existing", "a stored retro takes the day's turn even after the starter has restarted"],
     ["retro-no-new-end", "a new day needs a ticket that ended after the last retro started"],
+    ["retro-cancelled-later", "a retro that was cancelled after its agent had begun has looked at the tickets"],
   ] as const) {
     it(title, async () => {
       const { events } = await run(mode, [first], true);
@@ -323,6 +324,20 @@ describe("auto start", () => {
     });
     expect(objective.text).not.toContain("EX-0");
     expect(lines).toStrictEqual([started("EX-1"), started("EX-1")]);
+  });
+
+  it("a retro that was cancelled before its agent began leaves its tickets to the next day's", async () => {
+    const { events } = await run("retro-cancelled", [first], true);
+    expect(events.filter((event) => event.startsWith("submit retro"))).toStrictEqual(["submit retro-2026-01-05"]);
+  });
+
+  it("a retro that only has to end is offered again after a refusal", async () => {
+    const { events, lines } = await run("retro-sensitive-limited", [first], true);
+    expect(events.filter((event) => event.startsWith("submit retro"))).toStrictEqual([
+      "submit retro-2026-01-05",
+      "submit retro-2026-01-05",
+    ]);
+    expect(lines).toStrictEqual([started("EX-1"), refused(first, "quota_limited"), started("EX-1")]);
   });
 
   it("a refused retro is offered once and leaves the next ticket its turn", async () => {

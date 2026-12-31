@@ -274,7 +274,11 @@ ${quoteRetroData({ title, change, expect })}`,
                 ready,
                 passed,
               );
-              if (result.variant === "refused") report(result.reason);
+              if (result.variant === "refused") {
+                report(result.reason);
+                // This one only has to end, so it is offered again until it is taken.
+                if (objective.nothingReadable) delete known.retroDay;
+              }
             }
           }
         } catch {

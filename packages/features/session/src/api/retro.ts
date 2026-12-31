@@ -415,6 +415,12 @@ export async function retroObjective(
     if ((item.status === "delivered" || item.status === "closed") && item.summary && !item.summary.truncated)
       include(item.summary.labels, "summaries");
   }
+  const reviewsOf = async (itemId: string) => [(await objectionsOf(itemId)) ?? []].flat();
+  for (const { itemId, labels } of recent) {
+    if (!labels.sensitive) continue;
+    // Nothing of a sensitive ticket is quoted, so all its objections are missing, whatever their own labels say.
+    for (const { reasons } of await reviewsOf(itemId)) omittedSensitive.objections += reasons.length;
+  }
   const readable = recent.filter((item) => !item.labels.sensitive);
   const ranked = [...Map.groupBy(readable, ({ ticket }) => ticket).values()]
     .flatMap((tries) => {
@@ -431,9 +437,7 @@ export async function retroObjective(
     if (!latest) continue;
     const objections = [];
     for (const { itemId } of ordered) {
-      const reviews = await objectionsOf(itemId);
-      if (!reviews) continue;
-      for (const { labels, reasons } of Array.isArray(reviews) ? reviews : [reviews]) {
+      for (const { labels, reasons } of await reviewsOf(itemId)) {
         if (include(labels, "objections", reasons.length)) objections.push(...reasons);
       }
     }
@@ -474,7 +478,16 @@ export async function retroObjective(
   };
 }
 
-/** A daily objective needs a new ticket end, and can be offered only if the day's intake is absent. */
+/** Whether a retro ended before its agent reported any use, such as one that was refused and then cancelled. */
+async function neverBegan(read: Reads, { itemId, work: { item } }: Started) {
+  if (item?.status !== "cancelled" && item?.status !== "failed") return false;
+  return (await read.itemAttemptUsage(itemId)).every(({ counts }) => !counts);
+}
+
+/**
+ * A daily objective needs a ticket end after the last retro that began, and can be offered only if the day's intake is
+ * absent.
+ */
 export function readRetroObjective(
   context: ProjectContext,
   id: string,
@@ -492,7 +505,8 @@ export function readRetroObjective(
       const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
       if (connectorInstanceId === RETRO_SOURCE) {
         if (sourceObjectId === id) return null;
-        lastRetro = Math.max(lastRetro, Date.parse(intake.record.sourceEvent.observedAt));
+        const observed = Date.parse(intake.record.sourceEvent.observedAt);
+        if (observed > lastRetro && !(await neverBegan(read, start))) lastRetro = observed;
         continue;
       }
       const endMs = await endOf(read, start);
