@@ -31,7 +31,11 @@ The run's temporary folder (`TMPDIR`) must be separate from those folders and is
 Reader paths supplied by the host must be outside `/dev`.
 Under `/dev`, readers can read `null`, `zero`, `random`, `urandom` and the `fd` tree and write only to `null`, `tty` and the `fd` tree.
 The reader profile grants no device ioctls, POSIX shared memory or semaphores, or Mach service lookups.
-Readers require an empty `localPorts` list and cannot connect, bind or listen over TCP.
+Readers require an empty `localPorts` list and, without `testPorts`, cannot connect, bind or listen over TCP.
+`testPorts` lets a run listen on this computer and connect to every local port from 49152 to 65535, where the system puts a server that asks for port 0.
+It has no other way out, but every program that listens on such a port can be reached, not only the run's own.
+Seatbelt has no ranges, so each port is a rule of its own and compiling them delays each command by about three seconds.
+The host keeps its own services below 49152 or behind a secret.
 `checkMachine` returns a reason for unavailability or null after testing process discovery and termination.
 `machineCommands` exposes a subset of the container-runtime port for one run per instance.
 The first call to `exec` or `stop` binds the instance to a container ID and scope, and both operations refuse any other ID or scope.

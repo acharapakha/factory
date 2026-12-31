@@ -64,6 +64,10 @@ Owns host-runner process startup, the check of its environment, and binding host
   The command `PATH` keeps the readable entries of the runner's `PATH`.
   For each program in another entry a stand-in at the end of `PATH` fails with a sentence that says what to name.
   A recovery reader requires the parked workspace itself to be a directory and refuses a symbolic link in its place.
+  Test reproduction runs there too: the checkout is read-only, the run writes only its temporary folder and has no way out.
+  Each kind of run has its own switch for the ports of test servers, on for test reproduction and off for writers and recovery readers.
+  A run with the switch says at its start that programs listening on a port from 49152 up can be reached.
+  The launcher refuses a machine project when a port of the factory is that high.
   The writer and each recovery reader have separate process markers so a restarted runner can end them before removing their files.
 - **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
   A new sandbox reads its `allowedHosts`, or uses the legacy environment fallback if the field is absent.

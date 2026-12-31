@@ -94,10 +94,7 @@ test("writers and recovery readers share home and cache but each reader has its 
     apple: false,
     testPorts: false,
   });
-  // The range for test servers is for test runs alone.
   expect(write.testPorts).toBe(false);
-  await host.open({ ...f.input, kept, testPorts: true });
-  expect(f.specs.at(-1)?.testPorts).toBe(true);
   expect(read.env?.HTTPS_PROXY).toBeUndefined();
   expect(new Set(f.specs.map((s) => s.marker)).size).toBe(3);
   expect(new Set(f.specs.map((s) => s.temp)).size).toBe(3);
@@ -111,6 +108,14 @@ test("writers and recovery readers share home and cache but each reader has its 
     }
   }
   expect(f.calls).toEqual([]);
+});
+
+test("the range for test servers is off unless a run asks for it", async () => {
+  using f = fixture();
+  const host = machineHost(f.settings, f.deps);
+  await host.open(f.input);
+  await host.open({ ...f.input, kept: f.folder("kept"), testPorts: true });
+  expect(f.specs.map((s) => s.testPorts)).toEqual([false, true]);
 });
 
 test("a reader refuses a link or file in place of the parked workspace", async () => {

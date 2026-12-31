@@ -182,7 +182,13 @@ export async function openTestRunner(binding: Binding): Promise<TestRunner> {
     const open = { workspace: root, kept: root, scratch, skills, env: {}, testPorts: true };
     const { runtime, containerId } = await machine.open(open);
     // Compiling the port rules takes seconds, which the test's own limit must not pay.
-    return runTest((spec) => runtime.exec(containerId, scope, spec), root, "machine", options, 30_000);
+    return runTest(
+      ({ stopTimeoutMs: _, ...spec }) => runtime.exec(containerId, scope, spec),
+      root,
+      "machine",
+      options,
+      30_000,
+    );
   }
 
   async function run(revision: string, test: Candidate, signal?: AbortSignal) {
