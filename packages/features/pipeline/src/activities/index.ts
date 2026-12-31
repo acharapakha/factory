@@ -36,6 +36,7 @@ export { changeSize } from "@acharapakha/factory-domain/work";
 export { readHelperResult } from "./delegation.ts";
 export { readInterruption } from "./interruption.ts";
 export { workflowTiming } from "./timing.ts";
+export { ITEM_STATE, type WaitingState, waitsOf } from "./waiting.ts";
 export { assessChangeCheck, decideItemEnd, failedChangeCheck, isBigChange, keptStageRun, stageChange };
 
 export interface PipelineOptions {

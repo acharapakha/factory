@@ -121,6 +121,7 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   `GetWorkReason` gives the end reason or the current wait, including delayed starts and held ticket storage.
   `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks, the code host or an approval that no longer counts (`approval`), or (`resume`) for a person who lets its stopped run go on.
   Missing workflow history found by the sweep or a declined cancel at this revision takes precedence in `waitsFor` as `workflow_missing`.
+  A wait that the worker found to be in vain comes next, as `standstill` with the reason `answer`, `lost` or `unknown`.
   It reads the stored delivery, broker and slot records and asks the code host nothing.
   `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer.
   A review is over once the item has left its stage, also when its run broke.

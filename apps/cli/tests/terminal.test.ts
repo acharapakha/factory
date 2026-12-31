@@ -492,6 +492,13 @@ describe("terminal", () => {
     ]);
   });
 
+  it("a wait that ended without an answer says so and gives the cancel command", async () => {
+    const { run } = await setup("wait-lost");
+    const { stdout } = await run("--project", "proj-1", "status", "item-1");
+    expect(stdout).toStartWith("The work stands still. What it waited for has ended without an answer.\n");
+    expect(stdout).toMatch(/ {2}Request cancellation: .* --project proj-1 cancel item-1 --revision /);
+  });
+
   // Why: a copied command must not take up a newer revision on its own, even after a refusal.
   it("cancel sends the revision that was shown and shows the new status once refused", async () => {
     const { run, observed } = await setup("agent-at-work");

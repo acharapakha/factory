@@ -258,6 +258,130 @@ describe("WorkItemWorkflow", () => {
     });
   }
 
+  // Why: the brief stage takes no second brief once the owner has chosen, so recovered research must not go back there.
+  for (const publishing of [false, true])
+    it(`recovered research goes on ${publishing ? "publishing its approved plan" : "after its chosen brief"}`, async () => {
+      const { entry } = shippedType("research");
+      const plan = (id: string) => stage({ ...task(id), roleMode: "code" });
+      const checks: string[] = [];
+      let failed = publishing;
+      let revision = 4;
+      const current = await Lab.open();
+      try {
+        await current.item(
+          {
+            workDefinition: entry.definition,
+            stagePlans: { brief: plan("one"), investigate: plan("two"), review: stage() },
+            recovery: {
+              execution: "closed",
+              status: "running",
+              revision: 4,
+              effectSeq: 20,
+              manifestId: "manifest-1",
+              visit: { stageId: publishing ? "review" : "investigate", traversalSeq: 3, traversalId: "trv_lost" },
+              committedOutputs: publishing ? ["brief", "report"] : ["brief"],
+              publishing,
+            },
+          },
+          {
+            "pipeline.readRound.v1": async () => ({ status: "running", revision, denied: false }),
+            "pipeline.recordTransition.v1": async ({ itemId }) => ({ itemId, revision: ++revision, recordedAt: AT }),
+            "pipeline.assessStage.v1": async ({ requestId, planCheck, ...scope }) => {
+              checks.push(planCheck ? `${planCheck} ${scope.traversalId}` : scope.stageId);
+              if (!failed) {
+                failed = true;
+                return { variant: "finding", kind: "rejected", findingId: requestId, reasonRef: "invalid_report" };
+              }
+              return {
+                variant: "passed",
+                evidence: {
+                  ...scope,
+                  assessmentRef: requestId,
+                  outputs: [{ outputId: "report", outputRef: requestId }],
+                  checkpoints: [],
+                },
+              };
+            },
+          },
+          async (item) => {
+            expect((await item.result()).item.tag).toBe("closed");
+            expect(records(item).flatMap(({ enteredStage }) => enteredStage?.stageId ?? [])).toEqual(
+              publishing ? [] : ["investigate", "investigate"],
+            );
+            if (publishing) expect(checks).toEqual(["publication trv_lost"]);
+          },
+        );
+      } finally {
+        await current.env.teardown();
+      }
+    });
+
+  // Why: a choice stored after the workflow closed counts for that brief alone, and a failed try must not write another.
+  for (const counts of [false, true])
+    it(`recovered research applies the stored choice ${counts ? "only once" : "to its written brief"}`, async () => {
+      const { entry } = shippedType("research");
+      const plan = (id: string) => stage({ ...task(id), roleMode: "code" });
+      const checks: string[] = [];
+      const failures = new Set(counts ? [1] : [1, 3]);
+      let revision = 4;
+      const current = await Lab.open();
+      try {
+        await current.item(
+          {
+            workDefinition: entry.definition,
+            stagePlans: { brief: plan("one"), investigate: plan("two"), review: stage() },
+            recovery: {
+              execution: "closed",
+              status: "running",
+              revision: 4,
+              effectSeq: 20,
+              manifestId: "manifest-1",
+              visit: { stageId: "brief", traversalSeq: 1, traversalId: "trv_lost" },
+              committedOutputs: counts ? ["brief"] : [],
+              chosen: true,
+            },
+          },
+          {
+            "pipeline.readRound.v1": async () => ({ status: "running", revision, denied: false }),
+            "pipeline.recordTransition.v1": async ({ itemId }) => ({ itemId, revision: ++revision, recordedAt: AT }),
+            "pipeline.assessStage.v1": async ({ requestId, planCheck, ...scope }) => {
+              const brief = scope.stageId === "brief";
+              if (!planCheck) checks.push(brief ? `brief ${scope.traversalId}` : scope.stageId);
+              if (!planCheck && failures.has(checks.length))
+                return { variant: "finding", kind: "rejected", findingId: requestId, reasonRef: "invalid_report" };
+              return {
+                variant: "passed",
+                evidence: {
+                  ...scope,
+                  assessmentRef: requestId,
+                  outputs: [{ outputId: brief ? "brief" : "report", outputRef: requestId }],
+                  checkpoints: brief ? [{ checkpointId: "direction", evidenceRef: "decision" }] : [],
+                },
+              };
+            },
+          },
+          async (item) => {
+            expect((await item.result()).item.tag).toBe("closed");
+            expect(checks).toEqual([
+              ...(counts ? [] : ["brief trv_lost", "brief trv_lost"]),
+              "investigate",
+              "investigate",
+            ]);
+            expect(records(item).flatMap(({ enteredStage }) => enteredStage?.stageId ?? [])).toEqual([
+              "investigate",
+              "investigate",
+            ]);
+            expect(records(item).flatMap((r) => r.stageEvidence?.outputs.map((o) => o.outputId) ?? [])).toEqual([
+              ...(counts ? [] : ["brief"]),
+              "report",
+            ]);
+          },
+        );
+      } finally {
+        await current.env.teardown();
+      }
+    });
+
   // A signal only prompts a read. The stored choice must still reach the next stage if its signal is lost.
   it("research checks on signal and recovers a lost direction signal without shipping", async () => {
     const { entry } = shippedType("research");

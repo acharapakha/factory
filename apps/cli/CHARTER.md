@@ -91,6 +91,8 @@ On a refused environment build, status quotes the untrusted build output and inc
   The ticket’s spend report lists chat separately.
 - `factory ticket <ticket>` shows a ticket as a start would use it, with the digest for `start --seen`.
 - `factory list`, `factory status` and `factory waiting` mark open tickets with no active agent and no stored move for 30 minutes, with the time and the visible wait.
+- `factory list`, `factory status` and `factory waiting` say when a ticket waits in vain and why.
+  When the wait is over or can't be judged, `status` gives the command that cancels the item.
 - `factory list`, `factory status` and `factory waiting` show the next try time and reason as soon as a round retry is scheduled.
   `factory resume <item>` can start that try immediately.
   A scheduled retry also ends the polling of `status --wait` and `waiting --wait`.

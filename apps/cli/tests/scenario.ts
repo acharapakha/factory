@@ -513,6 +513,7 @@ function replies(scenario: string) {
         const known: Record<string, object> = {
           "missing-workflow": { pullRequest: { variant: "none" }, waitsFor: { kind: "workflow_missing" } },
           "run-stopped": { pullRequest: { variant: "none" }, waitsFor: { kind: "resume" } },
+          "wait-lost": { pullRequest: { variant: "none" }, waitsFor: { kind: "standstill", reason: "lost" } },
           "ci-wait": { pullRequest: { ...pull, url }, waitsFor: { kind: "checks", reason: "ci_never_started" } },
           "red-wait": {
             pullRequest: { ...pull, url },

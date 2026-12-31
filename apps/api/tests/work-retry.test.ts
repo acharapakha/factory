@@ -26,6 +26,7 @@ describe("work retry reads", () => {
       runs: [],
     });
     const missing = new Set<string>();
+    const still = new Map<string, string>();
     let last: object | undefined;
     const reads = {
       work,
@@ -43,6 +44,7 @@ describe("work retry reads", () => {
       itemEffects: async () => new Map(),
       waitingForSlot: async () => new Set(),
       missingWorkflows: async () => missing,
+      standstills: async () => still,
       repairWaits: async () => new Map(),
       lastReturns: async () => new Map(last ? [[itemId, last]] : []),
     } as unknown as db.Reads;
@@ -85,6 +87,12 @@ describe("work retry reads", () => {
       );
       const progress = withHost.get("GetWorkProgress");
       if (!progress) expect.unreachable();
+      const progressAlone = handlers.get("GetWorkProgress");
+      if (!progressAlone) expect.unreachable();
+      still.set(itemId, "lost");
+      const waitsFor = { kind: "standstill", reason: "lost" };
+      expect(await progressAlone(caller, {}, params)).toMatchObject({ waitsFor });
+      expect(await list(caller, {}, params)).toMatchObject({ items: [{ progress: { waitsFor } }] });
       for (const kind of ["plan_publication", "workflow_missing"]) {
         if (kind === "workflow_missing") missing.add(itemId);
         expect(await progress(caller, {}, params)).toMatchObject({ waitsFor: { kind } });

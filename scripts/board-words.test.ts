@@ -253,6 +253,8 @@ describe("board words", () => {
     const words: Readonly<Record<string, string>> = {
       workflow_missing: reasonText("workflow_missing"),
       main_repair: reasonText("main_repair"),
+      // Without a reason that the client knows.
+      standstill: "The factory can't tell whether what this work waits for can still come. Nothing was changed.",
       run_slot: "Waiting for a free run slot.",
       checks: "Waiting for the checks on the pull request.",
       resume: "The agent's run on the change was stopped. It doesn't go on by itself.",

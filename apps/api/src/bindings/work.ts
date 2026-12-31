@@ -140,6 +140,8 @@ interface Outside {
   readonly change: ReturnType<typeof readChange> | undefined;
   readonly waitsForSlot: boolean;
   readonly workflowMissing: boolean;
+  /** Why the worker's last look found that the item waits in vain. */
+  readonly standstill?: string | undefined;
   readonly repair: string | undefined;
   /** Why the item went back, as a code, until an approval after it was given. */
   readonly returned: string | undefined;
@@ -177,6 +179,7 @@ function returnedFor(
 export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
   const missing = await read.missingWorkflows(itemIds);
+  const still = await read.standstills(itemIds);
   const repairs = await read.repairWaits(itemIds);
   const returns = await read.lastReturns(itemIds);
   return (itemId) => {
@@ -189,6 +192,7 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
         : undefined;
     return {
       workflowMissing: missing.has(itemId),
+      standstill: still.get(itemId),
       repair: repairs.get(itemId),
       change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
       waitsForSlot: waiting.has(itemId),
@@ -258,11 +262,14 @@ export function progressOf(
   { projectId }: ProjectContext,
   itemId: ItemId,
   { item, runs }: Work,
-  { change, waitsForSlot, workflowMissing, repair }: Outside,
+  { change, waitsForSlot, workflowMissing, standstill, repair }: Outside,
 ): WorkProgress {
   const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
-  const waitsFor = workflowMissing
+  const stuck = workflowMissing
     ? { kind: "workflow_missing" }
+    : standstill && !OVER.includes(item?.status ?? "received") && { kind: "standstill", reason: standstill };
+  const waitsFor = stuck
+    ? stuck
     : !item || OVER.includes(item.status)
       ? undefined
       : repair

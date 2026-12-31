@@ -87,6 +87,8 @@ export interface ProjectTemporalClient {
   ): Promise<"absent" | "duplicate" | "closed" | UpdateOutcome>;
   /** Open needs only Describe. Closed items also name the children found in their histories. */
   inspect(route: WorkflowRoute, limit?: DeliveryLimit): Promise<WorkflowPresence>;
+  /** What the latest execution answers. Null when it isn't open. */
+  query(route: WorkflowRoute, name: string, limit?: DeliveryLimit): Promise<unknown>;
   describe(route: WorkflowRoute): Promise<unknown>;
   result(route: WorkflowRoute): Promise<unknown>;
 }
@@ -568,6 +570,20 @@ export function scopedClient(
             : { state: "open", status, ...details };
         },
         limit ? options.updateTimeoutMs : updateTimeoutMs,
+      );
+    },
+
+    async query(route, name, limit) {
+      checkRoute(route);
+      const { workflowId } = route;
+      return rpc(
+        limit,
+        async () => {
+          const latest = await describeLatest(workflowId);
+          if (!latest || isClosedStatus(latest.status.name)) return null;
+          return client.workflow.getHandle(workflowId, latest.runId).query(name);
+        },
+        updateTimeoutMs,
       );
     },
 
