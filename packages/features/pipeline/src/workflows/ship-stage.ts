@@ -218,8 +218,14 @@ export async function ship(
       }
     }
 
-    // The writer never saw the joined commit, so a new round on today's target branch is the way on.
-    if (joinReviewed && verdict.variant === "owner_required" && verdict.reasons.includes("unfavourable"))
+    // The writer never saw the joined commit, so a new round on today's target branch is the way on. An owner who asked
+    // to see this version decides first.
+    if (
+      joinReviewed &&
+      verdict.variant === "owner_required" &&
+      !verdict.ownerLook &&
+      verdict.reasons.includes("unfavourable")
+    )
       return leaveUnsent(run, scope, "gate_failed", {
         result: "finding",
         findingId: verdict.assessmentRef,

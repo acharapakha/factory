@@ -46,10 +46,12 @@ export async function returnsOf(
 export function sendBackVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "send-back",
-    summary: 'Send the change behind <approval> back to the agent, and say what should be different: "<note>".',
-    options: { "command-id": { type: "string" } },
+    summary:
+      'Send the change behind <approval> back to the agent, and say what should be different: "<note>". With --show-next the next version waits for you in any case.',
+    options: { "command-id": { type: "string" }, "show-next": { type: "boolean" } },
     async run({ args, options, project, show }) {
       const [id, note] = args;
+      const showNext = options["show-next"] === true;
       const commandId = options["command-id"] ?? randomUUID();
       if (
         args.length !== 2 ||
@@ -59,7 +61,10 @@ export function sendBackVerb(commands: ReturnType<typeof createCommands>): Verb 
         typeof commandId !== "string" ||
         !ID.test(commandId)
       )
-        return { status: "usage", message: `use ${PROGRAM} send-back <approval> "<note>" [--command-id <id>]` };
+        return {
+          status: "usage",
+          message: `use ${PROGRAM} send-back <approval> "<note>" [--show-next] [--command-id <id>]`,
+        };
       return commands.read(project, ["GetApproval", READ_RETURNS, OPERATION, "GetCommand"], async (scope, call) => {
         const view = await scope.client.getApproval(id, call).catch((error: unknown) => {
           if (error instanceof ApiError && error.problem.code === "access_denied")
@@ -75,11 +80,11 @@ export function sendBackVerb(commands: ReturnType<typeof createCommands>): Verb 
           project: scope.project,
           commandId,
           operation: OPERATION,
-          input: { id, expectedDigest: view.scope.scopeDigest, note },
-          send: (client, commandId, { id, expectedDigest, note }, request) =>
+          input: { id, expectedDigest: view.scope.scopeDigest, note, ...(showNext && { showNext }) },
+          send: (client, commandId, { id, ...payload }, request) =>
             client.sendBackApproval(
               id,
-              { commandId, schemaId: "urn:factory:human-desk:SendBackApproval:1", payload: { expectedDigest, note } },
+              { commandId, schemaId: "urn:factory:human-desk:SendBackApproval:1", payload },
               request,
             ),
         });
@@ -88,9 +93,12 @@ export function sendBackVerb(commands: ReturnType<typeof createCommands>): Verb 
         const closed = mergeOnly(view.scope.steps)
           ? "This request is closed. The pull request stays open and is not merged."
           : "This request is closed, and nothing of the change is pushed.";
+        const next = showNext
+          ? "and then the factory asks you again"
+          : "and the factory asks you again unless a review may approve and finds your words followed";
         return {
           ...outcome,
-          note: `Sent back. ${closed} The agent goes on from it with your words, and then the factory asks you again. See how far it is with: ${commandLine(project, "status", item ?? "<item>")}`,
+          note: `Sent back. ${closed} The agent goes on from it with your words, ${next}. See how far it is with: ${commandLine(project, "status", item ?? "<item>")}`,
         };
       });
     },

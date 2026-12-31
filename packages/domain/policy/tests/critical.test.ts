@@ -1,6 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { type ChangedFile, type CriticalGateFacts, criticalChange, criticalFindings } from "../src/index.ts";
+import {
+  type ChangedFile,
+  type CriticalGateFacts,
+  callsCritical,
+  criticalChange,
+  criticalFindings,
+} from "../src/index.ts";
 
 const changed = (path: string, before: string, after: string): ChangedFile => ({
   path,
@@ -640,7 +646,39 @@ describe("critical", () => {
       expect([found?.rule, found?.kind, more]).toStrictEqual([rule, "owner", []]);
       expect(found?.reason ?? "").toMatch(reason);
     }
-    expect(said({ sentBack: true })).toStrictEqual([["sent_back", "Your words to the agent"]]);
+  });
+
+  // Why: the owner's remark is for the agent and the next review. Only a yes that covers it settles it.
+  it("a change that was sent back asks its owner only without a review's yes to their words, or when they want to see it", () => {
+    const said = (sentBack: CriticalGateFacts["sentBack"], ...findings: CriticalGateFacts["findings"]) =>
+      criticalFindings({ ...facts, sentBack, findings }).map(({ rule }) => rule);
+    expect(said("read")).toStrictEqual([]);
+    expect(said("unread")).toStrictEqual(["sent_back"]);
+    expect(said("look")).toStrictEqual(["look_again"]);
+    expect(said("read", finding("O9", "unfavourable", "not_the_ticket"))).toStrictEqual([
+      "sent_back",
+      "review_objection",
+    ]);
+    expect(said("read", finding("O9", "abstention", "joined"))).toStrictEqual(["sent_back", "missing_review"]);
+  });
+
+  // Why: the owner's own remark, and what a review says or leaves out about it, don't make a change hard to undo.
+  it("a change is not critical only because its owner sent it back", () => {
+    const calls = (...rules: string[]) =>
+      callsCritical(rules.map((rule) => ({ rule, subjects: rule === "review_objection" ? ["not_the_ticket"] : [] })));
+    for (const asks of ["sent_back", "look_again"]) {
+      expect(calls(asks)).toBe(false);
+      expect(calls(asks, "missing_review")).toBe(false);
+      expect(calls(asks, "review_objection")).toBe(false);
+      for (const rule of ["taken_back", "stored_data", "later"]) expect(calls(asks, rule), rule).toBe(true);
+      expect(
+        callsCritical([
+          { rule: asks, subjects: [] },
+          { rule: "review_objection", subjects: ["hard_to_undo"] },
+        ]),
+      ).toBe(true);
+    }
+    expect([calls(), calls("missing_review"), calls("review_objection")]).toStrictEqual([false, true, true]);
   });
 
   // Why: a program approves on its own what is not critical, and only the checks on GitHub would then stop a failure.
@@ -699,7 +737,7 @@ describe("critical", () => {
       ...criticalFindings({
         ...facts,
         ticketNamed: ["title"],
-        sentBack: true,
+        sentBack: "unread",
         takenBack: true,
         unanswered: ["ask"],
         answered: ["done"],

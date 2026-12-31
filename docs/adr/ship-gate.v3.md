@@ -2,11 +2,11 @@
 id: ADR-0036
 feature: ship-gate
 version: 3
-status: proposed
+status: superseded
 date: 2026-12-28
 repos: [factory]
 supersedes: ship-gate.v2.md
-superseded_by: null
+superseded_by: ship-gate.v4.md
 related: [ADR-0029]
 knowledge_links: []
 ---

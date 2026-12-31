@@ -172,6 +172,7 @@ describe("host review", () => {
     expect((await reviewer.run(execution)).variant).toBe("completed");
     const rules = r.specs[0]?.prompt ?? "";
     expect(rules).toContain("An owner's decision takes precedence, whichever came first");
+    expect(rules).toMatch(/check each quoted owner's decision.*isn't followed, object with not_the_ticket/);
     expect(rules).toContain(
       "Answer two questions only. Is each point under its Required and Objections to address settled?",
     );

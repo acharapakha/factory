@@ -42,7 +42,15 @@ describe("publication", () => {
     });
   }
 
-  for (const rule of ["private_text", "outside_effect", "unreadable", "taken_back", "ticket_command", "future_rule"]) {
+  for (const rule of [
+    "private_text",
+    "outside_effect",
+    "unreadable",
+    "taken_back",
+    "look_again",
+    "ticket_command",
+    "future_rule",
+  ]) {
     it(`${rule} blocks publication`, () => {
       expect(mayPublish([{ rule }], CLEAN, OPEN)).toStrictEqual({ allowed: false, reasons: [rule] });
     });

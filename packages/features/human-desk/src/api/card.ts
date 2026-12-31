@@ -310,6 +310,8 @@ function describe(
         ]
       : []),
   ]);
+  // A question of the owner's own making is no judgment on the change.
+  const asks = mark.state === "not_critical" && !!mark.mark?.hits.length;
   const afterRed = mark.mark?.hits[0]?.rule === "changed_after_red_check";
   // Text from outside comes first. However long it is, it can't push what would really happen out of sight.
   return [
@@ -319,13 +321,14 @@ function describe(
     ...(mark.state === "critical" && !afterRed
       ? ["MAKE A CRITICAL CHANGE. Review each reason below.", ...hitLines(mark, quoted)]
       : []),
+    ...(asks ? ["THIS WAITS FOR YOUR ANSWER.", ...hitLines(mark, quoted)] : []),
     ...(op.privatePaths?.length
       ? [
           kind === "merge" ? "The published change contains a private path." : "This would publish a private path.",
           ...op.privatePaths.map(({ place, name }) => (name ? `  ${place} ${quoted(name)}` : `  ${place}`)),
         ]
       : []),
-    ...(mark.state === "critical" || op.privatePaths?.length ? ["It would also:"] : []),
+    ...(mark.state === "critical" || asks || op.privatePaths?.length ? ["It would also:"] : []),
     ...(named.length > 0
       ? [
           kind === "merge"
@@ -388,7 +391,7 @@ function describe(
       : []),
     // The check before the push gets no list for any of these yet, so it can't find them.
     "Not checked: changes to files that were hidden from the agent, changes to contract tests that nobody agreed to, and code taken over from an experiment.",
-    ...(mark.state === "critical" ? [] : [OTHER_MARKS[mark.state]]),
+    ...(mark.state === "critical" || asks ? [] : [OTHER_MARKS[mark.state]]),
     review,
   ].join("\n");
 }
@@ -464,6 +467,8 @@ export async function card(
   // An older mark doesn't say what the reviewer objected to. The verified answer does.
   const result = answer === "approve" || answer === "ask_owner" ? await read.review(waiter.itemId) : null;
   const objections = answer === "ask_owner" ? (result?.answer?.reasons ?? []) : [];
+  const owned = returns.some(({ kind, program }) => kind === "sent_back" && !program);
+  const sentBack = owned && (await read.ownerReturn(waiter.itemId, result));
   const asking = (await read.openQuestions(waiter.itemId)).length > 0;
   // Older cards and returns that arrived after assessment can still show the owner's actual choice. A question is asked
   // only while it is open.
@@ -473,7 +478,8 @@ export async function card(
     ...(operation.ticketNamed.length || operation.privatePaths?.length || bundle.labels.sensitive
       ? ["private_text"]
       : []),
-    ...(returns.some(({ kind, program }) => kind === "sent_back" && !program) ? ["sent_back"] : []),
+    ...(sentBack === "look" ? ["look_again"] : []),
+    ...(sentBack === "unread" || (sentBack === "read" && answer !== "approve") ? ["sent_back"] : []),
     ...(asking ? ["open_question"] : []),
   ];
   // A closed approval waits for nobody.

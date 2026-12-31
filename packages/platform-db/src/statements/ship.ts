@@ -34,6 +34,8 @@ export interface SentBack {
   readonly citationRef: string;
   /** Absent on owner returns and records written before programs could send work back. */
   readonly via?: string;
+  /** Only the owner can ask to see the next version, whatever its review says. */
+  readonly showNext?: true;
   /** Which return of the ticket it was, from 1. A clock could run backwards. */
   readonly number: number;
 }
@@ -128,6 +130,26 @@ export const turnReturns = declare<
     const { kind, number, body } = returns.decode(row);
     return { kind, number, body, prior: row.prior === true };
   },
+);
+
+/** Whether an approval of item $1 that was asked for after the approval $2 has been given, whatever became of it. */
+export const givenSince = declare<[string, string], boolean>(
+  "callback",
+  `select exists(select from public.approvals a join public.approvals b on b.project_id=a.project_id and b.item_id=a.item_id
+     where a.item_id=$1 and b.approval_id=$2 and a.run_id is null and a.approver is not null and a.state<>'denied'
+       and a.opened_at>b.opened_at) as given`,
+  ({ given }) => given === true,
+);
+
+/** The citations in the objective that review run $2 of item $1 answered. None when the item has too much evidence. */
+export const reviewedWords = declare<[string, string], string>(
+  "callback",
+  `select i->>'id' as id from public.turns t join public.resolutions b using(project_id,assignment_id,logical_turn_seq)
+   cross join lateral jsonb_array_elements(public.item_evidence($1,5000)->'artifacts') a
+   cross join lateral jsonb_array_elements(a->'inputs') i
+   where t.run_id=$2 and t.checkpoint->'review' is not null and a->>'mediaKind'='turn_content'
+     and a->>'id'=b.batch->>'objectiveRef' and i->>'kind'='citation'`,
+  ({ id }) => String(id),
 );
 
 /** The oldest first. */

@@ -320,6 +320,9 @@ The statement allowlist also includes `approvals`, `effects`, `ship` and `step-u
   `approveByPublicationRule` requires the same service identity, records it via `publication-rule` and accepts only a stored `git_push` followed by one `open_pr` or `update_pr`.
   All three require an active project and a live item and call `mayApprove` under the approval lock.
   `sendBack` denies a pending approval and keeps a ship record `sent_back` with its number and the citation of the caller’s words.
+  With `showNext`, which only the owner can set, the record says that they want to see the next version.
+  `reads.ownerReturn` says whether a review's objective quoted all the words with which the owner sent the change back.
+  It answers `look` for such a wish until an approval that was asked for after that return has been given.
   A program return also records the authenticated actor’s `via` and requires an active project and a successful `programMay` under lock.
   The return history identifies a program only when its record matches the denied approval and untrusted citation.
   The send-back transaction locks the item to assign distinct numbers to concurrent returns.

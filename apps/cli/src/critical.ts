@@ -5,8 +5,7 @@ import { digest } from "./receipt-store.ts";
 type Approval = Awaited<ReturnType<Client["getApproval"]>>;
 type Mark = Awaited<ReturnType<Client["getApprovalMark"]>>;
 
-/** What the evidence of an approval names when no rule found anything. */
-const EMPTY_MARK = digest('{"hits":[]}');
+const ASKS = new Set(["sent_back", "look_again", "missing_review", "review_objection"]);
 
 /** Not critical is only what the approval's own evidence says, too. Any answer that doesn't fit together is `unknown`. */
 export function criticalOf({ scope, bundle }: Approval, read: Mark | null) {
@@ -19,14 +18,18 @@ export function criticalOf({ scope, bundle }: Approval, read: Mark | null) {
     named?.digest === digest(canonicalJson({ hits: hits.map((hit) => ({ ...hit })) }))
   )
     return { state: "critical", hits } as const;
-  const empty = hits?.length === 0 && named?.digest === EMPTY_MARK && others.length === 0;
-  return read?.state === "not_critical" && empty
+  // The only hits of a change that isn't critical come from its owner sending it back, and from the review after that.
+  const own =
+    hits?.every(({ rule }) => ASKS.has(rule)) &&
+    named?.digest === digest(canonicalJson({ hits: hits.map((hit) => ({ ...hit })) }));
+  return read?.state === "not_critical" && own && others.length === 0
     ? ({ state: "not_critical", hits } as const)
     : ({ state: "unknown" } as const);
 }
 
 /** Why `--unless-critical` approves nothing here, if so. */
-export function criticalRefusal({ state }: ReturnType<typeof criticalOf>) {
+export function criticalRefusal({ state, hits }: ReturnType<typeof criticalOf>) {
+  if (state === "not_critical" && hits?.length) return { status: "refused", code: "approval_asks_you" } as const;
   if (state === "not_critical") return undefined;
   return { status: "refused", code: state === "critical" ? "approval_critical" : "approval_critical_unknown" } as const;
 }

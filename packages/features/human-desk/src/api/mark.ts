@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalMark, validateCriticalMark } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { criticalKind, ruleOf } from "@acharapakha/factory-domain/policy";
+import { callsCritical, criticalKind, ruleOf } from "@acharapakha/factory-domain/policy";
 import type { Reads } from "@acharapakha/factory-platform-db";
 import type { StoredApproval } from "./card.ts";
 
@@ -102,7 +102,7 @@ export async function markOf(
     (review === "ask_owner" && !has("review_objection"))
   )
     return { state: "unknown" };
-  return { state: hits.length > 0 ? "critical" : "not_critical", mark };
+  return { state: callsCritical(hits) ? "critical" : "not_critical", mark };
 }
 
 /**
@@ -126,6 +126,9 @@ export function ownerLine(
         break;
       case "sent_back":
         decisions.add("whether your instructions were met");
+        break;
+      case "look_again":
+        decisions.add("on this version, because you asked to see it yourself");
         break;
       case "open_question":
         decisions.add("how to answer the agent’s open question in factory talk");
@@ -160,7 +163,7 @@ export const shownMark = ({ state, mark }: Mark, asking: boolean): Mark => ({
   }),
 });
 
-/** Why the change is critical, in words. `quoted` keeps text from the change from passing for a line of the card. */
+/** Why the change needs an answer, in words. `quoted` keeps text from the change from passing for a line of the card. */
 export function hitLines({ mark }: Mark, quoted: (text: string) => string): string[] {
   return (mark?.hits ?? []).flatMap(({ rule, reason, subjects, subjectCount }) => [
     `  ${criticalKind(rule)} ${rule}: ${reason}`,

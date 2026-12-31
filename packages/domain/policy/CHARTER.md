@@ -98,12 +98,19 @@ Reach, matrices, tiers and compiled policy (`EffectDeclaration` and `ToolCatalog
 - `criticalFindings({ findings, labels, ownSources, ticketNamed, privatePaths, takenBack, sentBack, commands, answered, unanswered })` adds what only the gate knows.
   A command of the ticket or the project's settings that failed, did not finish or was not run on the agent's finished commit is critical (`ticket_command`), and so is a ticket whose text can't be read.
   One that passed on the old code too is only a remark on the card.
-  Private text, also when the reviewer names it, an earlier no from the owner, a change they sent back and an open question are the owner's.
+  Private text, also when the reviewer names it, an earlier no from the owner, a change they sent back that no review with their words approved, one they asked to see again and an open question are the owner's.
   Their answers, a missing required review, a reviewer's objection and every unusual open finding have to be checked.
   When a remark already requires it under O6, the same warning covers both.
   A finding under a new rule of the gate is the owner's until it has a kind here.
-- `criticalKind(rule)`: `check` for the rules that a program may answer for, `owner` for all others and for every unknown one. `checkedRules(rules, checked)`: whether `checked` names exactly these rules, all of the kind `check`.
-- `mayPublish(hits, labels, actions)` allows only a push followed by opening or updating a pull request. Sensitive evidence, invalid labels or any hit outside the fixed list of merge concerns withhold approval. A yes clears no merge checks.
+- `criticalKind(rule)`: `check` for the rules that a program may answer for, `owner` for all others and for every unknown one.
+  `callsCritical(hits)`: whether these reasons make a change critical.
+  `sent_back` and `look_again` only ask the owner to answer.
+  Beside one of them a missing review or an objection doesn't make it critical either, unless the reviewer calls the change hard to undo.
+  `checkedRules(rules, checked)`: whether `checked` names exactly these rules, all of the kind `check`.
+- `mayPublish(hits, labels, actions)` allows only a push followed by opening or updating a pull request.
+  Sensitive evidence, invalid labels or any hit outside the fixed list of merge concerns withhold approval.
+  `look_again` is outside it, because the owner asked to see the version before it goes on.
+  A yes clears no merge checks.
 - The mode guard covers how the project, launcher, worker, desk and storage grant, carry and recheck approval by review or by the publication rule.
 - `contentMatters(path)`: whether `criticalChange` needs the file's texts.
 - `outsideScope(paths: readonly string[], scope: readonly string[]): string[]` returns every path without a matching scope glob, in input order. It supports `*`, `**` as a whole segment and `?`, and matches exact Unicode code points. `src/**` covers what is below `src`, not `src` itself. Unreadable paths are outside, and invalid or unsupported globs cover nothing.

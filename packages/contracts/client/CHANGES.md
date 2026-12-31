@@ -1,5 +1,10 @@
 # Client contract changes
 
+## 1.11.0
+
+- Owners can add `showNext: true` to `sendBackApproval`. The next version then waits for them whatever its review says, before anything of it is pushed. The wish ends when they approve a version. Without it, a change that was sent back can go on without another question once a review that read the note approves it. A program gets `invalid_request` for the field, and so does everybody from an older factory.
+- `getApprovalMark` can answer `not_critical` with hits. One of their rules is `sent_back` or `look_again`: the change waits for its owner's answer, and nothing calls it critical. `missing_review` and `review_objection` can stand beside it. Show their reasons.
+
 ## 1.10.0
 
 - A retrospective whose agent may read none of the finished work ends by itself as `failed` with the reason `retro_nothing_readable`. The shared words explain it.

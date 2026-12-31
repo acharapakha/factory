@@ -135,7 +135,13 @@ observation can prove completion. An owner decline or the final withdrawal cance
 ### Approvals
 
 - `approvalActivities({ context, actor, servingBuild, clock, reviewApproval?, report? })` from `./activities` implements `approval.request.v1`. A request that differs from the gate's stored assessment, or whose operation has moved on, is refused for good. A repeat returns the stored state. An item has one open request: one that a revoked runtime left behind is closed when the stage asks again. When the owner said no meanwhile and the assessment doesn't know it, or the no was to the same pass through the ship stage, nothing opens and the request is refused.
-- On opening and on a pending repeat, the desk tries the publication rule first only for a push followed by opening or updating a pull request. `publicationApprovalHolds` calls `mayPublish` with the stored scope actions, the evidence labels and the mark whose digest the evidence names. A withdrawal, uncertain history or an open question, including one opened since assessment, blocks the rule. A return or remark alone can wait for the merge. The desk checks again under lock and the worker checks before each send. The service answers via `publication-rule`. Only the waiting item gets a signal.
+- On opening and on a pending repeat, the desk tries the publication rule first only for a push followed by opening or updating a pull request.
+  `publicationApprovalHolds` calls `mayPublish` with the stored scope actions, the evidence labels and the mark whose digest the evidence names.
+  A withdrawal, uncertain history or an open question, including one opened since assessment, blocks the rule.
+  A return or remark alone can wait for the merge, but not the owner's wish to see this version.
+  The desk checks again under lock and the worker checks before each send.
+  The service answers via `publication-rule`.
+  Only the waiting item gets a signal.
 - With `reviewApproval` on (off if omitted by the worker), `answerFromReview` tries directly for all other steps and when the publication rule finds a publication ineligible. A failed read or write is reported and the request stays pending until a repeat or another answer. The activity returns the state it found or opened even when the signal arrives first.
 - `reviewMay` in `src/api/who-approves.ts` requires a completed yes on this pass, commit and diff.
   Each review run consists only of review attempts from one provider.
@@ -177,7 +183,23 @@ observation can prove completion. An owner decline or the final withdrawal cance
   - A decision needs the digest that was shown. An approval by the owner also needs the challenge this session asked for and its answer: a code, or `yes` for a merge gate on an active project when `approvalCode(projectId)` is false. A program has no challenge and no code: it approves only while `approvalCode(projectId)` is false, and its login and the list `checked` stand for it. A plain yes or program approval checks this again in the write. `readQuestion` says which. `readChallenge` can only name a code and refuses otherwise. The ledger entry says how the owner confirmed. The owner's note is stored with the answer in one transaction, so words of an answer that did not count are never kept. A code is checked last, so a refusal for another reason doesn't spend it. A wrong code is `invalid_request`, a lock is `access_denied`. Both are counted by the step-up connector.
   - The HTTP binding supplies a `check` on each command. Call it after checking authority and before replaying, spending a code or writing. A program's right to answer is checked again in the write.
   - The owner needs the owner's right on the project, too. As a plain member they see the inbox and may open or answer nothing.
-  - In a project for which `passthrough(projectId)` is true a program with a login of its own may read the inbox, a card, its mark and its exact change, approve or send back a gate whose mark is `not_critical`, and approve a critical one if `checked` names every rule of its mark and all are of the kind `check`. A critical mark from before the gate kept the files of the project's paths stays the owner's. So does any mark that lacks a file which `criticalPaths(projectId)` names now, because the worker would not ship under such an answer. The mark is judged again in the transaction that stores the answer. That transaction also checks the ticket's return history, because a return can be newer than the mark. After an owner return only the owner may approve the merge or send the change back. After an automatic return a program has to name `changed_after_red_check`. Neither a program nor a review answers for a plan without a merge. After a review return a program or a review may answer only if the review of the present change is an `approve` for its exact commit and diff. `programApprovalHolds` asks the same once more when the worker uses a program's approval. There the review counts to which the approval is bound, also if the reviewer's runtime was withdrawn since, but not after a newer review or another answer. The card's first line follows from the same rule. A program cannot reject a change, add words to an approval or answer a challenge. A program cannot approve under the service name `publication-rule`. The record and the title name the program and say that the owner did not approve. `src/api/who-approves.ts` holds these rules. A chat of the owner (origin `chat`) may read the same, with or without `passthrough`, and answers nothing: its cards offer no action.
+  - In a project for which `passthrough(projectId)` is true a program with a login of its own may read the inbox, a card, its mark and its exact change, approve or send back a gate whose mark names no reason, and approve a critical one if `checked` names every rule of its mark and all are of the kind `check`.
+    A critical mark from before the gate kept the files of the project's paths stays the owner's.
+    So does any mark that lacks a file which `criticalPaths(projectId)` names now, because the worker would not ship under such an answer.
+    The mark is judged again in the transaction that stores the answer.
+    That transaction also checks the ticket's return history, because a return can be newer than the mark.
+    After an owner return only the owner may approve the merge or send the change back, unless a review that was given all their words approves exactly this change and they didn't ask to see it.
+    After an automatic return a program has to name `changed_after_red_check`.
+    Neither a program nor a review answers for a plan without a merge.
+    After a review return a program or a review may answer only if the review of the present change is an `approve` for its exact commit and diff.
+    `programApprovalHolds` asks the same once more when the worker uses a program's approval.
+    There the review counts to which the approval is bound, also if the reviewer's runtime was withdrawn since, but not after a newer review or another answer.
+    The card's first line follows from the same rule.
+    A program cannot reject a change, add words to an approval or answer a challenge.
+    A program cannot approve under the service name `publication-rule`.
+    The record and the title name the program and say that the owner did not approve.
+    `src/api/who-approves.ts` holds these rules.
+    A chat of the owner (origin `chat`) may read the same, with or without `passthrough`, and answers nothing: its cards offer no action.
   - `withdraw` takes an approval back as long as no step of it was reserved, including a reservation that was later released.
     The owner can withdraw any such approval, and a program can withdraw its own.
     A completed update paid for by the publication rule leaves the separate merge approval withdrawable until the merge is reserved.

@@ -17,7 +17,7 @@ knowledge_links: []
 
 Keep the program and owner rules of [v3](authorization-and-approvals.v3.md). A second agent's completed approval of the exact commit and diff on this pass can also answer the gate. The project enables it by default only with `approvalCode: false`. Setting `reviewApproval: false` disables it on the next start.
 
-The desk verifies that one provider ran the review and that no writer used it, including helpers and earlier passes. Scheduling alone cannot establish that. The desk checks the same [owner decisions](ship-gate.v3.md) as for programs under the approval lock. It records the service via `agent-review`, the run and any critical rules. The reviewer need not name those rules. The worker verifies the grant and evidence again at dispatch, including current project paths.
+The desk verifies that one provider ran the review and that no writer used it, including helpers and earlier passes. Scheduling alone cannot establish that. The desk checks the same [owner decisions](ship-gate.v4.md) as for programs under the approval lock. It records the service via `agent-review`, the run and any critical rules. The reviewer need not name those rules. The worker verifies the grant and evidence again at dispatch, including current project paths.
 
 ## Consequences and verification
 

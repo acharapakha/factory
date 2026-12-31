@@ -1894,9 +1894,9 @@ describe("ship storage", () => {
     expect(f.sent).toStrictEqual(["push"]);
   });
 
-  // Why: the owner wrote what should be different, so only they can say whether the next version does it. A pass after
+  // Why: only a review that was given the owner's words can say whether the next version follows them. A pass after
   // that has no approval before it that could carry their no on.
-  it("once the owner sent a change back, every later version of the ticket waits for them", async () => {
+  it("once the owner sent a change back, a later version without a review of their words waits for them", async () => {
     const f = await factory("corrected");
     const { scope: where, operationKey } = f.proposal;
     const asked = async () =>
@@ -1906,7 +1906,12 @@ describe("ship storage", () => {
       body: { approvalId: "sent-back-before", citationRef: "note", number: 1 },
       subjectId: "corrected",
     }));
-    expect(await asked()).toBe(true);
+    expect(await asked()).toBe("unread");
+    await keepShipRecord(f.service, "sent_back", "sent-back-again", async () => ({
+      body: { approvalId: "sent-back-again", citationRef: "note-2", number: 2, showNext: true },
+      subjectId: "corrected",
+    }));
+    expect(await asked()).toBe("look");
   });
 
   // The second failure must not hide edits made after the first. No comparison is different from an empty one.

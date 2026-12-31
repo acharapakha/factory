@@ -99,7 +99,10 @@ The gate accepts GitHub's proof that the pull request merged exactly the approve
   The evidence names the completed answer.
   A missing answer or an objection is a reason to check, and an objection about private text is the owner's.
   A recorded refusal names why the review stopped.
-  Once the owner sent a change of the item back, every later one is critical (`sent_back`).
+  Once the owner sent a change of the item back, a later one asks them (`sent_back`) unless a review that was given all their words approves it.
+  If their latest return asks to see the next version, it asks them in any case (`look_again`), until they approve one.
+  Such a version is not published before their answer, and the verdict says so with `ownerLook`.
+  Neither reason makes a change critical, also with a missing review or an objection beside it.
   Only a verified program return is exempt.
   Its citation counts as untrusted input from this ticket.
   Earlier rejections and withdrawals still count.

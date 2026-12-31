@@ -41,6 +41,8 @@ export async function reviewSource(
     if (review?.traversalId !== previous.traversalId || review.phase !== "completed" || !review.answer) return null;
     const change = await writer(request, read);
     if (!change || change.headRevision !== review.headRevision) return null;
+    // The owner asked to see this version, so they get it together with the objection.
+    if ((await read.ownerReturn(itemId, review)) === "look") return null;
     // A join before the gate changes the assessed commit. The objection is still about the writer's own.
     const joined = await lastJoin(read, request);
     const assessed = joined ? await read.changeSummary(itemId, joined.headRevision) : change;

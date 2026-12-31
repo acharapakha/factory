@@ -223,6 +223,7 @@ export async function assess(store: ShipStore, host: GateHost, input: GateAssess
   return {
     variant: "owner_required",
     ...(secondLook && { secondLook: true }),
+    ...(mark.hits.some(({ rule }) => rule === "look_again") && { ownerLook: true }),
     assessmentRef,
     reasons: assessment.reasons,
     approvalScope,

@@ -42,3 +42,6 @@ oneOf:
       secondLook:
         description: The objection to this version can be checked again before merge approval.
         type: boolean
+      ownerLook:
+        description: The owner asked to see this version. An objection must not end the round before they did.
+        type: boolean
