@@ -34,6 +34,7 @@ function sandbox(name: string) {
 const busy = sandbox("busy");
 const idle = sandbox("idle");
 const loop = sandbox("loop");
+const writer = sandbox("writer");
 const sleep = ["/bin/sleep", "420"];
 // Use about a tenth of a core without producing any output.
 const work = `
@@ -76,12 +77,23 @@ async function counters() {
   const stopBusy = await start(busy, [node, "-e", work + write]);
   const stopIdle = await start(idle, sleep);
   const stopLoop = await start(loop, ["/bin/sh", "-c", "while :; do /bin/sleep 2; done"]);
+  const stopWriter = await start(writer, [
+    node,
+    "-e",
+    `
+      const fs = require("node:fs");
+      const fd = fs.openSync("data", "a");
+      setInterval(() => fs.writeSync(fd, "tick"), 1000);
+    `,
+  ]);
+  const read = () => Promise.all([sample(busy), sample(idle), sample(loop), sample(writer)]);
   await pause(1000);
-  const [beforeBusy, beforeIdle, beforeLoop] = await Promise.all([sample(busy), sample(idle), sample(loop)]);
+  const [beforeBusy, beforeIdle, beforeLoop, beforeWriter] = await read();
   await pause(30_000);
-  const [afterBusy, afterIdle, afterLoop] = await Promise.all([sample(busy), sample(idle), sample(loop)]);
+  const [afterBusy, afterIdle, afterLoop, afterWriter] = await read();
   assert.equal(afterIdle.writes, beforeIdle.writes, "A single sleep changed writes");
   assert.notEqual(afterLoop.writes, beforeLoop.writes, "Reaping short-lived children did not change writes");
+  assert.notEqual(afterWriter.writes, beforeWriter.writes, "Small unflushed writes did not change writes");
   const active = afterBusy.ticks - beforeBusy.ticks;
   const sleeping = afterIdle.ticks - beforeIdle.ticks;
   console.log(`CPU ticks in 30 seconds — busy ${active}, sleeping ${sleeping}`);
@@ -98,7 +110,7 @@ async function counters() {
   }
   assert(written > 0, "Writing a file did not raise writes");
   console.log(`The writes counter increased by ${written}`);
-  await Promise.all([stopBusy(), stopIdle(), stopLoop()]);
+  await Promise.all([stopBusy(), stopIdle(), stopLoop(), stopWriter()]);
 }
 
 async function cutoff(box: Box, argv: string[]) {
@@ -121,6 +133,8 @@ try {
     assert(worker.kind === "exited" && worker.exitCode === 0);
   }
 } finally {
-  const results = await Promise.all([busy, idle, loop].map((box) => box.runtime.stop(box.containerId, box.scope)));
+  const results = await Promise.all(
+    [busy, idle, loop, writer].map((box) => box.runtime.stop(box.containerId, box.scope)),
+  );
   assert(results.every((result) => result.ok));
 }

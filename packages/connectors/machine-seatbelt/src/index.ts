@@ -69,7 +69,7 @@ const local: MachineDeps = {
   },
 };
 
-// sys/resource.h, RUSAGE_INFO_V2. Sum Mach absolute times before rounding to hundredths of a second.
+// sys/resource.h, RUSAGE_INFO_V4. Sum Mach absolute times before rounding to hundredths of a second.
 const measure = `
 import errno
 class Usage(c.Structure):
@@ -77,7 +77,12 @@ class Usage(c.Structure):
         "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins",
         "wired_size", "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime",
         "child_user_time", "child_system_time", "child_pkg_idle_wkups", "child_interrupt_wkups",
-        "child_pageins", "child_elapsed_abstime", "diskio_bytesread", "diskio_byteswritten")]
+        "child_pageins", "child_elapsed_abstime", "diskio_bytesread", "diskio_byteswritten",
+        "cpu_time_qos_default", "cpu_time_qos_maintenance", "cpu_time_qos_background",
+        "cpu_time_qos_utility", "cpu_time_qos_legacy", "cpu_time_qos_user_initiated",
+        "cpu_time_qos_user_interactive", "billed_system_time", "serviced_system_time",
+        "logical_writes", "lifetime_max_phys_footprint", "instructions", "cycles",
+        "billed_energy", "serviced_energy", "interval_max_phys_footprint", "runnable_time")]
 
 class Timebase(c.Structure):
     _fields_ = [("numer", c.c_uint32), ("denom", c.c_uint32)]
@@ -91,13 +96,14 @@ time = writes = 0
 found = False
 for pid in members:
     usage = Usage()
-    if lib.proc_pid_rusage(pid, 2, c.byref(usage)) != 0:
+    if lib.proc_pid_rusage(pid, 4, c.byref(usage)) != 0:
         if c.get_errno() == errno.ESRCH: continue
         raise OSError(c.get_errno(), "proc_pid_rusage")
     found = True
     time += usage.user_time + usage.system_time + usage.child_user_time + usage.child_system_time
-    # macOS omits reaped children's disk writes, so count reaping itself as activity.
-    writes += usage.diskio_byteswritten + usage.child_elapsed_abstime
+    # macOS can defer physical I/O and charge it to another thread.
+    # It omits reaped children's writes, so count reaping itself as activity.
+    writes += usage.diskio_byteswritten + usage.logical_writes + usage.child_elapsed_abstime
 if found:
     print(time * base.numer // (base.denom * 10_000_000), writes)
 `;
@@ -178,7 +184,7 @@ interface Commands {
   ): Promise<ContainerRuntimeResult<MachineHandle>>;
   stop(id: string, scope: ContainerScope): ReturnType<ContainerRuntime["stop"]>;
   endAll(): Promise<boolean>;
-  /** `writes` is a counter that changes when the run writes to disk or reaps a child. */
+  /** `writes` tracks logical writes, physical disk writes and reaped children. */
   usage(): Promise<{ ticks: number; writes: number } | undefined>;
 }
 
