@@ -96,12 +96,16 @@ export interface SessionHostOptions {
     | "inspectImage"
   >;
   image: string;
-  /** Enforce workspace limits even when paths change, keep scratch private and give each sandbox a private TMPDIR. */
+  /**
+   * Enforce workspace limits even when paths change, keep scratch private and give each sandbox a private TMPDIR.
+   * Commands in both the writer and the reader may read the skills folder but never change it.
+   */
   machine?: {
     open(options: {
       workspace: string;
+      skills: string;
       scratch: string;
-      /** A reader has read-only access to both trees, write access only to its own TMPDIR and no network. */
+      /** Opens a reader with read-only access to workspace and kept, writes only in its own TMPDIR and no network. */
       kept?: string;
       env: Readonly<Record<string, string>>;
       proxyPort?: number;

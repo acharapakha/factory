@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/factory-contracts";
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
@@ -11,7 +11,7 @@ import { interrupted, type Replacement, RuntimeLoss } from "./execute.ts";
 import { changedWorkspacePaths, earlierObjection, type freshStarts, resetWorkspace } from "./fresh-start.ts";
 import { mirror } from "./git.ts";
 import { liveCommands } from "./live-command.ts";
-import { author, keepPushed, localSource, stageSkills } from "./materialize.ts";
+import { author, keepFinished, keepPushed, localSource, stageSkills } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
 import type { checks } from "./probe.ts";
@@ -21,6 +21,7 @@ import {
   conversationBinding,
   directoryIdentity,
   inheritWork,
+  parkWork,
   readConversation,
   reportWork,
   restoreWorkspace,
@@ -71,7 +72,6 @@ export async function prepare(
     requireHost(!review, "machine_review_unsupported");
     requireHost(!research, "machine_research_unsupported");
     requireHost(workspace, "machine_workspace_required");
-    requireHost(!skills.length, "machine_skills_unsupported");
     requireHost(!binding.environment, "machine_environment_unsupported");
     requireHost(content.writer, "machine_writer_required");
   }
@@ -155,6 +155,27 @@ export async function prepare(
     const searchedSlot = place("searched");
     const searchedOwn = searchedSlot && (await workMember(searchedSlot)) ? searchedSlot : undefined;
     const slot = searchedOwn ?? place();
+    const archiveNotice = async (part: string, reason: string, path?: string) => {
+      const archive = place(part);
+      if (!archive) return;
+      let name = await workMember(archive);
+      if (path) {
+        try {
+          if (name) await setWorkAside(join(archive, name));
+          name = basename(path);
+          requireHost(await parkWork(path, archive, name), "unfinished_work_archive_failed");
+        } catch {
+          reportWork(
+            host,
+            "unfinished_work_archive_failed",
+            "The workspace is still in its original kept-work slot. Ask the operator to recover it before retrying.",
+          );
+          throw new Refusal("unfinished_work_archive_failed");
+        }
+      }
+      if (name)
+        return `${reason} The workspace is kept on the runner under runs/kept/${basename(archive)}/${name}. Ask the operator for access.`;
+    };
     const conversationKey = conversationBinding(host, binding, check.providerAccountRef);
     const saved = await readConversation(host, receipt);
     let restart =
@@ -172,6 +193,14 @@ export async function prepare(
             return undefined;
           })
         : undefined;
+    const finished = content.writer && !review && !research ? workspace?.earlier?.merge : undefined;
+    const finishedBase =
+      finished && folders.workspace
+        ? await keepFinished(host.root, folders.workspace, finished, sink.runGit).catch(() => {
+            host.report("finished_change_unavailable", "The finished change could not be loaded. Applying its diff");
+            return undefined;
+          })
+        : undefined;
     if (review?.previousMirror && folders.workspace) {
       // Only import objects, before mounting the read-only clone. Its checkout stays at the head being judged.
       const name = review.previousMirror;
@@ -181,9 +210,18 @@ export async function prepare(
       const git = mirror(join(folders.workspace, ".git"), review.baseRevision.length, sink.runGit);
       await git.take(path, review.mergeHead ?? review.baseRevision, 4 * 1024 ** 3);
       if (review.mergeHead) {
-        requireHost(review.fullBaseRevision, "launch_content_mismatch");
-        const merged = await git.merge(review.fullBaseRevision, review.mergeHead);
-        requireHost("clashes" in merged && merged.tree === review.baseRevision, "launch_content_mismatch");
+        requireHost(review.fullBaseRevision && revision, "launch_content_mismatch");
+        const sides = [review.fullBaseRevision, review.mergeHead] as const;
+        const merged = await git.merge(...sides, review.mergeBase);
+        requireHost("clashes" in merged, "launch_content_mismatch");
+        const marked = await git.markClashes(...sides, revision, merged.tree, merged.clashes);
+        if (marked !== review.baseRevision) {
+          host.report(
+            "launch_content_mismatch",
+            "The review was planned on another conflict, perhaps before an update. Let the ticket's next round plan it again",
+          );
+          throw new Refusal("launch_content_mismatch");
+        }
       }
     }
     if (writable && restart) {
@@ -213,6 +251,7 @@ export async function prepare(
       requireHost(folders.workspace, "mount_mismatch");
       const { runtime, containerId } = await machine.open({
         workspace: folders.workspace,
+        skills: folders.skills,
         scratch: resources.scratch,
         env,
         ...(proxyPort !== undefined && { proxyPort }),
@@ -273,8 +312,12 @@ export async function prepare(
       projectId,
       activeValues: () => values(true),
     };
-    let keptNote: string | undefined;
+    const oversizedReason = "The earlier workspace changes exceeded the handoff size limit.";
+    const unusableReason = "The inherited workspace could not be safely read or restored.";
+    let kept: Awaited<ReturnType<typeof fresh.recoverWork>>;
     let keptPath: string | undefined;
+    let oversizedNote: string | undefined;
+    let unusableNote: string | undefined;
     if (!restart && slot && searchedSlot && revision && folders.workspace) {
       const legacy = place(revision);
       if (legacy) {
@@ -288,21 +331,28 @@ export async function prepare(
         if (keptPath) {
           const base = name ? name.slice(-revision.length) : revision;
           try {
-            keptNote = await fresh.recoverWork(resources, revision, keptPath, base, { box, output });
+            kept = await fresh.recoverWork(resources, revision, keptPath, base, {
+              box,
+              output,
+              skills: folders.skills,
+            });
           } catch (error) {
             if (!inherited || (error instanceof Refusal && error.message === "machine_stop_failed")) throw error;
             // What another run left must not keep every later run from starting.
-            await setWorkAside(keptPath);
-            keptPath = undefined;
             requireHost(await resetWorkspace(box, revision), "unfinished_work_unusable");
+            unusableNote = await archiveNotice("unusable", unusableReason, keptPath);
+            keptPath = undefined;
           }
         }
+        // Record a failed handoff before making a clean replacement eligible for parking.
+        if (keptPath && kept?.variant === "too_large")
+          oversizedNote = await archiveNotice("oversized", oversizedReason, keptPath);
         // The replacement must itself survive a crash as soon as the kept copy is retired.
         const searched = own ? !!searchedOwn : !old;
         const work = { workspace: folders.workspace, revision, ...(searched && { searched: true as const }) };
         await resources.save({ ...resources.plan, work });
         resources.plan.work = work;
-        if (keptPath)
+        if (keptPath && kept?.variant !== "too_large")
           requireHost(
             await retireWork(keptPath, (line) =>
               reportWork(host, "unfinished_work_remove_failed", `Assignment ${receipt.assignmentId}: ${line}`),
@@ -311,12 +361,15 @@ export async function prepare(
           );
       }
     }
+    oversizedNote ??= await archiveNotice("oversized", oversizedReason);
+    unusableNote ??= await archiveNotice("unusable", unusableReason);
+    const keptNote = kept?.variant === "restored" ? kept.note : undefined;
     const carried = await fresh.take(receipt, revision, writer && !keptPath ? box : undefined, keptNote);
     const recoveryNote = carried?.note ?? keptNote;
     if (carried && !restart) replacementReason ??= "stalled";
     const continued =
       !restart && !recoveryNote && earlier
-        ? await fresh.goOn(box, revision, earlier.diffDigest, earlier.objection)
+        ? await fresh.goOn(box, revision, earlier.diffDigest, finishedBase, earlier.objection)
         : undefined;
     const carriedPaths =
       writer && (restart || recoveryNote || continued?.result.variant === "applied")
@@ -325,6 +378,8 @@ export async function prepare(
     const note =
       [
         recoveryNote ?? continued?.note,
+        oversizedNote,
+        unusableNote,
         (restart || recoveryNote) && earlier && earlier.objection && earlierObjection(earlier.objection),
         pushedNote,
         content.objections?.text,

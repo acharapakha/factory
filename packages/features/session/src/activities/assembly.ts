@@ -290,7 +290,10 @@ function reviewRules(role: RoleDefinition, { workspace, review, objections, plan
             ? ["Check how the target edits interact with the change. Ignore unrelated target edits."]
             : []),
           ...(review.mergeHead
-            ? ["The comparison starts from Git's conflicted tree. Check the resolution and any further edits."]
+            ? [
+                "The comparison starts from Git's conflicted tree. Check the resolution and any further edits.",
+                "Every file that Git could not merge appears in it. Its removed first line names a side that has no such file. Check that keeping or deleting it was right.",
+              ]
             : []),
         ]
       : [
@@ -757,7 +760,9 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
         ? "The join with the target branch failed the protected-path check. Inspect symlinks in the change and in any previously pushed commits. Remove or redirect an unsafe link in your change, and tell the owner if an unsafe link is already in pushed history. If an earlier commit made a protected edit the ticket no longer needs, restore the target version and commit the restoration along with the rest of the correction. Protected paths touched in the history going out with the push are named for approval."
         : reason.startsWith("join_refused:")
           ? `The join with the target branch failed the pre-push check (${reason.slice("join_refused:".length)}). Check the carried change against the refreshed target, address the reported cause, and commit the corrected change. If the cause is outside the change, explain what blocks it.`
-          : `Previous round ended with ${reason}.`;
+          : reason.split(":")[0] === "base_clash"
+            ? `The finished change clashes with the target branch (${reason}). Your only task is to resolve the conflicts in the workspace and any objection quoted with them. Leave the rest of the change as it is. If the workspace holds no earlier change, implement the ticket again.`
+            : `Previous round ended with ${reason}.`;
     content.rules = `${previous}\n${content.rules}`;
     if (headRevision && workspace && !reviews) {
       const note = await stored(readTogether(context, (read) => previousCheckFailure(read, itemId, headRevision)));

@@ -73,18 +73,25 @@ function delegatedHost(
     baseRevision,
     continueFrom: { headRevision: parentHead, journalId },
   };
+  const workspace = join(f.root, "runs", execution.fence.runId, "workspace");
   const { prepare } = f.options.workspace;
   f.options.workspace.prepare = async (request) => {
     if (!request.repository) expect.unreachable();
-    mkdirSync(f.workspace);
-    git(f.workspace, "init", "--quiet", "--template=", "--initial-branch=work");
-    git(f.workspace, "fetch", "--quiet", "--", request.repository.path, request.repository.baseRevision);
-    git(f.workspace, "reset", "--quiet", "--hard", request.repository.baseRevision);
-    mutate(f.workspace);
-    f.state.head = git(f.workspace, "rev-parse", "HEAD");
-    return prepare(request);
+    const result = await prepare(request);
+    if (!result.ok) return result;
+    mkdirSync(workspace, { recursive: true });
+    git(workspace, "init", "--quiet", "--template=", "--initial-branch=work");
+    git(workspace, "fetch", "--quiet", "--", request.repository.path, request.repository.baseRevision);
+    git(workspace, "reset", "--quiet", "--hard", request.repository.baseRevision);
+    mutate(workspace);
+    f.state.head = git(workspace, "rev-parse", "HEAD");
+    return ok({ ...result.value, workspace });
   };
-  return f;
+  f.options.workspace.remove = async () => {
+    rmSync(dirname(workspace), { recursive: true, force: true });
+    return ok(undefined);
+  };
+  return { ...f, workspace };
 }
 
 describe("host workspace", () => {
@@ -655,7 +662,21 @@ describe("host workspace", () => {
       writeFileSync(join(ws, "inside", "part.txt"), "helper-work");
       git(ws, "add", ".");
       git(ws, "commit", "-qm", "helper part");
+      writeFileSync(join(ws, "inside", "scratch.txt"), "uncommitted helper scratch");
+      writeFileSync(join(ws, "inside", "staged.txt"), "staged helper addition");
+      git(ws, "add", "inside/staged.txt");
     });
+    const exec = committed.options.containers.exec;
+    committed.options.containers.exec = async (id, scope, command) => {
+      const result = await exec(id, scope, command);
+      if (!result.ok || !command.argv.includes("--porcelain=v1")) return result;
+      return ok({
+        ...result.value,
+        stdout: (async function* () {
+          yield Buffer.from("A  inside/staged.txt\0?? inside/scratch.txt\0");
+        })(),
+      });
+    };
     committed.state.reply = "Implemented inside/part.txt";
     let summary: ChangeSummary | undefined;
     committed.options.stage = async (_id, s) => {
@@ -669,13 +690,26 @@ describe("host workspace", () => {
     expect(r1.wipCommit).toBe(committed.state.head);
     expect(summary?.baseRevision).toBe(parent.baseRevision);
     expect(summary?.files.map(({ path }) => path).sort()).toStrictEqual(["inside/part.txt", "outside/writer.txt"]);
-    expect(committed.kept).toStrictEqual(["Implemented inside/part.txt"]);
+    expect(committed.inputs).toHaveLength(2);
+    expect(committed.inputs[1]?.objective.text).toContain(
+      'New files are still uncommitted:\n"inside/staged.txt"\n"inside/scratch.txt"',
+    );
+    expect(committed.errors).toContain("new_files_uncommitted");
+    const parked = readdirSync(committed.root, { recursive: true, encoding: "utf8" }).find(
+      (path) => path.startsWith("runs/kept/") && path.endsWith("/inside/scratch.txt"),
+    );
+    if (!parked) expect.unreachable();
+    expect(readFileSync(join(committed.root, parked), "utf8")).toBe("uncommitted helper scratch");
+    expect(readFileSync(join(committed.root, dirname(parked), "staged.txt"), "utf8")).toBe("staged helper addition");
+    const [report] = committed.kept;
+    expect(report).toContain("The helper left uncommitted files");
+    expect(report).toContain("Implemented inside/part.txt");
     expect(committed.released).toStrictEqual([]);
     const journal1 = JSON.parse(readFileSync(join(committed.root, `${r1.journalRef}.json`), "utf8")) as {
       reportDigest?: string;
       summaryDigest?: string;
     };
-    expect(journal1.reportDigest).toBe(hash("Implemented inside/part.txt"));
+    expect(journal1.reportDigest).toBe(hash(report ?? ""));
     if (!journal1.summaryDigest) expect.unreachable();
 
     const reportOnly = delegatedHost(parent, delegation, () => {});

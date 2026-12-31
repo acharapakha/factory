@@ -339,6 +339,14 @@ If any of those projects requires a code, so does the incident.
 
 The launcher calls `archiveCommand` in the process holding its exclusive start lock after checking that no earlier programs remain. A repeat with the same project and command ID recovers the receipt without spending another code.
 
+Under that same lock, `offlineTakeover` checks the owner's terminal login and project grant, copies saved Git workspaces and scanned transcripts to a private directory outside the runner's cleanup root, and records the existing takeover receipt.
+Before recording the takeover, it also restores the exact commits from sealed writer mirrors into independent checkouts in that directory.
+An unreadable journal or unrestorable sealed change stops the takeover.
+For a cancelled or failed item, a missing mirror is reported as an unavailable revision and any remaining saved work can still be taken over.
+For an open item, it verifies the related Temporal executions before ending them and uses the existing lost-item cancellation transaction.
+It refuses an open shared step or missing workflow history.
+The handoff identifies saved paths, matching native conversation IDs and any unavailable revisions.
+
 ### Project setup
 
 The owner sets up a project from a file:

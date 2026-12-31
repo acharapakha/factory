@@ -48,6 +48,19 @@ properties:
             type: string
             minLength: 1
             maxLength: 16384
+          merge:
+            description: >-
+              The commit of that change, where it began and the local sealed copy that holds it. The host merges it into
+              the round's clone, so that a clash shows every conflict, and applies the diff only if that fails.
+            type: object
+            additionalProperties: false
+            required: [baseRevision, headRevision, mirror]
+            properties:
+              baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+              headRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+              mirror:
+                type: string
+                pattern: "^(journal-[0-9a-f]{64}|[A-Za-z0-9][A-Za-z0-9._~-]*[.][0-9a-f-]{36})$"
       continueFrom:
         description: A sealed change of this run. Keep start as the earlier pass for comparison.
         type: object
@@ -92,6 +105,10 @@ properties:
         pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
       mergeHead:
         description: Recreate the conflicted tree at baseRevision from this reviewed head and fullBaseRevision.
+        type: string
+        pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
+      mergeBase:
+        description: Where the change at mergeHead began. The target may have dropped that commit since.
         type: string
         pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
       previousMirror:

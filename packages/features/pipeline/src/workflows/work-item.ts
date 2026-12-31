@@ -42,7 +42,7 @@ import {
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
 import { orNull } from "./io.ts";
 import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
-import { type EndReason, reported } from "./reasons.ts";
+import { countsAsTry, type EndReason, reported } from "./reasons.ts";
 import {
   itemEndEnabled,
   progressBackoffEnabled,
@@ -458,13 +458,14 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   }
   if (run.intakeSignal) state.admission = run.intakeSignal;
   if (state.item.tag === "parked_runtime") await run.item({ type: "runtime_available" });
-  const history =
-    state.stage && state.stage.tag !== "pending" && roundThinkingEnabled()
-      ? endedRound(state, reason, stored.headRevision, stored.finishedRevision)
-      : undefined;
+  const worked = state.stage && state.stage.tag !== "pending" && roundThinkingEnabled();
   const progressBackoff = progressBackoffEnabled();
-  const count = !progressBackoff && history ? pausingCount(state, history) : 0;
-  if (history) state.roundHistory = history;
+  let count = 0;
+  if (worked && progressBackoff) countRound(state, reason, stored.headRevision, stored.finishedRevision);
+  else if (worked) {
+    state.roundHistory = endedRound(state, reason, stored.headRevision, stored.finishedRevision);
+    count = pausingCount(state, state.roundHistory);
+  }
   state.enteringRound = true;
   state.nextStageId = stored.implemented ? "implement" : state.workDefinition.initialStage;
   state.stage = null;
@@ -543,6 +544,12 @@ function endedRound(
       },
     ],
   };
+}
+
+/** Leaves out an end that says nothing about the change. Earlier histories count all, because a timer depends on it. */
+function countRound(state: WorkItemState, reason: EndReason, headRevision?: string, writerRevision?: string) {
+  if (countsAsTry(reason)) state.roundHistory = endedRound(state, reason, headRevision, writerRevision);
+  else delete state.roundStartedAt;
 }
 
 /**
@@ -628,7 +635,7 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
       if (progressBackoffEnabled()) {
         const { projectId, itemId } = state;
         const { headRevision, finishedRevision } = await run.outlast(run.call.readRound({ projectId, itemId }));
-        state.roundHistory = endedRound(state, next.returnReason, headRevision ?? finishedRevision, finishedRevision);
+        countRound(state, next.returnReason, headRevision ?? finishedRevision, finishedRevision);
         await waitForRound(run, next.returnReason, finishedRevision);
       } else {
         const history = endedRound(state, next.returnReason);
@@ -709,7 +716,7 @@ async function admit(run: ItemRun, def: ValidWorkType): Promise<boolean> {
         if (outcome === "done") assessment = await run.during(run.call.prepareAdmission(input));
         if (assessment.variant === "held") {
           const reason = outcome === "done" ? "access_lost_again" : outcome;
-          if (roundsEnabled()) await run.stop(reported(reason));
+          if (roundsEnabled()) await run.stop(reason);
           assessment = await run.during(run.call.dismissAdmission({ ...input, reason }));
         }
       }

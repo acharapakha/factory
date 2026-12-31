@@ -23,7 +23,13 @@ type Ending = Refusal | "done" | "wrong_greeting" | "unreachable" | "timed_out" 
 
 export type Entry =
   | { readonly host: string | null; readonly sent: number; readonly received: number; readonly answer: Ending }
-  | { readonly settings: "applied" | "refused"; readonly runs: number; readonly closed: number; readonly ready?: true };
+  | {
+      readonly settings: "applied" | "refused";
+      readonly runs: number;
+      readonly closed: number;
+      readonly ready?: true;
+      readonly port?: number;
+    };
 
 type Wire = Duplex & {
   readonly bytesRead: number;
@@ -493,7 +499,14 @@ export function proxyHandlers(options: Omit<ProxyOptions, "host" | "port">, file
 }
 
 export async function startProxy(options: ProxyOptions) {
-  const handlers = proxyHandlers(options);
+  const handlers = proxyHandlers({
+    ...options,
+    log(entry) {
+      const address = server.address();
+      const port = "ready" in entry && address && typeof address === "object" && { port: address.port };
+      options.log({ ...entry, ...port });
+    },
+  });
   const serving = new WeakSet<Wire>();
   const server = createServer(
     { connectionsCheckingInterval: 1_000, headersTimeout: 5_000, maxHeaderSize: 4096 },
