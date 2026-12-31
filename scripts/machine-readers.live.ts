@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
 import { machineHost } from "../apps/runner/src/bindings/machine.ts";
 import { checkMachine } from "../packages/connectors/machine-seatbelt/src/index.ts";
+import { head } from "../packages/features/session/src/activities/host/materialize.ts";
 import { workspaceTools } from "../packages/features/session/src/activities/host/workspace-tools/tools.ts";
 
 const reason = await checkMachine();
@@ -85,6 +86,10 @@ try {
   assert(diff.includes("-one") && diff.includes("+two"), diff);
   assert((await call("read_file", { path: "answer.txt" })).includes("two"));
   assert((await call("search", { pattern: "two" })).includes("answer.txt"));
+
+  // As the host reads HEAD when a turn ends, here as the first Git of a new reader: it warns on standard error.
+  const fresh = await host.open({ workspace, kept: workspace, skills, scratch, env: {} });
+  assert.equal(await head({ ...fresh, scope, workspaceRoot: workspace }, baseRevision), headRevision);
 
   const run = async (...argv: string[]) => {
     const start = await runtime.exec(containerId, scope, { argv, workdir: workspace });
