@@ -1908,6 +1908,8 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "memberRef",
   "memberRefs",
   "memory",
+  "merge",
+  "mergeBase",
   "mergeHead",
   "mergeMethod",
   "mergePolicy",

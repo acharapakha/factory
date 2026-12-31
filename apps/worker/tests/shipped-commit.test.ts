@@ -269,7 +269,11 @@ describe("shipped commit", () => {
   // A retry must never inherit sensitive text or a partial diff from the previous try.
   it("accepts only safe complete prior changes", async () => {
     const ship = resolver();
-    expect(await ship.carry(itemId, headRevision, read())).toMatchObject({ diffDigest: change.diffDigest });
+    const mirror = `journal-${"1".repeat(64)}`;
+    expect(await ship.carry(itemId, headRevision, read({ changeJournal: async () => mirror }))).toMatchObject({
+      diffDigest: change.diffDigest,
+      merge: { baseRevision: change.baseRevision, headRevision, mirror },
+    });
     for (const summary of [
       { ...change, truncated: true },
       { ...change, labels: { ...labels, sensitive: true, sSources: ["private"] } },
@@ -1031,8 +1035,11 @@ describe("shipped commit", () => {
     const db = read({
       earlierLabels: async (id, revision) =>
         id === itemId && revision === headRevision ? [{ ...labels, uSources: ["prior"] }] : [],
+      changeJournal: async () => undefined,
     });
     const ship = resolver();
+    // Without a sealed copy only the stored diff is left.
+    expect(await ship.carry(itemId, headRevision, db)).not.toHaveProperty("merge");
     expect((await ship.carry(itemId, headRevision, db))?.labels.uSources).toContain("prior");
     expect((await ship.carry("other-item", headRevision, db))?.labels.uSources).not.toContain("prior");
     expect(await ship.carry(itemId, baseRevision, db)).toBeUndefined();

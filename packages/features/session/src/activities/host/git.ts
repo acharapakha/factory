@@ -409,11 +409,19 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
     return !(await git(["rev-list", "--max-count=1", base, `^${main}`, "--"])).length;
   }
 
-  /** Merges by content alone: Git has no work tree here, so it writes and runs no file of either side. */
-  async function merge(main: string, change: string): Promise<{ tree: string } | { tree: string; clashes: string[] }> {
+  /**
+   * Merges by content alone: Git has no work tree here, so it writes and runs no file of either side. `base` is where the
+   * change began, for a target that may have dropped that commit.
+   */
+  async function merge(
+    main: string,
+    change: string,
+    base?: string,
+  ): Promise<{ tree: string } | { tree: string; clashes: string[] }> {
     try {
-      const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, change] as const;
-      const [tree, ...rest] = text(await git(args)).split("\0");
+      const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z"] as const;
+      const from = base ? [`--merge-base=${base}`] : [];
+      const [tree, ...rest] = text(await git([...args, ...from, main, change])).split("\0");
       requireValid(objectId(tree, length) && rest.join() === "");
       return { tree };
     } catch (error) {
@@ -421,6 +429,51 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
       const [tree, ...files] = error.output.toString("utf8").split("\0");
       requireValid(objectId(tree, length));
       return { tree, clashes: [...new Set(files.filter(Boolean))] };
+    }
+  }
+
+  /**
+   * The conflicted tree with a first line added to every clashing file. Git marks no conflict in a file that one side
+   * deleted or that isn't text. Without the line, a resolution that keeps such a file would look like no edit at all.
+   * The line names `resolved`, the commit under review. No file can hold the ID of its own commit, so none equals its mark.
+   */
+  async function markClashes(main: string, change: string, resolved: string, conflicted: string, clashes: string[]) {
+    const blobsOf = async (id: string) =>
+      new Map(
+        (await git(["ls-tree", "-r", "-z", id]))
+          .toString("utf8")
+          .split("\0")
+          .flatMap((entry) => {
+            const [, mode, blob, path] = /^(\d+) blob ([0-9a-f]+)\t(.+)$/s.exec(entry) ?? [];
+            return mode && blob && path ? [[path, { mode, blob }] as const] : [];
+          }),
+      );
+    const [ours, theirs, both] = [await blobsOf(main), await blobsOf(change), await blobsOf(conflicted)];
+    const marked: string[] = [];
+    for (const path of clashes) {
+      const entry = both.get(path);
+      if (!entry) continue;
+      const why = !ours.has(path)
+        ? "The target branch has no file at this path."
+        : !theirs.has(path)
+          ? "The reviewed change has no file at this path."
+          : "Both sides changed it.";
+      const line = Buffer.from(`<<<<<<< Git could not merge this file before ${resolved}. ${why}\n`);
+      const bytes = Buffer.concat([line, await git(["cat-file", "blob", entry.blob])]);
+      const id = text(await git(["hash-object", "-w", "--stdin"], bytes)).trim();
+      requireValid(objectId(id, length));
+      marked.push(`${entry.mode} ${id}\t${path}\0`);
+    }
+    const index = join(cwd, "clash-index");
+    const env = { ...environment, GIT_INDEX_FILE: index };
+    try {
+      await git(["read-tree", conflicted], undefined, env);
+      await git(["update-index", "-z", "--index-info"], Buffer.from(marked.join("")), env);
+      const id = text(await git(["write-tree"], undefined, env)).trim();
+      requireValid(objectId(id, length));
+      return id;
+    } finally {
+      await rm(index, { force: true });
     }
   }
 
@@ -454,6 +507,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
     updateRef: (ref: string, id: string) => git(["update-ref", ref, id]),
     descends,
     merge,
+    markClashes,
     messages,
     treeOf,
     commitOn,
@@ -492,8 +546,9 @@ export async function reviewChanges(
     let base = previous.head;
     let conflictTree: string | undefined;
     if (target) {
-      const result = await git.merge(target, previous.head);
-      if ("clashes" in result) conflictTree = result.tree;
+      const result = await git.merge(target, previous.head, previous.base);
+      if ("clashes" in result)
+        conflictTree = await git.markClashes(target, previous.head, head, result.tree, result.clashes);
       // A fresh writer on the new target has no stored join. Apply the same proof as joinBase.
       else if (result.tree === (await git.treeOf(head))) {
         const unchanged =
@@ -502,7 +557,7 @@ export async function reviewChanges(
         return { unchanged };
       }
       // Count only the writer's further edits towards a rewrite.
-      base = result.tree;
+      base = conflictTree ?? result.tree;
     }
     const { files } = await git.changes(base, head);
     return { files, whitespaceOnly: await git.whitespaceOnly(base, head), ...(conflictTree && { conflictTree }) };

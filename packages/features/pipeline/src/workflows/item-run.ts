@@ -44,7 +44,7 @@ import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReus
 import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
-import type { EndReason } from "./reasons.ts";
+import { countsAsTry, type EndReason } from "./reasons.ts";
 import { itemEndEnabled, planReviewReturnsEnabled, roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import type { WorkItemState } from "./types.ts";
 
@@ -371,7 +371,12 @@ export class ItemRun {
   ): Promise<void> {
     const { state } = this;
     const history = state.roundHistory;
-    const thinking = history && history.count % 3 === 0 && (state.enteringRound || returned);
+    // An end that didn't count leaves the count of an earlier one, which the writer has thought about already.
+    const thinking =
+      history &&
+      history.count % 3 === 0 &&
+      (state.enteringRound || returned) &&
+      (!state.round || countsAsTry(state.round.reason));
     await this.#record(state.item, {
       causation: { variant: "root", correlationId: state.correlationId },
       enteredStage: thinking ? { ...enteredStage, roundHistory: history } : enteredStage,
