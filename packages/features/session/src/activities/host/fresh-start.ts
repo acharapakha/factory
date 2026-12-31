@@ -46,13 +46,13 @@ export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal) {
 
 // Start with the tracked files at HEAD, then include edits, deletions and new files without touching the real index.
 const capture = String.raw`exec 2>/dev/null
-dir=$(mktemp -d /tmp/index.XXXXXXXX)
+dir=$(mktemp -d "${"$"}{TMPDIR:-/tmp}/index.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 export GIT_INDEX_FILE="$dir/index" GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
 workspace_git() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 if [ "${"$"}{2:-}" = kept ]; then
   mkdir "$dir/objects"
-  export GIT_DIR="$3/.git" GIT_WORK_TREE=/kept GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+  export GIT_DIR="$3/.git" GIT_WORK_TREE="$4" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
   export GIT_OBJECT_DIRECTORY="$dir/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$3/.git/objects"
   workspace_git read-tree "$1"
 else
@@ -62,12 +62,13 @@ workspace_git add -A
 # Even a text diff can contain NULs when a path has the diff attribute. Send its size first.
 workspace_git diff --cached --binary --no-color --no-ext-diff --no-textconv --no-renames "$1" -- |
   head -c ${maxBytes + 1} > "$dir/patch"
-size=$(wc -c < "$dir/patch")
+size=$(wc -c < "$dir/patch" | tr -d ' ')
 if [ "${"$"}{2:-}" = kept ] && [ "$size" -gt 0 ]; then
   tree=$(workspace_git write-tree)
   workspace_git rev-list --objects --no-object-names "$tree" "^$1^{tree}" |
     workspace_git pack-objects --stdout > "$dir/pack"
-  printf '%s %s %s\n' "$size" "$(wc -c < "$dir/pack")" "$tree"
+  packed=$(wc -c < "$dir/pack" | tr -d ' ')
+  printf '%s %s %s\n' "$size" "$packed" "$tree"
   cat "$dir/pack"
 else
   printf '%s\n' "$size"
@@ -92,7 +93,7 @@ git unpack-objects -q
 git update-index -q --refresh
 git read-tree -m -u HEAD "$2"
 git read-tree --aggressive -m -u "$1" "$2" HEAD
-dir=$(mktemp -d)
+dir=$(mktemp -d "${"$"}{TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 # Start the expected tree with the paths read-tree merged.
 git ls-files --stage -z |
@@ -130,7 +131,7 @@ git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A
 actual=$(git write-tree)
 test "$expected" = "$actual" || exit 82`;
 
-const verifyPatch = `dir=$(mktemp -d)
+const verifyPatch = `dir=$(mktemp -d "\${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 export GIT_INDEX_FILE="$dir/index"
 git read-tree HEAD
@@ -231,9 +232,9 @@ export function freshStarts(host: SessionHostOptions) {
     revision: string,
     signal: AbortSignal,
     found: (ends: Promise<unknown>) => void,
-    kept = false,
+    kept?: string,
   ) {
-    const source = kept ? ["kept", workspaceRoot(p.box)] : [];
+    const source = kept ? ["kept", workspaceRoot(p.box), kept] : [];
     const result = await commandRunner(p.box).run(
       {
         argv: ["bash", "-eo", "pipefail", "-c", capture, "bash", revision, ...source],
@@ -330,12 +331,30 @@ export function freshStarts(host: SessionHostOptions) {
     const note = (code: string, line: string) => reportWork(host, code, `Assignment ${assignmentId}: ${line}`);
     const { containers } = host;
     const network = resources.network;
-    requireHost(network, "unfinished_work_unusable");
     const { operationId, scope } = resources.workBox;
     const signal = AbortSignal.timeout(limitMs);
     const timedOut = Promise.withResolvers<undefined>();
     using _timeout = addAbortListener(signal, () => timedOut.resolve(undefined));
+    const readKept = (box: Sandbox, kept: string) => {
+      const output = { ...p.output, quarantine: async () => {} };
+      return collect({ box, output }, base, signal, (ends) => void ends.catch(() => {}), kept);
+    };
     const readPatch = async () => {
+      if (host.machine) {
+        const workspace = workspaceRoot(p.box);
+        const opening = host.machine.open({ workspace, scratch: resources.scratch, kept: path, env: {} });
+        const read = opening.then(({ runtime, containerId }) => {
+          if (signal.aborted) return;
+          return readKept({ runtime, containerId, scope, workspaceRoot: workspace }, path);
+        });
+        const patch = await Promise.race([read, timedOut.promise]).catch(() => undefined);
+        // commandRunner confirms endAll before returning output. An exec that throws or hangs can miss that sweep.
+        if (patch && !signal.aborted) return patch;
+        const cleanup = opening.then(({ runtime }) => runtime.endAll());
+        await Promise.race([cleanup, timedOut.promise]);
+        return;
+      }
+      requireHost(network, "unfinished_work_unusable");
       const made = await containers
         .createSandbox({
           ...resources.base,
@@ -357,14 +376,7 @@ export function freshStarts(host: SessionHostOptions) {
       const { id } = made.value;
       const read = async () => {
         if (!(await containers.start(id, scope)).ok || signal.aborted) return;
-        const output = { ...p.output, quarantine: async () => {} };
-        return collect(
-          { box: { runtime: containers, containerId: id, scope }, output },
-          base,
-          signal,
-          (ends) => void ends.catch(() => {}),
-          true,
-        );
+        return readKept({ runtime: containers, containerId: id, scope }, "/kept");
       };
       try {
         if (signal.aborted) return;

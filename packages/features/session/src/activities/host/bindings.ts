@@ -96,16 +96,18 @@ export interface SessionHostOptions {
     | "inspectImage"
   >;
   image: string;
-  /** One OS sandbox per run. Enforce workspace limits even when paths change and keep scratch private. */
+  /** Enforce workspace limits even when paths change, keep scratch private and give each sandbox a private TMPDIR. */
   machine?: {
     open(options: {
       workspace: string;
       scratch: string;
+      /** A reader has read-only access to both trees, write access only to its own TMPDIR and no network. */
+      kept?: string;
       env: Readonly<Record<string, string>>;
       proxyPort?: number;
     }): Promise<{ runtime: Required<Sandbox["runtime"]>; containerId: string }>;
     /**
-     * Find and end the run's processes by scratch path alone, even after restart.
+     * Find and end the writer's and any reader's processes by scratch path alone, even after restart.
      * Return true only when none remain, including when none ever started.
      */
     end(scratch: string): Promise<boolean>;

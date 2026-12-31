@@ -474,17 +474,22 @@ The read-only researcher can also return a triage finding or a single test for t
   The `ready` result echoes the launch image digest even though the host skips image checks, network creation and container startup.
   `machine.open` receives the workspace path, the attempt's private scratch folder and the proxy environment.
   For a run with allowed hosts, the host requires a local proxy and passes its port to `open`.
-  The caller supplies an OS sandbox that enforces file access and returns its command runtime and an ID for this run.
+  The caller supplies an OS sandbox that enforces file access, sets a private `TMPDIR` and returns its command runtime and an ID.
+  To recover parked work, the host calls `machine.open` again with the same workspace and scratch path, the parked folder as `kept`, an empty environment and no proxy port.
+  The reader has no network and read-only access to both trees.
+  It can write only in its own temporary folder.
+  The host accepts a capture only after the reader's `endAll` confirms its processes have ended.
   The host records the machine run in its cleanup plan before opening the sandbox.
   It stops a finished writer through the sandbox runtime.
   After closing the program and tools, cleanup calls `machine.end(scratch)` even if preparation failed or the host restarted.
-  The caller must find and end every process of this run by the scratch path alone and return true only when none remain, including when none started.
+  The caller must find and end every process of the writer and its reader by the scratch path alone and return true only when none remain, including when none started.
   Without that confirmation the host revokes the proxy grant but keeps the marker and folders for another try.
   If recovery throws on startup, the host keeps the scratch folder whose operation ID matches the marker's filename, since it may be of a machine run.
   Once the processes have ended, the host parks unfinished work under the same conditions as for a container.
   Before removal it restores owner access to directories in the workspace and scratch folder without following symbolic links.
   Stopping and cleanup make no container engine calls.
-  Reading a patch from parked work still requires a container.
+  The host inventories machine agents without querying the container engine or reporting a container ID.
+  A missing container cannot interrupt a machine agent.
 - Provision returns the token hash.
   Control binds it to the project, fence and assembly.
   `binding(request)` must verify that complete binding against the live fence on every call.
