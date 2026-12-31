@@ -751,8 +751,8 @@ describe("host progress", () => {
     await host.end();
   });
 
-  // Why: a review planned before an update must still open afterwards.
-  it("review of a resolution opens on the marked conflict and on the plain one of an earlier release", async () => {
+  // Why: the reviewer must not judge a comparison that the host can't recreate.
+  it("review of a resolution opens on the marked conflict and refuses any other", async () => {
     for (const planned of ["marked", "plain"] as const) {
       const f = watching();
       const { git, source, baseRevision } = repository(f, "review");
@@ -770,7 +770,7 @@ describe("host progress", () => {
       const head = commit("both\n");
       const previous = { path, head: mergeHead, base: baseRevision };
       const current = { path: join(source, ".git"), head, target };
-      // The marks are added to Git's own tree, which an earlier release compared with.
+      // The marks are added to Git's own tree.
       const plain: string[] = [];
       observeGit(([step, tree]) => {
         if (step === "read-tree" && tree) plain.push(tree);
@@ -787,13 +787,18 @@ describe("host progress", () => {
         baseRevision: planned === "marked" ? conflictTree : plainTree,
         fullBaseRevision: target,
         mergeHead,
-        ...(planned === "marked" && { mergeBase: baseRevision }),
+        mergeBase: baseRevision,
         previousMirror,
         diffDigest: hash("diff"),
         journalId: `journal-${"3".repeat(64)}`,
       };
       const host = await f.open();
-      await host.ready();
+      if (planned === "marked") await host.ready();
+      else {
+        const refused = { variant: "provision_failed", failingCheck: "launch_content_mismatch" };
+        expect(await host.calls["session.provision.v1"](f.receipt)).toMatchObject(refused);
+        expect(f.advice.join()).toContain("planned on another conflict");
+      }
       await host.end();
     }
   });

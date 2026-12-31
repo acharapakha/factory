@@ -215,9 +215,13 @@ export async function prepare(
         const merged = await git.merge(...sides, review.mergeBase);
         requireHost("clashes" in merged, "launch_content_mismatch");
         const marked = await git.markClashes(...sides, revision, merged.tree, merged.clashes);
-        // A review planned by an earlier release starts from Git's own tree.
-        const known = marked === review.baseRevision || (await git.merge(...sides)).tree === review.baseRevision;
-        requireHost(known, "launch_content_mismatch");
+        if (marked !== review.baseRevision) {
+          host.report(
+            "launch_content_mismatch",
+            "The review was planned on another conflict, perhaps before an update. Let the ticket's next round plan it again",
+          );
+          throw new Refusal("launch_content_mismatch");
+        }
       }
     }
     if (writable && restart) {
