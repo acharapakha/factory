@@ -2399,6 +2399,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "same_signature_occurrences",
   "sandboxImage",
   "sandboxImageDigest",
+  "scanDetail",
   "scenarioRefs",
   "schemaId",
   "schemaPass",

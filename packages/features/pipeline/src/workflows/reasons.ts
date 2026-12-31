@@ -82,6 +82,7 @@ const REASONS = [
   "progress_silent",
   "progress_loop",
   "protected_value_shown",
+  "secret_detected",
   "brief_withheld",
   "report_withheld",
   "invalid_bug_result",
@@ -140,6 +141,7 @@ const REASONS = [
 
 /** Reasons that begin like this name their case after it. */
 const FAMILIES = [
+  "secret_detected:",
   "base_clash:",
   "ci_check_missing:",
   "ci_failed:",

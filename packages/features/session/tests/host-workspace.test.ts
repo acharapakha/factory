@@ -531,6 +531,34 @@ describe("host workspace", () => {
       if (end === "killed") await stop();
     });
 
+  it("a held change names only the rule and a clean filename in the log and journal", async () => {
+    for (const unsafe of [false, true]) {
+      const f = changed("key = invented-42");
+      const output = f.options.output;
+      f.options.output = (receipt) => ({
+        ...output(receipt),
+        scanner: {
+          scan: async (bytes) => {
+            const lines = Buffer.from(bytes).toString().split("\n");
+            const line = lines.findIndex((l) => l.includes("invented-42") || (unsafe && l === "file")) + 1;
+            return ok(
+              line
+                ? [{ kind: "rule", rule: "example", startLine: line, endLine: line, startColumn: 1, endColumn: 18 }]
+                : [],
+            );
+          },
+        },
+      });
+      const a = await f.open();
+      await a.ready();
+      await expect(a.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+      expect(await a.read()).toMatchObject({
+        loss: { reason: "secret_detected", scanDetail: unsafe ? "example" : "example:file" },
+      });
+      expect(f.advice).toContain(unsafe ? "example" : 'example "file"');
+    }
+  });
+
   // A record that could not be written names no mirror, so nobody would ever remove it.
   it("a failed seal takes the mirror with it", async () => {
     const f = changed();

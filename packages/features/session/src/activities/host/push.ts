@@ -21,6 +21,7 @@ import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
 type PushReason = ScanReason | "secret_detected";
 
 export interface PushHost extends ScanHost<PushReason> {
+  finding?(rule: string, path?: string): void;
   readonly runGit?: import("./git.ts").RunGit | undefined;
   readonly scanner: Scanner;
   /** Private, labelled storage bound to this run and diff reference. */
@@ -235,7 +236,8 @@ interface Part {
   readonly bytes: Buffer;
   /** Each content that stood in the same file before a commit of the push, or `undefined` where the file was new. */
   readonly before?: ReadonlySet<string | undefined>;
-  readonly patch?: true;
+  readonly patch?: ChangeSummary["files"];
+  readonly path?: string | undefined;
 }
 
 async function collect(input: PushInput, runGit: PushHost["runGit"], joined: boolean, add: (part: Part) => void) {
@@ -246,8 +248,12 @@ async function collect(input: PushInput, runGit: PushHost["runGit"], joined: boo
   // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
   const paths = new Set(combined.files.map((file) => file.path));
   const blobs = new Map<string, Set<string | undefined>>();
+  const blobPaths = new Map<string, string>();
   function addBlobs(change: typeof combined) {
-    for (const { id, before } of change.blobs) blobs.set(id, (blobs.get(id) ?? new Set()).add(before));
+    for (const { id, before, path } of change.blobs) {
+      blobs.set(id, (blobs.get(id) ?? new Set()).add(before));
+      blobPaths.set(id, path);
+    }
   }
   addBlobs(combined);
   type Change = typeof combined;
@@ -263,14 +269,14 @@ async function collect(input: PushInput, runGit: PushHost["runGit"], joined: boo
     commitChanges.set(key, change);
     return change;
   }
-  add({ bytes: combined.patch, patch: true });
+  add({ bytes: combined.patch, patch: combined.files });
   for (const { id, parent, parents } of commits) {
     // A join can have the pushed change as first parent. Its diff against that parent belongs to main.
     const target = input.joins?.includes(id) ? parents[1] : undefined;
     const change = joined && id === headRevision ? combined : await changes(target ?? parent, id);
     pushChanges.add(change);
     patches.push(change.patch);
-    if (change !== combined) add({ bytes: change.patch, patch: true });
+    if (change !== combined) add({ bytes: change.patch, patch: change.files });
     add({ bytes: await git.read("commit", id) });
     // Scan tree names once, including unchanged entries. Only changes are subject to path policy.
     const listing = await git.tree(id);
@@ -288,7 +294,7 @@ async function collect(input: PushInput, runGit: PushHost["runGit"], joined: boo
   for (const [blob, before] of blobs) {
     const bytes = await git.read("blob", blob);
     blobBytes.set(blob, bytes);
-    add({ bytes, before });
+    add({ bytes, before, path: blobPaths.get(blob) });
   }
 
   const start = input.scope?.startHead;
@@ -350,7 +356,7 @@ async function collect(input: PushInput, runGit: PushHost["runGit"], joined: boo
 type Collected = Awaited<ReturnType<typeof collect>>;
 
 /** What a check does with the content, whoever made it. */
-interface Inspector extends Pick<PushHost, "runGit" | "scanner" | "stage"> {
+interface Inspector extends Pick<PushHost, "runGit" | "scanner" | "stage" | "finding"> {
   readonly joined?: boolean;
   /** Compares the content with the values in use, such as the agent's login. */
   exact(bytes: Buffer): Promise<PushReason | "too_large" | undefined>;
@@ -449,12 +455,27 @@ async function scanPush(
       host.failed?.("report-malformed");
       return "scan_failed";
     }
-    const added = result.value.some(({ startLine, endLine, endColumn }) => {
+    const added = result.value.find(({ startLine, endLine, endColumn }) => {
       const found = lines.slice(startLine - 1, endLine);
       // gitleaks leaves the column at 0 when it doesn't know where a finding ends.
       return endColumn < 1 || !found.length || !found.every(isOld);
     });
-    if (added) return "secret_detected";
+    if (!added) continue;
+    if (host.finding) {
+      const { rule, startLine, endLine } = added;
+      let path = part.path;
+      // Git emits patches in raw diff order. Attribute added content only, never a header.
+      const line = lines[startLine - 1];
+      if (part.patch && line?.startsWith("+") && !line.startsWith("+++ ")) {
+        const index = lines.slice(0, startLine).filter((l) => l.startsWith("diff --git ")).length - 1;
+        path = part.patch[index]?.path;
+      }
+      // A name can repeat the value without the surrounding text that triggered the rule.
+      const found = lines.slice(startLine - 1, endLine).join("\n");
+      const repeated = path && found.match(/[A-Za-z0-9_-]+/g)?.some((word) => path.includes(word));
+      host.finding(rule, repeated || !found || !added.endColumn ? undefined : path);
+    }
+    return "secret_detected";
   }
   return host.exact(bytes);
 }
@@ -678,6 +699,7 @@ export async function checkPush(
     cause = kind;
   };
   const inspector: Inspector = {
+    ...(host.finding && { finding: host.finding }),
     runGit: host.runGit,
     scanner: host.scanner,
     stage: (summary, bytes) => host.stage(summary, bytes),

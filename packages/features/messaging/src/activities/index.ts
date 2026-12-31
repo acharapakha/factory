@@ -6,6 +6,7 @@ import {
   validateDigest,
 } from "@acharapakha/factory-contracts";
 import { digestBytes, readResearchResult, readStageResult } from "@acharapakha/factory-contracts/digest";
+import { reasonText } from "@acharapakha/factory-contracts/words";
 import { deliveryTransition, stagedMessageTransition } from "@acharapakha/factory-domain/channel";
 import { presentationCheck } from "@acharapakha/factory-domain/policy";
 import {
@@ -109,6 +110,9 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
     const { finding } = returned;
     const ticketText = await text(ticket.digest);
     let work = "";
+    const previous = item.route.findLast((step) => step.round)?.round?.reason;
+    if (found.writes && !found.earlierPasses && previous?.split(":")[0] === "secret_detected")
+      work += `\n\n${reasonText(previous)} Remove it or replace the made-up value.`;
     const used = finding ? [ticket, finding] : [ticket];
     const received: Labels[] = [];
     const open =

@@ -90,6 +90,7 @@ function returnText(code: string | undefined): string | undefined {
     case "round": {
       // What follows the first sentence speaks of an item that has ended.
       const reason = details.join(":");
+      if (reason.startsWith("secret_detected:")) return reasonText(reason);
       const [first = reason] = reasonText(reason).split(/\.? \(|\. /);
       return fill(returned.round, { reason: first === reason ? reason : `${first} (${reason})` });
     }

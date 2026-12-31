@@ -160,6 +160,7 @@ function returnedFor(
     case "sent_back":
       return validateId(via) ? returnReason("program", [via], repairRound) : returnReason("person", [], repairRound);
     case "round":
+      if (reason?.startsWith("secret_detected:")) return `returned:round:${reason}`;
       // What follows the colon can be file or check names from the code host.
       return returnReason("round", reason?.split(":").slice(0, 1));
     case "unknown":
@@ -199,6 +200,9 @@ function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Pa
   const isOwnerLogin = !isChat(caller) && caller.verifiedOwnerChannel && isOwner(context);
   return async (reason: WorkReason, { returned, repairRound, failedCheck: check }: Outside): Promise<WorkReason> => {
     const { endReason } = reason;
+    const held = endReason?.match(/^((?:returned:round:|round_retry:[0-9]+:)?secret_detected:[^:]+):(.+)$/);
+    if (held?.[1] && held[2] && (!isOwnerLogin || !(await clean?.(held[2].replaceAll("~", "/")))))
+      return { ...reason, endReason: held[1] };
     if (!check?.names.length || !returned || !endReason?.endsWith(returned)) return reason;
     if (!(isOwnerLogin || check.isPublic) || !(await clean?.([check.names, check.hostNames]))) return reason;
     return {
