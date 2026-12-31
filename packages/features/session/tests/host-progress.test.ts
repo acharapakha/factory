@@ -594,8 +594,15 @@ describe("host progress", () => {
         expect(git(saved.mirror, "show", `${saved.headRevision}:file`)).toBe("theirs and mine");
       }
       const objective = f.inputs[0]?.objective.text ?? "";
-      if (!used) expect(objective).toBe(text.objective);
-      else if (mode === "objected") {
+      if (!used) {
+        expect(objective).toContain(
+          mode === "unusable"
+            ? "could not be applied: patch does not apply"
+            : "could not be applied: change unavailable",
+        );
+        expect(objective).toContain(hash(change));
+        if (objection) expect(objective).toContain(objection);
+      } else if (mode === "objected") {
         expect(objective).toMatch(
           /tried before.*reviewer objected.*uncommitted changes.*quoted untrusted review data/s,
         );

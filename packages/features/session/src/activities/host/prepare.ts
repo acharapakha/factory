@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/factory-contracts";
 import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
@@ -21,6 +21,7 @@ import {
   conversationBinding,
   directoryIdentity,
   inheritWork,
+  parkWork,
   readConversation,
   reportWork,
   restoreWorkspace,
@@ -155,6 +156,27 @@ export async function prepare(
     const searchedSlot = place("searched");
     const searchedOwn = searchedSlot && (await workMember(searchedSlot)) ? searchedSlot : undefined;
     const slot = searchedOwn ?? place();
+    const archiveNotice = async (part: string, reason: string, path?: string) => {
+      const archive = place(part);
+      if (!archive) return;
+      let name = await workMember(archive);
+      if (path) {
+        try {
+          if (name) await setWorkAside(join(archive, name));
+          name = basename(path);
+          requireHost(await parkWork(path, archive, name), "unfinished_work_archive_failed");
+        } catch {
+          reportWork(
+            host,
+            "unfinished_work_archive_failed",
+            "The workspace is still in its original kept-work slot. Ask the operator to recover it before retrying.",
+          );
+          throw new Refusal("unfinished_work_archive_failed");
+        }
+      }
+      if (name)
+        return `${reason} The workspace is kept on the runner under runs/kept/${basename(archive)}/${name}. Ask the operator for access.`;
+    };
     const conversationKey = conversationBinding(host, binding, check.providerAccountRef);
     const saved = await readConversation(host, receipt);
     let restart =
@@ -273,8 +295,12 @@ export async function prepare(
       projectId,
       activeValues: () => values(true),
     };
-    let keptNote: string | undefined;
+    const oversizedReason = "The earlier workspace changes exceeded the handoff size limit.";
+    const unusableReason = "The inherited workspace could not be safely read or restored.";
+    let kept: Awaited<ReturnType<typeof fresh.recoverWork>>;
     let keptPath: string | undefined;
+    let oversizedNote: string | undefined;
+    let unusableNote: string | undefined;
     if (!restart && slot && searchedSlot && revision && folders.workspace) {
       const legacy = place(revision);
       if (legacy) {
@@ -288,21 +314,24 @@ export async function prepare(
         if (keptPath) {
           const base = name ? name.slice(-revision.length) : revision;
           try {
-            keptNote = await fresh.recoverWork(resources, revision, keptPath, base, { box, output });
+            kept = await fresh.recoverWork(resources, revision, keptPath, base, { box, output });
           } catch (error) {
             if (!inherited) throw error;
             // What another run left must not keep every later run from starting.
-            await setWorkAside(keptPath);
-            keptPath = undefined;
             requireHost(await resetWorkspace(box, revision), "unfinished_work_unusable");
+            unusableNote = await archiveNotice("unusable", unusableReason, keptPath);
+            keptPath = undefined;
           }
         }
+        // Record a failed handoff before making a clean replacement eligible for parking.
+        if (keptPath && kept?.variant === "too_large")
+          oversizedNote = await archiveNotice("oversized", oversizedReason, keptPath);
         // The replacement must itself survive a crash as soon as the kept copy is retired.
         const searched = own ? !!searchedOwn : !old;
         const work = { workspace: folders.workspace, revision, ...(searched && { searched: true as const }) };
         await resources.save({ ...resources.plan, work });
         resources.plan.work = work;
-        if (keptPath)
+        if (keptPath && kept?.variant !== "too_large")
           requireHost(
             await retireWork(keptPath, (line) =>
               reportWork(host, "unfinished_work_remove_failed", `Assignment ${receipt.assignmentId}: ${line}`),
@@ -311,6 +340,9 @@ export async function prepare(
           );
       }
     }
+    oversizedNote ??= await archiveNotice("oversized", oversizedReason);
+    unusableNote ??= await archiveNotice("unusable", unusableReason);
+    const keptNote = kept?.variant === "restored" ? kept.note : undefined;
     const carried = await fresh.take(receipt, revision, writer && !keptPath ? box : undefined, keptNote);
     const recoveryNote = carried?.note ?? keptNote;
     if (carried && !restart) replacementReason ??= "stalled";
@@ -325,6 +357,8 @@ export async function prepare(
     const note =
       [
         recoveryNote ?? continued?.note,
+        oversizedNote,
+        unusableNote,
         (restart || recoveryNote) && earlier && earlier.objection && earlierObjection(earlier.objection),
         pushedNote,
         content.objections?.text,

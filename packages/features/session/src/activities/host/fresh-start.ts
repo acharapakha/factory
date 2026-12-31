@@ -13,9 +13,9 @@ import { type CommandEnd, commandRunner, type Sandbox, workspaceRoot } from "./w
 
 const limitMs = 30_000;
 const maxBytes = EXACT_LIMITS.maxInputBytes;
+const tooLargeExit = 83;
 
-/** Includes staged changes even where the worktree has been restored, and additions left untracked. */
-export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal) {
+export async function workspaceChanges(box: Sandbox, signal: AbortSignal) {
   const end = await commandRunner(box).run(
     {
       argv: [
@@ -41,7 +41,15 @@ export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal) {
     .toString()
     .split("\0")
     .filter(Boolean)
-    .map((entry) => entry.slice(3));
+    .map((entry) => ({
+      path: entry.slice(3),
+      added: entry.startsWith("??") || entry.slice(0, 2).includes("A"),
+    }));
+}
+
+/** Includes staged changes even where the worktree has been restored, and additions left untracked. */
+export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal) {
+  return (await workspaceChanges(box, signal)).map(({ path }) => path);
 }
 
 // Start with the tracked files at HEAD, then include edits, deletions and new files without touching the real index.
@@ -59,10 +67,22 @@ else
   workspace_git read-tree HEAD
 fi
 workspace_git add -A
+# A kept index may hold an added file whose staged contents differ from the working copy.
+# The handoff sends one tree. Leave the original intact when that tree would lose a staged version.
+if [ "${"$"}{2:-}" = kept ] && [ -f /kept/.git/index ]; then
+  GIT_INDEX_FILE=/kept/.git/index workspace_git diff --cached --no-renames --name-only --diff-filter=A -z "$1" -- > "$dir/added"
+  while IFS= read -r -d '' path; do
+    staged=$(GIT_INDEX_FILE=/kept/.git/index workspace_git --literal-pathspecs ls-files --stage -- "$path")
+    captured=$(workspace_git --literal-pathspecs ls-files --stage -- "$path")
+    [ "$staged" = "$captured" ] || exit 1
+  done < "$dir/added"
+fi
 # Even a text diff can contain NULs when a path has the diff attribute. Send its size first.
 workspace_git diff --cached --binary --no-color --no-ext-diff --no-textconv --no-renames "$1" -- |
-  head -c ${maxBytes + 1} > "$dir/patch"
+  head -c ${maxBytes + 1} > "$dir/patch" ||
+  test "$(wc -c < "$dir/patch")" -gt ${maxBytes}
 size=$(wc -c < "$dir/patch")
+[ "$size" -le ${maxBytes} ] || exit ${tooLargeExit}
 if [ "${"$"}{2:-}" = kept ] && [ "$size" -gt 0 ]; then
   tree=$(workspace_git write-tree)
   workspace_git rev-list --objects --no-object-names "$tree" "^$1^{tree}" |
@@ -232,7 +252,9 @@ export function freshStarts(host: SessionHostOptions) {
     signal: AbortSignal,
     found: (ends: Promise<unknown>) => void,
     kept = false,
-  ) {
+  ): Promise<
+    { variant: "too_large" } | { variant: "captured"; patch: Uint8Array; tree?: string; pack?: Uint8Array } | undefined
+  > {
     const source = kept ? ["kept", workspaceRoot(p.box)] : [];
     const result = await commandRunner(p.box).run(
       {
@@ -242,33 +264,37 @@ export function freshStarts(host: SessionHostOptions) {
       },
       signal,
     );
-    if (result.kind !== "exited" || result.exitCode !== 0 || result.outOfMemory || result.output.dropped) return;
+    if (result.kind !== "exited" || result.outOfMemory) return;
+    if (result.exitCode === tooLargeExit) return { variant: "too_large" };
+    if (result.exitCode !== 0) return;
     const bytes = result.output.head;
     const header = bytes.indexOf(10);
     if (header < 0 || signal.aborted) return;
     const [patchSize, packSize, tree] = Buffer.from(bytes.subarray(0, header)).toString().trim().split(/ +/);
     const size = Number(patchSize);
     const packed = Number(packSize ?? 0);
+    if (!Number.isSafeInteger(size) || size < 0 || !Number.isSafeInteger(packed) || packed < 0) return;
     const body = bytes.subarray(header + 1 + packed);
-    if (size === 0 && !body.length && !packed) return { patch: Buffer.alloc(0) };
+    if (size > maxBytes || packed > maxBytes || body.length > maxBytes || result.output.dropped)
+      return { variant: "too_large" };
+    if (size === 0 && !body.length && !packed) return { variant: "captured", patch: Buffer.alloc(0) };
     if (
       kept &&
       (!tree ||
         tree.length !== revision.length ||
         !/^[a-f0-9]+$/.test(tree) ||
-        !Number.isSafeInteger(packed) ||
-        packed <= 0 ||
-        packed > maxBytes)
+        packed === 0 ||
+        packed > bytes.length - header - 1)
     )
       return;
-    if (!Number.isSafeInteger(size) || size <= 0 || size >= body.length || body.length > maxBytes || body.at(-1) !== 0)
-      return;
+    if (size === 0 || size >= body.length || body.at(-1) !== 0) return;
     const finding = await scan(p.output, body);
     if (finding) {
       if (!signal.aborted) found(withhold(p.output, body, finding));
       return;
     }
     return {
+      variant: "captured",
       patch: Buffer.from(body.subarray(0, size)),
       ...(kept && tree && { tree, pack: Buffer.from(bytes.subarray(header + 1, header + 1 + packed)) }),
     };
@@ -293,7 +319,7 @@ export function freshStarts(host: SessionHostOptions) {
         using _stop = addAbortListener(stop, () => stopped.resolve());
         await Promise.race([withheld, stopped.promise]).catch(() => {});
       }
-      if (patch && !until.aborted) earlier.patch = patch.patch;
+      if (patch?.variant === "captured" && !until.aborted) earlier.patch = patch.patch;
       else if (!stop.aborted && !p.exposed.aborted) report("progress_capture_failed");
     }
     return earlier;
@@ -335,6 +361,7 @@ export function freshStarts(host: SessionHostOptions) {
     const signal = AbortSignal.timeout(limitMs);
     const timedOut = Promise.withResolvers<undefined>();
     using _timeout = addAbortListener(signal, () => timedOut.resolve(undefined));
+    const member = `${basename(dirname(path))}/${basename(path)}`;
     const readPatch = async () => {
       const made = await containers
         .createSandbox({
@@ -344,7 +371,7 @@ export function freshStarts(host: SessionHostOptions) {
           networkId: network.id,
           workspace: "read_only_clone",
           temporaryHome: true,
-          keptWork: `${basename(dirname(path))}/${basename(path)}`,
+          keptWork: member,
           env: {},
         })
         .catch(() => undefined);
@@ -376,8 +403,15 @@ export function freshStarts(host: SessionHostOptions) {
     };
     const work = await readPatch().catch(() => undefined);
     if (!work)
-      note("unfinished_work_unusable", "the kept workspace could not be read or its changes failed the checks.");
+      note(
+        "unfinished_work_unusable",
+        "Ask the operator to recover the original from the runner's kept-work storage because automatic recovery could not safely read or transfer it.",
+      );
     requireHost(work, "unfinished_work_unusable");
+    if (work.variant === "too_large") {
+      note("unfinished_work_too_large", "the kept workspace changes exceeded the handoff size limit.");
+      return { variant: "too_large" } as const;
+    }
     if (!work.patch.length) return;
     requireHost(work.pack && work.tree, "unfinished_work_unusable");
     const resume = `The earlier attempt was interrupted. ${restored(p.box)}`;
@@ -385,7 +419,7 @@ export function freshStarts(host: SessionHostOptions) {
       const applied = await workspaceCommand(p.box, ["git", "apply", "--whitespace=nowarn", "-"], work.patch);
       const verified =
         succeeded(applied) && succeeded(await workspaceCommand(p.box, ["sh", "-ec", verifyPatch, "sh", work.tree]));
-      if (verified) return `${resume} ${goAhead}`;
+      if (verified) return { variant: "restored", note: `${resume} ${goAhead}` } as const;
       const reason = succeeded(applied) ? "the worktree did not verify" : recoveryFailure(applied);
       note("unfinished_work_apply_failed", `the kept workspace patch could not be applied (${reason}).`);
       const reset = await resetWorkspace(p.box, revision);
@@ -404,7 +438,10 @@ export function freshStarts(host: SessionHostOptions) {
       );
       requireHost(false, "unfinished_work_unusable");
     }
-    return `${resume} Check \`git status\` and resolve any unmerged paths using the conflict markers. ${goAhead}`;
+    return {
+      variant: "restored",
+      note: `${resume} Check \`git status\` and resolve any unmerged paths using the conflict markers. ${goAhead}`,
+    } as const;
   }
 
   /** Lays the last finished change over this round's target. */
@@ -416,7 +453,13 @@ export function freshStarts(host: SessionHostOptions) {
   ): Promise<{ result: EarlierChangeResult; note?: string }> {
     const patch = await (async () => host.reproduction?.read(diffDigest))().catch(() => undefined);
     const reason = patch ? await apply(writer, revision, patch, ["sh", "-c", merge]) : "change unavailable";
-    if (reason) return { result: { variant: "not_applied", reason } };
+    if (reason) {
+      const where = `The earlier change could not be applied: ${reason}. Its saved diff reference in the project's private file store is ${diffDigest}. Ask the operator for the diff if you need it.`;
+      return {
+        result: { variant: "not_applied", reason },
+        note: objection ? earlierObjection(objection, where) : where,
+      };
+    }
     const where = `It is in ${workspaceRoot(writer)} as uncommitted changes. Resolve conflict markers in any unmerged files shown by \`git status\`. Keep what both sides meant.`;
     const note = !objection
       ? `This ticket was tried before. The change was finished but could not ship. ${where} Check the change against the ticket and commit what is good.`
