@@ -331,6 +331,7 @@ with fixed kinds and carry no turn content or decision evidence.
   One that failed with `unknown_frame` ends the round with `unknown_frame:<line>`, which names the line of the agent's program that the factory doesn't know.
   Any other mismatch with that program ends the round with `program_mismatch:<detail>`.
   A run that runs out of fresh starts after a stall reports `progress_silent` or `progress_loop`.
+  One whose commits still break the rule for protected files after its last fresh start ends the round with `protected_path`.
 - **A task with a role binding can change providers.** Only a normal `failover_decided` return from its current running child allows a replacement. The task releases its leases and waits in `waiting_quota` with that run's ID. The next start goes through `ready` and names the predecessor, with the same assignment, runtime, traversal and deadline. It spends no return or join and changes no approval.
 - **A round gets at most ten automatic replacements** across all tasks and passes, including after continue-as-new.
   Each waiting task reserves one until it starts or is cancelled.

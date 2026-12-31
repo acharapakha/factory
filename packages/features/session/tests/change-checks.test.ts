@@ -10,7 +10,7 @@ import { MockActivityEnvironment } from "@temporalio/testing";
 import { runChangeChecks } from "../src/activities/host/index.ts";
 import { previousCheckFailure } from "../src/activities/index.ts";
 import { git, gitCommand, workspaceCommand } from "./git.ts";
-import { closeHostFixtures, execution, fixtureHost, scope } from "./host-fixture.ts";
+import { closeHostFixtures, execution, fixtureHost, lookup, scope, turn } from "./host-fixture.ts";
 import { Observer } from "./turn-observer.ts";
 
 const CHECK = "pnpm run check:changed";
@@ -1198,6 +1198,38 @@ describe("repository change checks", () => {
     expect(w.f.inputs).toHaveLength(1);
     expect(w.f.advice[0]).toContain("A commit changes these protected files");
     expect(w.f.advice[0]).toContain(JSON.stringify(path));
+  });
+
+  // Why: a turn can finish when no time is left to correct it. The next attempt would finish with the same commits again.
+  it("the next attempt hears why the commits were refused", async () => {
+    jest.useFakeTimers();
+    const { w, path } = refusedWriter("link", () => {});
+    const { f } = w;
+    const { policy } = f.options;
+    f.options.policy = async (...args) => {
+      jest.advanceTimersByTime(6000);
+      return policy(...args);
+    };
+    const host = await f.open();
+    await host.ready();
+    const late = new MockActivityEnvironment({ startToCloseTimeoutMs: 5 * 60_000 + 5000 });
+    const content = { objective: objective("Keep the API compatible."), messages: [] };
+    const request = { ...execution, turnContentDigest: digest(content) };
+    await expect(late.run(host.run, request)).rejects.toMatchObject({ details: [{ reason: "protected_path" }, []] });
+    expect(f.inputs).toHaveLength(1);
+
+    Object.assign(f.receipt, lookup.fence);
+    await host.ready();
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      yield { type: "error", errorClass: "transient", detail: "output_ended_early" };
+    };
+    const again = { ...request, fence: lookup.fence, logicalTurn: turn(2), possiblySeen: true };
+    await expect(host.run(again)).rejects.toMatchObject({ type: "turn_lost" });
+    const told = f.inputs[1]?.objective.text ?? "";
+    expect(told).toContain("the factory refused its commits before the push");
+    expect(told).toContain(JSON.stringify(path));
+    expect(told).toContain("A link must be relative");
   });
 
   for (const when of ["before", "during"] as const)

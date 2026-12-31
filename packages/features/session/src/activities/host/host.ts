@@ -72,6 +72,8 @@ export async function createSessionHost(options: SessionHostOptions) {
   const observe = host.observer && observations(host.observer);
   const fresh = freshStarts(host);
   const runs = new Map<string, Run>();
+  /** Why the push refused the last commits of a run, for its next attempt. A restart loses it, like the note of a stall. */
+  const refusals = new Map<string, string>();
   let stopping = false;
   const occupied = new Set<Run>();
   const reproductions = queue();
@@ -263,7 +265,8 @@ export async function createSessionHost(options: SessionHostOptions) {
       const decision = await roundDesign(host, p, request, text.objective, signal);
       p.designPending = false;
       interrupted(signal);
-      const withDecision = decision ? { ...text, objective: `${text.objective}\n\n${decision}` } : text;
+      const extended = [text.objective, decision, refusals.get(fence.runId)].filter(Boolean).join("\n\n");
+      const withDecision = { ...text, objective: extended };
       const objective = hash(text.objective);
       if (p.restart?.objective === objective) {
         requireHost(await usageClosed, "usage_checkpoint_close_failed");
@@ -315,6 +318,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (final && !preserveWork && p.resources.plan.work)
         await p.resources.saveWork({ ...p.resources.plan.work, finalJournal: record.journalId });
       await record.write(result.variant, { result, ...resumable(p) }, files);
+      refusals.delete(fence.runId);
       p.resources.trace(() => endTrace?.(false));
       endTrace = undefined;
       end.resolve();
@@ -329,6 +333,12 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (owned && p) await p.tools.endCalls();
       if (p && error instanceof RuntimeLoss) reportCause(host.report, p.check.provider, undefined, error.message);
       let loss = lossOf(error, started && !unsent);
+      if (loss.reason === "protected_path" && error instanceof Refusal && typeof error.cause === "string") {
+        refusals.set(request.fence.runId, error.cause);
+        // A cancelled run may never return for it.
+        const oldest = refusals.keys().next().value;
+        if (refusals.size > 8 && oldest !== undefined) refusals.delete(oldest);
+      }
       const stall = loss.reason === "progress_silent" || loss.reason === "progress_loop" ? loss.reason : undefined;
       if (owned && p) {
         p.check.sessions?.refs.delete(p.receipt.sessionId);

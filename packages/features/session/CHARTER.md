@@ -212,7 +212,7 @@ If that journal can't be read, or names no end, it is asked for once more before
 If it still says nothing, the run fails with `run_end_unproven`, also with a result.
 A run that goes on in a new history carries the list of the turns that no journal tells of (`unread`).
 Without that list, it counts as if a stopped turn had no journal.
-A run that ends with an error says nothing, except `safe` in the details of `unknown_frame`, `program_mismatch`, `progress_silent`, `progress_loop`, a resume that got no sandbox, spending refusals `spend_limit` and `spend_unknown`, and the quota failures `quota_retries_exhausted` and `quota_reset_too_far`.
+A run that ends with an error says nothing, except `safe` in the details of `unknown_frame`, `program_mismatch`, `progress_silent`, `progress_loop`, `protected_path`, a resume that got no sandbox, spending refusals `spend_limit` and `spend_unknown`, and the quota failures `quota_retries_exhausted` and `quota_reset_too_far`.
 **Every end has limits:** a run that is cancelled, has failed or has to leave its provider stops waiting for whatever it hangs on after five minutes and fails with `end_overdue`.
 Only a completed run waits on, so that an outage doesn't cost its result.
 Then each run has three minutes for the journal and the fence, and two for its sandbox.
@@ -557,6 +557,10 @@ The read-only researcher can also return a triage finding or a single test for t
   A writer who takes the refused commits back altogether ends without a commit.
   The look decides nothing: `checkPush` still checks the last commit, also when the look failed or its time ended.
   If `checkPush` then refuses it as `protected_path`, the turn is lost, and `report` gets the reason with the run and the scanned names.
+  The run's next attempt gets the same rule and names with its objective, also when it restores the conversation.
+  The host keeps at most eight of these notes in memory, and a restart loses them.
+  A run whose last fresh start ends that way fails with `protected_path`.
+  The workflow logs the run and the reason of every lost turn.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
   When an isolated writer finishes its assignment, the host looks for staged or untracked additions and for applied carried paths that are still dirty before running checks or accepting delegation.
   It gives the writer a correction in the same session and lists the paths after scanning them.

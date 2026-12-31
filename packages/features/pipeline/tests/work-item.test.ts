@@ -1403,6 +1403,7 @@ describe("WorkItemWorkflow", () => {
       ["misfits", "program_mismatch:hook_ran"],
       ["progress_silent", "progress_silent"],
       ["progress_loop", "progress_loop"],
+      ["protected_path", "protected_path"],
       ["stays_down", "run_not_resumed:provision_failed"],
     ] as const)
       it(`a run that ends by ${reason} ends the item with that reason`, async () => {

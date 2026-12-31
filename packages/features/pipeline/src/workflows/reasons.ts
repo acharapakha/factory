@@ -91,6 +91,7 @@ const REASONS = {
   spend_unknown: "waits",
   progress_silent: "goes_back",
   progress_loop: "goes_back",
+  protected_path: "goes_back",
   protected_value_shown: "goes_back",
   secret_detected: "goes_back",
   brief_withheld: "goes_back",

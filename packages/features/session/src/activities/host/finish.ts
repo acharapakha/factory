@@ -251,6 +251,8 @@ async function freeze(
       const clean = async (text: string) => !(await findingIn(p.output, text, signal).catch(() => "unavailable"));
       const described = refused ? await describeRefused(refused, clean) : "The files could not be listed.";
       host.report("protected_path", `Run ${request.fence.runId}. ${described}`);
+      // For the next attempt of the run. This one may have had no time left for a correction.
+      throw new Refusal("protected_path", { cause: correctionForRefused(refused, described, true) });
     }
     if (checked.error.kind !== "secret_detected" || !rule) throw new Refusal(checked.error.kind);
     if (path && (await findingIn(p.output, path, signal).catch(() => "unavailable"))) path = undefined;

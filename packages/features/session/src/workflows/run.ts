@@ -1177,6 +1177,8 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
             ? "The agent showed no activity after several starts"
             : "The agent repeated the same failing call after several starts",
         );
+      if (reason === "protected_path" && patched("name-refused-commits"))
+        return end(reason, "The agent's commits still break the rule for protected files after several corrections");
       return exhausted();
     }
     if (journal.variant === "found") {
@@ -1331,6 +1333,7 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       // Noted before anything is stored: a stop that comes while that waits didn't end this turn.
       if (handed && !interrupted()) handed = { ...handed, stopped: false };
       const loss = turn.lose(error);
+      log.warn("A turn was lost", { runId, logicalTurn: turn.state.turn, reason: loss.reason ?? "timeout" });
       // For a chain, read the sealed outcome before recording an outage. A result wins and the
       // account accepts just one report for the attempt.
       if (loss.reason === "provider_unavailable") {
