@@ -98,10 +98,11 @@ describe("start", () => {
     if (!id) expect.unreachable();
     expect(() => parseHostSettings({ ...env, FACTORY_PROXY_PORT_FILE: "relative" })).toThrow("absolute");
     // Project validation still refuses machine runs. Supply the setting at the host boundary.
-    const settings = { ...parseHostSettings(env), environment: { run: "machine" as const } };
+    const unnamed = { ...parseHostSettings(env), environment: { run: "machine" as const } };
+    const settings = { ...unnamed, factoryHome: join(home, "factory") };
     let options: SessionHostOptions | undefined;
-    const open = (reason: string | null) =>
-      openSessionHost(settings, id, hostId, () => {}, undefined, undefined, undefined, {
+    const open = (reason: string | null, given = settings) =>
+      openSessionHost(given, id, hostId, () => {}, undefined, undefined, undefined, {
         checkMachine: async () => reason,
         scanner: async () => ok({ scan: async () => ok([]), extractSecret: async () => ok(undefined) }),
         observer: () => {
@@ -117,6 +118,7 @@ describe("start", () => {
     writeFileSync(portFile, "65536");
     await expect(open(null)).rejects.toThrow("proxy port");
     writeFileSync(portFile, "9123\n");
+    await expect(open(null, unnamed)).rejects.toThrow("Set FACTORY_HOME");
     await expect(open(null)).rejects.toThrow("Host reached");
     expect(options?.proxy).toEqual({ port: 9123, settingsFile });
     expect(typeof options?.machine?.open).toBe("function");
