@@ -1,4 +1,11 @@
-import { commandLine, notMoving, PROGRAM, reasonText, type TrackerStatus } from "@acharapakha/factory-contracts/words";
+import {
+  commandLine,
+  notMoving,
+  PROGRAM,
+  reasonText,
+  type TrackerStatus,
+  WORK_LIST_PAGE_SIZE,
+} from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import { READ_CHANGE } from "./diff-verb.ts";
 import type { Verb } from "./index.ts";
@@ -40,9 +47,15 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
       if (args.length || (after !== undefined && (typeof after !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(after))))
         return { status: "usage", message: `use ${PROGRAM} list [--after <cursor>]` };
       return commands.read(project, ["ListWork"], async (scope, call) => {
+        let openCount: number | undefined;
+        let openShown = 0;
         let observations: readonly (TrackerStatus | undefined)[] = [];
         const page = await scope.client.listWork(after === undefined ? {} : { cursor: after }, {
           ...call,
+          onWorkListOpenCount: (shown, total) => {
+            openShown = shown;
+            openCount = total;
+          },
           onTrackerStatuses: (rows) => {
             observations = rows;
           },
@@ -57,7 +70,10 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
         for (const [index, row] of page.items.entries()) {
           const end = endWord(row.status);
           if (end !== undefined) {
-            ended.push(...endedLines(row, end, observations[index]));
+            const lines = endedLines(row, end, observations[index]);
+            // Delivery or cleanup can still keep an item open for admission after its work ends.
+            if (index < openShown) open.push(lines.join("\n"));
+            else ended.push(...lines);
             continue;
           }
           const { status: work, reason, progress } = row;
@@ -66,8 +82,16 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
           const text = workText({ ...facts, reports: scope.reports, readable, project, summaryOnly: true });
           open.push([heading(row), ...text.split("\n").map((line) => `  ${line}`)].join("\n"));
         }
+        const openOmitted = (openCount ?? 0) - openShown;
+        const openSummary =
+          openOmitted > 0
+            ? `${openCount} open items in total. ${openOmitted} ${openOmitted === 1 ? "is" : "are"} omitted from this page. See all open item IDs with ${commandLine(project, "admission")}.`
+            : openCount !== undefined && openCount > WORK_LIST_PAGE_SIZE
+              ? `${openCount} open items.`
+              : undefined;
         const parts = [
           ...open,
+          ...(openSummary === undefined ? [] : [openSummary]),
           ...(ended.length ? [["Ended:", ...ended.map((line) => `  ${line}`)].join("\n")] : []),
           ...(page.next === undefined ? [] : [`Older items: ${commandLine(project, "list", "--after", page.next)}`]),
         ];
@@ -91,7 +115,16 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
           after === undefined
             ? `No ticket of this project was started yet. Start one: ${commandLine(project, "start", "<ticket>")}`
             : "There are no older items.";
-        return { status: "ok", data: { ...page, items }, text: parts.length ? parts.join("\n\n") : nothing };
+        return {
+          status: "ok",
+          data: {
+            ...page,
+            items,
+            ...(openCount !== undefined && { openCount }),
+            ...(openOmitted > 0 && { openOmitted }),
+          },
+          text: parts.length ? parts.join("\n\n") : nothing,
+        };
       });
     },
   };

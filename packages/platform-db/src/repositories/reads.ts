@@ -243,8 +243,14 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
     itemRuns: (itemId: string) => tx.query(spendRuns, [known(itemId)]),
     workRuns: (itemId: string) => tx.query(workRuns, known(itemId)),
     /** The items that tickets started, each with its work, the newest start first, from the one that follows `after`. */
-    async startedWork(after: string | null, limit: number) {
-      const started = await tx.query(startedItems, after === null ? null : known(after), limit);
+    async startedWork(after: string | null, limit: number, selection?: { ids: readonly string[]; include: boolean }) {
+      const started = await tx.query(
+        startedItems,
+        after === null ? null : known(after),
+        limit,
+        selection?.ids.map(known) ?? [],
+        selection?.include ?? false,
+      );
       const works = await worksOf(tx, new Map(started.map(({ itemId, intake }) => [itemId, intake])));
       return started.map(({ itemId, intake: { ticket }, startedAt }) => {
         const work = works.get(itemId);

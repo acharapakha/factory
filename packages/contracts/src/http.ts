@@ -19,6 +19,7 @@ import {
   TRACKER_STATUS_HEADER,
   type TrackerStatus,
   WORK_FOLDER_HEADER,
+  WORK_LIST_OPEN_COUNT_HEADER,
 } from "./words/index.ts";
 
 export interface ClientOptions {
@@ -73,6 +74,8 @@ export interface CallOptions {
   readonly onEnvironmentFailure?: (lines: readonly string[]) => void;
   /** Tracker observations in response row order. A single work status has one row. Missing entries are unknown. */
   readonly onTrackerStatuses?: (statuses: readonly (TrackerStatus | undefined)[]) => void;
+  /** The number of leading open rows and the total open for admission. Older servers omit these counts. */
+  readonly onWorkListOpenCount?: (shown: number, total: number) => void;
   readonly onKeptFolder?: (
     path: string,
     until: string,
@@ -328,6 +331,24 @@ export function transport({
     ) {
       call.onAgentReports?.(readReports(response.headers.get(AGENT_REPORTS_HEADER)));
       call.onTrackerStatuses?.(readTrackerStatuses(response.headers.get(TRACKER_STATUS_HEADER)));
+    }
+    if (
+      call.onWorkListOpenCount &&
+      (schemaId === "urn:factory:work:WorkList:1" || schemaId === "urn:factory:work:WorkListWithTicketUrls:1") &&
+      value &&
+      typeof value === "object" &&
+      "items" in value &&
+      Array.isArray(value.items)
+    ) {
+      const counts = /^(0|[1-9][0-9]{0,2})(?:\/([1-9][0-9]{0,15}))?$/.exec(
+        response.headers.get(WORK_LIST_OPEN_COUNT_HEADER) ?? "",
+      );
+      if (counts) {
+        const shown = Number(counts[1]);
+        const total = Number(counts[2] ?? counts[1]);
+        if (shown <= value.items.length && Number.isSafeInteger(total) && total >= shown)
+          call.onWorkListOpenCount(shown, total);
+      }
     }
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketLabelRefusals) {
       const codes = response.headers.get(TICKET_LABEL_REFUSALS_HEADER);

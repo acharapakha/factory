@@ -360,10 +360,14 @@ export const triesOfItems = declare<[readonly string[]], LatestTry>(
 );
 
 /** The items that were started after the named one in the list, the newest start first. No row's place ever changes. */
-export const startedItems = declare<[string | null, number], { itemId: ItemId; intake: LatestTry; startedAt: Date }>(
+export const startedItems = declare<
+  [string | null, number, readonly string[], boolean],
+  { itemId: ItemId; intake: LatestTry; startedAt: Date }
+>(
   "callback",
   `${latest.replace("select ", "select i.received_at,")} i.intake_id in (
-   select intake_id from public.intakes where try_number is not null and ($1::varchar is null
+   select intake_id from public.intakes where try_number is not null
+    and (item_id=any($3::varchar[]))=$4 and ($1::varchar is null
     or (received_at,intake_id)<(select received_at,intake_id from public.intakes where item_id=$1 and try_number is not null))
    order by received_at desc,intake_id desc limit $2)
   order by i.received_at desc,i.intake_id desc`,

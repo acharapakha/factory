@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
+import { WORK_LIST_OPEN_COUNT_HEADER } from "@acharapakha/factory-contracts/words";
 import { cli, closeCliFixtures, factoryEnvironment, api as fakeApi } from "./cli-fixture.ts";
 
 const VERSIONS = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
@@ -52,7 +53,11 @@ function inboxPage() {
 }
 
 /** A service with one page of work, a row for each `[itemId, status]`. Its inbox drops the connection unless told. */
-async function listOf(rows: readonly (readonly [string, string])[], inbox: "lost" | "answers" = "lost") {
+async function listOf(
+  rows: readonly (readonly [string, string])[],
+  inbox: "lost" | "answers" = "lost",
+  openCount?: string,
+) {
   const page = workPage(rows);
   let inboxReads = 0;
   const cursors: (string | null)[] = [];
@@ -69,6 +74,7 @@ async function listOf(rows: readonly (readonly [string, string])[], inbox: "lost
     }
     if (pathname === `${PROJECT}/work`) {
       cursors.push(searchParams.get("cursor"));
+      if (openCount !== undefined) response.setHeader(WORK_LIST_OPEN_COUNT_HEADER, openCount);
       return send(page);
     }
     if (pathname === `${PROJECT}/inbox`) {
@@ -98,6 +104,26 @@ const OPEN = ["item-1", "running"] as const;
 
 describe("list verb", () => {
   afterEach(closeCliFixtures);
+
+  it("keeps delivery rows in the open group and reports the total above the default page size", async () => {
+    const rows = Array.from({ length: 26 }, (_, index) => [`item-open-${index}`, "delivered"] as const);
+    const { run } = await listOf([...rows, ["item-ended", "closed"]], "lost", "26");
+    const { stdout } = await run();
+    expect(stdout).toContain('ITEM-OPEN-25 "Title of item-open-25": Delivered.');
+    expect(stdout).toContain("\n\n26 open items.\n\nEnded:\n  ITEM-ENDED");
+    expect(JSON.parse((await run("--json")).stdout).openCount).toBe(26);
+  });
+
+  it("reports the open items omitted at the row limit and still offers older items", async () => {
+    const rows = Array.from({ length: 99 }, (_, index) => [`item-open-${index}`, "delivered"] as const);
+    const { run } = await listOf([...rows, ["item-ended", "closed"]], "lost", "99/101");
+    const { status, stdout } = await run();
+    expect(status).toBe(0);
+    expect(stdout).toContain("101 open items in total. 2 are omitted from this page.");
+    expect(stdout).toContain("\n\nEnded:\n  ITEM-ENDED");
+    expect(stdout).toContain("list --after aXRlbS0x");
+    expect(JSON.parse((await run("--json")).stdout)).toMatchObject({ openCount: 101, openOmitted: 2 });
+  });
 
   // Why: the inbox adds nothing to finished tickets, so a connection lost there must not take the list with it.
   it("list without an open ticket never reads the inbox", async () => {
