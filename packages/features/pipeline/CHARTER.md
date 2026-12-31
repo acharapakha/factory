@@ -381,6 +381,7 @@ with fixed kinds and carry no turn content or decision evidence.
   The owner can resume or cancel during the wait.
   A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total, retained ends and recorded durations into its next run.
   Every third counted return supplies the history to the incoming writer.
+  The third and subsequent automatic returns for review objections also supply the history, so a failed scope decision can be tried again.
   `reasons.ts` sorts every end into `goes_back`, `waits`, `fails` and `said_no`.
   An end that waits, and a clash or another move of the target branch, says nothing about the change and isn't counted.
   All of them still start the next round in the same way, with the wait described above.

@@ -391,6 +391,11 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
   Commands never enter agent messages or progress reports.
 - `readRunOutput(context, runId, output)` requires the verified owner's context. Both publication and reading check the live reservation and fence. An ended or replaced turn has no readable text. Show these untrusted statements as plain text with controls escaped. They prove nothing.
 - `readRunActivity(context, runId, activity)` takes a freshly authorized owner context and that same buffer. It reads the stored phase and fence on every call. Only a matching live reservation in `in_turn` can show observations. Without observations the answer has `absent` freshness and no rows.
+- `roundScope` reads a ticket's scope decision or sends one from the existing round design turn after three review objections.
+  It checks the live turn and its labels.
+  Writers and reviewers get the current decision verbatim from the tracker-backed reader.
+  A later owner decision takes precedence, and reviewers still block on real harm.
+  If the current decision cannot be read safely, the affected turn stops before sending its objective.
 - `split` sends a bounded ticket list from the private runner to the API after checking the live turn and its labels.
   The API allows up to 110 seconds for the tracker operation.
 - `timing` stores the final counts and times against the executed turn's lineage, even after replacement. The app can pass separate repositories as `observations` to isolate these questions from the other calls.
@@ -402,7 +407,7 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
   It defends against the agent, its container and web pages.
   A program that takes the port before the API does would receive the key, which is the same limit.
   A question and its answer each have at most 256 KiB.
-  Answers other than split results have ten seconds.
+  Answers other than split and round-scope results have ten seconds.
   A second `Host` is refused like a wrong one.
   Anything outside these questions is refused before the store is asked.
 - **Limit:** `policy` fails for an item with more than 5,000 pieces of evidence, because it reads all their labels.

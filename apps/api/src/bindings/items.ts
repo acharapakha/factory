@@ -28,6 +28,7 @@ import { programReach } from "./program-reach.ts";
 import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
+import { ticketRoundScope } from "./round-scope.ts";
 import { publishRoundSplit } from "./round-split.ts";
 import { runActionBindings } from "./run-actions.ts";
 import { runnerSettings } from "./runner.ts";
@@ -256,6 +257,26 @@ export async function openItems(
     bindings,
     checks,
     checked,
+    roundScope:
+      data === undefined
+        ? undefined
+        : async (context: ProjectContext, itemId: string, decision?: string) => {
+            if (!(await isProjectActive(context))) return null;
+            const intake = await readItemIntake(context, itemId);
+            const teamId = intake?.ticket.tracker?.teamId;
+            if (!intake || !teamId || intake.ticket.objective.labels.sensitive) return null;
+            const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
+            return ticketRoundScope(
+              join(data, "round-scopes", context.projectId),
+              [itemId, connectorInstanceId, sourceObjectId],
+              decision,
+              cleanJson,
+              async () => {
+                const setup = await source(context);
+                return setup?.project.connectorInstanceId === connectorInstanceId ? setup.publisher(teamId) : undefined;
+              },
+            );
+          },
     split:
       data === undefined
         ? undefined

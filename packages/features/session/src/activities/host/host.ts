@@ -260,17 +260,16 @@ export async function createSessionHost(options: SessionHostOptions) {
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
       const live = liveOutput(p.output, host.fragmentedText?.(p.receipt.provider));
-      const decision = p.designPending ? await roundDesign(host, p, request, text.objective, signal) : undefined;
+      const decision = await roundDesign(host, p, request, text.objective, signal);
       p.designPending = false;
       interrupted(signal);
-      // A resumed conversation already holds the decision. A new one gets it with the preparation's note.
-      p.note = [p.note, decision].filter(Boolean).join("\n\n") || undefined;
+      const withDecision = decision ? { ...text, objective: `${text.objective}\n\n${decision}` } : text;
       const objective = hash(text.objective);
       if (p.restart?.objective === objective) {
         requireHost(await usageClosed, "usage_checkpoint_close_failed");
         interrupted(signal);
       }
-      const first = await execute(host, p, request, text, objective, signal, usage, observe, live, () => {
+      const first = await execute(host, p, request, withDecision, objective, signal, usage, observe, live, () => {
         unsent = true;
       });
       // A call can outlive the program that made it, and what its output shows decides about the turn.

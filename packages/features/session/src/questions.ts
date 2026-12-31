@@ -109,6 +109,21 @@ interface RoundSplit {
   readonly parts: readonly SplitPart[];
 }
 
+export function isRoundScopeDecision(value: unknown): value is `## Required\n${string}` {
+  return (
+    typeof value === "string" &&
+    value.length <= 4000 &&
+    value.isWellFormed() &&
+    !value.includes("\0") &&
+    !/[<>[\]\r]|https?:\/\/|www\./i.test(value) &&
+    /^## Required\n.+\n## Objections to address\n.+\n## Outside scope\n.+$/s.test(value)
+  );
+}
+
+export function needsRoundScope(history: { ends: readonly { reason: string }[] } | undefined) {
+  return (history?.ends.filter(({ reason }) => reason === "review_objection").length ?? 0) >= 3;
+}
+
 /** What the session host may ask. */
 export interface HostQuestions {
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
@@ -123,6 +138,7 @@ export interface HostQuestions {
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[] | { question: RequestIdentity }>;
   split?(question: RoundSplit): Promise<boolean[]>;
+  roundScope?(question: { execution: TurnExecution; decision?: string }): Promise<string | null>;
   output?(question: OutputSample): Promise<true>;
   activity?(question: ActivityBatch): Promise<true>;
   timing?(question: TimingSample): Promise<true>;
@@ -238,6 +254,7 @@ export const answers = {
   ended: areRuns,
   open: (value: unknown): value is boolean => typeof value === "boolean",
   split: (value: unknown): value is boolean[] => isList(value) && value.every((part) => typeof part === "boolean"),
+  roundScope: (value: unknown): value is string | null => value === null || isRoundScopeDecision(value),
   accepted: (value: unknown): value is true => value === true,
 };
 
@@ -281,6 +298,21 @@ export function ask(
       areSplitParts(question.parts)
       ? host.split?.({ execution: question.execution, round: question.round, parts: question.parts })
       : undefined;
+  if (name === "roundScope") {
+    if (
+      !isObject(question) ||
+      !("execution" in question) ||
+      !validateTurnExecution(question.execution) ||
+      !matches(question.execution.logicalTurn.projectId)
+    )
+      return undefined;
+    const { execution } = question;
+    if ("decision" in question)
+      return Object.keys(question).length === 2 && isRoundScopeDecision(question.decision)
+        ? host.roundScope?.({ execution, decision: question.decision })
+        : undefined;
+    return Object.keys(question).length === 1 ? host.roundScope?.({ execution }) : undefined;
+  }
   if (name === "used") return isUsage(question) ? host.used(question) : undefined;
   if (!validateTurnExecution(question) || !matches(question.logicalTurn.projectId)) return undefined;
   if (name === "policy") return host.policy(question);
