@@ -5,9 +5,9 @@ import type { ActorRef, ProjectId } from "@acharapakha/factory-contracts";
 import { keepReady, openRepositories, type ProjectContext, readiness } from "@acharapakha/factory-platform-db";
 
 /** Connections of the workflows' activities and of the relay. */
-const CONNECTIONS = 10;
+export const CONNECTIONS = 10;
 /** The broker keeps one while it asks the code host, so it has its own. */
-const BROKER_CONNECTIONS = 2;
+export const BROKER_CONNECTIONS = 2;
 
 export interface DatabasePlace {
   readonly host: string;

@@ -17,7 +17,7 @@ import { autoStarts } from "./auto-start.ts";
 import type { VisibleProjects } from "./capabilities.ts";
 import { chatReach } from "./chat-login.ts";
 import { commandBindings } from "./commands.ts";
-import { databaseLogin, gateway, openDatabase, StartError } from "./database.ts";
+import { databaseLogin, gateway, openDatabase, POOLS, StartError } from "./database.ts";
 import { instanceProjects } from "./instance-projects.ts";
 import { currentTicket, intakeBindings } from "./intake.ts";
 import { loginsFor } from "./logins.ts";
@@ -127,7 +127,7 @@ export async function openItems(
     return true;
   };
   const runner = runnerSettings(env);
-  const { db: opened, close } = await openDatabase(login, 8, () => versions.paused());
+  const { db: opened, close } = await openDatabase(login, POOLS.items, () => versions.paused());
   const database = chatReach(opened, logins.owner);
   const db = servedProjects(database, () => [...(served?.() ?? []), ...archived]);
   const files = data === undefined ? undefined : fsArtifactStore({ root: join(data, "artifacts") });

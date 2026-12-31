@@ -25,17 +25,23 @@ export interface ProjectTx extends Tx {
   duringWrite<T>(write: (tx: Tx) => Promise<T>): Promise<T>;
 }
 
-// Driver messages can quote row values, so only the class of failure leaves this module.
+/** A short code of capitals and digits can't hold a stored value. */
+function driverCode(error: unknown) {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{2,40}$/.test(code) ? code : undefined;
+}
+
+// Driver messages can quote row values, so only the class of failure and its code leave this module.
 function classify(error: unknown, otherwise: "unavailable" | "rejected") {
   if (error instanceof TransactionError) return error;
   const retry = error instanceof DatabaseError && ["40001", "40P01", "55P03"].includes(error.code ?? "");
-  return new TransactionError(retry ? "conflict" : otherwise);
+  return new TransactionError(retry ? "conflict" : otherwise, driverCode(error));
 }
 
 // Connection loss, exhausted resources, a timeout, an operator's stop and a system error say nothing about the statement.
 function outage(error: unknown) {
   const lost = !(error instanceof DatabaseError) || /^(08|53|57|58)/.test(error.code ?? "");
-  return lost ? new TransactionError("unavailable") : error;
+  return lost ? new TransactionError("unavailable", driverCode(error)) : error;
 }
 
 export interface Authority {

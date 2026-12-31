@@ -54,10 +54,13 @@ export class StorageRefusal extends StorageError {
 export class TransactionError extends StorageError {
   readonly code: TransactionCode;
   readonly final: boolean;
-  constructor(code: TransactionCode) {
+  /** The driver's or the system's own code, such as `53300` or `ECONNREFUSED`, for a log. It never quotes anything. */
+  readonly driverCode: string | undefined;
+  constructor(code: TransactionCode, driverCode?: string) {
     super(`Transaction ${code}`);
     this.name = "TransactionError";
     this.code = code;
+    this.driverCode = driverCode;
     this.final = code === "not_found" || code === "rejected";
   }
 }

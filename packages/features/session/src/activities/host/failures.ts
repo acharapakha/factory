@@ -29,6 +29,12 @@ export function failed(error: unknown): ProvisionDisposition {
     },
   };
 }
+/** What a log may say of an unforeseen error: its code or else its class. A message can quote what a run holds. */
+export function kindOf(error: unknown) {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  if (typeof code === "string" && /^[A-Z0-9_]{2,40}$/.test(code)) return code;
+  return error instanceof Error ? error.name : "unknown";
+}
 export function lossOf(error: unknown, started: boolean): TurnLoss {
   // Without a login the account is out of service like any other: the next profile works, and this one is tried again.
   const loggedOut = error instanceof RuntimeLoss && ["login_missing", "login_refused"].includes(error.message);

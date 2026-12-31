@@ -2025,6 +2025,10 @@ describe("host", () => {
         [],
       ],
     });
+    // The log says what kind of error it was, and nothing of its message.
+    expect(f.errors).toContain("host_failure");
+    expect(f.advice).toContain("The kind of error: Error");
+    expect(JSON.stringify(f.advice)).not.toContain("cleanup interrupted");
     const journal = await host.read();
     if (!(journal.variant === "found")) expect.unreachable();
     if (journal.phase !== "completed") expect.unreachable();

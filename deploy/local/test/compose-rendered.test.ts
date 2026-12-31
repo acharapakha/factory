@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Answer, Call } from "@acharapakha/factory-testkit-processes";
 
+import { POOLS } from "../../../apps/api/src/bindings/database.ts";
+import { BROKER_CONNECTIONS, CONNECTIONS } from "../../../apps/worker/src/bindings/database.ts";
 import { checkCompose, Drift, type RenderedCompose } from "../check-compose.ts";
 import { runStack } from "../stack.ts";
 
@@ -187,4 +189,22 @@ afterEach(async () => {
     }
   }
   if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
+});
+
+describe("the database's connections", () => {
+  // A pool that grows past what the file counted would refuse connections only while several tickets are at work.
+  it("the stack's limit covers every pool at its largest, for ten projects", () => {
+    const { services } = Bun.YAML.parse(readFileSync(join(import.meta.dirname, "../compose.yaml"), "utf8")) as {
+      services: { postgres: { command: string[] }; temporal: { environment: Record<string, string> } };
+    };
+    const limit = Number(services.postgres.command.at(-1)?.replace("max_connections=", ""));
+    const { SQL_MAX_CONNS, SQL_VIS_MAX_CONNS } = services.temporal.environment;
+    // Temporal's frontend, history, matching and worker services each open both pools.
+    const temporal = 4 * (Number(SQL_MAX_CONNS) + Number(SQL_VIS_MAX_CONNS));
+    // Each of the API's three addresses and each worker also keeps one connection that checks readiness.
+    const api = POOLS.items + POOLS.tools + POOLS.runner + POOLS.observations + 3;
+    const workers = 10 * (CONNECTIONS + BROKER_CONNECTIONS + 1);
+    const reserve = 21;
+    expect(limit).toBeGreaterThanOrEqual(temporal + api + workers + reserve);
+  });
 });
