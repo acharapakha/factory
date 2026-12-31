@@ -104,6 +104,7 @@ export function launch(
   check: (projects: readonly LocalProject[]) => void,
   {
     managed,
+    trial,
     room,
     refresh,
     checkImage,
@@ -111,6 +112,7 @@ export function launch(
     onReport,
   }: {
     readonly managed: boolean;
+    readonly trial?: false | "candidate" | "rollback";
     readonly room: DockerRoom | undefined;
     /** Finds the models of this machine. The named projects have an open ticket and keep the ones they started with. */
     readonly refresh: (open: readonly string[]) => Promise<Models>;
@@ -137,7 +139,7 @@ export function launch(
     const names = Object.fromEntries(
       known.flatMap(({ projectId, label }) => (served.includes(projectId) ? [[projectId, label]] : [])),
     );
-    write(file, JSON.stringify({ bootId, served, ready, names, additions }));
+    write(file, JSON.stringify({ bootId, served, ready: trial ? [] : ready, names, additions }));
   };
   /** The last word of this start. Whoever publishes late changes nothing any more. */
   const clear = () => {
@@ -297,20 +299,24 @@ export function launch(
         ({ projectId }) => !waitingForDependencies.has(projectId),
       );
       if (role === "worker") hosts.forEach(reviewNotice);
-      return hosts.flatMap((p): Program[] => [
-        ...(role === "runner"
-          ? jobs.machineProxy(p).map((job) => rehearse({ ...job, name: name(job.name, p), project: p.projectId }))
-          : []),
-        rehearse({
-          ...(role === "runner" ? withPlaces(jobs.runner(p), states.get(p.projectId)?.places) : jobs.worker(p)),
-          name: name(role, p),
-          ...(role === "runner" && {
-            onLine: listen(p.projectId),
-            maySitOut: several || restored ? "continue" : true,
+      return hosts.flatMap((p): Program[] => {
+        const job = role === "runner" ? withPlaces(jobs.runner(p), states.get(p.projectId)?.places) : jobs.worker(p);
+        return [
+          ...(role === "runner"
+            ? jobs.machineProxy(p).map((job) => rehearse({ ...job, name: name(job.name, p), project: p.projectId }))
+            : []),
+          rehearse({
+            ...job,
+            ...(trial && { env: { ...job.env, FACTORY_HAND_BACK_TRIAL: "1" } }),
+            name: name(role, p),
+            ...(role === "runner" && {
+              onLine: listen(p.projectId),
+              maySitOut: trial !== "candidate" && (several || restored ? "continue" : true),
+            }),
+            project: p.projectId,
           }),
-          project: p.projectId,
-        }),
-      ]);
+        ];
+      });
     };
   const workers = start("worker");
   const runner = start("runner");

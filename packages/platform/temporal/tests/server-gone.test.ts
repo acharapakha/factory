@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders, type ServerHttp2Session, type ServerHttp2Stream } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
-import { connectProject, inspectTemporal, runWorkers } from "@acharapakha/factory-platform/temporal";
+import { connectProject, createWorkers, inspectTemporal, runWorkers } from "@acharapakha/factory-platform/temporal";
 import { Connection } from "@temporalio/client";
 
 const projectId = "11111111-aaaa-4111-8111-111111111111" as ProjectId;
@@ -17,11 +17,13 @@ const BUSY = "8";
 async function server() {
   let status: string | undefined;
   const sessions = new Set<ServerHttp2Session>();
+  const calls: string[] = [];
   const asked: ServerHttp2Stream[] = [];
   const first = Promise.withResolvers<ServerHttp2Stream>();
   const http = createServer();
   http.on("session", (session) => sessions.add(session));
   http.on("stream", (stream: ServerHttp2Stream, headers: IncomingHttpHeaders) => {
+    calls.push(String(headers[":path"]));
     stream.on("error", () => {});
     const type = { ":status": 200, "content-type": "application/grpc" };
     if (String(headers[":path"]).endsWith("/SetWorkerDeploymentCurrentVersion")) {
@@ -38,6 +40,7 @@ async function server() {
   await once(http, "listening");
   return {
     address: `127.0.0.1:${(http.address() as AddressInfo).port}`,
+    calls,
     asked,
     first: first.promise,
     respondWith(code: string) {
@@ -101,6 +104,32 @@ describe("server gone", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it("a trial denies eager tasks and keeps workflow and activity polls waiting until cancelled", async () => {
+    const control = implementActivity("pipeline.recordTransition.v1", async () => expect.unreachable());
+    await createWorkers({
+      held: true,
+      registrations: [{ role: "control", projectId, workflowBundle: { code: "// bundle" }, activities: [control] }],
+      async workerFactory({ tuner, taskQueue }) {
+        if (!tuner || !("workflowTaskSlotSupplier" in tuner)) expect.unreachable();
+        const suppliers = [
+          ["workflow", tuner.workflowTaskSlotSupplier],
+          ["activity", tuner.activityTaskSlotSupplier],
+        ] as const;
+        for (const [slotType, slots] of suppliers) {
+          if (slots.type !== "custom") expect.unreachable();
+          const context = { slotType, taskQueue, workerIdentity: "worker", workerBuildId: "build", isSticky: false };
+          expect(slots.tryReserveSlot(context)).toBeNull();
+          const stop = new AbortController();
+          const permit = slots.reserveSlot(context, stop.signal);
+          await new Promise(setImmediate);
+          stop.abort();
+          await expect(permit).rejects.toBe(stop.signal.reason);
+        }
+        return { run: async () => {}, shutdown() {} };
+      },
+    });
   });
 
   it("a new build moves only running pinned workflows to automatic upgrades", async () => {
@@ -217,6 +246,17 @@ describe("server gone", () => {
       await cancelled;
       await expect(serveBuild("build", stop.signal)).rejects.toMatchObject({ name: "AbortError" });
       expect(asked.length).toBe(1);
+    });
+
+    it("a held worker connects and stops on SIGTERM without polling even once", async () => {
+      const ready = Promise.withResolvers<void>();
+      const running = runWorkers(peer.address, { registrations, held: true }, ready.resolve);
+      await Promise.race([ready.promise, running]);
+      await new Promise(setImmediate);
+      process.emit("SIGTERM", "SIGTERM");
+      await running;
+      expect(peer.calls.some((path) => path.endsWith("/GetSystemInfo"))).toBe(true);
+      expect(peer.calls.filter((path) => path.includes("/Poll"))).toEqual([]);
     });
 
     // Why: the SDK's worker waits without end for a server that is gone, and that held back the reason for the failed start.

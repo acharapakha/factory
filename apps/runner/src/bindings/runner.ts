@@ -40,6 +40,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_DATA_ROOT",
   "FACTORY_DOCKER_SOCKET",
   "FACTORY_ENVIRONMENT",
+  "FACTORY_HAND_BACK_TRIAL",
   "FACTORY_HELPERS",
   "FACTORY_HOST_ID",
   "FACTORY_MCP_URL",
@@ -81,6 +82,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
 ]);
 
 export interface RunnerShellConfig {
+  readonly held?: boolean;
   readonly hostId: string;
   readonly temporalAddress: string;
   readonly namespaceMode: SupportedNamespaceMode;
@@ -316,7 +318,7 @@ export function parseRunnerConfig(env: Readonly<Record<string, string | undefine
   for (const projectId of projectIds) {
     projectNamespace(projectId);
   }
-  return { hostId, temporalAddress, namespaceMode, projectIds };
+  return { hostId, temporalAddress, namespaceMode, projectIds, held: env.FACTORY_HAND_BACK_TRIAL === "1" };
 }
 
 const isActivity = (name: string): name is ActivityName => Object.hasOwn(declared, name);
@@ -349,7 +351,18 @@ async function hostRegistrations(
     settings,
     report,
     (host, id) =>
-      openSessionHost(host, id, config.hostId, report, checks, lifetime, tracing, dependencies.session, ownProviders),
+      openSessionHost(
+        host,
+        id,
+        config.hostId,
+        report,
+        checks,
+        lifetime,
+        tracing,
+        dependencies.session,
+        ownProviders,
+        config.held,
+      ),
     undefined,
     dependencies.wait,
   );
@@ -429,7 +442,7 @@ export async function runRunner(
     process.once("SIGTERM", stop);
     await (dependencies.workers ?? runWorkers)(
       config.temporalAddress,
-      { namespaceMode: config.namespaceMode, registrations },
+      { namespaceMode: config.namespaceMode, registrations, held: config.held ?? false },
       () => {
         connected(served, () => ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`));
       },
