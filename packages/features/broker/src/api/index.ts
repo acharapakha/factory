@@ -80,11 +80,18 @@ function waitOf(op: BrokerOperation): StoredWait | undefined {
 export function readChange(body: unknown): {
   readonly pullRequest: StoredPullRequest;
   readonly wait?: StoredWait;
+  /** The code host's merge queue has the change. */
+  readonly queued?: true;
   readonly branch?: string;
 } {
   if (!isOperation(body)) return { pullRequest: { variant: "unknown" } };
   const wait = waitOf(body);
-  return { pullRequest: pullRequestOf(body), branch: body.source.branch, ...(wait && { wait }) };
+  return {
+    pullRequest: pullRequestOf(body),
+    branch: body.source.branch,
+    ...(wait && { wait }),
+    ...(body.queued && { queued: body.queued }),
+  };
 }
 
 export interface StoredFailedCheck {

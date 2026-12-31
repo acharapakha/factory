@@ -1906,6 +1906,8 @@ export async function up(
     const next = transition(updating, result.code ? { type: "refused", reason } : { type: "included" });
     pending = () => replaceVersion(version, updating, next);
     saveResult();
+    // The choice can have become due again before the command ended.
+    look();
   };
   const look = () =>
     void checkVersion().catch((error: unknown) => {

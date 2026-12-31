@@ -1,9 +1,5 @@
 # Client contract changes
 
-## 1.8.2
-
-- `getNewVersion` and `chooseNewVersion` accept an answer whose `waitingFor` and `staysOpen` name tickets of several projects. Earlier versions refuse it, so they can't show a planned update while such tickets are open.
-
 ## 1.8.1
 
 - The client reads an answer of a newer factory that holds fields this version doesn't know, in every call. Earlier versions refuse the whole answer, except in `listInstanceProjects` and `requestProject`. You get the answer as it came, with those fields. Don't show or use them. What this version knows is checked as before, and what you send stays strict.

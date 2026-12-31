@@ -3,6 +3,7 @@ import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validateItemId, validateProjectId, validateWorkStatus } from "@acharapakha/factory-contracts";
 import { createClient } from "@acharapakha/factory-contracts/sdk";
+import * as broker from "@acharapakha/factory-features/broker/api";
 import * as db from "@acharapakha/factory-platform-db";
 import { openVersions, readVersion, replaceVersion, transition } from "../src/bindings/new-version.ts";
 import { personNeeded, ticketsBeforeRestart } from "../src/bindings/work.ts";
@@ -28,6 +29,8 @@ it("keeps the choice only until installation, cancellation or rollback", () => {
   expect(transition(due, { type: "now" })).toMatchObject({ state: "due", choice: "now" });
   expect(() => transition(transition(due, { type: "now" }), { type: "resumed" })).toThrow(/due.*resumed/);
   const updating = transition(due, { type: "began" });
+  expect(transition(updating, { type: "prepared" })).toEqual(due);
+  expect(() => transition(available, { type: "prepared" })).toThrow(/available.*prepared/);
   expect(() => transition(updating, { type: "now" })).toThrow(/updating.*now/);
   expect(() => transition(updating, { type: "once_idle" })).toThrow(/updating.*once_idle/);
   for (const state of [available, waiting, due, updating])
@@ -323,12 +326,12 @@ function openTickets() {
   const run = { runId: "run-1", assignmentId: "assignment-1", phase: "in_turn", reserved: true };
   const works = new Map<string, object>();
   const slots = new Set<string>();
-  type Stored = { minutes?: number; status?: string; runs?: object[]; stageId?: string; roundRetry?: object };
-  const put = (key: string, { minutes = 1, status = "running", runs = [], ...traversal }: Stored = {}) =>
+  type Stored = { status?: string; runs?: object[]; stageId?: string; roundRetry?: object; until?: string };
+  const put = (key: string, { status = "running", runs = [], until, ...traversal }: Stored = {}) =>
     works.set(key, {
-      item: { status, revision: 1, endReason: null, ciWaitUntil: null },
+      item: { status, revision: 1, endReason: null, ciWaitUntil: until ?? null },
       traversal: { ...stage, ...traversal },
-      movedAt: new Date(Date.now() - minutes * 60_000),
+      movedAt: new Date(),
       runs,
     });
   const none = async () => new Map();
@@ -343,7 +346,7 @@ function openTickets() {
         waitingForStep: async () => new Set(),
         waitingForSlot: async () => slots,
         openQuestions: async () => [],
-        itemEffects: none,
+        itemEffects: async (ids: string[]) => new Map(ids.map((id) => [id, {}])),
         missingWorkflows: async () => new Set(),
         standstills: none,
         repairWaits: none,
@@ -379,9 +382,9 @@ it("answers the choice and the next question while tickets of several projects a
   const { answer } = await choose("once-idle");
   expect(answer).toMatchObject({
     state: "waiting",
-    waitingFor: [{ ticket: "ONE-1" }, { ticket: "TWO-1" }],
-    staysOpen: [{ ticket: "TWO-2" }],
-    sentence: expect.stringContaining("Waiting for ONE-1, TWO-1."),
+    waitingFor: [{ ticket: "ONE-1" }],
+    staysOpen: [],
+    sentence: expect.stringContaining("Waiting for ONE-1, TWO-1. 1 other ticket stays open"),
   });
   expect(await client().getNewVersion()).toEqual(answer);
 });
@@ -416,21 +419,46 @@ it("updates while a ticket waits for its next try, and the ticket goes on afterw
   expect((await choose("once-idle")).answer).toMatchObject({ state: "waiting", waitingFor: [{ ticket: "ONE-1" }] });
 });
 
-// Why: a moment between two stages is no standstill, and a stored wait without an agent must not last for ever.
-it("waits for agents and merges, but not for a full pool or a long standstill", async () => {
+// Why: a ticket that only waits must not hold back an update, however short ago it moved.
+it("waits only for an agent at work", async () => {
   const open = openTickets();
-  const idle = async () => (await open.tickets()).staysOpen.map(({ why }) => why);
-  open.put("ONE-1");
-  expect(await idle()).toEqual([]);
-  open.put("ONE-1", { minutes: 31 });
-  expect(await idle()).toEqual(["No agent is at work, and nothing has moved for 30 minutes."]);
-  open.put("ONE-1", { minutes: 31, runs: [open.run] });
-  expect(await idle()).toEqual([]);
-  open.put("ONE-1", { minutes: 31, stageId: "ship" });
-  expect(await idle()).toEqual([]);
-  open.put("ONE-1", { minutes: 31, runs: [open.run] });
+  const why = async (runs: object[]) => {
+    open.put("ONE-1", { runs });
+    return (await open.tickets()).staysOpen[0]?.why;
+  };
+  const suspended = { ...open.run, phase: "suspended" };
+  expect(await why([])).toMatch(/No agent/);
+  expect(await why([suspended])).toMatch(/provider/);
+  expect(await why([{ ...suspended, reserved: false }])).toMatch(/provider/);
+  expect(await why([suspended, open.run])).toBeUndefined();
+  for (const phase of ["provisioning", "idle", "recovering", "stopping"])
+    expect(await why([{ ...open.run, phase, reserved: false }])).toBeUndefined();
   open.slots.add("item-ONE-1");
-  expect(await idle()).toEqual([]);
-  open.put("ONE-1", { runs: [{ ...open.run, phase: "admitting", reserved: false }] });
-  expect(await idle()).toEqual(["Waits for a free run slot."]);
+  expect(await why([open.run])).toBeUndefined();
+  expect(await why([{ ...open.run, phase: "admitting", reserved: false }])).toMatch(/slot/);
+});
+
+// Why: the ship stage also waits before it asks for a merge and after a merge that couldn't be confirmed.
+it("waits for a change only while it is being merged", async () => {
+  const open = openTickets();
+  const until = "2099-01-02T05:04:05.000Z";
+  const change = spyOn(broker, "readChange");
+  const pullRequest = { variant: "none" } as const;
+  const waits = async (stored: object, own: ReturnType<typeof broker.readChange> = { pullRequest }) => {
+    change.mockReturnValue(own);
+    open.put("ONE-1", { stageId: "ship", ...stored });
+    return (await open.tickets()).waitingFor.length > 0;
+  };
+  expect(await waits({})).toBe(false);
+  expect(await waits({ until })).toBe(true);
+  expect(await waits({ until, stageId: "implement" })).toBe(false);
+  expect(await waits({ until, roundRetry })).toBe(false);
+  expect(await waits({ until }, { pullRequest, wait: { step: "proposed", kind: "checks" } })).toBe(true);
+  const unread = { step: "proposed", kind: "code_host" } as const;
+  expect(await waits({ until }, { pullRequest, wait: unread })).toBe(false);
+  expect(await waits({ until }, { pullRequest, wait: unread, queued: true })).toBe(true);
+  expect(await waits({ until }, { pullRequest, wait: { ...unread, step: "sent" } })).toBe(true);
+  const repo = { owner: "octo", name: "one" };
+  const merged = { variant: "known", connectorInstanceId: "host", repo, number: 1, mergeRevision: running } as const;
+  expect(await waits({ until }, { pullRequest: merged })).toBe(false);
 });

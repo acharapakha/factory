@@ -12,12 +12,14 @@ The transition tests cover decisions and recovery. The API tests exercise author
 Terminal tests check the commands and tool boundary. Only database isolation tests can establish lock behavior.
 Every missing table entry is a rejection. Startup is sent only with a target, idle only while waiting and began only by the launcher.
 Repeating `once-idle` keeps the wait or the due notice. Switching from `now` to `once-idle` pauses starts and checks the tickets again.
-The wait counts agents at work and changes being merged. A ticket that waits for its next try or a free run slot, or has not moved for 30 minutes without an agent, stays open without delaying the update.
+The wait counts only agents at work and changes being merged. All other open tickets go on after the update.
+The answer lists the tickets of one project, because clients refuse rows of several. Its sentence names those of all projects.
 If the ticket list cannot be read, a `once-idle` update returns from `due` to `waiting`.
 
 The checkout launcher watches `new-version.json` after startup. The launcher and API open the same temporary file for exclusive creation, compare the saved state and rename the complete file into place. A new launcher clears an unfinished write under the start lock before the API starts.
 The launcher takes `due` once, saves `updating` with the choice and commit, and calls `factory.ts update <commit> --hand-back`.
 Only `once-idle` pauses starts. A refusal before the stop saves the end of the command's error output. An already included commit counts as success.
+Before the stop of a `once-idle` update the command saves `due` again and asks the API, which returns it to `waiting` if an agent has started meanwhile. The command then ends without a stop.
 
 The command requests the stop over IPC so an owner's signal always interrupts the update.
 The launcher releases its record and start lock and waits for the command. The command tries a full start with the usual rollback rules, then stops the successful start and waits for it to end.
@@ -40,6 +42,7 @@ found now began cancel (rejected in updating)
 found now began refused --expect failed
 found now began startup rolled_back --guard installed=true --expect failed
 found once_idle idle began included --expect updated
+found once_idle idle began prepared resumed --guard onceIdle=true --expect waiting
 found startup --guard installed=false --expect available
 found once_idle startup --guard installed=false --expect waiting
 found now startup --guard installed=false --expect due
@@ -85,4 +88,5 @@ stateDiagram-v2
   available --> failed: rolled_back
   updating --> failed: refused
   updating --> updated: included
+  updating --> due: prepared
 ```

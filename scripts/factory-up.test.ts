@@ -319,6 +319,16 @@ describe("factory up", () => {
         finish(0);
         await setImmediate();
         expect(read()).toEqual({ state: "updated" });
+        // The command gave the choice back, and it became due again before the command ended.
+        writeFileSync(file, JSON.stringify(due));
+        fixture.notify();
+        writeFileSync(file, JSON.stringify(due));
+        finish(0);
+        await setImmediate();
+        expect(calls).toHaveLength(4);
+        expect(read().state).toBe("updating");
+        finish(0);
+        await setImmediate();
       });
     }));
 

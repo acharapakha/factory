@@ -155,6 +155,8 @@ function installation() {
     /** Open tickets in the database. */
     stored: [] as { projectId: string; intakes: object[]; items: object[] }[],
     onList: () => {},
+    /** The API reads the open tickets for the choice. */
+    onVersion: (): unknown => ({ state: "due" }),
     failing: undefined as RegExp | undefined,
     tickets: [written(), checked()],
     after: undefined as ReturnType<typeof ticket>[] | undefined,
@@ -183,6 +185,14 @@ function installation() {
             versions: { bootstrap: 1, families: [] },
             authorizedChoices: [PROJECT, id(2)],
             operations: [],
+          });
+        if (url.pathname === "/v1/instance/new-version")
+          return Response.json({
+            running: OLD,
+            waitingFor: [],
+            staysOpen: [],
+            sentence: "",
+            ...Object(state.onVersion()),
           });
         state.onList();
         const projectId = url.pathname.split("/")[3];
@@ -371,6 +381,42 @@ describe("one command updates the factory", () => {
       expect(text).not.toMatch(/goes on/);
       using _free = new DatabaseSync(join(at.home, "start.lock"));
       _free.exec("BEGIN EXCLUSIVE");
+      mock.restore();
+    }
+  });
+
+  // Why: a retry can begin during the preparation, and the stop would interrupt its agent.
+  it("asks for running work again right before the stop", async () => {
+    const chosen = { state: "due", choice: "once-idle", available: NEW, changes: [] };
+    for (const [found, left] of [
+      ["idle", "updated"],
+      ["work", "waiting"],
+      ["newer", "due"],
+      ["cancelled", "available"],
+      ["unreadable", "updating"],
+      ["unsaved", "updating"],
+    ]) {
+      const { state, at, calls, update } = installation();
+      mkdirSync(at.data);
+      const file = join(at.data, "new-version.json");
+      const save = (value: object) => writePrivate(file, JSON.stringify(value));
+      save({ ...chosen, state: "updating" });
+      state.onStart = async () => save({ state: "updated" });
+      state.onVersion = () => {
+        expect(calls.join("\n")).toMatch(/check\.ts/);
+        expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(chosen);
+        if (found === "work") save({ ...chosen, state: "waiting" });
+        if (found === "newer") save({ ...chosen, available: "c".repeat(40) });
+        if (found === "cancelled") save({ state: "available", available: NEW, changes: [] });
+        if (found === "unreadable") throw new Error("offline");
+        const waitingFor = found === "unsaved" ? [{ projectId: PROJECT, itemId: "item-1", ticket: "ONE-1" }] : [];
+        return { state: "due", waitingFor };
+      };
+      const done = update(NEW, "--hand-back");
+      if (left === "updating") await expect(done).rejects.toThrow(/Could not check for running work/);
+      else expect((await done).status).toBe(0);
+      expect(calls.includes("stop"), found).toBe(found === "idle");
+      expect(JSON.parse(readFileSync(file, "utf8")).state).toBe(left);
       mock.restore();
     }
   });

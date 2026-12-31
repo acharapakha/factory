@@ -26,7 +26,6 @@ import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
   ENVIRONMENT_FAILURE_HEADER,
-  isMerged,
   isTaskRefusal,
   notMoving,
   readRoundRetry,
@@ -904,15 +903,31 @@ export function personNeeded(facts: Parameters<typeof statusSentence>[0]) {
   if (facts.work.status.startsWith("parked_") || (action && !readRoundRetry(facts.reason))) return now;
 }
 
-/** Why open work that needs no person doesn't delay an update: no agent is at work and no change is being merged. */
-function notAtWork(facts: Parameters<typeof notMoving>[0], runs: Work["runs"]) {
-  // The runs of a round have ended before its retry is stored. The next try begins after the restart.
-  if (readRoundRetry(facts.reason)) return "Waits for its next try.";
-  if (facts.progress.waitsFor?.kind === "run_slot" && !runs.some(({ reserved }) => reserved))
-    return "Waits for a free run slot.";
-  const merging = facts.work.stage?.stageId === "ship" && !isMerged(facts.progress);
-  // Between two stages there is no agent for a moment, so only a long standstill counts.
-  if (!merging && notMoving(facts, Date.now())) return "No agent is at work, and nothing has moved for 30 minutes.";
+/** Whether a change is on its way into the target branch. */
+function isMerging({ item, traversal }: Work, { change }: Outside) {
+  if (traversal?.stageId !== "ship" || !change) return false;
+  const { pullRequest } = change;
+  if (pullRequest.variant === "known" && pullRequest.mergeRevision !== undefined) return false;
+  // The ship stage stores a deadline before it asks for the merge, and clears it once the answer is known.
+  // If the code host couldn't be read before anything was sent, the ticket only waits to ask again.
+  const asksAgain = change.wait?.kind === "code_host" && change.wait.step === "proposed";
+  return !!item?.ciWaitUntil && (change.queued === true || !asksAgain);
+}
+
+/** Why open work that needs no person doesn't delay an update. Undefined while an agent or a merge is at work. */
+function notAtWork(reason: WorkReason, work: Work, outside: Outside) {
+  // The runs of a round have ended before its retry is stored. A queue deadline can outlast the round.
+  if (readRoundRetry(reason)) return "Waits for its next try.";
+  const agent = work.runs.some(({ phase, reserved }) =>
+    // Before a turn a run can wait for a slot. Then it has no agent at work.
+    outside.waitsForSlot && !reserved && ["admitting", "idle", "in_turn"].includes(phase)
+      ? false
+      : isWorking(phase) || phase === "attached" || phase === "stopping",
+  );
+  if (agent || isMerging(work, outside)) return;
+  if (outside.waitsForSlot) return "Waits for a free run slot.";
+  if (work.runs.some(({ phase }) => phase === "suspended")) return "Waits until its provider can be used again.";
+  return "No agent is at work, and no change is being merged.";
 }
 
 export function ticketsBeforeRestart(context: ProjectContext) {
@@ -942,7 +957,7 @@ export function ticketsBeforeRestart(context: ProjectContext) {
         openApprovals: (await pendingApproval(itemId)) ? 1 : 0,
         openQuestion: (await read.openQuestions(itemId)).length > 0,
       };
-      const why = facts && (personNeeded(facts) ?? notAtWork(facts, work.runs));
+      const why = facts && (personNeeded(facts) ?? notAtWork(facts.reason, work, outside(itemId)));
       if (why) staysOpen.push({ ...row, why });
       else waitingFor.push(row);
     }

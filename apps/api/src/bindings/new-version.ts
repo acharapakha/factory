@@ -25,7 +25,7 @@ type Event =
   | { type: "startup"; installed: boolean }
   | { type: "refused" | "rolled_back"; reason: string }
   | { type: "included" }
-  | { type: "once_idle" | "now" | "idle" | "resumed" | "began" | "cancel" };
+  | { type: "once_idle" | "now" | "idle" | "resumed" | "began" | "prepared" | "cancel" };
 
 const onceIdle = (state: State) => "choice" in state && state.choice === "once-idle";
 
@@ -41,6 +41,7 @@ export function transition(state: State, event: Event): State {
   if (state.state === "updating") {
     if (event.type === "refused") return { state: "failed", reason: event.reason };
     if (event.type === "included") return { state: "updated" };
+    if (event.type === "prepared") return { ...state, state: "due" };
   }
   if ("available" in state) {
     if (event.type === "startup") {
@@ -223,12 +224,15 @@ export async function openVersions(
     const message = checkout
       ? (problem ?? sentence(state, open))
       : "This installation cannot look for newer releases yet.";
+    // Clients refuse an answer with rows of several projects. The sentence names the tickets of all of them.
+    const projectId = (open.waitingFor[0] ?? open.staysOpen[0])?.projectId;
     return {
       running,
       state: state.state,
       ...("available" in state && { available: state.available, changes: [...state.changes] }),
       ...("choice" in state && { choice: state.choice }),
-      ...open,
+      waitingFor: open.waitingFor.filter((row) => row.projectId === projectId),
+      staysOpen: open.staysOpen.filter((row) => row.projectId === projectId),
       sentence: (failure && state.state === "available" ? `${failure} ` : "") + message + warning,
     };
   }
