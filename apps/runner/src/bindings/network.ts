@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { ProjectId } from "@acharapakha/factory-contracts";
+import { npmRegistryOf } from "@acharapakha/factory-features/projects/activities/host";
 import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 import type { HostSettings } from "./runner.ts";
 
@@ -10,6 +11,7 @@ export const isHostName = (name: string): boolean =>
 
 const MAX_FILE = 64 * 1024;
 
+const invalidRegistry = new Error("Cannot read the npm registry grant. Check npmRegistry in the owner file.");
 const invalid = new Error(
   "Cannot read the project's internet (open or listed) or allowedHosts. Check the owner file and its permissions.",
 );
@@ -44,21 +46,14 @@ export async function currentTools(path: string, projectId: string, tools: strin
   return doc.getIn(["environment", "tools"]) === tools;
 }
 
-/** Read the owner's file before each new sandbox. A read or parse failure cannot restore an older grant. */
-export async function sandboxHosts(
-  proxy: HostSettings["proxy"],
-  projectId: ProjectId,
-): Promise<readonly string[] | "any"> {
-  const path = proxy?.projectFile;
-  if (!proxy || !path) return proxy?.hosts ?? [];
-  const doc = await ownerFile(path, projectId);
+function hostsOf(doc: Awaited<ReturnType<typeof ownerFile>>, fallback: readonly string[]): readonly string[] | "any" {
   if (doc.has("internet")) {
     const internet = doc.get("internet", true);
     if (!isScalar(internet) || internet.tag || internet.anchor) throw invalid;
     if (internet.value === "open") return "any";
     if (internet.value !== "listed") throw invalid;
   }
-  if (!doc.has("allowedHosts")) return proxy.hosts;
+  if (!doc.has("allowedHosts")) return fallback;
   const list = doc.get("allowedHosts", true);
   if (!isSeq(list) || list.tag || list.anchor) throw invalid;
   return list.items.map((item) => {
@@ -66,4 +61,31 @@ export async function sandboxHosts(
       throw invalid;
     return item.value;
   });
+}
+
+/** Read the owner's file before each new sandbox. A read or parse failure cannot restore an older grant. */
+export async function sandboxNetwork(proxy: HostSettings["proxy"], projectId: ProjectId) {
+  const path = proxy?.projectFile;
+  if (!proxy || !path) return { hosts: proxy?.hosts ?? [] };
+  const doc = await ownerFile(path, projectId);
+  const hosts = hostsOf(doc, proxy.hosts);
+  if (!doc.has("npmRegistry")) return { hosts };
+  const registry = doc.get("npmRegistry", true);
+  if (!isMap(registry) || registry.tag || registry.anchor) throw invalidRegistry;
+  const entries = registry.items.map(({ key, value }) => {
+    if (
+      !isScalar(key) ||
+      key.tag ||
+      key.anchor ||
+      typeof key.value !== "string" ||
+      !isScalar(value) ||
+      value.tag ||
+      value.anchor
+    )
+      throw invalidRegistry;
+    return [key.value, value.value];
+  });
+  const npmRegistry = npmRegistryOf(Object.fromEntries(entries));
+  if (!npmRegistry || doc.getIn(["environment", "run"]) === "machine") throw invalidRegistry;
+  return { hosts, npmRegistry };
 }

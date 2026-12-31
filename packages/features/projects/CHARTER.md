@@ -46,6 +46,7 @@ Both parsers treat an absent `internet` as `listed` and validate `allowedHosts` 
 With `internet: open` they ignore the list.
 `parseProjectFileWithLaunch(text, defaults)` returns the same setup result alongside the launch switches.
 The caller decides whether to supply the legacy host list when a listed project omits it.
+Both parsers validate the optional `npmRegistry` grant for container environments and keep it out of stored setup.
 
 The parsers accept `merge: direct`, `merge: queue` and files that omit `merge`.
 They refuse `merge: external` with a fixed message.

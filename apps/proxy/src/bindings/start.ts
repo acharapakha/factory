@@ -1,4 +1,5 @@
 import { networkInterfaces } from "node:os";
+import { join } from "node:path";
 import { proxySettings } from "./settings.ts";
 import { type Entry, startProxy } from "./tunnels.ts";
 
@@ -40,6 +41,7 @@ export async function runProxy(
     return await start({
       settingsFile,
       host: "0.0.0.0",
+      npmCredentials: join(settingsFile, "npm-credentials"),
       port: 8080,
       log,
       closedAddresses: interfaces().flatMap(({ address, internal }) => (internal ? [] : [address])),

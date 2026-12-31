@@ -24,3 +24,10 @@ for (const block of [
 
 /** Whether an IPv4 address is on the public internet. */
 export const isPublic = (address: string): boolean => isIPv4(address) && !special.check(address);
+
+const privateNetworks = new BlockList();
+privateNetworks.addSubnet("10.0.0.0", 8);
+privateNetworks.addSubnet("172.16.0.0", 12);
+privateNetworks.addSubnet("192.168.0.0", 16);
+
+export const isPrivateNetwork = (address: string): boolean => isIPv4(address) && privateNetworks.check(address);

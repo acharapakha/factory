@@ -24,7 +24,15 @@ import { mergeWayOf } from "../merge-way.ts";
 import { namesNoModel, profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
-import { criticalPathsOf, helpersOf, internetOf, isAllowedHost, passthroughOf, reviewApprovalOf } from "../switches.ts";
+import {
+  criticalPathsOf,
+  helpersOf,
+  internetOf,
+  isAllowedHost,
+  npmRegistryOf,
+  passthroughOf,
+  reviewApprovalOf,
+} from "../switches.ts";
 import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
@@ -109,6 +117,7 @@ const fields = [
   "criticalPaths",
   "internet",
   "allowedHosts",
+  "npmRegistry",
   "passthrough",
   "reviewApproval",
   "helpers",
@@ -223,6 +232,8 @@ export function parseProjectFileWithLaunch(
   const internet = internetOf(input);
   if (!internet)
     return err({ code: "invalid_internet", line: line("internet"), message: "internet must be open or listed." });
+  if (input.npmRegistry !== undefined && (!npmRegistryOf(input.npmRegistry) || environment?.run === "machine"))
+    return fail("invalid_npm_registry", "npmRegistry");
   const allowedHosts = internet === "open" ? undefined : input.allowedHosts;
   if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))
     return fail("invalid_allowed_hosts", "allowedHosts");

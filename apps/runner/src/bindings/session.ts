@@ -29,7 +29,7 @@ import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan
 import { readSkill } from "@acharapakha/factory-platform/skills";
 import type { ProviderConnector, ProviderOpen } from "@acharapakha/factory-ports/worker-runtime";
 import { projectImages } from "./environment.ts";
-import { sandboxHosts } from "./network.ts";
+import { sandboxNetwork } from "./network.ts";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
@@ -313,11 +313,11 @@ export async function openSessionHost(
     ...(proxy && container && { proxy: { containerId: container, settingsFile: proxy.settingsFile } }),
     async repository(id) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
-      const hosts = await sandboxHosts(proxy, projectId).catch((error: Error) => {
+      const network = await sandboxNetwork(proxy, projectId).catch((error: Error) => {
         report(error.message);
         throw error;
       });
-      return { path: join(dataRoot, "sources", projectId, id), hosts };
+      return { path: join(dataRoot, "sources", projectId, id), ...network };
     },
     skill: (id, digest) =>
       readSkill(id, digest, ownRoot ? pathToFileURL(join(ownRoot, "skills")) : undefined).catch((error: Error) => {
