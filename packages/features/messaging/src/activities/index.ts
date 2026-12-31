@@ -299,7 +299,7 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
         JSON.stringify({ question, recommended });
     }
     const decisions = [...found.decided];
-    if (found.reviewing) {
+    if (found.reviewing || found.writes) {
       for (const note of found.sentBack) {
         const [citation] = returnWords(found.evidence, [note]) ?? [];
         if (citation?.kind === "owner_verbatim") decisions.push({ citation, possiblySeen: false });
@@ -332,7 +332,9 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
       received.push(labels);
       return { deliveryId: delivery.deliveryId, labels, body: JSON.stringify(value.data) };
     });
-    const citations = [...words, ...[...visible, ...found.remarks].map((r) => r.citation)];
+    // The writer's new remarks and return notes are also among the decisions.
+    const quoted = [...words, ...[...visible, ...found.remarks].map((r) => r.citation)];
+    const citations = [...new Map(quoted.map((c) => [c.citationId, c])).values()];
     const derive = (labels: Labels) => objectiveDerivation(labels, used, helperReports, citations, received);
     if (withheld(found.evidence, derive(found.evidence.labels).labels))
       refuse("invalid_request", "Unsafe turn content", "unsafe");

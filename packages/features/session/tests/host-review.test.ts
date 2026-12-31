@@ -107,7 +107,7 @@ describe("host review", () => {
         expect(input.objective.text).toContain(current);
         if (variant === "override") expect(input.objective.text).not.toContain(decision);
         expect(input.objective.text).toContain("Do not raise a scoped-out objection again");
-        expect(input.objective.text).toContain("A later owner decision takes precedence");
+        expect(input.objective.text).toContain("the owner's decision counts, whichever came first");
         expect(input.objective.text).toContain("weaker protection");
         yield { type: "session.started", nativeSessionId: "native", cliVersion: r.pins.cliVersion };
         yield { type: "assistant.text", text: JSON.stringify(variant === "rare" ? approve : blocked) };
@@ -119,6 +119,29 @@ describe("host review", () => {
       expect(r.kept.map((text) => JSON.parse(text))).toEqual([variant === "rare" ? approve : blocked]);
       await reviewer.end();
     }
+  });
+
+  // Why: the factory's scope decision stood where the owner's rule had corrected it.
+  it.each(["writer", "reviewer"])("the owner's rule goes before the scope decision for the %s", async (role) => {
+    const f = role === "reviewer" ? reviewing(JSON.stringify(approve)) : fixtureHost();
+    if (role === "writer") {
+      f.launch.writer = true;
+      f.launch.workspace = { repository: "repo", baseRevision: head };
+      f.state.head = head;
+    }
+    const decision = "## Required\nKeep drafts.\n## Objections to address\nNone.\n## Outside scope\nNone.";
+    f.options.roundScope = async () => decision;
+    const rule = JSON.stringify({ decisions: ["Do not keep drafts."] });
+    const content = { objective: `Save files.\n\n${rule}`, messages: [] };
+    f.options.readTurn = async (input) => ({ execution: input, content });
+    const agent = await f.open();
+    await agent.ready();
+    await agent.run({ ...execution, turnContentDigest: digest(content) });
+    const text = f.inputs[0]?.objective.text ?? "";
+    expect(text.indexOf(rule)).toBeGreaterThan(0);
+    expect(text.indexOf(decision)).toBeGreaterThan(text.indexOf(rule));
+    expect(text).toContain("the owner's decision counts, whichever came first");
+    await agent.end();
   });
 
   // Why: each new rare case sent the change back once more, although the scope was already decided.
@@ -148,6 +171,7 @@ describe("host review", () => {
     await reviewer.ready();
     expect((await reviewer.run(execution)).variant).toBe("completed");
     const rules = r.specs[0]?.prompt ?? "";
+    expect(rules).toContain("An owner's decision takes precedence, whichever came first");
     expect(rules).toContain(
       "Answer two questions only. Is each point under its Required and Objections to address settled?",
     );

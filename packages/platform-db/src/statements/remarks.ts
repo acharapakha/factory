@@ -128,7 +128,7 @@ export const pending = declare<[string, string, boolean], Pending>(
     return { ...entry, answer: { askId, optionId } };
   },
 );
-/** A review reads the whole ticket's conversation without taking delivery. */
+/** A review or the writer reads the whole ticket's conversation without taking delivery. */
 export const decisions = declare<[string], Pending>(
   "callback",
   `${ownerWords} where m.item_id=$1 and c.body is not null order by m.sequence`,

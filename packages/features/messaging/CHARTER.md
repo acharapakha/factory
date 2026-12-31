@@ -51,8 +51,9 @@ The closing writer reads each helper report as quoted, untrusted text. The objec
   Only an automatic return proves a push.
   Outside a round, a later ordinary finding gets the usual wording.
   A review counts all returns and its own findings, but quotes no finding.
-  It quotes the owner's remarks, answered questions with the chosen options and send-backs across the ticket in time order, without binding them.
-  It skips decisions whose labels prevent disclosure.
+  A review and the item's writer, also one that takes over, get the owner's remarks, answered questions with the chosen options and send-backs across the ticket in time order, without binding them.
+  For the writer this list repeats what its turn also quotes as new.
+  The list skips decisions whose labels prevent disclosure.
   The content goes to the project's file store first and is then registered with the labels of everything it was made from.
   The digest, ordered membership and owner citations are bound together.
   A repeat keeps the first content.
@@ -73,7 +74,7 @@ A pending direct remark belongs to the item, not to the run it was given to.
 However that run ended, the item's next writer receives the remark, also on another assignment or traversal.
 A turn that quotes the remark keeps it until that turn is abandoned, because it could still commit.
 Reviewers, research runs and delegated helpers never do.
-An answer goes only to the writer that asked or, after a provider switch, to its replacement on the same assignment and traversal.
+An answer is delivered only to the writer that asked or, after a provider switch, to its replacement on the same assignment and traversal.
 Its row keeps the run that asked.
 The conversation names the run whose turn received a direct remark.
 

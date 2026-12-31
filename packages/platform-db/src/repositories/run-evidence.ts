@@ -637,7 +637,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     const writes = await isWriter(tx, fence, stored.run);
     const { itemId, assignmentId, runId } = stored.run;
     const remarks = await ownerMail(tx, itemId, assignmentId, await tx.query(pending, runId, assignmentId, writes));
-    const decided = reviewing ? await ownerMail(tx, itemId, null, await tx.query(decisions, itemId)) : [];
+    const decided = reviewing || writes ? await ownerMail(tx, itemId, null, await tx.query(decisions, itemId)) : [];
     const deliveries = await tx.query(mail, logicalTurn.assignmentId, null, fence.runId);
     const expired = await tx.query(fallback, stored.run.itemId, stored.run.assignmentId);
     if (!writes && (expired.length || remarks.length || deliveries.length)) superseded();
