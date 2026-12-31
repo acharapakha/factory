@@ -696,6 +696,61 @@ describe("connector", () => {
     if (calls !== 1) expect.unreachable();
   });
 
+  it("observes independent taken-over tickets in the existing backlog call slot", async () => {
+    const fake = new FakeLinear();
+    const source = linearAgentWorkSource(agentOptions(fake));
+    const completed = fake.addIssue({ teamId: TEAM, title: "Finished", stateId: "01-completed" });
+    const cancelled = fake.addIssue({ teamId: TEAM, title: "Abandoned", stateId: "01-canceled" });
+    const open = fake.addIssue({ teamId: TEAM, title: "Backlog" });
+    const outside = fake.addIssue({ teamId: "7ea00000-0000-4000-8000-000000000003", title: "Other team" });
+    const missing = fake.uuid();
+    const ids = [completed.id, cancelled.id, open.id, outside.id, missing];
+
+    const first = value(await source.listQueue(ids));
+    expect(first.backlog).toEqual({ count: 1, complete: true });
+    expect(first.observations).toBeUndefined();
+    const second = value(await source.listQueue(ids));
+    expect(second.tickets).toEqual([]);
+    expect(second.backlog).toEqual(first.backlog);
+    expect(second.observationCycleReads).toBe(2);
+    expect(second.observations).toEqual([
+      { sourceId: completed.id, state: "done" },
+      { sourceId: cancelled.id, state: "cancelled" },
+      { sourceId: open.id, state: "open" },
+      { sourceId: outside.id, state: "unknown" },
+      { sourceId: missing, state: "unknown" },
+    ]);
+    open.stateId = "01-completed";
+    const third = value(await source.listQueue(ids));
+    expect(third.backlog).toEqual({ count: 0, complete: true });
+    expect(fake.admitted.map(({ tool }) => tool)).toEqual([
+      "ListIssues",
+      "ListIssues",
+      "ListIssues",
+      "RetrieveEntities",
+      "ListIssues",
+      "ListIssues",
+    ]);
+    expect(fake.mutations).toBe(0);
+  });
+
+  it("reports the full lookup cycle for more than one batch of taken-over tickets", async () => {
+    const fake = new FakeLinear();
+    const source = linearAgentWorkSource(agentOptions(fake));
+    const missing = Array.from({ length: 50 }, () => fake.uuid());
+    const done = fake.addIssue({ teamId: TEAM, title: "Finished", stateId: "01-completed" });
+    const ids = [...missing, done.id];
+
+    for (const batchSize of [50, 1, 50]) {
+      expect(value(await source.listQueue(ids)).observations).toBeUndefined();
+      const answer = value(await source.listQueue(ids));
+      expect(answer.observationCycleReads).toBe(4);
+      expect(answer.observations).toHaveLength(batchSize);
+      if (batchSize === 1) expect(answer.observations).toEqual([{ sourceId: done.id, state: "done" }]);
+    }
+    expect(fake.admitted).toHaveLength(12);
+  });
+
   it("queued status calls yield to the owner and a ticket start", async () => {
     const calls = linearAgentCalls();
     const fake = new FakeLinear();
@@ -807,7 +862,7 @@ describe("connector", () => {
       fake.fault = null;
       expect(errorKind(await source.listWorkflowStates(TEAM))).toBe(operation === "read" ? "success" : "rate_limited");
       if (fake.commands.length !== 1) expect.unreachable();
-    }, 5000);
+    });
   }
 
   // Disposing during a read should not wait for the storage deadline.

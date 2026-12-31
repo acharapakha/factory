@@ -127,6 +127,7 @@ const branchOf = (itemId: string) => `factory/${itemId}`;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 interface ForRuns {
+  openReview(itemId: string, read: Reads): Promise<{ objection: string; labels: Labels } | undefined>;
   lastChange(itemId: string, read: Reads): Promise<{ headRevision: string; finishedRevision?: string } | undefined>;
   /** The writer whose sealed change was pushed on this pass, before a possible join. */
   writer(
@@ -328,6 +329,32 @@ export function shipping(
   type Change = Finished & { readonly joined?: Finished; readonly joinedMirror?: string };
 
   type ReviewRuns = Awaited<ReturnType<Reads["reviewRuns"]>>;
+  async function safeObjection(
+    itemId: string,
+    read: Reads,
+    review: NonNullable<Awaited<ReturnType<Reads["review"]>>>,
+    summary: ChangeSummary,
+    maxBytes?: number,
+  ) {
+    const objection = reviewFinding(review.answer, summary, maxBytes);
+    if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner))) return;
+    const provenanceId = digest(["review", itemId, review.traversalId, review.runId]);
+    let known: Labels = { untrusted: true, sensitive: false, uSources: [provenanceId], sSources: [] };
+    // The objection of a big change holds the words of both reviewers.
+    for (const runId of [review.runId, ...(review.other?.answer ? [review.other.runId] : [])]) {
+      const reviewLabels = await read.reviewLabels(runId);
+      if (
+        !reviewLabels ||
+        !validateLabels(reviewLabels) ||
+        checkRules(reviewLabels).length > 0 ||
+        reviewLabels.sensitive
+      )
+        return;
+      known = joinLabels(known, reviewLabels);
+    }
+    return { labels: known, objection };
+  }
+
   async function objections(
     { itemId, headRevision, summary }: Pick<Change, "itemId" | "headRevision" | "summary">,
     traversalId: string,
@@ -452,11 +479,12 @@ export function shipping(
         (delta?.unchanged || (proved && (start === headRevision || delta?.files?.length === 0)))
       )
         return { ...input, kind: "mechanical", joinedBase: baseRevision };
+      // The comparison starts at the clash of what was reviewed, so it shows every edit since, however large.
+      if (delta?.conflictTree) return { ...input, kind: "resolution", conflictTree: delta.conflictTree };
       const files = delta?.files;
       // A replacement counts once on each side. At half, keep the short review.
       if (files && !delta.whitespaceOnly && 2 * lines(files) > lines(before) + lines(summary.files))
         return { ...input, kind: "rewrite" };
-      if (delta?.conflictTree) return { ...input, kind: "resolution", conflictTree: delta.conflictTree };
       if (moved) return { ...input, kind: "join" };
       const open = rows.filter((r) => r.answer?.answer === "ask_owner");
       const focus = open.length === 1 && open[0]?.focus;
@@ -472,7 +500,7 @@ export function shipping(
       comparison: {
         ...comparison,
         baseRevision: planOfReview.conflictTree ?? start,
-        ...(planOfReview.conflictTree && { mergeHead: start }),
+        ...(planOfReview.conflictTree && { mergeHead: start, mergeBase: priorBase }),
         ...(previousMirror && { previousMirror }),
       },
     };
@@ -499,11 +527,16 @@ export function shipping(
       for (const attempt of attempts) providers.add(attempt.provider);
       return { delegated, providers: [...providers], twoStages: true };
     }
-    if (itemRound(item) || (await read.returns(itemId)).length) {
-      const attempts = await read.itemAttemptUsage(itemId);
-      for (const pass of new Set(attempts.filter((a) => a.stageId === null).map((a) => a.traversalId))) {
-        const runs = await read.traversalRuns(itemId, pass);
-        if (!runs.some((r) => r.assignmentId === assignmentId)) continue;
+    const returned = itemRound(item) || (await read.returns(itemId)).length > 0;
+    const attempts = (await read.itemAttemptUsage(itemId)).filter(({ review }) => !review);
+    for (const pass of new Set(attempts.map((a) => a.traversalId))) {
+      const runs = await read.traversalRuns(itemId, pass);
+      if (!runs.some((r) => r.assignmentId === assignmentId)) continue;
+      // A run without a result can have written part of the change: the next one goes on from its files.
+      for (const run of runs)
+        if (run.assignmentId === assignmentId && attempts.some((a) => a.runId === run.runId))
+          providers.add(run.provider);
+      if (returned && attempts.some((a) => a.traversalId === pass && a.stageId === null)) {
         const prior = await stageChange(read, itemId, pass, runs, entry);
         if (prior === null) return undefined;
         if (prior?.reviewStage) delegated = true;
@@ -823,17 +856,31 @@ export function shipping(
       return { assignmentId, headRevision, baseRevision, diffDigest: change.summary.diffDigest };
     },
     async workspace(scope, read) {
-      const { repository, baseRevision } = (await read.intake(scope.itemId)) ?? {};
+      const { repository, baseRevision, ticket } = (await read.intake(scope.itemId)) ?? {};
       if (!repository || !baseRevision) return undefined;
       const item = await read.item(scope.itemId);
 
       const round = item?.route.findLast((step) => step.round)?.round;
       const fresh = !scope.delegation && round?.traversalId === scope.traversalId;
-      const start = fresh
+      const earlierStart = fresh
         ? undefined
         : scope.delegation
           ? await read.runStart(scope.delegation.parentRunId)
           : await this.earlier(scope, read);
+      const returned = ticket?.returned;
+      const seed = !scope.delegation && !earlierStart && !round?.headRevision ? returned : undefined;
+      if (seed && (round?.baseRevision ?? baseRevision) !== seed.baseRevision)
+        throw new StorageRefusal(
+          "invalid_request",
+          "Finish the change from the kept folder because the target moved before the factory could seal it.",
+        );
+      const start =
+        earlierStart ??
+        (seed && {
+          headRevision: seed.headRevision,
+          journalId: seed.journalId.replace(/^returned-/, "journal-"),
+          adoptable: false,
+        });
       const continueFrom = await read.continuation(scope.runId);
       const head = fresh && round.headRevision;
       const earlier = head && !continueFrom ? await this.carry(scope.itemId, head, read) : undefined;
@@ -925,37 +972,20 @@ export function shipping(
       const earlier = await read.earlierLabels(itemId, joined?.from ?? headRevision);
       const labels = earlier.reduce(joinLabels, summary.labels);
       if (labels.sensitive) return undefined;
-      const { diffDigest } = summary;
-      const change = { diffDigest, labels };
+      const { diffDigest, baseRevision } = summary;
+      const mirror = joined?.mirror ?? (await read.changeJournal(itemId, headRevision));
+      const change = { diffDigest, labels, ...(mirror && { merge: { baseRevision, headRevision, mirror } }) };
       const review = await read.review(itemId, true);
       if (review?.phase !== "completed" || review.headRevision !== headRevision) return change;
-      const objection = reviewFinding(review.answer, summary);
-      if (objection === null || !(await cleanFinding(Buffer.from(objection), accountEmails, joining.scanner)))
-        return change;
-      let known = labels;
-      // The objection of a big change holds the words of both reviewers.
-      for (const runId of [review.runId, ...(review.other?.answer ? [review.other.runId] : [])]) {
-        const reviewLabels = await read.reviewLabels(runId);
-        if (
-          !reviewLabels ||
-          !validateLabels(reviewLabels) ||
-          checkRules(reviewLabels).length > 0 ||
-          reviewLabels.sensitive
-        )
-          return change;
-        known = joinLabels(known, reviewLabels);
-      }
-      const provenanceId = digest(["review", itemId, review.traversalId, review.runId]);
-      return {
-        diffDigest,
-        labels: joinLabels(known, {
-          untrusted: true,
-          sensitive: false,
-          uSources: [provenanceId],
-          sSources: [],
-        }),
-        objection,
-      };
+      const open = await safeObjection(itemId, read, review, summary);
+      return open ? { ...change, labels: joinLabels(labels, open.labels), objection: open.objection } : change;
+    },
+    async openReview(itemId, read) {
+      const review = await read.review(itemId, false, "answered");
+      if (review?.phase !== "completed" || review.refusal || review.answer?.answer !== "ask_owner") return;
+      const summary = await read.changeSummary(itemId, review.headRevision);
+      if (!summary || summary.headRevision !== review.headRevision) return;
+      return safeObjection(itemId, read, review, summary, Infinity);
     },
     async join({ itemId, traversalId, pushed }, read) {
       const finished = await finishedChange(itemId, traversalId, read);

@@ -236,6 +236,7 @@ describe("project", () => {
       "approvalCode: false # a plain yes",
       'criticalPaths: ["infra/**"]',
       "allowedHosts: [registry.npmjs.org]",
+      "npmRegistry: { url: https://packages.example.org/npm/, credential: team-read, privateNetwork: true }",
       "passthrough: false",
       "reviewApproval: false",
       "helpers: true",
@@ -563,4 +564,19 @@ describe("project", () => {
     // A Linear connector without an organization claims nothing that could be compared.
     if (claims("connector-linear", "linear:agent:organization").teams !== undefined) expect.unreachable();
   });
+});
+
+// Why: the owner can change a sandbox without changing stored setup or enabling execution on the host.
+it("validates the environment only as a launch switch", () => {
+  const commands = { install: "cargo fetch", build: "cargo build", test: "cargo test" };
+  const choice = { dockerfile: "tools/Dockerfile", instructions: "RUN rustc -V\n", commands };
+  const read = (input: unknown) =>
+    parseProjectFileWithLaunch(`${file}\nenvironment: ${JSON.stringify(input)}`, defaults);
+  const parsed = read(choice);
+  if (!parsed.ok) expect.unreachable();
+  expect(parsed.value.launch.environment).toStrictEqual({ ...choice, run: "container" });
+  expect(parsed.value.project).toStrictEqual(parseProject(file));
+  expect(read({ run: "machine" })).toMatchObject({ error: { message: "running on this machine isn't built yet" } });
+  for (const invalid of [{ ...choice, image: "other" }, { commands: { test: true } }, { typo: true }])
+    expect(read(invalid).ok).toBe(false);
 });

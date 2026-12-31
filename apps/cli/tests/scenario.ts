@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { canonicalJson, type createClient } from "@acharapakha/factory-contracts/sdk";
-import { roundRetryReason } from "@acharapakha/factory-contracts/words";
+import { roundRetryReason, TRACKER_STATUS_HEADER } from "@acharapakha/factory-contracts/words";
 import { api, cli, factoryEnvironment } from "./cli-fixture.ts";
 
 type Client = ReturnType<typeof createClient>;
@@ -70,6 +70,7 @@ function nameChange(approval: Approval, change: Uint8Array) {
 
 /** Wire responses based on the terminal scenarios. Only the generated client crosses this boundary. */
 function replies(scenario: string) {
+  let takeoverReadyAt = 0;
   const fixtures = readFixture<Approval>("human-desk/ApprovalView/replacement");
   const approval = fixtures.value;
   const { scope } = approval;
@@ -200,6 +201,7 @@ function replies(scenario: string) {
           })),
   });
   const receipts = new Map<string, object>();
+  const takeovers: string[] = [];
   type Binding = readonly [
     string,
     (input: Record<string, unknown>, params: Readonly<Record<string, string>>, proof?: unknown) => unknown,
@@ -220,13 +222,14 @@ function replies(scenario: string) {
           (expectedRevision !== undefined && typeof expectedRevision !== "string")
         )
           throw new Error("Invalid command");
+        if (operationName === "TakeOverWork") takeovers.push(commandId);
         writes.push({
           operationName,
           payload,
           ...(stepUp !== undefined && { stepUp }),
           ...(expectedRevision !== undefined && { expectedRevision }),
         });
-        if (scenario === "lost-start") throw new Error("Lost reply");
+        if (scenario === "lost-start" || scenario === "lost-cancel") throw new Error("Lost reply");
         if (
           operationName === "SubmitApprovalDecision" &&
           (!("expectedDigest" in payload) || payload.expectedDigest !== scope.scopeDigest)
@@ -242,13 +245,15 @@ function replies(scenario: string) {
         const reason = staleStart
           ? "ticket_changed"
           : {
-              "still-running": "takeover_requires_end",
+              "taking-over": operationName === "TakeOverWork" && reads < 3 ? "takeover_requires_end" : undefined,
+              stopping: operationName === "TakeOverWork" && reads < 2 ? "takeover_requires_end" : undefined,
               "closed-ticket": "closed_ticket",
               "open-item": "open_item:item-9",
               "missing-workflow": "workflow_missing",
             }[scenario];
         const intake = operationName === "SubmitIntake";
-        const accepted = intake && scenario === "intake-pending";
+        const accepted =
+          (intake && scenario === "intake-pending") || (operationName === "CancelWork" && scenario === "taking-over");
         const receipt = {
           projectId: "proj-1",
           commandId,
@@ -270,7 +275,7 @@ function replies(scenario: string) {
                   resultingRef: {
                     projectId: "proj-1",
                     kind: intake ? (scenario === "running" ? "running_item" : "item") : "approval",
-                    id: intake ? "item-1" : "appr-1",
+                    id: intake || operationName === "TakeOverWork" ? "item-1" : "appr-1",
                     schemaId:
                       operationName === "TakeOverWork"
                         ? "urn:factory:work:WorkStatus:1"
@@ -314,6 +319,9 @@ function replies(scenario: string) {
       () => {
         const { value } = readFixture<object>("work/WorkStatus/waiting");
         reads += 1;
+        if (scenario === "taking-over" && reads > 1)
+          return { ...value, status: reads === 2 ? "stopping" : "cancelled" };
+        if (scenario === "stopping") return { ...value, status: reads === 1 ? "stopping" : "cancelled" };
         // The item ends right after the first read.
         if (scenario === "ends-meanwhile")
           return { ...value, revision: reads === 1 ? "1" : "2", status: reads === 1 ? "running" : "failed" };
@@ -324,6 +332,7 @@ function replies(scenario: string) {
           ended: "failed",
           "new-reason": "failed",
           cancelled: "cancelled",
+          "build-refused": "cancelled",
           takeover: "taken_over",
           closed: "closed",
           "closed-unproven": "closed",
@@ -399,6 +408,7 @@ function replies(scenario: string) {
         ...((scenario === "ended" || (scenario.endsWith("-meanwhile") && reads > 1)) && { endReason: "ci_failed" }),
         ...(scenario === "closed-unproven" && { endReason: "workflow_end_unproven:op-1" }),
         ...(scenario === "cancelled" && { endReason: "owner_cancelled" }),
+        ...(scenario === "build-refused" && { endReason: "environment_refused" }),
         ...(["ci-wait", "red-wait", "host-wait", "before-progress", "step-under-way"].includes(scenario) && {
           ciWaitUntil: "2099-01-02T05:04:05.000Z",
         }),
@@ -504,6 +514,7 @@ function replies(scenario: string) {
         const known: Record<string, object> = {
           "missing-workflow": { pullRequest: { variant: "none" }, waitsFor: { kind: "workflow_missing" } },
           "run-stopped": { pullRequest: { variant: "none" }, waitsFor: { kind: "resume" } },
+          "wait-lost": { pullRequest: { variant: "none" }, waitsFor: { kind: "standstill", reason: "lost" } },
           "ci-wait": { pullRequest: { ...pull, url }, waitsFor: { kind: "checks", reason: "ci_never_started" } },
           "red-wait": {
             pullRequest: { ...pull, url },
@@ -530,6 +541,12 @@ function replies(scenario: string) {
         ...(scenario === "earlier-applied" && { earlierChangeResult: { variant: "applied" } }),
         ...(scenario === "earlier-refused" && {
           earlierChangeResult: { variant: "not_applied", reason: "does not match index" },
+        }),
+        ...(scenario === "failed-check" && {
+          failedCheck: {
+            command: "pnpm run check:changed",
+            output: "(fail) store > keeps order [5000.10ms]\n  ^ this test timed out after 5000ms.",
+          },
         }),
         passes: [],
       }),
@@ -602,7 +619,11 @@ function replies(scenario: string) {
           return { projectId, items: [{ ...open, status: { ...open.status, stage, tasks } }] };
         }
         if (scenario === "takeover") {
-          const status = { ...failed.status, status: "taken_over", lastTransitionAt: "2026-01-02T03:04:05.000Z" };
+          const status = {
+            ...failed.status,
+            status: "taken_over",
+            lastTransitionAt: "2026-01-02T03:04:05.000Z",
+          };
           return { projectId, items: [{ ...failed, status, reason: { projectId, itemId: status.itemId } }] };
         }
         if (scenario === "nothing-started") return { projectId, items: [] };
@@ -730,8 +751,18 @@ function replies(scenario: string) {
     [
       "GetCommand",
       (_input, params) => {
-        if (scenario === "lost-start" || scenario === "intake-pending") throw new Error("Lost lookup");
-        return receipts.get(params.commandId ?? "");
+        if (["lost-start", "lost-cancel", "intake-pending", "taking-over"].includes(scenario))
+          throw new Error("Lost lookup");
+        const receipt = receipts.get(params.commandId ?? "");
+        if (scenario === "delegated-takeover" && receipt && "resultingRef" in receipt) {
+          // A real cancellation can outlast the ordinary command receipt wait.
+          takeoverReadyAt ||= Date.now() + 2_200;
+          if (Date.now() < takeoverReadyAt) {
+            const { resultingRef: _, ...pending } = receipt;
+            return { ...pending, disposition: "accepted" };
+          }
+        }
+        return receipt;
       },
     ],
     write("SubmitIntake"),
@@ -916,7 +947,7 @@ function replies(scenario: string) {
     ...(scenario.startsWith("returns:") || scenario === "merge-only" ? [] : ["GetApprovalReturns", "SendBackApproval"]),
   ]);
   const served = bindings.filter(([name]) => !missing.has(name));
-  return { bindings: scenario === "unbound" ? [] : served, observed: () => ({ writes, applied }) };
+  return { bindings: scenario === "unbound" ? [] : served, observed: () => ({ writes, applied, takeovers }) };
 }
 
 export const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
@@ -931,6 +962,7 @@ export function terminalServer(
   queue?: { body: object; refusalCodes: string },
 ) {
   const talk = scenario.startsWith("talk-");
+  const delegated = scenario.startsWith("delegated-takeover");
   const { bindings, observed } = replies(talk ? "agent-at-work" : scenario);
   const handlers = new Map(bindings);
   const requests: string[] = [];
@@ -987,7 +1019,11 @@ export function terminalServer(
         operations: [],
       });
     if (pathname.endsWith("/capabilities")) {
-      const allowed = routes.filter((op) => !chat || op.method === "GET" || op.operationId === "SubmitIntake");
+      const allowed = routes.filter((op) =>
+        delegated
+          ? ["GetCommand", "TakeOverWork"].includes(op.operationId)
+          : !chat || op.method === "GET" || op.operationId === "SubmitIntake",
+      );
       return send({
         versions,
         projectId: "proj-1",
@@ -999,6 +1035,8 @@ export function terminalServer(
     const route = routes.find((op) => op.method === req.method && op.pattern.test(pathname));
     if (!route || (scenario === "disconnect" && pathname.includes("item-1"))) return res.destroy();
     const { operationId: name } = route;
+    if (scenario === "takeover" && (name === "ListWork" || name === "GetWorkStatus"))
+      res.setHeader(TRACKER_STATUS_HEADER, JSON.stringify([["done", "2026-01-02T03:12:34.000Z"]]));
     if (name === "GetApprovalMark" && scenario === "mark-expired") return send(problem("unauthenticated", 401), 401);
     if (name === "GetWriterConversation" && scenario === "talk-lost") return res.destroy();
     if (name === "GetWriterConversation" && scenario === "talk-withheld")
@@ -1021,6 +1059,65 @@ export function terminalServer(
         ? Object.fromEntries(searchParams)
         : JSON.parse(Buffer.concat(await req.toArray()).toString());
     const value = handlers.get(name)?.(input, route.pattern.exec(pathname)?.groups ?? {}, proof);
+    if (name === "TakeOverWork" && scenario === "taking-over" && observed().takeovers.length > 1)
+      res.setHeader("Factory-Work-Folder", "2027-01-02T03:04:05.000Z,%2Fkept");
+    if (name === "GetCommand" && scenario === "delegated-takeover-lost-poll") return res.destroy();
+    if (name === "TakeOverWork" && delegated) {
+      if (observed().takeovers.length === 1 && value && typeof value === "object" && "resultingRef" in value) {
+        const { resultingRef: _, ...receipt } = value;
+        return send({ ...receipt, disposition: "accepted" }, route.status);
+      }
+      const at = "2026-01-02T03:04:05.000Z";
+      const handoff = {
+        at,
+        actor: { kind: "agent", name: "outside-agent" },
+        branch: "work/branch",
+        pullRequest: { variant: "known", repository: "team/project", number: 42 },
+        review: {
+          projectId: "proj-1",
+          itemId: "item-1",
+          review: {
+            variant: "answered",
+            runId: "run-2",
+            headRevision: "5".repeat(40),
+            diffDigest: `sha256:${"6".repeat(64)}`,
+            answer: "changes_requested",
+            summary: "Review ".repeat(200),
+            reasons: Array.from({ length: 3 }, () => ({ code: "incorrect", text: "Reason ".repeat(200), paths: [] })),
+            lookedAt: Array.from({ length: 25 }, () => "Checked behavior ".repeat(15)),
+          },
+        },
+        folders: [
+          {
+            until: at,
+            path: "/kept",
+            conversation: { program: "codex", id: "9a7a5d19-69c3-4788-a197-70b895dec048" },
+            resumeCommand: "ignored",
+          },
+        ],
+      };
+      res.setHeader("cache-control", "no-store");
+      return send({ receipt: value, handoff }, route.status);
+    }
+    if (name === "TakeOverWork" && scenario === "cancelled") {
+      const id = "9a7a5d19-69c3-4788-a197-70b895dec048";
+      res.setHeader(
+        "Factory-Work-Folder",
+        [
+          "2027-01-02T03:04:05.000Z",
+          encodeURIComponent("/a's $(pwd)"),
+          `claude:${id}`,
+          "%2Fb",
+          `other:${id}`,
+          "%2Fc",
+          `codex:${id};echo`,
+        ].join(","),
+      );
+    }
+    if (name === "GetWorkReason" && scenario === "build-refused") {
+      const output = 'Step 2/3 : RUN install\nPackage "café" failed\nUse allowedHosts: [packages.example]';
+      res.setHeader("Factory-Environment-Failure", Buffer.from(output).toString("base64"));
+    }
     if (name === "ListSuggestionWork" && value && typeof value === "object" && "suggestions" in value) {
       const list = value.suggestions as { id?: string; state?: string }[];
       const commits = list.map((s) =>

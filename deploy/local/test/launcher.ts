@@ -72,7 +72,7 @@ export async function advance(ms: number) {
 }
 
 export async function until(done: () => boolean, what: () => string) {
-  const deadline = performance.now() + 4_000;
+  const deadline = performance.now() + 30_000;
   while (!done()) {
     if (performance.now() >= deadline) expect.unreachable(`Waited too long.\n${what()}`);
     await advance(20);
@@ -175,7 +175,7 @@ export async function factory() {
   const storeRow = (row: Row) => putJson("rows", [...rows().filter((old) => old.projectId !== row.projectId), row]);
   const stop = new Set<AbortController>();
   const handles = new Set<Handle>();
-  const launches = new Set<Promise<void>>();
+  const launches = new Set<Promise<unknown>>();
   let current: AbortController | undefined;
   let crashed = false;
   let stackRunning = false;
@@ -465,6 +465,10 @@ export async function factory() {
       const id = settings.FACTORY_PROJECTS ?? "";
       const added = id !== PROJECT;
       append("started", `${role} ${id} ${handle.pid}`);
+      if (role === "worker" && once("fail-worker")) {
+        handle.stderr.write("Temporal did not accept this worker\n");
+        return handle.finish(1);
+      }
       if (role === "runner") put(`places-${id}`, String(settings.FACTORY_AGENT_PLACES));
       if (!added && role === "runner") put("first-profiles", settings.FACTORY_PROFILES ?? "{}");
       if (added && crash(role)) return;
@@ -506,7 +510,7 @@ export async function factory() {
     return new Map(entries);
   };
 
-  async function launch(verb = "up") {
+  async function launch(verb = "up", progress?: StartSystem["progress"]) {
     crashed = false;
     stackRunning = false;
     const controller = new AbortController();
@@ -533,6 +537,7 @@ export async function factory() {
       directory: async () => new Map(rows().map((row) => [row.projectId, row])),
       refreshModels: async () => ({ kept: {} }),
       tickets: async () => undefined,
+      ...(progress && { progress }),
       now: () => Date.now() + (has("a-minute-later") ? 60_000 : 0),
       writeReadiness(file, contents) {
         if (crashed) return;

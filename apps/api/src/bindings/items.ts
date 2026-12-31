@@ -28,6 +28,7 @@ import { programReach } from "./program-reach.ts";
 import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
+import { ticketRoundScope } from "./round-scope.ts";
 import { publishRoundSplit } from "./round-split.ts";
 import { runActionBindings } from "./run-actions.ts";
 import { runnerSettings } from "./runner.ts";
@@ -52,7 +53,7 @@ const passLifetimeMs = 150_000;
 
 type Database = Pick<ReturnType<typeof openRepositories>, "resolveScope" | "listProjects">;
 
-// An update drains the listed projects. A grant elsewhere must never let a start bypass it.
+// This start serves only the listed projects. A grant elsewhere must never let a ticket start in another one.
 export function servedProjects(database: Database, served: () => readonly ProjectId[]): Database {
   return {
     async resolveScope(caller, ref, sponsor) {
@@ -201,7 +202,9 @@ export async function openItems(
     ...resultBindings(db, files, servingBuild),
     ...suggestionBindings(db, files, servingBuild, ownRoot === undefined ? undefined : { root: ownRoot, ownsInstance }),
     ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
-    ...workBindings(db, servingBuild, runner, data ? { data, ownsInstance } : undefined),
+    ...workBindings(db, servingBuild, runner, data ? { data, ownsInstance } : undefined, async (context) =>
+      archived.has(context.projectId) ? undefined : tickets.takeoverStatus(context),
+    ),
     ...talkBindings(db, servingBuild),
     ...ticketChatBindings(db, servingBuild, chatChoices(env), files, runner, (id) =>
       id === passthrough && !approvalCode && ready(id) ? criticalPaths : undefined,
@@ -214,6 +217,7 @@ export async function openItems(
     ...commandBindings(approving),
     ...ticketBindings(db, source),
     ...instanceProjects({
+      data,
       owner: logins.owner,
       readiness,
       folder: requests,
@@ -253,6 +257,26 @@ export async function openItems(
     bindings,
     checks,
     checked,
+    roundScope:
+      data === undefined
+        ? undefined
+        : async (context: ProjectContext, itemId: string, decision?: string) => {
+            if (!(await isProjectActive(context))) return null;
+            const intake = await readItemIntake(context, itemId);
+            const teamId = intake?.ticket.tracker?.teamId;
+            if (!intake || !teamId || intake.ticket.objective.labels.sensitive) return null;
+            const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
+            return ticketRoundScope(
+              join(data, "round-scopes", context.projectId),
+              [itemId, connectorInstanceId, sourceObjectId],
+              decision,
+              cleanJson,
+              async () => {
+                const setup = await source(context);
+                return setup?.project.connectorInstanceId === connectorInstanceId ? setup.publisher(teamId) : undefined;
+              },
+            );
+          },
     split:
       data === undefined
         ? undefined

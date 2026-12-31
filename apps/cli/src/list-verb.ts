@@ -1,9 +1,17 @@
-import { commandLine, notMoving, PROGRAM, reasonText } from "@acharapakha/factory-contracts/words";
+import {
+  commandLine,
+  notMoving,
+  PROGRAM,
+  reasonText,
+  type TakeoverActor,
+  type TrackerStatus,
+  WORK_LIST_PAGE_SIZE,
+} from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import { READ_CHANGE } from "./diff-verb.ts";
 import type { Verb } from "./index.ts";
 import { openApprovals } from "./open-approvals.ts";
-import { age, endWord, summary, workText } from "./status-text.ts";
+import { age, endWord, summary, takeoverBy, trackerLine, withTrackerStatus, workText } from "./status-text.ts";
 
 type Row = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 
@@ -17,12 +25,17 @@ function heading({ ticket: { key, title } }: Row): string {
 }
 
 /** The ticket's line, and below it why it ended without a delivery, if the server says so. */
-function endedLines(row: Row, end: string): string[] {
+function endedLines(row: Row, end: string, observation?: TrackerStatus, actor?: TakeoverActor): string[] {
   const { itemId, status, lastTransitionAt: at } = row.status;
-  const line = `${heading(row)}: ${end}${at === undefined ? "" : ` ${age(at)} ago`}. Item: ${itemId}`;
+  const line = `${heading(row)}: ${end}${status === "taken_over" ? takeoverBy(actor) : ""}${at === undefined ? "" : ` ${age(at)} ago`}. Item: ${itemId}`;
   const { endReason } = row.reason;
   const undelivered = status === "failed" || status === "cancelled";
-  return undelivered && endReason !== undefined ? [line, `  Reason: ${reasonText(endReason)}`] : [line];
+  const tracker = trackerLine(withTrackerStatus(row.status, observation));
+  return [
+    line,
+    ...(undelivered && endReason !== undefined ? [`  Reason: ${reasonText(endReason)}`] : []),
+    ...(tracker ? [`  ${tracker}`] : []),
+  ];
 }
 
 export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
@@ -35,17 +48,38 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
       if (args.length || (after !== undefined && (typeof after !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(after))))
         return { status: "usage", message: `use ${PROGRAM} list [--after <cursor>]` };
       return commands.read(project, ["ListWork"], async (scope, call) => {
-        const page = await scope.client.listWork(after === undefined ? {} : { cursor: after }, call);
+        let openCount: number | undefined;
+        let openShown = 0;
+        let observations: readonly (TrackerStatus | undefined)[] = [];
+        let actors: readonly (TakeoverActor | undefined)[] = [];
+        const page = await scope.client.listWork(after === undefined ? {} : { cursor: after }, {
+          ...call,
+          onWorkListOpenCount: (shown, total) => {
+            openShown = shown;
+            openCount = total;
+          },
+          onTrackerStatuses: (rows) => {
+            observations = rows;
+          },
+          onTakeoverActors: (rows) => {
+            actors = rows;
+          },
+        });
+        if (observations.length !== page.items.length) observations = [];
+        if (actors.length !== page.items.length) actors = [];
         // Only an open ticket shows approvals, and a failed read of the inbox would lose the whole list.
         const anyOpen = page.items.some((row) => endWord(row.status) === undefined);
         const approvalsOf = anyOpen ? await openApprovals(scope, call) : () => null;
         const readable = scope.operations.includes(READ_CHANGE);
         const open: string[] = [];
         const ended: string[] = [];
-        for (const row of page.items) {
+        for (const [index, row] of page.items.entries()) {
           const end = endWord(row.status);
           if (end !== undefined) {
-            ended.push(...endedLines(row, end));
+            const lines = endedLines(row, end, observations[index], actors[index]);
+            // Delivery or cleanup can still keep an item open for admission after its work ends.
+            if (index < openShown) open.push(lines.join("\n"));
+            else ended.push(...lines);
             continue;
           }
           const { status: work, reason, progress } = row;
@@ -54,26 +88,49 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
           const text = workText({ ...facts, reports: scope.reports, readable, project, summaryOnly: true });
           open.push([heading(row), ...text.split("\n").map((line) => `  ${line}`)].join("\n"));
         }
+        const openOmitted = (openCount ?? 0) - openShown;
+        const openSummary =
+          openOmitted > 0
+            ? `${openCount} open items in total. ${openOmitted} ${openOmitted === 1 ? "is" : "are"} omitted from this page. See all open item IDs with ${commandLine(project, "admission")}.`
+            : openCount !== undefined && openCount > WORK_LIST_PAGE_SIZE
+              ? `${openCount} open items.`
+              : undefined;
         const parts = [
           ...open,
+          ...(openSummary === undefined ? [] : [openSummary]),
           ...(ended.length ? [["Ended:", ...ended.map((line) => `  ${line}`)].join("\n")] : []),
           ...(page.next === undefined ? [] : [`Older items: ${commandLine(project, "list", "--after", page.next)}`]),
         ];
-        const items = page.items.map((row) => {
+        const items = page.items.map((row, index) => {
           const { status: work, reason, progress } = row;
           const openApprovals = approvalsOf(work.itemId)?.length ?? null;
           const facts = { work, reports: scope.reports, reason, progress, openApprovals };
           const clock = Date.now();
           const { now, next } = summary(facts, clock);
           const stalled = notMoving(facts, clock);
-          return { ...row, now, next, ...(stalled && { notMoving: stalled }) };
+          return {
+            ...row,
+            status: withTrackerStatus(work, observations[index], actors[index]),
+            now,
+            next,
+            ...(stalled && { notMoving: stalled }),
+          };
         });
         // A cursor comes from an earlier ticket, so an empty page behind it doesn't mean that none was started.
         const nothing =
           after === undefined
             ? `No ticket of this project was started yet. Start one: ${commandLine(project, "start", "<ticket>")}`
             : "There are no older items.";
-        return { status: "ok", data: { ...page, items }, text: parts.length ? parts.join("\n\n") : nothing };
+        return {
+          status: "ok",
+          data: {
+            ...page,
+            items,
+            ...(openCount !== undefined && { openCount }),
+            ...(openOmitted > 0 && { openOmitted }),
+          },
+          text: parts.length ? parts.join("\n\n") : nothing,
+        };
       });
     },
   };

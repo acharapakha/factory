@@ -74,5 +74,5 @@ describe("packs programs", () => {
     expect(broken.stdout).toMatch(
       /packs pack-tool-permissions .*validator\.yaml:\/tools: propose_edit exceeds role permissions/,
     );
-  }, 30_000);
+  });
 });

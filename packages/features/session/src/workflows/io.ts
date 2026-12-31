@@ -6,8 +6,10 @@ import {
   type ActivityOptions,
   ApplicationFailure,
   patched,
+  TimeoutFailure,
 } from "@temporalio/workflow";
 import { type ActivityName, callActivity } from "./generated/calls.ts";
+import { replacePreparation } from "./stop-patch.ts";
 
 const finalErrors = [
   "invalid_request",
@@ -31,12 +33,12 @@ const control: ActivityOptions = {
 const write: ActivityOptions = { ...control, startToCloseTimeout: "30s" };
 const boundedWrite: ActivityOptions = { ...write, scheduleToCloseTimeout: "1m" };
 const HOST_SCHEDULE_TO_START = "60s";
-function host(id: string): ActivityOptions {
+function host(id: string, nonRetryableErrorTypes = finalErrors): ActivityOptions {
   return {
     taskQueue: hostQueue(id),
     scheduleToStartTimeout: HOST_SCHEDULE_TO_START,
     startToCloseTimeout: "10m",
-    retry: { maximumAttempts: 5, nonRetryableErrorTypes: finalErrors },
+    retry: { maximumAttempts: 5, nonRetryableErrorTypes },
   };
 }
 function execution(id: string): ActivityOptions {
@@ -80,7 +82,14 @@ export function declaredCalls(count: () => void) {
       // An agent turn can only be recovered under a new fence.
       if (name === "session.runTurn.v1" || !patched("retry-on-worker-shutdown")) return invoke(input);
       return invoke(input).catch((error: unknown) => {
-        if (workerShutdown(error) && retries < 5) return call(input, retries + 1);
+        const cause = failure(error);
+        const waitingForHost =
+          name === "session.provision.v1" &&
+          retries > 0 &&
+          cause instanceof TimeoutFailure &&
+          cause.timeoutType === "SCHEDULE_TO_START" &&
+          replacePreparation();
+        if ((workerShutdown(error) || waitingForHost) && retries < 5) return call(input, retries + 1);
         throw error;
       });
     };
@@ -134,8 +143,11 @@ export function declaredCalls(count: () => void) {
         ),
       ),
     prepareCommit: activity("session.prepareCommit.v1", (i) => callActivity("session.prepareCommit.v1", write, i)),
-    provision: (hostId: string) =>
-      activity("session.provision.v1", (i) => callActivity("session.provision.v1", host(hostId), i)),
+    provision: (hostId: string) => {
+      // Let the workflow see shutdown before a server retry can replace it with a queue timeout.
+      const options = host(hostId, replacePreparation() ? [...finalErrors, "WorkerShutdown"] : finalErrors);
+      return activity("session.provision.v1", (i) => callActivity("session.provision.v1", options, i));
+    },
     readJournal: (hostId: string, remainingMs?: number) => {
       const options = host(hostId);
       if (remainingMs !== undefined) {

@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders, type ServerHttp2Session, type ServerHttp2Stream } from "node:http2";
 import type { AddressInfo } from "node:net";
 import { implementActivity, type ProjectId } from "@acharapakha/factory-contracts";
-import { connectProject, inspectTemporal, runWorkers } from "@acharapakha/factory-platform/temporal";
+import { connectProject, createWorkers, inspectTemporal, runWorkers } from "@acharapakha/factory-platform/temporal";
 import { Connection } from "@temporalio/client";
 
 const projectId = "11111111-aaaa-4111-8111-111111111111" as ProjectId;
@@ -17,11 +17,13 @@ const BUSY = "8";
 async function server() {
   let status: string | undefined;
   const sessions = new Set<ServerHttp2Session>();
+  const calls: string[] = [];
   const asked: ServerHttp2Stream[] = [];
   const first = Promise.withResolvers<ServerHttp2Stream>();
   const http = createServer();
   http.on("session", (session) => sessions.add(session));
   http.on("stream", (stream: ServerHttp2Stream, headers: IncomingHttpHeaders) => {
+    calls.push(String(headers[":path"]));
     stream.on("error", () => {});
     const type = { ":status": 200, "content-type": "application/grpc" };
     if (String(headers[":path"]).endsWith("/SetWorkerDeploymentCurrentVersion")) {
@@ -38,6 +40,7 @@ async function server() {
   await once(http, "listening");
   return {
     address: `127.0.0.1:${(http.address() as AddressInfo).port}`,
+    calls,
     asked,
     first: first.promise,
     respondWith(code: string) {
@@ -101,6 +104,32 @@ describe("server gone", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it("a trial denies eager tasks and keeps workflow and activity polls waiting until cancelled", async () => {
+    const control = implementActivity("pipeline.recordTransition.v1", async () => expect.unreachable());
+    await createWorkers({
+      held: true,
+      registrations: [{ role: "control", projectId, workflowBundle: { code: "// bundle" }, activities: [control] }],
+      async workerFactory({ tuner, taskQueue }) {
+        if (!tuner || !("workflowTaskSlotSupplier" in tuner)) expect.unreachable();
+        const suppliers = [
+          ["workflow", tuner.workflowTaskSlotSupplier],
+          ["activity", tuner.activityTaskSlotSupplier],
+        ] as const;
+        for (const [slotType, slots] of suppliers) {
+          if (slots.type !== "custom") expect.unreachable();
+          const context = { slotType, taskQueue, workerIdentity: "worker", workerBuildId: "build", isSticky: false };
+          expect(slots.tryReserveSlot(context)).toBeNull();
+          const stop = new AbortController();
+          const permit = slots.reserveSlot(context, stop.signal);
+          await new Promise(setImmediate);
+          stop.abort();
+          await expect(permit).rejects.toBe(stop.signal.reason);
+        }
+        return { run: async () => {}, shutdown() {} };
+      },
+    });
   });
 
   it("a new build moves only running pinned workflows to automatic upgrades", async () => {
@@ -178,7 +207,7 @@ describe("server gone", () => {
       jest.advanceTimersByTime(1);
       await result;
       expect(asked.length).toBe(1);
-    }, 10_000);
+    });
 
     // Why: the SDK's own retry waits more than a second for a busy server, whatever the limit is. When the connection is
     // closed meanwhile, that retry ends the process with an error of its own.
@@ -202,7 +231,7 @@ describe("server gone", () => {
       jest.advanceTimersByTime(300);
       await result;
       expect(asked.length).toBe(1);
-    }, 10_000);
+    });
 
     // Why: a worker that was asked to stop must not make its build the one that new workflows start on.
     it("a stop ends the call, and after it none is made", async () => {
@@ -217,7 +246,18 @@ describe("server gone", () => {
       await cancelled;
       await expect(serveBuild("build", stop.signal)).rejects.toMatchObject({ name: "AbortError" });
       expect(asked.length).toBe(1);
-    }, 10_000);
+    });
+
+    it("a held worker connects and stops on SIGTERM without polling even once", async () => {
+      const ready = Promise.withResolvers<void>();
+      const running = runWorkers(peer.address, { registrations, held: true }, ready.resolve);
+      await Promise.race([ready.promise, running]);
+      await new Promise(setImmediate);
+      process.emit("SIGTERM", "SIGTERM");
+      await running;
+      expect(peer.calls.some((path) => path.endsWith("/GetSystemInfo"))).toBe(true);
+      expect(peer.calls.filter((path) => path.includes("/Poll"))).toEqual([]);
+    });
 
     // Why: the SDK's worker waits without end for a server that is gone, and that held back the reason for the failed start.
     it("a failed start gives its reason, though a worker doesn't stop", async () => {
@@ -228,7 +268,7 @@ describe("server gone", () => {
         throw new Error("the start failed");
       });
       await endsAtLimit(running, asked, /the start failed/);
-    }, 10_000);
+    });
 
     // Why: what a worker says while it stops is a result of the first failure, and doesn't tell the owner what to do.
     it("the first failure is the reason, though a worker fails while it stops", async () => {
@@ -241,7 +281,7 @@ describe("server gone", () => {
         throw new Error("the start failed");
       });
       await expect(running).rejects.toThrow(/the start failed/);
-    }, 10_000);
+    });
 
     // Why: the others can't stop either when the server is gone, and nobody would learn that one worker had failed.
     it("a failed worker gives its reason, though another doesn't stop", async () => {
@@ -253,7 +293,7 @@ describe("server gone", () => {
         failed.reject(new Error("the worker failed"));
       });
       await endsAtLimit(running, asked, /the worker failed/);
-    }, 10_000);
+    });
 
     // Why: activities that run at a normal stop may take longer than ten seconds, and nothing has failed.
     it("a normal stop has no limit", async () => {
@@ -274,7 +314,7 @@ describe("server gone", () => {
       expect(over).toBe(false);
       done.resolve();
       await running;
-    }, 10_000);
+    });
   });
 
   // Why: local recovery and backup checks open a short-lived connection per pass; it must use only read-only RPCs and close on exit.
@@ -339,5 +379,5 @@ describe("server gone", () => {
     ]);
     expect(sessions.size).toBe(1);
     await Promise.all([...sessions].map((session) => (session.closed ? Promise.resolve() : once(session, "close"))));
-  }, 10_000);
+  });
 });

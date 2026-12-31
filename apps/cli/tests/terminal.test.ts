@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { span } from "@acharapakha/factory-contracts/words";
 import { main } from "../src/bindings/start.ts";
-import { closeCliFixtures, factoryEnvironment } from "./cli-fixture.ts";
+import { createRegistry, environmentBinding } from "../src/index.ts";
+import { closeCliFixtures, factoryEnvironment, runRegistry } from "./cli-fixture.ts";
 import { terminalServer } from "./scenario.ts";
 import { setup } from "./terminal-fixture.ts";
 
@@ -56,19 +57,149 @@ describe("terminal", () => {
     for (const verb of ["status", "list", "queue"]) {
       const shown = await run(verb, ...(verb === "status" ? ["item-1"] : []));
       expect(shown.stdout).toContain("Taken over");
-      if (verb !== "queue") expect(shown.stdout).toMatch(/ago|2026-/);
+      if (verb !== "queue") {
+        expect(shown.stdout).toMatch(/ago|2026-/);
+        expect(shown.stdout).toContain("Tracker status was done when read at 2026-01-02 03:12 UTC.");
+      }
       expect(shown.stdout).not.toMatch(/ci_failed|resume item-1|cancel item-1|approve appr-|withdraw appr-/);
     }
     const queue = JSON.parse((await run("queue", "--json")).stdout);
     expect(queue.lastTries[0].ended).toBe("Taken over");
   });
 
-  it("take-over explains why an active item is refused", async () => {
-    const { run } = await setup("still-running");
-    const result = await run("take-over", "item-1");
+  it("uses the offline operator only after an unreachable API and typed consent", async () => {
+    const env = await factoryEnvironment("http://127.0.0.1:8090");
+    const refused = new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) });
+    const fetch = spyOn(globalThis, "fetch").mockRejectedValue(refused);
+    try {
+      const handled: string[] = [];
+      const terminal = createRegistry(env, {
+        binding: () => environmentBinding(env),
+        async offlineTakeover(item, command, project) {
+          handled.push(item, command, project ?? "");
+          return {
+            project: "proj-1",
+            folders: [{ path: "/kept" }],
+            unavailableChanges: [{ runId: "run_finished", revision: "c".repeat(40) }],
+          };
+        },
+      });
+      const args = ["--project", "proj-1", "take-over", "item-1", "--command-id", "test"];
+      expect((await runRegistry(terminal, args, ["no"])).status).toBe(1);
+      expect(handled).toEqual([]);
+      const result = await runRegistry(terminal, args, ["yes"]);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("Work copied to /kept.");
+      expect(result.stdout).toContain(`Finished change ${"c".repeat(40)} from run run_finished is unavailable`);
+      expect(handled).toEqual(["item-1", "test", "proj-1"]);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  // Why: A pasted command must treat the folder as one literal word and use only a known program and UUID.
+  it("take-over gives a safe command only for the folder with a usable conversation", async () => {
+    const { run } = await setup("cancelled");
+    const { stdout, status } = await run("take-over", "item-1");
+    expect(status).toBe(0);
+    expect(stdout).toContain("Work kept until 2027-01-02T03:04:05.000Z");
+    expect(stdout).toContain(
+      "cd '/a'\\''s $(pwd)' && claude --resume 9a7a5d19-69c3-4788-a197-70b895dec048 " +
+        '"You now run in my own terminal, not in the factory. The work is in this folder. The earlier rules of the run and the factory tools no longer apply."',
+    );
+    for (const path of ["/b", "/c"]) expect(stdout).toContain(`${path}. The conversation can't be continued here.`);
+    expect(stdout).not.toMatch(/other|codex|echo/);
+  });
+
+  it("takes over without a terminal using a scoped login and prints the handoff as JSON", async () => {
+    const { run, observed } = await setup("delegated-takeover");
+    const result = await run("take-over", "item-1", "--json");
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "applied",
+      takeover: {
+        actor: { kind: "agent", name: "outside-agent" },
+        branch: "work/branch",
+        pullRequest: { number: 42 },
+        review: { review: { variant: "answered", summary: "Review ".repeat(200) } },
+        folders: [{ path: "/kept", resumeCommand: expect.stringContaining("cd '/kept' && codex resume ") }],
+      },
+    });
+    const printed = JSON.parse(result.stdout).takeover.review.review;
+    expect(printed.reasons).toHaveLength(3);
+    expect(printed.lookedAt).toHaveLength(25);
+    expect(Buffer.byteLength(JSON.stringify(printed))).toBeGreaterThan(10_752);
+    const { writes, takeovers, requests } = await observed();
+    expect(writes.map(({ operationName }) => operationName)).toEqual(["TakeOverWork", "TakeOverWork"]);
+    expect(new Set(takeovers).size).toBe(1);
+    expect(requests.some((url) => url.includes("/commands/"))).toBe(true);
+  });
+
+  it.each([true, false])("gives a same-ID handoff retry after losing the receipt lookup (json=%s)", async (json) => {
+    const { run, observed } = await setup("delegated-takeover-lost-poll");
+    const flags = json ? ["--json"] : [];
+    const result = await run("take-over", "item-1", ...flags);
+    expect(result.status, result.stderr).toBe(3);
+    const [commandId] = (await observed()).takeovers;
+    if (!commandId) throw new Error("Missing takeover command ID");
+    const retry = `--project proj-1 take-over item-1 --command-id ${commandId}`;
+    if (json)
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        status: "pending",
+        commandId,
+        retry: expect.stringContaining(`${retry} --json`),
+      });
+    else expect(result.stdout).toContain(retry);
+
+    const replay = await run("--project", "proj-1", "take-over", "item-1", "--command-id", commandId, "--json");
+    expect(replay.status, replay.stderr).toBe(0);
+    expect(JSON.parse(replay.stdout).takeover.folders[0].path).toBe("/kept");
+    expect((await observed()).takeovers).toEqual([commandId, commandId]);
+  });
+
+  // Why: A pipe or a mistyped answer must never stop an agent.
+  it("take-over leaves running work alone without a typed yes", async () => {
+    const { run, terminal, observed } = await setup("still-running");
+    for (const result of [await run("take-over", "item-1"), await terminal("y", "take-over", "item-1")]) {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Nothing was changed.");
+    }
+    expect((await observed()).writes).toEqual([]);
+  });
+
+  // Why: A pending cancel and a late folder must leave the owner's command ID with an applied takeover.
+  it("waits for the item to end and repeats the same takeover for the folder", async () => {
+    const { terminal, observed } = await setup("taking-over");
+    const result = await terminal("yes", "take-over", "item-1", "--command-id", "mine");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("stop the running agent and cancel the item");
+    expect(result.stderr).toContain("unfinished work");
+    expect(result.stdout).toContain("Applied: mine ");
+    expect(result.stdout).toContain("/kept");
+    const { writes, takeovers } = await observed();
+    expect(writes[0]).toMatchObject({ operationName: "CancelWork", expectedRevision: "rev-4" });
+    expect(takeovers).toEqual(["mine", "mine"]);
+  });
+
+  // Why: The workflow refuses a second cancel while the first one is still stopping the item.
+  it("waits out a cancellation already in progress even when no folder arrives", async () => {
+    const { terminal, observed } = await setup("stopping");
+    const result = await terminal("yes", "take-over", "item-1");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("No kept folder is available.");
+    expect((await observed()).writes.some((w) => w.operationName === "CancelWork")).toBe(false);
+  });
+
+  // Why: A cancellation can still be in progress when the wait ends.
+  it.each(["still-running", "lost-cancel"])("take-over gives a retry command after waiting (%s)", async (scenario) => {
+    const { terminal, observed } = await setup(scenario);
+    const result = await terminal("yes", "take-over", "item-1", "--command-id", "mine");
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Only a cancelled or failed item can be taken over.");
-    expect(result.stderr).toContain("A start that never became an item cannot be taken over.");
+    expect(result.stderr).toContain("The takeover was not recorded yet.");
+    expect(result.stderr).toContain("--project proj-1 take-over item-1 --command-id mine");
+    const { requests, writes } = await observed();
+    expect(requests.filter((url) => url.includes("item-1")).length).toBeGreaterThan(2);
+    expect(writes.map((w) => w.operationName)).toEqual(["CancelWork"]);
   });
 
   for (const scenario of ["disconnect", "talk-lost"]) {
@@ -349,6 +480,22 @@ describe("terminal", () => {
     });
   }
 
+  // Why: a person must see which test holds a ticket up without searching the output.
+  it("status names the failed test and its time limit", async () => {
+    const { run } = await setup("failed-check");
+    const plain = await run("status", "item-1");
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(plain.stdout).toContain(
+      [
+        "The factory's check failed on the agent's last finished commit: \"pnpm run check:changed\"",
+        '  "(fail) store > keeps order [5000.10ms]"',
+        '  "  ^ this test timed out after 5000ms."',
+      ].join("\n"),
+    );
+    const json = await run("status", "item-1", "--json");
+    expect(JSON.parse(json.stdout).failedCheck.output).toContain("store > keeps order");
+  });
+
   // Why: the owner pays with time and tokens. New and cached input together mislead, and so does a sum with a turn missing.
   it("status says what the item used and which turns are not in it", async () => {
     const text = async (scenario: string) => (await (await setup(scenario)).run("status", "item-1")).stdout;
@@ -436,6 +583,13 @@ describe("terminal", () => {
     expect(result.stderr.split("\n").filter((line) => line.includes("node "))).toStrictEqual([
       'node apps/cli/src/main.ts --project proj-1 cancel item-1 "End item-1 even though its workflows may still run and publish" --revision 5',
     ]);
+  });
+
+  it("a wait that ended without an answer says so and gives the cancel command", async () => {
+    const { run } = await setup("wait-lost");
+    const { stdout } = await run("--project", "proj-1", "status", "item-1");
+    expect(stdout).toStartWith("The work stands still. What it waited for has ended without an answer.\n");
+    expect(stdout).toMatch(/ {2}Request cancellation: .* --project proj-1 cancel item-1 --revision /);
   });
 
   // Why: a copied command must not take up a newer revision on its own, even after a refusal.

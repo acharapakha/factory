@@ -58,9 +58,20 @@ The next join also removes those older than two hours that no stored join names.
 At startup and roughly every thirty seconds, the worker compares the runner's inventory with the project's run records and Temporal.
 Two consecutive looks must agree before it orders host cleanup or frees the records of a closed workflow.
 
+The same look asks the workflow of each open ticket what it waits for (`src/bindings/waiting.ts`).
+When two consecutive looks agree and the ticket hasn't moved between them, storage says whether the wait can still end.
+A ticket whose stored answer never reached it, whose awaited runs or step have ended, or whose wait nobody can explain gets one line in the log and says so in its status until it moves.
+A stored answer is sent to its workflow once more.
+The workflow applies an answer once, however often it comes.
+A ticket that waits for a person, an access or quota is left out.
+This look ends nothing: for a wait that is over, status offers the owner the cancel.
+A pending report can wake the desk, and a withdrawal can wake a delivery under that approval.
+The look leaves workflow timers and external writes to their existing owners.
+
 The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
 It supplies the finished writer commit separately for the comparison between rounds.
 The writer receives an eligible diff with its labels and any verified, scanned objection to the same change.
+The launch also names that change's commit, its base and the sealed local copy to merge from.
 For an open pull request, the worker names the last verified push and its sealed local copy in the continuing writer's launch.
 It asks the host to point out the ref when the carried summary has fewer files than the pushed summary.
 When the diff cannot be carried, the writer starts from the refreshed base and its objective says that the earlier change and objection were left out.
@@ -68,6 +79,7 @@ Shipping checks the pinned base of this round and retains the item's branch and 
 A return or a second writer starts from the finished work of the current round.
 A second writer on its initial pass may leave the first writer's commit unchanged.
 The reviewer must be independent of both writers unless the project permits review by its sole provider.
+An earlier run of the writer's assignment counts as a writer too, even if it ended without a result, because its files can be part of the change.
 A later reviewer gets the previous objections that pass the label and secret checks, quoted as untrusted data.
 It compares with the previous head only when the complete review still stands and every objection can be shown.
 A proved join supplies the comparison on a new base.
@@ -76,8 +88,10 @@ An identical complete patch can keep an approval on the same base or when Git re
 For a review item with one objector, that reviewer alone checks the whole correction and its effects for both concerns.
 The other approval covers only what stayed unchanged.
 A rewrite gets a full review when source additions and deletions exceed half the sum of those counts in both versions.
-After a conflict the worker measures edits from Git's conflicted tree.
 This uses the same source filter as change size and ignores whitespace-only differences for that decision.
+After a conflict the reviewer gets only the resolution, compared with Git's conflicted tree, whatever its size.
+The tree marks every clashing file, so a kept file that the target deleted shows up too.
+The mark names the reviewed commit, so no content of that commit can equal it.
 A missing trusted review or comparison copy requires a full review.
 The answer always covers the current head.
 The worker supplies the previous base for the head being compared and stores the Git host's proof when a clean join preserves the base-relative change.
@@ -114,7 +128,7 @@ Sandbox results identify the writer's commit, and the repository checks run on t
   It retries failed inspections and queues recovery after confirmed closure and cleanup.
 - `src/bindings/activities.ts` lists the control activities, and every activity the workflows call on this queue. **While a called activity has no entry, the worker refuses to start** and names it, because its caller would wait for ever. `tests/activities.test.ts` compares the list with the features' charters. The worker serves the GitHub read step. It judges local reports. Migrations get a final refusal.
 - The worker reads private plan publication receipts for the current report digest and exposes only readiness or a fixed refusal reason to the workflow.
-- For each new session the worker reads the skills in `skills/` of the user's own folder.
+- For each new session the worker supplies the build's shipped skill digests and reads the skills in `skills/` of the user's own folder.
   Its log says in one sentence which skill can't be used and why, and which one a run goes on without because a deny names it.
 - `src/bindings/check-log.ts` binds the scanner to the code host's check logs, which GitHub's entry reads on github.com only.
   Each read looks for the addresses that are in the account file then.

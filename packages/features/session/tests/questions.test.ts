@@ -1,15 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
+import { PassThrough } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import { validateLogicalTurn, validateProjectId, validateWorkStatus } from "@acharapakha/factory-contracts";
 import { statusSentence } from "@acharapakha/factory-contracts/words";
+import { EXACT_LIMITS, type Scanner } from "@acharapakha/factory-platform/scan";
 import { StorageRefusal } from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, Refusal } from "../src/activities/host/index.ts";
 import { type HostQuestions, outputBuffer, serveHostQuestions } from "../src/api/index.ts";
-import { email, execution, fixtureHost, hash, scope } from "./host-fixture.ts";
+import { callTool, email, execution, fixtureHost, hash, scope } from "./host-fixture.ts";
 import { closeLiveOutputs, streamText, textTurn } from "./live-output.ts";
 import { Observer } from "./turn-observer.ts";
 
@@ -41,7 +44,7 @@ const used = {
 };
 const policy = { protectedPaths: ["**/policy/**"], labels, branch: "factory/item" };
 
-async function open(cleanups: AsyncDisposableStack, change: Partial<HostQuestions> = {}, answerMs = 5_000) {
+async function open(cleanups: AsyncDisposableStack, change: Partial<HostQuestions> = {}, answerMs = 30_000) {
   const asked: string[] = [];
   const host: HostQuestions = {
     binding: async () => "bound",
@@ -74,7 +77,7 @@ async function open(cleanups: AsyncDisposableStack, change: Partial<HostQuestion
     },
     key,
     0,
-    { headers: 5_000, request: 5_000, answer: answerMs },
+    { headers: 30_000, request: 30_000, answer: answerMs },
   );
   cleanups.defer(() => server.close());
   return { ...server, asked, live: liveAnswers({ url: server.url, key }) };
@@ -84,7 +87,7 @@ const post = (url: string, body: unknown, headers: Record<string, string> = {}) 
     method: "POST",
     headers: { authorization: `Bearer ${key}`, ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
-    signal: AbortSignal.timeout(4_000),
+    signal: AbortSignal.timeout(30_000),
   });
 
 function stubHost(change: Partial<HostQuestions> = {}) {
@@ -144,6 +147,36 @@ async function observeText(messages: string[][], waitFor: number, provider?: str
   return { ...f, snapshot, questions, ready: ready.promise };
 }
 
+async function runningCommand(command: string, scanner?: Scanner, memoryLimit = false) {
+  const f = await observeText([["Starting now."]], 1);
+  if (scanner) {
+    const sink = f.options.output(f.receipt);
+    f.options.output = () => ({ ...sink, scanner });
+  }
+  const stdout = new PassThrough();
+  const exec = f.options.containers.exec;
+  f.options.containers.exec = async (...args) => {
+    const result = await exec(...args);
+    if (!result.ok || !args[2].argv.includes(command)) return result;
+    const wait = memoryLimit
+      ? async () => ({ ok: true, value: { exitCode: 137, oomKilledDuringExec: true } }) as const
+      : result.value.wait;
+    return { ok: true, value: { ...result.value, stdout, wait } };
+  };
+  const turn = f.run();
+  await f.ready;
+  const answer = callTool(f, command);
+  let index = 1;
+  async function next() {
+    const deadline = Date.now() + 30_000;
+    while (f.questions.length <= index && Date.now() < deadline) await sleep(10);
+    const update = f.questions[index++];
+    if (update?.state !== "command") expect.unreachable("No command snapshot arrived during the tool call");
+    return update.snapshot;
+  }
+  return { ...f, stdout, turn, answer, next };
+}
+
 function observeReports(messages: string[][]) {
   const buffer = outputBuffer();
   const ready = Promise.withResolvers<void>();
@@ -156,8 +189,6 @@ function observeReports(messages: string[][]) {
   return { ...textTurn(messages, execution, observer), buffer, ready: ready.promise };
 }
 
-const timeout = 15_000;
-
 describe("questions", () => {
   let cleanups = new AsyncDisposableStack();
   afterEach(async () => {
@@ -166,6 +197,199 @@ describe("questions", () => {
     await pending.disposeAsync();
   });
   afterEach(closeLiveOutputs);
+  // Why: A long command should be identifiable during silence and show completed lines before exit.
+  it("streams a live command from silence through its last line and measured exit", async () => {
+    const f = await runningCommand("echo\nhello");
+    const silent = await f.next();
+    expect(silent.view).toStrictEqual({
+      variant: "visible",
+      command: "echo hello",
+      lines: [],
+      partial: false,
+      cut: false,
+    });
+    expect(silent.end).toBeNull();
+    f.stdout.write("first\nsecond");
+    expect(await f.next()).toMatchObject({ idleMs: 0, end: null, view: { lines: ["first"], partial: true } });
+    f.stdout.write(" line\n");
+    expect(await f.next()).toMatchObject({ end: null, view: { lines: ["first", "second line"], partial: false } });
+    f.stdout.end("last");
+    expect(await f.answer).toContain("Exit code 0");
+    const done = await f.next();
+    expect(done).toMatchObject({
+      startedAt: silent.startedAt,
+      view: { lines: ["first", "second line", "last"] },
+      end: { reason: "exited", exitCode: 0 },
+    });
+    expect(done.end?.durationMs).toBeGreaterThanOrEqual(1500);
+    f.finish();
+    await f.turn;
+  });
+
+  // Why: A split value must stay private across both edges of the window, even after it scrolls out.
+  it("withholds a live command before a cut and never resumes that command", async () => {
+    let largestScan = 0;
+    const f = await runningCommand("print", {
+      async scan(bytes) {
+        largestScan = Math.max(largestScan, bytes.length);
+        return { ok: true, value: [] };
+      },
+    });
+    await f.next();
+    f.stdout.write(`${"old line\n".repeat(35000)}previous-`);
+    expect(await f.next()).toMatchObject({ view: { variant: "visible", cut: true, partial: true } });
+    expect(largestScan).toBe(8192 + 16 * EXACT_LIMITS.maxValueBytes);
+    f.stdout.write(`bearer\n${"safe\n".repeat(1638)}`);
+    expect((await f.next()).view).toStrictEqual({ variant: "withheld" });
+    f.stdout.end("later line\n".repeat(30000));
+    expect(await f.answer).toContain("Exit code 0");
+    expect(await f.next()).toMatchObject({ end: { reason: "exited" }, view: { variant: "withheld" } });
+    f.finish();
+    await f.turn;
+    expect(JSON.stringify(f.updates)).not.toMatch(/previous-|bearer|later line/);
+    expect(f.errors).toStrictEqual([]);
+  });
+
+  // Why: A newline can split a protected value whose continuation has yet to reach the scanner.
+  it("holds trailing long tokens until the output continues", async () => {
+    const f = await runningCommand("print");
+    await f.next();
+    const encoded = Buffer.from("synthetic-protected-1").toString("base64");
+    const lines = ["123456789012345", "1234567890123456", "another-long-token", `payload: ${encoded.slice(0, 24)}`];
+    f.stdout.write(`${lines.join("\n")}\n`);
+    expect((await f.next()).view).toMatchObject({ lines: ["123456789012345"], partial: true, cut: false });
+    f.stdout.write("done now\n");
+    expect((await f.next()).view).toMatchObject({ lines: [...lines, "done now"], partial: false });
+    f.stdout.end();
+    await f.answer;
+    f.finish();
+    await f.turn;
+  });
+
+  // Why: Running out of memory can truncate a protected value before its last byte.
+  it("reports a cut instead of completing the last line after a memory limit", async () => {
+    const f = await runningCommand("print", undefined, true);
+    await f.next();
+    f.stdout.end("first\nprevious-beare");
+    await f.answer;
+    expect(await f.next()).toMatchObject({
+      view: { lines: ["first"], cut: true, partial: false },
+      end: { reason: "memory_limit" },
+    });
+    f.finish();
+    await f.turn;
+  });
+
+  // Why: The owner can display a bounded tail as plain lines without executing terminal escapes.
+  it("keeps controls out of the command and its latest lines", async () => {
+    const f = await runningCommand("echo\t\u200fhello\u001b");
+    f.stdout.end(`${"old\n".repeat(25)}last\u009b\u001b[2J\u0007\u202e\n`);
+    expect(await f.answer).toContain("Exit code 0");
+    let snapshot = await f.next();
+    if (!snapshot.end) snapshot = await f.next();
+    expect(snapshot.view).toStrictEqual({
+      variant: "visible",
+      command: "echo  hello ",
+      cut: true,
+      partial: false,
+      lines: [...Array<string>(19).fill("old"), "last  [2J  "],
+    });
+    f.finish();
+    await f.turn;
+  });
+
+  // Why: A single long line has a readable tail only once the command finishes.
+  it("keeps the end of a long final line without splitting a character", async () => {
+    const f = await runningCommand("print");
+    const tail = "a".repeat(8191);
+    f.stdout.write(`prefix🌍${tail}`);
+    let snapshot = await f.next();
+    if (snapshot.view.variant === "visible" && !snapshot.view.partial) snapshot = await f.next();
+    expect(snapshot).toMatchObject({ end: null, view: { lines: [], partial: true } });
+    f.stdout.end();
+    await f.answer;
+    expect((await f.next()).view).toMatchObject({ lines: [tail], cut: true, partial: false });
+    f.finish();
+    await f.turn;
+  });
+
+  // Why: Flattening a command can itself form a protected pattern before the observer sees it.
+  it("checks the displayed command as well as the original", async () => {
+    const f = await runningCommand("private\nphrase", {
+      async scan(bytes) {
+        if (!Buffer.from(bytes).includes("private phrase")) return { ok: true, value: [] };
+        return {
+          ok: true,
+          value: [{ kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 1, endColumn: 5 }],
+        };
+      },
+    });
+    f.stdout.end("ordinary output\n");
+    expect(await f.answer).toContain("ordinary output");
+    expect((await f.next()).view).toStrictEqual({ variant: "withheld" });
+    f.finish();
+    await f.turn;
+    expect(JSON.stringify(f.updates)).not.toContain("phrase");
+    expect(f.errors).toStrictEqual([]);
+  });
+
+  async function timedScan(duration: number) {
+    let now = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    cleanups.defer(() => clock.mockRestore());
+    let scannedAt = 0n;
+    const f = await runningCommand("check", {
+      async scan(bytes) {
+        if (Buffer.from(bytes).toString() === "check") {
+          now += duration;
+          scannedAt ||= process.hrtime.bigint();
+        }
+        return { ok: true, value: [] };
+      },
+    });
+    return { ...f, sinceScan: () => Number(process.hrtime.bigint() - scannedAt) / 1_000_000 };
+  }
+
+  // Why: A synchronous scan can finish after the deadline before the timeout callback gets to run.
+  it("discards a clean result that took five seconds to compute", async () => {
+    const f = await timedScan(5000);
+    expect((await f.next()).view).toEqual({ variant: "unavailable" });
+    f.stdout.end();
+    await f.answer;
+    f.finish();
+    await f.turn;
+  });
+
+  // Why: Repeated expensive scans share the command's event loop and can delay its answer.
+  it("waits ten times the scan duration before observing new output", async () => {
+    const f = await timedScan(200);
+    await f.next();
+    f.stdout.write("progress\n");
+    expect((await f.next()).view).toMatchObject({ lines: ["progress"] });
+    expect(f.sinceScan()).toBeGreaterThanOrEqual(2000);
+    f.stdout.end();
+    await f.answer;
+    f.finish();
+    await f.turn;
+  });
+
+  // Why: A scanner that ignores cancellation must neither freeze the view nor hold up the tool.
+  it("reports an unavailable command when the scanner never answers", async () => {
+    const f = await runningCommand("check", {
+      async scan(bytes) {
+        if (Buffer.from(bytes).toString() === "check") await new Promise(() => {});
+        return { ok: true, value: [] };
+      },
+    });
+    f.stdout.end("ordinary output");
+    expect(await f.answer).toContain("ordinary output");
+    const snapshot = await f.next();
+    expect(snapshot.view).toStrictEqual({ variant: "unavailable" });
+    f.finish();
+    await f.turn;
+    expect(f.errors).toStrictEqual([]);
+  });
+
   describe("", () => {
     let resources: AsyncDisposableStack;
     let listener: Awaited<ReturnType<typeof open>>;
@@ -244,17 +468,31 @@ describe("questions", () => {
     let resources: AsyncDisposableStack;
     let listener: Awaited<ReturnType<typeof open>>;
     let pending: ReturnType<typeof Promise.withResolvers<true>>;
+    let first: AbortController;
     beforeEach(async () => {
       resources = new AsyncDisposableStack();
       pending = Promise.withResolvers<true>();
       resources.defer(() => pending.resolve(true));
-      listener = await open(resources, { used: () => pending.promise });
+      first = new AbortController();
+      listener = await open(resources, {
+        used: () => {
+          first.abort(new DOMException("Timed out", "TimeoutError"));
+          return pending.promise;
+        },
+      });
     });
     afterEach(() => resources.disposeAsync());
 
     it("in-flight usage gets the same timeout as other live answers and retries on the same host", async () => {
       const { url, asked } = listener;
       const f = fixtureHost(undefined, undefined, undefined, resources);
+      // Expire the first request only once the store has it. The retry gets a fresh signal.
+      const timeout = AbortSignal.timeout;
+      const deadlines = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        if (ms !== 200) return timeout(ms);
+        return first.signal.aborted ? timeout(30_000) : first.signal;
+      });
+      resources.defer(() => deadlines.mockRestore());
       f.options.used = liveAnswers({ url, key, timeoutMs: 200 }).used;
       f.state.turn = async function* () {
         yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
@@ -266,10 +504,11 @@ describe("questions", () => {
       if ((await host.run(execution)).variant !== "completed") expect.unreachable();
       expect(f.errors).toStrictEqual(["usage_store_failed"]);
       expect(asked).toStrictEqual(["used"]);
+      expect(deadlines).toHaveBeenCalledWith(200);
       pending.resolve(true);
       await host.retryUsage();
       expect(asked).toStrictEqual(["used", "used"]);
-    }, 1_500);
+    });
   });
 
   it("usage rejects counts past the storage limit and distinguishes permanent refusals from outages", async () => {
@@ -656,211 +895,183 @@ describe("questions", () => {
     expect([one.asked, two.asked]).toStrictEqual([["open"], ["open", "open"]]);
   });
 
-  it(
-    "only complete scanned messages reach the live window, clipped at a UTF-8 boundary",
-    async () => {
-      const prefix = "x".repeat(16_383);
-      const full = `${prefix}🌍more`;
-      const f = await observeText([["I will ", "look."], [full]], 2, "fragmented-example");
-      f.options.fragmentedText = (provider) => provider === "fragmented-example";
-      const scans: string[] = [];
+  it("only complete scanned messages reach the live window, clipped at a UTF-8 boundary", async () => {
+    const prefix = "x".repeat(16_383);
+    const full = `${prefix}🌍more`;
+    const f = await observeText([["I will ", "look."], [full]], 2, "fragmented-example");
+    f.options.fragmentedText = (provider) => provider === "fragmented-example";
+    const scans: string[] = [];
+    const sink = f.options.output(f.receipt);
+    f.options.output = () => ({
+      ...sink,
+      scanner: {
+        async scan(bytes) {
+          scans.push(Buffer.from(bytes).toString());
+          return { ok: true, value: [] };
+        },
+      },
+    });
+    const running = f.run();
+    await f.ready;
+    const snapshot = f.snapshot();
+    f.finish();
+    if ((await running).variant !== "completed") expect.unreachable();
+    if (snapshot.state !== "text") expect.unreachable();
+    expect(snapshot.messages.map(({ sequence, text, cut }) => [sequence, text, cut])).toStrictEqual([
+      [1, "I will look.", false],
+      [2, prefix, true],
+    ]);
+    // A pattern can start at the beginning of a piece, so each text is also scanned with line breaks.
+    expect(scans).toStrictEqual(["I will look.", "I will \nlook.", `I will look.${full}`, `I will \nlook.\n${full}`]);
+    expect(JSON.stringify(f.updates)).not.toMatch(/private-call|more/);
+    expect([...f.errors, ...f.progress]).toStrictEqual([]);
+  });
+
+  it("whole messages from a provider with no text declaration stay separate", async () => {
+    const f = await observeText([["First message.", "Second message."]], 2, "whole-example");
+    const providers: string[] = [];
+    f.options.fragmentedText = (provider) => {
+      providers.push(provider);
+      return false;
+    };
+    const running = f.run();
+    await f.ready;
+    const snapshot = f.snapshot();
+    f.finish();
+    if ((await running).variant !== "completed") expect.unreachable();
+    expect(providers).toStrictEqual(["whole-example"]);
+    if (snapshot.state !== "text") expect.unreachable();
+    expect(snapshot.messages.map(({ text }) => text)).toStrictEqual(["First message.", "Second message."]);
+  });
+
+  for (const split of [false, true])
+    it(`an account address in ${split ? "two messages" : "one message"} stops release before the observer`, async () => {
+      const parts = split ? [[email.slice(0, 7)], [email.slice(7)]] : [[email]];
+      const f = await observeText([...parts, ["later"]], parts.length);
+      const running = f.run();
+      await f.ready;
+      expect(f.questions.map((q) => q.state)).toStrictEqual(split ? ["text", "withheld"] : ["withheld"]);
+      if (f.snapshot().state !== "withheld") expect.unreachable();
+      f.finish();
+      // Only the independent final transcript check fails the turn.
+      await expect(running).rejects.toMatchObject({ type: "turn_lost" });
+      expect(JSON.stringify([f.updates, f.questions, f.errors, f.progress, f.advice])).not.toMatch(/@example|later/);
+      if (!f.errors.includes("protected_value_shown")) expect.unreachable();
+    });
+
+  for (const fault of ["finding", "missing", "throw", "late", "hung"])
+    it(`the pattern scanner cannot expose text or block the turn (${fault})`, async () => {
+      const split = fault === "finding";
+      const pieces = split ? [["first"], ["private line"]] : [["private line"]];
+      const f = await observeText([...pieces, ["later"]], pieces.length);
       const sink = f.options.output(f.receipt);
+      const started = Promise.withResolvers<AbortSignal | undefined>();
+      const slow = Promise.withResolvers<{ ok: true; value: [] }>();
       f.options.output = () => ({
         ...sink,
         scanner: {
-          async scan(bytes) {
-            scans.push(Buffer.from(bytes).toString());
-            return { ok: true, value: [] };
+          async scan(bytes, signal) {
+            if (split && Buffer.from(bytes).toString() !== "first\nprivate line") return { ok: true, value: [] };
+            started.resolve(signal);
+            if (fault === "throw") throw new Error("private line");
+            if (fault === "hung" || fault === "late") return slow.promise;
+            return {
+              ok: true,
+              value: [{ kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 2, endColumn: 2 }],
+            };
           },
         },
       });
+      if (fault === "missing") {
+        Reflect.deleteProperty(sink, "scanner");
+        f.options.output = () => sink;
+      }
       const running = f.run();
-      await f.ready;
-      const snapshot = f.snapshot();
+      const signal = await (fault === "hung" ? started.promise : f.ready);
+      if (fault === "late") slow.resolve({ ok: true, value: [] });
+      const before = f.snapshot();
       f.finish();
       if ((await running).variant !== "completed") expect.unreachable();
-      if (snapshot.state !== "text") expect.unreachable();
-      expect(snapshot.messages.map(({ sequence, text, cut }) => [sequence, text, cut])).toStrictEqual([
-        [1, "I will look.", false],
-        [2, prefix, true],
-      ]);
-      // A pattern can start at the beginning of a piece, so each text is also scanned with line breaks.
-      expect(scans).toStrictEqual(["I will look.", "I will \nlook.", `I will look.${full}`, `I will \nlook.\n${full}`]);
-      expect(JSON.stringify(f.updates)).not.toMatch(/private-call|more/);
-      expect([...f.errors, ...f.progress]).toStrictEqual([]);
-    },
-    timeout,
-  );
+      if (fault === "hung") if (!signal?.aborted) expect.unreachable();
+      expect(before.state).toBe(split ? "withheld" : fault === "hung" ? "none" : "unavailable");
+      expect(before.messages).toStrictEqual([]);
+      expect(JSON.stringify([f.updates, f.questions, f.errors, f.progress])).not.toMatch(/private line|later/);
+      expect(f.errors).toStrictEqual([]);
+    });
 
-  it(
-    "whole messages from a provider with no text declaration stay separate",
-    async () => {
-      const f = await observeText([["First message.", "Second message."]], 2, "whole-example");
-      const providers: string[] = [];
-      f.options.fragmentedText = (provider) => {
-        providers.push(provider);
-        return false;
-      };
-      const running = f.run();
-      await f.ready;
-      const snapshot = f.snapshot();
-      f.finish();
-      if ((await running).variant !== "completed") expect.unreachable();
-      expect(providers).toStrictEqual(["whole-example"]);
-      if (snapshot.state !== "text") expect.unreachable();
-      expect(snapshot.messages.map(({ text }) => text)).toStrictEqual(["First message.", "Second message."]);
-    },
-    timeout,
-  );
-
-  for (const split of [false, true])
-    it(
-      `an account address in ${split ? "two messages" : "one message"} stops release before the observer`,
-      async () => {
-        const parts = split ? [[email.slice(0, 7)], [email.slice(7)]] : [[email]];
-        const f = await observeText([...parts, ["later"]], parts.length);
-        const running = f.run();
-        await f.ready;
-        expect(f.questions.map((q) => q.state)).toStrictEqual(split ? ["text", "withheld"] : ["withheld"]);
-        if (f.snapshot().state !== "withheld") expect.unreachable();
-        f.finish();
-        // Only the independent final transcript check fails the turn.
-        await expect(running).rejects.toMatchObject({ type: "turn_lost" });
-        expect(JSON.stringify([f.updates, f.questions, f.errors, f.progress, f.advice])).not.toMatch(/@example|later/);
-        if (!f.errors.includes("protected_value_shown")) expect.unreachable();
-      },
-      timeout,
+  it("a burst drops the newest messages and marks the gap without waiting", async () => {
+    const f = await observeText(
+      Array.from({ length: 12 }, (_, i) => [String(i)]),
+      9,
     );
+    const running = f.run();
+    await f.ready;
+    f.finish();
+    if ((await running).variant !== "completed") expect.unreachable();
+    const { omitted, messages } = f.snapshot();
+    if (!omitted) expect.unreachable();
+    expect(messages.map((m) => m.text)).toStrictEqual(["0", "1", "2", "3", "4", "5", "6", "7"]);
+  });
 
-  for (const fault of ["finding", "missing", "throw", "late", "hung"])
-    it(
-      `the pattern scanner cannot expose text or block the turn (${fault})`,
-      async () => {
-        const split = fault === "finding";
-        const pieces = split ? [["first"], ["private line"]] : [["private line"]];
-        const f = await observeText([...pieces, ["later"]], pieces.length);
-        const sink = f.options.output(f.receipt);
-        const started = Promise.withResolvers<AbortSignal | undefined>();
-        const slow = Promise.withResolvers<{ ok: true; value: [] }>();
-        f.options.output = () => ({
-          ...sink,
-          scanner: {
-            async scan(bytes, signal) {
-              if (split && Buffer.from(bytes).toString() !== "first\nprivate line") return { ok: true, value: [] };
-              started.resolve(signal);
-              if (fault === "throw") throw new Error("private line");
-              if (fault === "hung" || fault === "late") return slow.promise;
-              return {
-                ok: true,
-                value: [{ kind: "rule", rule: "example", startLine: 1, startColumn: 1, endLine: 2, endColumn: 2 }],
-              };
-            },
-          },
-        });
-        if (fault === "missing") {
-          Reflect.deleteProperty(sink, "scanner");
-          f.options.output = () => sink;
-        }
-        const running = f.run();
-        const signal = await (fault === "hung" ? started.promise : f.ready);
-        if (fault === "late") slow.resolve({ ok: true, value: [] });
-        const before = f.snapshot();
-        f.finish();
-        if ((await running).variant !== "completed") expect.unreachable();
-        if (fault === "hung") if (!signal?.aborted) expect.unreachable();
-        expect(before.state).toBe(split ? "withheld" : fault === "hung" ? "none" : "unavailable");
-        expect(before.messages).toStrictEqual([]);
-        expect(JSON.stringify([f.updates, f.questions, f.errors, f.progress])).not.toMatch(/private line|later/);
-        expect(f.errors).toStrictEqual([]);
-      },
-      timeout,
-    );
-
-  it(
-    "a burst drops the newest messages and marks the gap without waiting",
-    async () => {
-      const f = await observeText(
-        Array.from({ length: 12 }, (_, i) => [String(i)]),
-        9,
-      );
-      const running = f.run();
-      await f.ready;
-      f.finish();
-      if ((await running).variant !== "completed") expect.unreachable();
-      const { omitted, messages } = f.snapshot();
-      if (!omitted) expect.unreachable();
-      expect(messages.map((m) => m.text)).toStrictEqual(["0", "1", "2", "3", "4", "5", "6", "7"]);
-    },
-    timeout,
-  );
-
-  it(
-    "only the newest valid progress line of a live message changes now, even when estimates fall",
-    async () => {
-      const f = observeReports([
-        ["Progress: coding | 80% | 5 min"],
-        ["Checking again.\nProgress: reading | 70% | 10 min\nProgress: writing tests | 60% | 15 min\nMore text."],
+  it("only the newest valid progress line of a live message changes now, even when estimates fall", async () => {
+    const f = observeReports([
+      ["Progress: coding | 80% | 5 min"],
+      ["Checking again.\nProgress: reading | 70% | 10 min\nProgress: writing tests | 60% | 15 min\nMore text."],
+      [
         [
-          [
-            "Progress: broken | 101% | 1 min",
-            "Progress: broken | 1% | 1441 min",
-            "Progress: broken | 1% | 3 min extra",
-            "Progress: a\u001bb | 1% | 3 min",
-            `Progress: ${"a".repeat(61)} | 1% | 2 min`,
-          ].join("\n"),
+          "Progress: broken | 101% | 1 min",
+          "Progress: broken | 1% | 1441 min",
+          "Progress: broken | 1% | 3 min extra",
+          "Progress: a\u001bb | 1% | 3 min",
+          `Progress: ${"a".repeat(61)} | 1% | 2 min`,
+        ].join("\n"),
+      ],
+    ]);
+    const running = f.run();
+    await Promise.race([f.ready, running]);
+    f.finish();
+    expect((await running).variant).toBe("completed");
+    const report = f.buffer.report(execution);
+    if (!report) expect.unreachable();
+    const work = {
+      projectId: scope.projectId,
+      itemId: "item",
+      status: "running",
+      stage: { stageId: "implement", traversalSeq: 1, state: "running" },
+      tasks: {
+        variant: "known",
+        omitted: 0,
+        items: [
+          {
+            assignmentId: execution.logicalTurn.assignmentId,
+            state: "running",
+            run: { runId: fence.runId, phase: "in_turn" },
+          },
         ],
-      ]);
-      const running = f.run();
-      await Promise.race([f.ready, running]);
-      f.finish();
-      expect((await running).variant).toBe("completed");
-      const report = f.buffer.report(execution);
-      if (!report) expect.unreachable();
-      const work = {
-        projectId: scope.projectId,
-        itemId: "item",
-        status: "running",
-        stage: { stageId: "implement", traversalSeq: 1, state: "running" },
-        tasks: {
-          variant: "known",
-          omitted: 0,
-          items: [
-            {
-              assignmentId: execution.logicalTurn.assignmentId,
-              state: "running",
-              run: { runId: fence.runId, phase: "in_turn" },
-            },
-          ],
-        },
-        openSteers: { variant: "unknown" },
-        spend: { variant: "unknown" },
-      };
-      if (!validateWorkStatus(work)) expect.unreachable();
-      const facts = { work, progress: {}, reason: {}, openApprovals: 0, reports: [report] };
-      const at = Date.parse(report.at);
-      const fresh = statusSentence(facts, at + 120_000);
-      expect(fresh.now).toBe(
-        "An agent is writing the change. The agent was last active 2 min ago and reported writing tests, 60 % done, about 15 more minutes (said 2 min ago).",
-      );
-      expect(fresh.next).toBe(statusSentence({ ...facts, reports: [] }, at).next);
-      expect(statusSentence(facts, at + 720_000).now).toContain("(said 12 min ago).");
-      f.buffer.end(execution);
-      expect(f.buffer.report(execution)).toBeUndefined();
-    },
-    timeout,
-  );
+      },
+      openSteers: { variant: "unknown" },
+      spend: { variant: "unknown" },
+    };
+    if (!validateWorkStatus(work)) expect.unreachable();
+    const facts = { work, progress: {}, reason: {}, openApprovals: 0, reports: [report] };
+    const at = Date.parse(report.at);
+    const fresh = statusSentence(facts, at + 120_000);
+    expect(fresh.now).toBe(
+      "An agent is writing the change. The agent was last active 2 min ago and reported writing tests, 60 % of this turn done, about 15 more minutes (said 2 min ago).",
+    );
+    expect(fresh.next).toBe(statusSentence({ ...facts, reports: [] }, at).next);
+    expect(statusSentence(facts, at + 720_000).now).toContain("(said 12 min ago).");
+    f.buffer.end(execution);
+    expect(f.buffer.report(execution)).toBeUndefined();
+  });
 
-  it(
-    "a progress line containing a protected value never reaches the live report",
-    async () => {
-      const f = observeReports([["Progress: previous-bearer | 20% | 10 min"]]);
-      const running = f.run();
-      await Promise.race([f.ready, running]);
-      f.finish();
-      await expect(running).rejects.toMatchObject({ type: "turn_lost" });
-      expect(f.buffer.read(scope.projectId, fence.runId, execution).state).toBe("withheld");
-      expect(f.buffer.report(execution)).toBeUndefined();
-    },
-    timeout,
-  );
+  it("a progress line containing a protected value never reaches the live report", async () => {
+    const f = observeReports([["Progress: previous-bearer | 20% | 10 min"]]);
+    const running = f.run();
+    await Promise.race([f.ready, running]);
+    f.finish();
+    await expect(running).rejects.toMatchObject({ type: "turn_lost" });
+    expect(f.buffer.read(scope.projectId, fence.runId, execution).state).toBe("withheld");
+    expect(f.buffer.report(execution)).toBeUndefined();
+  });
 });

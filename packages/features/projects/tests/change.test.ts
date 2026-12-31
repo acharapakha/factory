@@ -17,6 +17,7 @@ import {
   type ProjectFileChange,
   parseProjectFileWithLaunch,
   type SetupInput,
+  setupHeader,
 } from "../src/api/index.ts";
 
 const packs = new URL("../../../packs/", import.meta.url);
@@ -214,6 +215,27 @@ describe("change", () => {
     });
   });
 
+  it("a new project uses only the host list given for this addition", () => {
+    const first = read(file);
+    const { project } = first;
+    const stored = { digest: setupDigest(project), values: project.values };
+    const draft = (allowedHosts?: string[]) => {
+      const result = draftProjectFile(first, defaults, stored, {
+        projectId: "11111111-aaaa-4111-8111-111111111111",
+        allowedTeamIds: ["new"],
+        configuration: project.configuration,
+        ...(allowedHosts && { allowedHosts }),
+      });
+      if (!result) expect.unreachable();
+      return read(result.text).launch;
+    };
+    const open = draft();
+    expect(open.internet).toBe("open");
+    expect(open.ignoredAllowedHosts).toBeUndefined();
+    for (const allowedHosts of [[], ["docs.example.org"]])
+      expect(draft(allowedHosts)).toMatchObject({ internet: "listed", allowedHosts });
+  });
+
   it("a new project inherits review without inheriting the automatic reviewer", () => {
     const first = read(changed(automatic, { model: "another" }, ["main"]).text);
     const { project } = first;
@@ -267,4 +289,52 @@ describe("change", () => {
     expect(read(off.text).project.bindings).toStrictEqual({ lead: { chain: ["p-0f0e0d0c"] } });
     expect(generatedModel(read(text.replace("distinct_provider_from: lead", "")).project)).toBe(undefined);
   });
+});
+
+// Why: A replacement must drop the old source, preserve unrelated settings and allow a return to the factory default.
+it("changes only the environment and preserves the owner's comments", () => {
+  const before = `${file}environment:\n  image: old\n  instructions: before # build steps\n`;
+  const environment = {
+    run: "container",
+    dockerfile: "build/Dockerfile",
+    instructions: "RUN make",
+    commands: { test: "make test" },
+  } as const;
+  const next = changed(before, { environment }).text;
+  expect(read(next).launch.environment).toEqual(environment);
+  expect(next).toContain("# build steps");
+  expect(next).toContain("# for the build");
+  expect(changed(next, { environment }).text).toBe(next);
+  const removed = changed(next, { environment: null }).text;
+  expect(read(removed)).toEqual(read(file));
+  expect(removed).not.toContain("environment:");
+  expect(changeProjectFile(file, { environment: { ...environment, image: "extra" } }, [], defaults)).toMatchObject({
+    ok: false,
+    error: { message: "Choose at most one image, dockerfile or devcontainer." },
+  });
+});
+
+// Why: approval may arrive after an owner edit and must never install yesterday's proposal.
+it("keeps the image and commands when asking for tools and binds approval to the current file", () => {
+  const before = `${file}environment:\n  image: debian\n  commands: { test: make }\n`;
+  const ask = (tools: string) => changed(before, { environment: { run: "container", tools } }).text;
+  const pending = ask("Maven");
+  const environment = read(pending).launch.environment;
+  if (!environment) expect.unreachable();
+  expect(environment).toEqual({ run: "container", image: "debian", commands: { test: "make" }, tools: "Maven" });
+  const approveSetup = `${setupHeader(environment)}RUN mvn -v\nRUN command -v make`;
+  const approved = changed(pending, { approveSetup }).text;
+  expect(read(approved).launch.environment).toEqual({ ...environment, instructions: approveSetup });
+  expect(changeProjectFile(ask("Rust"), { approveSetup }, [], defaults).ok).toBe(false);
+  expect(changeProjectFile(approved, { approveSetup }, [], defaults).ok).toBe(false);
+});
+
+it("keeps the owner's lines when a new tools request replaces an approved setup", () => {
+  const instructions = "ENV LANG=C.UTF-8\nRUN install-local\n";
+  const environment = { run: "container", tools: "Maven", instructions } as const;
+  const pending = changed(file, { environment }).text;
+  const approveSetup = `${setupHeader(environment)}RUN install-maven\nUSER 10001:10001\nRUN command -v mvn`;
+  const approved = changed(pending, { approveSetup }).text;
+  const next = changed(approved, { environment: { run: "container", tools: "Rust" } }).text;
+  expect(read(next).launch.environment).toEqual({ ...environment, tools: "Rust" });
 });

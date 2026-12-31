@@ -87,6 +87,8 @@ export interface ProjectTemporalClient {
   ): Promise<"absent" | "duplicate" | "closed" | UpdateOutcome>;
   /** Open needs only Describe. Closed items also name the children found in their histories. */
   inspect(route: WorkflowRoute, limit?: DeliveryLimit): Promise<WorkflowPresence>;
+  /** What the latest execution answers. Null when it isn't open. */
+  query(route: WorkflowRoute, name: string, limit?: DeliveryLimit): Promise<unknown>;
   describe(route: WorkflowRoute): Promise<unknown>;
   result(route: WorkflowRoute): Promise<unknown>;
 }
@@ -97,6 +99,7 @@ interface InspectionClient extends ProjectTemporalClient {
   namespaceState(limit?: DeliveryLimit): Promise<"registered" | "missing">;
   listRunning(running: RunningWorkflow[], pageSize?: number, limit?: DeliveryLimit): Promise<void>;
   inspectDetailed(route: WorkflowRoute, limit?: DeliveryLimit): Promise<WorkflowDetails>;
+  terminate(route: WorkflowRoute, execution: string, limit: DeliveryLimit): Promise<void>;
 }
 
 export interface RunningWorkflow {
@@ -568,6 +571,26 @@ export function scopedClient(
             : { state: "open", status, ...details };
         },
         limit ? options.updateTimeoutMs : updateTimeoutMs,
+      );
+    },
+
+    async terminate(route, execution, limit) {
+      checkRoute(route);
+      if (!execution) throw new RouteMismatchError("A workflow execution ID is required");
+      await rpc(limit, () => client.workflow.getHandle(route.workflowId, execution).terminate("Owner takeover"));
+    },
+
+    async query(route, name, limit) {
+      checkRoute(route);
+      const { workflowId } = route;
+      return rpc(
+        limit,
+        async () => {
+          const latest = await describeLatest(workflowId);
+          if (!latest || isClosedStatus(latest.status.name)) return null;
+          return client.workflow.getHandle(workflowId, latest.runId).query(name);
+        },
+        updateTimeoutMs,
       );
     },
 

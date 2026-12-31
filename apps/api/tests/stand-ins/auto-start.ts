@@ -269,6 +269,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         itemEffects: async () => new Map(),
         waitingForSlot: async () => new Set(),
         missingWorkflows: async () => new Set(),
+        standstills: async () => new Map(),
         repairWaits: async () => new Map(),
         lastReturns: async () => new Map(),
         latestApprovalId: async () => "pending-approval",
@@ -276,7 +277,9 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         automaticPlaces: async () =>
           admission.mode === "manual" || admission.draining
             ? 0
-            : Math.min(width, admission.maxOpen) - (atWork.get(projectId)?.size ?? 0) - agents,
+            : mode === "machine-tickets"
+              ? { machinePlaces: atWork.get(projectId)?.size ? 0 : 1 }
+              : Math.min(width, admission.maxOpen) - (atWork.get(projectId)?.size ?? 0) - agents,
         retroReports: async () =>
           mode === "retro-suggestion" || mode === "retro-ineligible" || measurementMode || retryMode ? reports : [],
         suggestionTry: async (id: string) => {
@@ -335,11 +338,13 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         ticketsAtWork: async () => ({ working: new Map(atWork.get(projectId)), takenOver: new Map() }),
         // The first ticket's last try failed, the second's never became an item, and the third is at work.
         lastTryStates: async (_tracker: string, [first, second, third]: readonly string[]) =>
-          new Map([
-            [first, "failed"],
-            [second, null],
-            [third, "running"],
-          ]),
+          mode === "machine-tickets"
+            ? new Map(first === "id-EX-1" ? [[first, "closed"]] : [])
+            : new Map([
+                [first, "failed"],
+                [second, null],
+                [third, "running"],
+              ]),
       }),
     readProjectSetup: async () => {
       const machine = mode === "retro";
@@ -554,6 +559,14 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
       await minutes(1);
       await switchOn(baseUrl);
       await minutes(1);
+    } else if (mode === "machine-tickets") {
+      await minutes(5);
+      if (atWork.get(first)?.delete("id-EX-1")) record("ended EX-1");
+      tickets = tickets.filter(({ key }) => key !== "EX-1");
+      await minutes(1);
+      // The tracker can still list a ticket whose earlier try ended.
+      tickets.push(queued("EX-1", 2));
+      await minutes(5);
     } else if (mode === "closed") {
       jest.advanceTimersByTime(59_999);
       await settle();
@@ -620,6 +633,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
 
   const recordError = (text: string) => {
     if (text.includes("Not moving since")) record("not moving");
+    if (text.includes("waiting for the current ticket")) record("waiting for the machine");
     return errors.push(text);
   };
   const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {

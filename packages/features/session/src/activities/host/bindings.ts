@@ -27,6 +27,7 @@ import type { Workspace } from "@acharapakha/factory-ports/workspace";
 import type { HostQuestions, TurnUsed } from "../../questions.ts";
 import type { OutputHost } from "./output.ts";
 import type { PushHost, PushInput } from "./push.ts";
+import type { Sandbox } from "./workspace-tools/container.ts";
 
 export type { Pins };
 export type Resume = PortResume<AssemblyReceipt["projectId"], AssemblyReceipt["assignmentId"]>;
@@ -47,6 +48,8 @@ export interface Values {
 export type HostRuntime = PortHostRuntime<Values>;
 export type ProgramPins = Pick<Pins, "cliVersion" | "cliDigest" | "adapterVersion" | "configDigest">;
 export interface LaunchBinding extends ProgramPins {
+  /** A host-private pin looked up with the item in the authenticated assembly. */
+  environment?: Pick<SessionHostOptions, "image" | "containers"> & { brief: string };
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
@@ -57,7 +60,11 @@ export interface TurnFacts {
   failureObservations: FailureObservations;
   waiting?: boolean;
 }
+export type SandboxHosts = readonly string[] | "any";
+export type NpmRegistry = { readonly url: string; readonly credential: string; readonly privateNetwork: boolean };
 export interface SessionHostOptions {
+  /** Check profiles without recovering previous attempts or their usage. */
+  readonly held?: boolean;
   pause?: (ms: number) => Promise<void>;
   /** Resident sessions, including preparation and cleanup. Defaults to one. */
   maxSessions?: number;
@@ -92,6 +99,26 @@ export interface SessionHostOptions {
     | "inspectImage"
   >;
   image: string;
+  /**
+   * Enforce workspace limits even when paths change, keep scratch private and give each sandbox a private TMPDIR.
+   * Commands in both the writer and the reader may read the skills folder but never change it.
+   */
+  machine?: {
+    open(options: {
+      workspace: string;
+      skills: string;
+      scratch: string;
+      /** Opens a reader with read-only access to workspace and kept, writes only in its own TMPDIR and no network. */
+      kept?: string;
+      env: Readonly<Record<string, string>>;
+      proxyPort?: number;
+    }): Promise<{ runtime: Required<Sandbox["runtime"]>; containerId: string }>;
+    /**
+     * Find and end the writer's and any reader's processes by scratch path alone, even after restart.
+     * Return true only when none remain, including when none ever started.
+     */
+    end(scratch: string): Promise<boolean>;
+  };
   workspace: Workspace;
   /** Dedicated to this host. Install observeTurns in the worker before sending it turns. */
   observer?: Parameters<typeof import("./observer.ts").observations>[0];
@@ -104,8 +131,8 @@ export interface SessionHostOptions {
       model: string,
     ): (failed: boolean) => void;
   };
-  proxy?: { containerId: string; settingsFile: string };
-  repository(id: string): Promise<{ path: string; hosts: readonly string[] }>;
+  proxy?: { settingsFile: string } & ({ containerId: string } | { port: number });
+  repository(id: string): Promise<{ path: string; hosts: SandboxHosts; npmRegistry?: NpmRegistry }>;
   skill(id: string, digest: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
   readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;
   readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: unknown }>;
@@ -137,7 +164,7 @@ export interface SessionHostOptions {
   ): Promise<void>;
   reproduction?: {
     read(digest: Digest): Promise<Uint8Array | undefined>;
-    open(repository: string): Promise<TestRunner>;
+    open(repository: string, itemId: string): Promise<TestRunner>;
   };
   /** One short turn of a small model without tools. Nothing comes back if it failed. Without this no such look is taken. */
   ask?(
@@ -146,6 +173,7 @@ export interface SessionHostOptions {
     signal: AbortSignal,
   ): Promise<string | undefined>;
   split?: HostQuestions["split"];
+  roundScope?: HostQuestions["roundScope"];
   /** Keeps a checked review or research result in the project's file store. The journal covers its digest. */
   keepArtifact(bytes: Uint8Array): Promise<void>;
   /** A live notice for the owner, separate from advice about the program. */

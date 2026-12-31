@@ -65,14 +65,17 @@ async function privateFolder(path: string, run: Execute) {
   await run("setfacl", ["-m", acl, path], { env, timeout });
 }
 
-async function clone(
-  run: Execute,
+/** Fill a fresh, private folder from an authorized local repository at an exact commit. */
+export async function cloneAtRevision(
   target: string,
   { path, baseRevision: revision }: WorkspaceRepository,
   signal?: AbortSignal,
+  execute: Execute = run,
 ): Promise<WorkspaceResult<void>> {
+  if (!isAbsolute(target) || !isAbsolute(path) || path.includes("\0") || !REVISION.test(revision))
+    return fail({ kind: "clone_failed" });
   const git = (...args: string[]) =>
-    run("git", [...settings, "-C", target, ...args], { env, timeout, signal, maxBuffer: 256 * 1024 * 1024 });
+    execute("git", [...settings, "-C", target, ...args], { env, timeout, signal, maxBuffer: 256 * 1024 * 1024 });
   const format = revision.length === 64 ? "sha256" : "sha1";
   try {
     await git("init", "--quiet", "--template=", "--initial-branch=work", `--object-format=${format}`);
@@ -162,7 +165,7 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions, execute: Exe
         for (const path of [folders.home, folders.skills]) await privateFolder(path, execute);
         if (!repository) return { ok: true, value: { ...folders, workspace: null } };
         await privateFolder(folders.workspace, execute);
-        const cloned = await clone(execute, folders.workspace, repository, signal);
+        const cloned = await cloneAtRevision(folders.workspace, repository, signal, execute);
         if (cloned.ok) return { ok: true, value: folders };
         failed = cloned;
       } catch (error) {
@@ -188,6 +191,18 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions, execute: Exe
       return removeAll(place.root, place.owned);
     },
   };
+}
+
+/** The host keeps a bare copy. Inspect only regular files in its target tree, without checking out untrusted code. */
+export async function branchDevcontainer(repository: string, branch: string, execute: Execute = run) {
+  const paths = [".devcontainer/devcontainer.json", ".devcontainer.json"] as const;
+  const { stdout } = await execute(
+    "git",
+    [...settings, "-C", repository, "ls-tree", "-z", `refs/heads/${branch}`, "--", ...paths],
+    { env, timeout: 2000, maxBuffer: 4096 },
+  );
+  const files = stdout.split("\0").filter((line) => /^100(?:644|755) blob /.test(line));
+  return paths.find((path) => files.some((line) => line.endsWith(`\t${path}`)));
 }
 
 /** Search the branch's files and commit history without putting private text in process arguments. */

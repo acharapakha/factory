@@ -1,9 +1,27 @@
 # Client contract changes
 
-## 1.6.0
+## 1.7.0
 
-- Installation owners can read the draft `getNewVersion()` and choose `now`, `once-idle` or `cancel` with `chooseNewVersion({ requestId, choice })`. Show the returned sentence when the update is due. New starts paused for an update give `update_waiting`.
-- The list of projects can say `found.approvedHosts`: the network addresses that the owner allowed when the project was added. `found.allowedHosts` stays empty. `projectText` names them. `words/Words.swift` has the same sentences under the facts `hosts` (the list has an entry) and `noHosts` (the list is there and empty), with `{hosts}` for the addresses, separated by a comma and a space.
+1.6.0 was never released. This section says what is new since 1.5.0.
+
+- Installation owners can read the draft `getNewVersion()` and choose `now`, `once-idle` or `cancel` with `chooseNewVersion({ requestId, choice })`.
+  `once-idle` pauses new starts, which then give `update_waiting`. `now` interrupts running agents. `cancel` works only while the state is `waiting` or `due`.
+  Show the returned sentence, also while the state is `due` or `updating`. `running` is the commit that the factory runs, or `unknown`.
+- The draft `getWorkPath(id)` can give `failedCheck` while the last finished commit of an agent failed the factory's check. Its `output` names the failed tests with their messages. Show it as untrusted plain text with controls escaped.
+- The list of projects can say `found.approvedHosts`: the network addresses that the owner approved for an addition. They count only once it is set up. `found.allowedHosts` stays empty. `projectText` names them unless the row has a problem. `words/Words.swift` has the same sentences under the facts `hosts` (the list has an entry) and `noHosts` (the list is there and empty), with `{hosts}` for the addresses, separated by a comma and a space.
+- Owners can use the draft `getRunCommand(id)` to read the latest scanned command and output lines of the live turn. Check first that the project's capabilities list `GetRunCommand`.
+  Only a view with the variant `visible` has text. Show it as untrusted plain text. `withheld` and `unavailable` have none.
+  A null snapshot means there is no current one, and a null end means the command was running at the last observation.
+  `idleMs` counts consecutive observed idle milliseconds, with zero for activity and no field when activity is unknown.
+  The end reason `idle` means the factory stopped the command after five idle minutes.
+- Pass `onTrackerStatuses` to `getWorkStatus`, `listWork` or `listWorkWithTicketUrls` to learn where a taken-over ticket stands in the tracker: `open`, `done` or `cancelled`, and `readAt`. The entries follow the rows of the answer. An empty list or a missing entry means that the state is unknown.
+- The shared status sentence of work that went back begins with its stage and repair round, when they are recorded. The reason code can be `returned:repair-<number>-<kind>` besides `returned:<kind>`. An agent's percentage is now said to be of its turn.
+- In `getWriterTalk` and `getWriterConversation` a pending remark can go to the next writer of the item. The `runId` of a received remark names the run that received it, and that of an answer the run that asked.
+- The list of projects can hold `environment` (the project's own environment as JSON text, `"null"` when unset) and `proposedDevcontainer` (a file that the owner can choose). In `changeProject`, `environment` replaces the whole environment, and the JSON text `null` removes it. It counts after the project restarts.
+- A start whose environment can't be prepared ends as `cancelled` with the reason `environment_refused`. Pass `onEnvironmentFailure` to `getWorkReason` to receive the last lines of the failed build. Only verified owners and their chats get them, and the callback isn't called when there are none to show. Show them as untrusted plain text.
+- The answer of `requestProject` can say `internet`: `open` when the new project may reach any public address, `listed` when only named hosts. A new request from the owner's own verified login gets `open` when it leaves out `allowedHosts`, and `listed` when it has the field, even with an empty list. The owner's chats have to leave it out and get `listed`. Show `OPEN_INTERNET_NOTICE` for `open`, unless the request was refused. A missing field says nothing.
+- `onKeptFolder` of `takeOverWork` gets a third value for a folder with a saved conversation of its writer: `{ program, id }`, with `claude` or `codex` as the program. Without it, that conversation can't be continued from the folder.
+- A change that holds text like a secret isn't pushed. The reason code is `secret_detected:<rule>`, also inside `returned:round:` and `round_retry:<Unix milliseconds>:`. Only the owner's own login can get the file as a further part, with `~` for `/`. The shared words name the rule and, when the answer has it, the file, never the text that was found.
 
 ## 1.4.0
 

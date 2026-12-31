@@ -50,7 +50,13 @@ function action({ sequence, elapsedMs, phase, tool, status, call, callCount }: R
   };
 }
 
-export async function watch(binding: ClientOptions, runId: string, root: string, stop: AbortController) {
+export async function watch(
+  binding: ClientOptions & { commands?: boolean },
+  runId: string,
+  root: string,
+  stop: AbortController,
+  createView = tmuxAttachView<string, null>,
+) {
   const { signal } = stop;
   const client = createClient({ ...binding, signal, onDeprecation: () => {} });
   // Open and renewal run independently of the stream. Pin the first real attempt seen by either.
@@ -74,7 +80,7 @@ export async function watch(binding: ClientOptions, runId: string, root: string,
     return !signal.aborted;
   }
 
-  const view = tmuxAttachView<string, null>({
+  const view = createView({
     root,
     authority: {
       async check(_, target) {
@@ -102,6 +108,20 @@ export async function watch(binding: ClientOptions, runId: string, root: string,
     void viewer.ended.then((end) => {
       finish(end === "detached" ? "closed" : result);
     });
+    let displayedTurn: Snapshot["turn"] | undefined;
+    // A slow optional read must not hold up activity or grant renewal.
+    async function refreshCommand({ turn, asOf }: Snapshot) {
+      const command = await client.getRunCommand(runId, { timeoutMs: 800 }).then(
+        (answer) => {
+          if (answer.turn !== turn) return "failed" as const;
+          const { snapshot } = answer;
+          if (!snapshot || snapshot.end) return snapshot;
+          return { ...snapshot, elapsedMs: Math.max(0, Date.parse(asOf) - Date.parse(snapshot.startedAt)) };
+        },
+        () => "failed" as const,
+      );
+      if (!signal.aborted && turn === displayedTurn && !view.append(handle, { command }).ok) finish("viewer_ended");
+    }
     try {
       let lastHeader = "";
       for await (const event of client.watchRunActivity(runId)) {
@@ -109,13 +129,22 @@ export async function watch(binding: ClientOptions, runId: string, root: string,
         switch (event.kind) {
           case "snapshot": {
             if (!current(event.snapshot)) return result;
+            if (binding.commands) {
+              const { turn } = event.snapshot;
+              if (displayedTurn !== undefined && displayedTurn !== turn && !view.append(handle, { command: null }).ok)
+                return "viewer_ended";
+              displayedTurn = turn;
+              void refreshCommand(event.snapshot);
+            }
             const row = header(event.snapshot);
             const key = JSON.stringify(row);
             if (key === lastHeader) continue;
-            lastHeader = key;
             const { startedAt, asOf } = event.snapshot;
             const clock = startedAt ? { elapsedMs: Math.max(0, Date.parse(asOf) - Date.parse(startedAt)) } : {};
             if (!view.append(handle, { ...row, ...clock }).ok) return "viewer_ended";
+            if (!binding.commands && !lastHeader && !view.append(handle, { command: "unsupported" }).ok)
+              return "viewer_ended";
+            lastHeader = key;
             break;
           }
           case "row":

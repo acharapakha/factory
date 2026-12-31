@@ -4,17 +4,27 @@ import type { VersionsResponse } from "../generated/types/bootstrap/VersionsResp
 import { validateVersionsResponse } from "../generated/validators/bootstrap.js";
 import { validateCommandReceipt } from "../generated/validators/commands.js";
 import { validateCommandId, validateId, validateInstant, validateRunId } from "../generated/validators/common.js";
+import { validateWorkProgress, validateWorkReview } from "../generated/validators/work.js";
+import { uuid } from "./formats.ts";
 import { decodeProblemCore } from "./problems.ts";
 import { checkRules } from "./rules.ts";
 import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
+  ENVIRONMENT_FAILURE_HEADER,
   isConversationReport,
   progressLine,
+  resumeTakenOverConversation,
   SUGGESTION_OWN_COMMITS_HEADER,
+  TAKEOVER_ACTORS_HEADER,
+  type TakeoverActor,
+  type TakeoverDetails,
   TICKET_ENDED_TRIES_HEADER,
   TICKET_LABEL_REFUSALS_HEADER,
+  TRACKER_STATUS_HEADER,
+  type TrackerStatus,
   WORK_FOLDER_HEADER,
+  WORK_LIST_OPEN_COUNT_HEADER,
 } from "./words/index.ts";
 
 export interface ClientOptions {
@@ -47,8 +57,107 @@ function readReports(header: string | null): AgentReport[] {
   }
 }
 
+function readTrackerStatuses(header: string | null): readonly (TrackerStatus | undefined)[] {
+  if (!header || header.length > 4200) return [];
+  try {
+    const rows: unknown = JSON.parse(header);
+    if (!Array.isArray(rows) || rows.length > 100) return [];
+    return rows.map((row) => {
+      if (!Array.isArray(row) || row.length !== 2) return undefined;
+      const [state, readAt] = row;
+      if ((state === "open" || state === "done" || state === "cancelled") && validateInstant(readAt))
+        return { state, readAt };
+      return undefined;
+    });
+  } catch {
+    return [];
+  }
+}
+
+function asTakeoverActor(value: unknown): TakeoverActor | undefined {
+  if (!value || typeof value !== "object" || !("kind" in value)) return undefined;
+  if (value.kind === "owner") return { kind: "owner" };
+  if (
+    value.kind === "agent" &&
+    "name" in value &&
+    typeof value.name === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(value.name)
+  )
+    return { kind: "agent", name: value.name };
+}
+
+function readTakeoverActors(header: string | null): readonly (TakeoverActor | undefined)[] {
+  if (!header || header.length > 7000) return [];
+  try {
+    const rows: unknown = JSON.parse(header);
+    return Array.isArray(rows) && rows.length <= 100 ? rows.map(asTakeoverActor) : [];
+  } catch {
+    return [];
+  }
+}
+
+function readTakeoverDetails(value: unknown, projectId: string, itemId: string): TakeoverDetails | undefined {
+  if (!value || typeof value !== "object") return;
+  try {
+    const {
+      actor: savedActor,
+      at,
+      branch,
+      pullRequest,
+      review,
+      folders: savedFolders,
+    } = value as Record<string, unknown>;
+    const actor = asTakeoverActor(savedActor);
+    const progress = { projectId, itemId, pullRequest };
+    if (
+      !actor ||
+      !validateInstant(at) ||
+      (branch !== null && (typeof branch !== "string" || /[\p{Cc}\p{Cf}]/u.test(branch))) ||
+      !validateWorkProgress(progress) ||
+      (review !== null &&
+        (!validateWorkReview(review) || review.projectId !== projectId || review.itemId !== itemId)) ||
+      !Array.isArray(savedFolders)
+    )
+      return;
+    const folders: TakeoverDetails["folders"][number][] = [];
+    for (const folder of savedFolders) {
+      if (!folder || typeof folder !== "object") return;
+      const { path, until, conversation } = folder as Record<string, unknown>;
+      if (typeof path !== "string" || !path.startsWith("/") || /[\p{Cc}\p{Cf}]/u.test(path) || !validateInstant(until))
+        return;
+      if (conversation === undefined) folders.push({ path, until });
+      else {
+        if (!conversation || typeof conversation !== "object") return;
+        const { program, id } = conversation as Record<string, unknown>;
+        if ((program !== "claude" && program !== "codex") || typeof id !== "string" || !uuid(id)) return;
+        folders.push({
+          path,
+          until,
+          conversation: { program, id },
+          resumeCommand: resumeTakenOverConversation(path, program, id),
+        });
+      }
+    }
+    return { actor, at, branch, pullRequest: progress.pullRequest, review, folders };
+  } catch {
+    return;
+  }
+}
+
 export interface CallOptions {
-  readonly onKeptFolder?: (path: string, until: string) => void;
+  readonly onTakeoverDetails?: (details: TakeoverDetails) => void;
+  readonly onTakeoverActors?: (actors: readonly (TakeoverActor | undefined)[]) => void;
+  /** Untrusted text from a failed build, only on getWorkReason. */
+  readonly onEnvironmentFailure?: (lines: readonly string[]) => void;
+  /** Tracker observations in response row order. A single work status has one row. Missing entries are unknown. */
+  readonly onTrackerStatuses?: (statuses: readonly (TrackerStatus | undefined)[]) => void;
+  /** The number of leading open rows and the total open for admission. Older servers omit these counts. */
+  readonly onWorkListOpenCount?: (shown: number, total: number) => void;
+  readonly onKeptFolder?: (
+    path: string,
+    until: string,
+    conversation?: { program: "claude" | "codex"; id: string },
+  ) => void;
   /** Live activity and estimates for this list or status only. Empty also on an older server. */
   readonly onAgentReports?: (reports: readonly AgentReport[]) => void;
   readonly signal?: AbortSignal;
@@ -254,24 +363,95 @@ export function transport({
       ...(projectId && path.startsWith("/v1/projects/") ? { projectId } : {}),
       ...(schemaId === undefined ? {} : { schemaId }),
     };
+    let handoff: unknown;
+    if (
+      method === "POST" &&
+      path.endsWith("/take-over") &&
+      value &&
+      typeof value === "object" &&
+      "receipt" in value &&
+      "handoff" in value
+    ) {
+      handoff = value.handoff;
+      value = value.receipt;
+      if (
+        !hasNoStore(response) ||
+        !validateCommandReceipt(value) ||
+        value.operationName !== "TakeOverWork" ||
+        value.disposition !== "applied"
+      )
+        throw new Error(invalid);
+    }
     if (!validate(value) || checkRules(value, context).length) throw new Error(invalid);
     if (matches && !matches(value)) throw new Error("Invalid response target");
+    if (schemaId === "urn:factory:work:WorkReason:1" && call.onEnvironmentFailure) {
+      const encoded = response.headers.get(ENVIRONMENT_FAILURE_HEADER);
+      if (encoded && encoded.length <= 14_336) {
+        let text: string;
+        try {
+          const bytes = Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0));
+          text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          text = "";
+        }
+        const lines = text.split("\n");
+        if (text && lines.length <= 30 && lines.every((line) => !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(line)))
+          call.onEnvironmentFailure(lines);
+      }
+    }
     if (
-      call.onKeptFolder &&
+      (call.onKeptFolder || handoff !== undefined) &&
       validateCommandReceipt(value) &&
       value.operationName === "TakeOverWork" &&
       value.disposition === "applied"
     ) {
-      const [until, ...paths] = response.headers.get(WORK_FOLDER_HEADER)?.split(",") ?? [];
-      if (validateInstant(until))
-        for (const path of paths) if (path.startsWith("%2F")) call.onKeptFolder(decodeURIComponent(path), until);
+      if (handoff !== undefined) {
+        const details = value.resultingRef && readTakeoverDetails(handoff, value.projectId, value.resultingRef.id);
+        if (!details) throw new Error(invalid);
+        call.onTakeoverDetails?.(details);
+      }
+      const [until, ...entries] = response.headers.get(WORK_FOLDER_HEADER)?.split(",") ?? [];
+      if (validateInstant(until)) {
+        for (const [index, path] of entries.entries()) {
+          if (!path.startsWith("%2F")) continue;
+          const [program, id, extra] = entries[index + 1]?.split(":") ?? [];
+          call.onKeptFolder?.(
+            decodeURIComponent(path),
+            until,
+            (program === "claude" || program === "codex") && id && uuid(id) && extra === undefined
+              ? { program, id }
+              : undefined,
+          );
+        }
+      }
     }
     if (
       schemaId === "urn:factory:work:WorkList:1" ||
       schemaId === "urn:factory:work:WorkListWithTicketUrls:1" ||
       schemaId === "urn:factory:work:WorkStatus:1"
-    )
+    ) {
       call.onAgentReports?.(readReports(response.headers.get(AGENT_REPORTS_HEADER)));
+      call.onTrackerStatuses?.(readTrackerStatuses(response.headers.get(TRACKER_STATUS_HEADER)));
+      call.onTakeoverActors?.(readTakeoverActors(response.headers.get(TAKEOVER_ACTORS_HEADER)));
+    }
+    if (
+      call.onWorkListOpenCount &&
+      (schemaId === "urn:factory:work:WorkList:1" || schemaId === "urn:factory:work:WorkListWithTicketUrls:1") &&
+      value &&
+      typeof value === "object" &&
+      "items" in value &&
+      Array.isArray(value.items)
+    ) {
+      const counts = /^(0|[1-9][0-9]{0,2})(?:\/([1-9][0-9]{0,15}))?$/.exec(
+        response.headers.get(WORK_LIST_OPEN_COUNT_HEADER) ?? "",
+      );
+      if (counts) {
+        const shown = Number(counts[1]);
+        const total = Number(counts[2] ?? counts[1]);
+        if (shown <= value.items.length && Number.isSafeInteger(total) && total >= shown)
+          call.onWorkListOpenCount(shown, total);
+      }
+    }
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketLabelRefusals) {
       const codes = response.headers.get(TICKET_LABEL_REFUSALS_HEADER);
       if (codes && /^[-cd]{1,500}$/.test(codes)) call.onTicketLabelRefusals(codes);

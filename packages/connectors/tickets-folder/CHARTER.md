@@ -27,6 +27,7 @@ Reads a project's tickets from a folder, for a user without a tracker. The user 
     `name` has at most 16 letters and digits and begins with a letter.
     The connection is `folder:<name>` and its only team is `<name>`.
   - `report` gets one sentence for each file that `listQueue` can't read as a ticket, and one if the folder has more ready tickets than a queue holds. The queue and its backlog count then say that they are not complete. They say so too when a ticket file was added, removed or written while they were read.
+  - Requested observations use the same file scan, including files in backlog or done.
 - Each file whose name is a number is a ticket: `12.md` is `<NAME>-12`, with `<name>` in capitals.
   The number has at most nine digits and no zero in front.
   Every other `*.md` file is reported; hidden files and other files are ignored.

@@ -19,7 +19,6 @@ import {
   nameOf,
   type ProjectRequest,
   type ProjectRequestState,
-  readHold,
   readRequest,
   readState,
   requestKey,
@@ -197,7 +196,6 @@ describe("project requests", () => {
     expect(() => readRequest(paths.state)).toThrow(/file name/);
     expect(() => readRequest(`${paths.request}/`)).toThrow(/file name/);
     expect(() => readState(`${paths.state}/`)).toThrow(/file name/);
-    expect(() => readHold(join(folder, "hold.json/"))).toThrow(/file name/);
   });
 
   it("request records validate discovery inputs independently of the API", () => {
@@ -292,14 +290,11 @@ describe("project requests", () => {
     expect(() => readState(file)).toThrow();
   });
 
-  it("state and hold records require the expected recovery fields", () => {
+  it("state records require the expected recovery fields", () => {
     const stateFile = requestPaths(folder, requestKey(request)).state;
-    const holdFile = join(folder, "hold.json");
     expect(readState(stateFile)).toBe(undefined);
-    expect(readHold(join(folder, "absent", "hold.json"))).toBe(undefined);
     const checking = { state: "checking", projectId, since: request.since };
     const settingUp = { ...checking, state: "setting_up", draftDigest: `sha256:${"f".repeat(64)}` };
-    const hold = { kind: "update", since: request.since };
     const retrying = { ...settingUp, problem: { code: "database_unavailable", step: "access" } };
     for (const state of [checking, settingUp, retrying]) {
       record(stateFile, state);
@@ -315,18 +310,6 @@ describe("project requests", () => {
     ]) {
       record(stateFile, state);
       expect(() => readState(stateFile)).toThrow();
-    }
-    for (const value of [hold, { ...hold, projects: [projectId] }]) {
-      record(holdFile, value);
-      expect<unknown>(readHold(holdFile)).toStrictEqual(value);
-    }
-    for (const value of [
-      { ...hold, kind: "restart" },
-      { ...hold, projects: [projectId, projectId] },
-      { ...hold, paths: [] },
-    ]) {
-      record(holdFile, value);
-      expect(() => readHold(holdFile)).toThrow();
     }
   });
 
@@ -352,7 +335,7 @@ describe("project requests", () => {
 
   it("a change is kept like a request to add a project, and must name something to change", async () => {
     if (!validateProjectId(projectId)) expect.unreachable();
-    const { repository: _repository, linearTeam: _team, ...identity } = request;
+    const { repository: _repository, linearTeam: _team, internet: _internet, ...identity } = request;
     const change: ProjectRequest = { ...identity, change: { projectId, linearTeams: ["Docs", "Web"], effort: "low" } };
     if ((await store(folder, change)).status !== "stored") expect.unreachable();
     if ((await store(folder, { ...change, since: new Date().toISOString() })).status !== "existing")

@@ -25,7 +25,7 @@ const token = "made-up-run-token";
 const host = "registry.example.com";
 const publicAddress = "93.184.215.14";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
-const run = (hosts: readonly string[], more: object = {}) => ({
+const run = (hosts: readonly string[] | "any", more: object = {}) => ({
   tokenSha256: sha256(token),
   proxyAddress: "127.0.0.1",
   hosts,
@@ -96,6 +96,7 @@ async function openTunnelFixture(
     addresses?: Record<string, readonly string[]>;
     openingMs?: number;
     closedAddresses?: readonly string[];
+    ownAddresses?: () => readonly string[];
     files?: Parameters<typeof proxyHandlers>[1];
   } = {},
 ) {
@@ -111,8 +112,10 @@ async function openTunnelFixture(
 
   const sockets = new Set<Wire>();
   const reached: Wire[] = [];
+  const npmRequests: unknown[] = [];
   const resolved: string[] = [];
   const dialled: string[] = [];
+  const ports: number[] = [];
   const entries: Readonly<Record<string, unknown>>[] = [];
   const waiting = new Set<() => void>();
   const held: (() => void)[] = [];
@@ -159,16 +162,19 @@ async function openTunnelFixture(
   const handlers = proxyHandlers(
     {
       settingsFile,
+      npmCredentials: join(folder, "npm-credentials"),
       ...(openingMs !== undefined && { openingMs }),
       ...(closedAddresses !== undefined && { closedAddresses }),
+      ...(options.ownAddresses && { ownAddresses: options.ownAddresses }),
       now: options.manualPoll ? () => now : Date.now,
       log: (entry) => report(options.closeOrder ? { ...entry, closing } : entry),
       resolve: async (name) => {
         resolved.push(name);
         return addresses[name] ?? [publicAddress];
       },
-      dial: (address) => {
+      dial: (address, port) => {
         dialled.push(address);
+        ports.push(port);
         const target = makeWire(true);
         reached.push(target);
         const echo = makeWire();
@@ -248,7 +254,13 @@ async function openTunnelFixture(
     return { client, socket };
   }
 
-  async function ask(target = `${host}:443`, login: string | null = `${token}:`, method = "CONNECT", caller?: string) {
+  async function ask(
+    target = `${host}:443`,
+    login: string | null = `${token}:`,
+    method = "CONNECT",
+    caller?: string,
+    headers: Record<string, string> = {},
+  ) {
     const { client, socket } = connection(caller);
     const abort = new AbortController();
     socket.once("close", () => abort.abort());
@@ -256,7 +268,17 @@ async function openTunnelFixture(
     const authorization = login === null ? undefined : `Basic ${Buffer.from(login).toString("base64")}`;
     if (!client.destroyed && client.bytesWritten === 0) {
       if (method === "CONNECT") handlers.tunnel(client, "127.0.0.1", target, authorization, Buffer.alloc(0));
-      else handlers.notConnect(client);
+      else {
+        handlers.http(client, "127.0.0.1", target, {
+          method,
+          headers: { ...headers, ...(authorization && { "proxy-authorization": authorization }) },
+          forward(upstream, path, fields, npm) {
+            if (npm) npmRequests.push(npm);
+            expect(reached.some((socket) => socket === upstream)).toBe(true);
+            client.write(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ path, headers: fields })}`);
+          },
+        });
+      }
     }
     if (options.manualPoll) {
       first ??= client;
@@ -267,7 +289,9 @@ async function openTunnelFixture(
       if (!client.destroyed && client.bytesWritten === 0) advance(500);
     }
     const [bytes] = await reply;
-    return { socket, status: Number(/^HTTP\/1\.1 (\d+)/.exec(String(bytes))?.[1]) };
+    const text = String(bytes);
+    const status = Number(/^HTTP\/1\.1 (\d+)/.exec(text)?.[1]);
+    return { socket, status, text, body: text.split("\r\n\r\n")[1] ?? "" };
   }
   async function tunnel(login = `${token}:`) {
     const { socket, status } = await ask(undefined, login);
@@ -294,8 +318,10 @@ async function openTunnelFixture(
       handlers.poll();
     },
     dialled: () => dialled.slice(),
+    ports,
     resolved: () => resolved.slice(),
     reached,
+    npmRequests,
   };
 }
 
@@ -318,6 +344,67 @@ function withExtension(hello: Buffer, type: number, content: Buffer): Buffer {
 
 describe("tunnels", () => {
   const cleanup: (() => void | Promise<void>)[] = [];
+  it("uses a private grant only for authenticated npm downloads and closes it when removed", async () => {
+    const npmRegistry = { url: `https://${host}/npm/`, credential: "team-read", privateNetwork: true };
+    const f = await openTunnelFixture((close) => cleanup.push(close), {
+      runs: [run([], { npmRegistry }), run("any", { tokenSha256: sha256("other") })],
+      addresses: { [host]: ["10.249.12.3"], "other.example.org": ["10.249.12.4"] },
+    });
+    const target = "http://npm.proxy.invalid/example";
+    expect((await f.ask(target, "other:", "GET")).status).toBe(403);
+    expect((await f.ask(target, undefined, "POST")).status).toBe(405);
+    expect((await f.ask(target, undefined, "GET")).status).toBe(502);
+    expect((await f.ask("other.example.org:443", "other:")).text).toContain("Refused private address");
+    expect(f.dialled()).toEqual([]);
+
+    const folder = join(f.folder, "npm-credentials");
+    const credential = "test-registry-value";
+    mkdirSync(folder);
+    const file = join(folder, npmRegistry.credential);
+    symlinkSync("missing", file);
+    expect((await f.ask(target, undefined, "GET")).status).toBe(502);
+    unlinkSync(file);
+    writeFileSync(file, credential);
+    const request = await f.ask(target, undefined, "GET", undefined, { authorization: "Bearer client-value" });
+    expect(request.status).toBe(200);
+    expect(JSON.parse(request.body)).toEqual({ path: "/example", headers: {} });
+    expect(f.npmRequests).toEqual([
+      { registry: npmRegistry, download: { path: "example", tarball: false }, credential },
+    ]);
+    expect(f.dialled()).toEqual(["10.249.12.3"]);
+    expect(f.ports).toEqual([443]);
+    await f.changed(() => f.write([run([])]));
+    expect(request.socket.destroyed).toBe(true);
+    expect(JSON.stringify(f.lines())).not.toContain(credential);
+  });
+
+  it("admits two runs at npm's default concurrency", async () => {
+    const npmRegistry = { url: `https://${host}/npm/`, credential: "team-read", privateNetwork: false };
+    const f = await openTunnelFixture((close) => cleanup.push(close), {
+      manualPoll: true,
+      runs: [run([], { npmRegistry }), run([], { npmRegistry, tokenSha256: sha256("other") })],
+    });
+    const folder = join(f.folder, "npm-credentials");
+    mkdirSync(folder);
+    writeFileSync(join(folder, npmRegistry.credential), "test-registry-value");
+
+    const target = "http://npm.proxy.invalid/example/-/example-1.0.0.tgz";
+    let peak = 0;
+    const requests = await Promise.all(
+      [`${token}:`, "other:"].flatMap((login) =>
+        Array.from({ length: 15 }, async () => {
+          const request = await f.ask(target, login, "GET");
+          peak = Math.max(peak, f.reached.filter((socket) => !socket.closed).length);
+          request.socket.destroy();
+          return request;
+        }),
+      ),
+    );
+    expect(requests.map(({ status }) => status)).toEqual(Array(30).fill(200));
+    expect(f.npmRequests).toHaveLength(30);
+    expect(peak).toBe(8);
+  });
+
   afterEach(async () => {
     const errors: unknown[] = [];
     for (const close of cleanup.splice(0).reverse()) {
@@ -387,6 +474,115 @@ describe("tunnels", () => {
     });
   });
 
+  it("an open run reaches an unlisted host on port 443 until a list excludes it", async () => {
+    const { ask, tunnel, resolved, dialled, changed, write } = await setup({ runs: [run("any")] });
+    expect((await ask(`${host}:80`)).status).toBe(403);
+    expect((await ask(`${publicAddress}:443`)).status).toBe(403);
+    expect(resolved()).toStrictEqual([]);
+
+    const closed = once(await tunnel(), "close");
+    expect(dialled()).toStrictEqual([publicAddress]);
+    const report = await changed(() => write([run(["other.example.com"])]));
+    expect(report).toMatchObject({ settings: "applied", runs: 1, closed: 1 });
+    await closed;
+    expect((await ask()).status).toBe(403);
+  });
+
+  describe("plain HTTP", () => {
+    const page = "http://refused.proxy.invalid/";
+    const url = `http://${host}/`;
+
+    it("uses the URL's host and path and passes only end-to-end headers to the checked address", async () => {
+      const { ask, dialled, ports, changed, write } = await setup({ runs: [run("any")] });
+      const { body, socket } = await ask(`http://${host}:80/file?a=1`, undefined, "GET", undefined, {
+        host: "other.example",
+        connection: "keep-alive, X-Remove",
+        "x-remove": "hidden",
+        "proxy-connection": "close",
+        "proxy-authenticate": "hidden",
+        "keep-alive": "timeout=5",
+        te: "trailers",
+        trailer: "extra",
+        "transfer-encoding": "chunked",
+        upgrade: "websocket",
+        accept: "text/plain",
+      });
+      expect(JSON.parse(body)).toStrictEqual({
+        path: "/file?a=1",
+        headers: { host, connection: "close", accept: "text/plain" },
+      });
+      expect(dialled()).toStrictEqual([publicAddress]);
+      expect(ports).toStrictEqual([80]);
+      const closed = once(socket, "close");
+      expect(await changed(() => write([run([host])]))).toMatchObject({ closed: 1 });
+      await closed;
+    });
+
+    it("checks every answer again and explains the private address in both replies and the page", async () => {
+      const addresses = { [host]: [publicAddress] };
+      const { ask, resolved, dialled } = await setup({ runs: [run("any")], addresses });
+      expect((await ask(url, undefined, "GET")).status).toBe(200);
+      addresses[host].push("10.0.0.5");
+      const line = `403 Refused private address 10.0.0.5 for ${host}`;
+      const denied = await ask(url, undefined, "GET");
+      expect(denied.text).toStartWith(`HTTP/1.1 ${line}\r\n`);
+      expect(denied.body).toBe(`${line}\n`);
+      expect((await ask()).text).toStartWith(`HTTP/1.1 ${line}\r\n`);
+      expect((await ask(page, undefined, "GET")).body).toBe(`${line}\n${line}\n`);
+      expect(resolved()).toStrictEqual([host, host, host]);
+      expect(dialled()).toStrictEqual([publicAddress]);
+    });
+
+    it("never looks up invalid targets, the local name or requests without a login", async () => {
+      const { ask, resolved, dialled } = await setup({ runs: [run("any")] });
+      for (const target of [
+        "/",
+        `https://${host}/`,
+        `http://${host}:81/`,
+        `http://user@${host}/`,
+        `http://${publicAddress}/`,
+        "http://[::1]/",
+        "http://localhost/",
+        `${page}other`,
+      ]) {
+        expect((await ask(target, undefined, "GET")).status, target).toBe(403);
+      }
+      expect((await ask("refused.proxy.invalid:443")).status).toBe(403);
+      expect((await ask(url, null, "GET")).status).toBe(407);
+      expect((await ask(page, undefined, "GET")).body).not.toContain("user@");
+      expect([resolved(), dialled()]).toStrictEqual([[], []]);
+    });
+
+    it("keeps malformed resolver output out of the status line, body and history", async () => {
+      const addresses = { [host]: ["10.0.0.5\r\nX-Bad: value"] };
+      const { ask, dialled } = await setup({ runs: [run("any")], addresses });
+      const denied = await ask(url, undefined, "GET");
+      expect(denied.status).toBe(403);
+      expect(denied.text).not.toContain("X-Bad");
+      expect((await ask(page, undefined, "GET")).body).toBe(`403 Refused invalid address for ${host}\n`);
+      expect(dialled()).toStrictEqual([]);
+    });
+
+    it("keeps listed runs at 405 and drains only the calling run's last 20 refusals", async () => {
+      const { ask, resolved, dialled, changed, write } = await setup({ second: true });
+      expect((await ask(url, undefined, "GET")).status).toBe(405);
+      for (let i = 0; i < 21; i++) await ask(`h${i}.example:443`);
+      expect((await ask(page, null, "GET")).status).toBe(407);
+      expect((await ask(page, "other:", "GET")).body).toBe("");
+      const { status, body } = await ask(page, undefined, "GET");
+      expect(status).toBe(200);
+      expect(body.trim().split("\n")).toHaveLength(20);
+      expect(body).not.toContain("h0.example");
+      expect(body).toContain("h20.example");
+      expect((await ask(page, undefined, "GET")).body).toBe("");
+      await ask("another.example:443");
+      await changed(() => write([]));
+      await changed(() => write([run([host])]));
+      expect((await ask(page, undefined, "GET")).body).toBe("");
+      expect([resolved(), dialled()]).toStrictEqual([[], []]);
+    });
+  });
+
   // Why: the token alone must not work from another run's network, nor the network without the token.
   it("a connection without this run's token or from another run's network is refused", async () => {
     const other = "another-run-token";
@@ -401,11 +597,12 @@ describe("tunnels", () => {
     if ((await ask()).status !== 200) expect.unreachable();
   });
 
-  // Why: a listed name whose owner points it at this machine or its network would open the inside.
-  it("a host with any private address is refused", async () => {
+  // Why: an allowed name whose owner points it at this machine or its network would open the inside.
+  it.each(["list", "any"])("a host with any private address is refused (%s)", async (mode) => {
     const inside = [
       "127.0.0.1",
       "10.1.2.3",
+      "172.16.0.1",
       "172.31.0.1",
       "192.168.1.1",
       "169.254.169.254",
@@ -418,14 +615,33 @@ describe("tunnels", () => {
     ];
     const addresses = Object.fromEntries(inside.map((address, i) => [`h${i}.example.com`, [publicAddress, address]]));
     const { ask, answers, dialled } = await setup({
-      runs: [run([...Object.keys(addresses), "none.example.com"])],
+      runs: [run(mode === "any" ? "any" : [...Object.keys(addresses), "none.example.com"])],
       addresses: { ...addresses, "none.example.com": [] },
     });
     for (const [name, [, address]] of Object.entries(addresses))
       expect((await ask(`${name}:443`)).status, address).toBe(403);
     if ((await ask("none.example.com:443")).status !== 502) expect.unreachable();
-    await answers(inside.length + 1);
+    expect(await answers(inside.length + 1)).toStrictEqual([...inside.map(() => "private_address"), "name_not_found"]);
     expect(dialled()).toStrictEqual([]);
+  });
+
+  it("refuses a public address that this computer acquired since the last request", async () => {
+    const own = "93.184.215.15";
+    let local = ["127.0.0.1"];
+    const { ask, dialled } = await setup({
+      runs: [run("any")],
+      addresses: { [host]: [publicAddress, own] },
+      ownAddresses: () => local,
+    });
+    const url = `http://${host}/`;
+    expect((await ask(url, undefined, "GET")).status).toBe(200);
+    local = [...local, own];
+    const line = `403 Refused private address ${own} for ${host}`;
+    expect((await ask(url, undefined, "GET")).body).toBe(`${line}\n`);
+    const denied = await ask();
+    expect(denied.text).toStartWith(`HTTP/1.1 ${line}\r\n`);
+    expect(denied.text).toContain("X-Proxy-Answer: private_address");
+    expect(dialled()).toStrictEqual([publicAddress]);
   });
 
   // Why: many hosts share one address, so the name in the greeting decides who really answers.
@@ -561,6 +777,36 @@ describe("tunnels", () => {
       status: 1,
       stderr: "Proxy stopped: Unexpected arguments\n",
     });
+  });
+
+  it("the process lets the system choose a port of this computer and says if none can be used", async () => {
+    const start = async (FACTORY_PROXY_PORT: string) => {
+      const said: string[] = [];
+      await runProxy(
+        [],
+        { FACTORY_PROXY_SETTINGS: "/settings", FACTORY_PROXY_PORT },
+        {
+          stdout: () => expect.unreachable(),
+          stderr: (line) => said.push(line),
+          exit: (code) => said.push(String(code)),
+          start: async ({ host, port }) => {
+            expect(host).toBe("127.0.0.1");
+            expect(port).toBe(Number(FACTORY_PROXY_PORT));
+            throw Object.assign(new Error("listen"), { syscall: "listen", code: "EADDRINUSE" });
+          },
+        },
+      );
+      return said;
+    };
+    expect(await start("0")).toStrictEqual([
+      "Proxy stopped: No free port can be used on 127.0.0.1 (EADDRINUSE)\n",
+      "1",
+    ]);
+    expect(await start("9123")).toStrictEqual([
+      "Proxy stopped: Port 9123 can't be used on 127.0.0.1 (EADDRINUSE)\n",
+      "1",
+    ]);
+    expect(await start("65536")).toStrictEqual(["Proxy stopped: FACTORY_PROXY_PORT is not a port\n", "1"]);
   });
 
   // A run can fill its share without ever sending a request.

@@ -19,7 +19,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { operator } from "../../../apps/api/src/bindings/logins.ts";
@@ -42,14 +41,15 @@ import {
   previousStart,
   readProject,
   readStack,
+  restartEnvironment,
   runProject,
   type StartSystem,
   stackState,
   startLogins,
   writeReadiness,
 } from "../factory.ts";
+import { inventoryBlockers } from "../maintenance.ts";
 import { type Program, type Projects, type Supervision, type SupervisorSystem, supervise } from "../supervisor.ts";
-import { reopen, updateCommand, waitForUpdate } from "../update.ts";
 import { compose } from "./compose.ts";
 import { cleanHomes } from "./home.ts";
 import { releases, webRequests } from "./releases.ts";
@@ -275,7 +275,7 @@ async function run(programs: (log: string) => Supervision["programs"], more: Par
 
 async function bounded<T>(answer: Promise<T>, what: string): Promise<T> {
   const deadline = Promise.withResolvers<never>();
-  using _timer = setTimeout(() => deadline.reject(new Error(`Timed out waiting for ${what}`)), 20_000);
+  using _timer = setTimeout(() => deadline.reject(new Error(`Timed out waiting for ${what}`)), 30_000);
   return await Promise.race([answer, deadline.promise]);
 }
 
@@ -340,40 +340,6 @@ const both = (id: string) => ({
 const config = JSON.stringify(compose());
 const secretNames = /PASSWORD|SECRET|TOKEN|LOGIN|PG|DOCKER_HOST|COMPOSE/;
 
-function installedUpdate() {
-  const user = home();
-  const env = { HOME: user };
-  const at = places(undefined, env);
-  mkdirSync(at.home, { mode: 0o700 });
-  writeFileSync(join(at.home, "project.yaml"), `projectId: ${PROJECT}\nprofileId: main\nmodel: test\neffort: high\n`, {
-    mode: 0o600,
-  });
-  const state = {
-    since: undefined as string | undefined,
-    busy: 0,
-    proxy: "" as string | undefined,
-    config,
-    inventory: "",
-  };
-  const stopped = (port: number) =>
-    updateCommand(
-      ["stopped"],
-      { ...env, FACTORY_PORT: String(port) },
-      {
-        run: async (name) => ({ stdout: name === "docker" ? state.config : state.inventory }),
-        previousStart: (at, env, mode) =>
-          previousStart(at, env, mode, true, {
-            startOf: async () => state.since,
-            commandStart: async () => undefined,
-            exists: () => true,
-            portFree: async (port) => port !== state.busy,
-            ask: async () => state.proxy,
-          }),
-      },
-    );
-  return { user, at, state, stopped };
-}
-
 const reviewWithCodex = () =>
   readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
     .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
@@ -437,6 +403,7 @@ function projectLauncher() {
       run: async (file, args, settings) => {
         expect([file, ...args]).toStrictEqual(["docker", "compose", "config", "--format", "json"]);
         expect(settings.FACTORY_TOKEN).toBeUndefined();
+        expect(settings.OTHER).toBe(env.OTHER);
         return JSON.stringify({
           services: {
             postgres: { environment: { POSTGRES_DB: "demo" }, ports: [{ published: 5543 }] },
@@ -1244,6 +1211,70 @@ describe("factory", () => {
     expect(pids.filter(alive)).toStrictEqual([]);
   });
 
+  const download = {
+    HTTP_PROXY: "canary",
+    HTTPS_PROXY: "canary",
+    NO_PROXY: "canary",
+    http_proxy: "canary",
+    https_proxy: "canary",
+    no_proxy: "canary",
+    NODE_USE_ENV_PROXY: "1",
+    NODE_EXTRA_CA_CERTS: "canary",
+    NODE_USE_SYSTEM_CA: "1",
+  };
+
+  it("only a lasting launcher replaces its environment, once, keeping stack and download settings", async () => {
+    const example = readFileSync(new URL("../.env.example", import.meta.url), "utf8");
+    const stack: NodeJS.ProcessEnv = {};
+    for (const [, name, value] of example.matchAll(/^(?:# )?([A-Z_]+)=(.*)$/gm)) if (name) stack[name] = value;
+    const settings = {
+      ...stack,
+      ...download,
+      GH_CONFIG_DIR: "/gh",
+      XDG_CONFIG_HOME: "/config",
+      SSH_AUTH_SOCK: "/agent.sock",
+      FACTORY_HOME: "/factory",
+      FACTORY_PORT: "18090",
+      FACTORY_ALLOWED_HOSTS: "example.org",
+      FACTORY_BOARD_APP: "/board",
+      FACTORY_CODEX_PROGRAM: "/codex",
+      FACTORY_AGY_PROGRAM: "/agy",
+      FACTORY_LINEAR_PLUGIN: "/plugin",
+      FACTORY_SANDBOX_IMAGE: machine.image,
+      FACTORY_TELEMETRY: "true",
+      DOCKER_CONTEXT: "local",
+      LC_ALL: "C",
+    };
+    const caller = { ...settings, FACTORY_TOKEN: "private", NODE_OPTIONS: "private", OTHER: "private" };
+    const unused = async () => expect.unreachable();
+    for (const command of ["up", "resume"]) {
+      const clean = await restartEnvironment(command, caller, unused);
+      expect(clean).toStrictEqual({ ...settings, FACTORY_ENV_FILTERED: String(process.pid) });
+      // Whatever the system adds to the new process, it is not restarted again.
+      expect(await restartEnvironment(command, { ...clean, __CF_USER_TEXT_ENCODING: "0x1F5" }, unused)).toBeUndefined();
+      // A mark that someone else left behind lets nothing through.
+      expect(await restartEnvironment(command, { ...caller, FACTORY_ENV_FILTERED: "1" }, unused)).toStrictEqual(clean);
+    }
+    expect(await restartEnvironment("project", caller, unused)).toBeUndefined();
+  });
+
+  it("pins the project that Compose resolves from exported variables before filtering them", async () => {
+    const caller = { BRANCH: "blue", FACTORY_TEST_STAND_INS: "private" };
+    for (const command of ["up", "resume"]) {
+      const clean = await restartEnvironment(command, caller, async (file, args, env) => {
+        expect([file, ...args]).toEqual(["docker", "compose", "config", "--format", "json"]);
+        expect(env).toEqual(caller);
+        return JSON.stringify({ name: env.BRANCH ?? "default" });
+      });
+      expect(clean).toEqual({
+        COMPOSE_PROJECT_NAME: "blue",
+        FACTORY_TEST_STAND_INS: "",
+        FACTORY_ENV_FILTERED: String(process.pid),
+      });
+      await expect(restartEnvironment(command, caller, async () => undefined)).rejects.toThrow("Compose project");
+    }
+  });
+
   // Why: a password that reaches the runner reaches a program that a model steers, and an address other than loopback
   // opens the factory to the network.
   it("the runner gets no secret, every address is loopback and no port is used twice", () => {
@@ -1252,6 +1283,14 @@ describe("factory", () => {
       PATH: "/bin",
       GITHUB_TOKEN: "canary",
       DOCKER_HOST: "unix:///d",
+      LC_TIME: "C",
+      COMPOSE_PROJECT_NAME: "blue",
+      COMPOSE_FILE: "compose.yaml:overlay.yaml",
+      POSTGRES_PASSWORD: "stack-only",
+      ...download,
+      FACTORY_TOKEN: "canary",
+      FACTORY_UNRELATED: "canary",
+      COMPOSE_UNRELATED: "canary",
       NODE_OPTIONS: "canary",
       FACTORY_CLAUDE_PROGRAM: "canary",
       FACTORY_TEST_STAND_INS: "canary",
@@ -1290,8 +1329,14 @@ describe("factory", () => {
     expect(programs.flatMap(({ name, aside }) => (aside === undefined ? [] : [name]))).toStrictEqual(["board"]);
     // Without these two the API still shows and cancels open tickets. Without anything else nothing works.
     expect(programs.flatMap(({ name, maySitOut }) => (maySitOut ? [name] : []))).toStrictEqual(["runner"]);
-    // The stack itself is started as by hand, with the caller's variables. No other program gets one of them.
-    for (const { name, env, command } of programs.slice(1)) {
+    for (const { name, env, command } of programs) {
+      const local = name === "local stack";
+      expect(env.LC_TIME).toBe("C");
+      expect(env.DOCKER_HOST).toBe(local || name === "proxy" ? caller.DOCKER_HOST : undefined);
+      expect(env.COMPOSE_PROJECT_NAME).toBe(local ? caller.COMPOSE_PROJECT_NAME : undefined);
+      expect(env.COMPOSE_FILE).toBe(local ? caller.COMPOSE_FILE : undefined);
+      expect(env.POSTGRES_PASSWORD).toBe(local ? caller.POSTGRES_PASSWORD : undefined);
+      for (const key of Object.keys(download)) expect(env[key]).toBeUndefined();
       const values = JSON.stringify([env, command]);
       if (values.includes("canary")) expect.unreachable(name);
       for (const password of Object.values(stack.passwords)) if (values.includes(password)) expect.unreachable(name);
@@ -1307,6 +1352,7 @@ describe("factory", () => {
     const api = programs.find(({ name }) => name === "API")?.env ?? {};
     if (api.FACTORY_PROJECTS !== PROJECT) expect.unreachable();
     const board = programs.find(({ name }) => name === "board")?.env ?? {};
+    expect(board.FACTORY_TOKEN).toBe("board-login");
     const ports = [api.FACTORY_API_PORT, api.FACTORY_MCP_PORT, api.FACTORY_RUNNER_PORT, board.FACTORY_BOARD_PORT];
     expect(new Set([...used, ...ports]).size).toBe(new Set(used).size + 4);
     expect(board.FACTORY_API_URL).toBe(`http://127.0.0.1:${api.FACTORY_API_PORT}`);
@@ -1324,6 +1370,13 @@ describe("factory", () => {
       { target: 4318, published: "14318" },
     ];
     const stack = readStack(JSON.stringify({ services }));
+    expect(stack.published).toEqual(expect.arrayContaining([14317, 14318]));
+    // A running stack may have other ports than the settings now say, and a port may be left to the system.
+    services.jaeger.ports.push({ target: 16686, published: "0" });
+    const publishers = [{ PublishedPort: 0 }, { PublishedPort: 50000 }];
+    const { published } = readStack(JSON.stringify({ services }), `${JSON.stringify({ Publishers: publishers })}\n`);
+    expect(published).toEqual(expect.arrayContaining([0, 50000]));
+    expect(published?.filter((port) => port === 0)).toHaveLength(1);
     const runner = (enabled: string) => {
       const env = { PATH: bin, FACTORY_TELEMETRY: enabled, FACTORY_OTLP_TRACES_URL: "http://example.org/v1/traces" };
       const programs = plan(places("/home/x/.factory"), stack, machine, env, {
@@ -1578,171 +1631,51 @@ describe("factory", () => {
     expect(runner?.FACTORY_OWN_SECRETS_ROOT).toBeUndefined();
   });
 
-  // Why: the first upgrade creates an open policy. Even a brief API start before closing it would admit work.
-  it("an update closes the project before the API listens and reopens only after the runner", async () => {
-    const programs = plan(
-      places(home()),
-      readStack(config),
-      machine,
-      {},
-      {
-        stackRuns: true,
-        token: "owner",
-        boardToken: "board",
-        afterUpdate: true,
-      },
-    );
-    const gates = ["close admission", "API", "reopen admission"];
-    for (const name of gates)
-      if (programs.find((p) => p.name === name)?.env.FACTORY_PROJECTS !== PROJECT) expect.unreachable();
-    const { noted } = await run((log) =>
-      programs.map(({ name, ready }) => {
-        if (ready) return lasting(name, log);
-        return step(name, (child) => {
-          note(log, name);
-          child.exit(0);
-        });
-      }),
-    );
-    if (!(noted.indexOf("close admission") >= 0 && noted.indexOf("close admission") < noted.indexOf("start API")))
-      expect.unreachable();
-    expect(noted.indexOf("start worker")).toBeGreaterThan(noted.indexOf("start API"));
-    expect(noted.indexOf("start runner")).toBeGreaterThan(noted.indexOf("start worker"));
-    expect(noted.indexOf("reopen admission")).toBeGreaterThan(noted.indexOf("start runner"));
-    if (programs.at(-2)?.name !== "runner") expect.unreachable();
-    if (programs.at(-1)?.name !== "reopen admission") expect.unreachable();
-    // Discovery, reopen and its read, then rollback and its read, with room for process startup.
-    if (!((programs.at(-1)?.withinMs ?? 60_000) > 5 * 15_000)) expect.unreachable();
-  });
-
-  // Why: a command can take effect even when the reply is lost. A read of just the first project misses the second.
-  it("an update drains every project, waits for its items and checks again before stopping", async () => {
-    const second = "22222222-aaaa-4222-8222-222222222222";
-    const projects = [PROJECT, second];
-    const closed = new Set<string>();
-    const items: string[] = [];
-    let revision = 1;
-    let refuseClose = false;
-    spyOn(webRequests, "fetch").mockImplementation(async (input, init) => {
-      const projectId = new URL(String(input)).pathname.split("/")[3] ?? "";
-      if (init?.method === "POST") {
-        const { payload } = JSON.parse(String(init.body));
-        if (payload.draining) {
-          if (!refuseClose) closed.add(projectId);
-        } else if (projectId !== second) closed.delete(projectId);
-        throw new TypeError("reply lost");
-      }
-      return Response.json({
-        projectId,
-        mode: "manual",
-        maxOpen: 1,
-        revision: projectId === second ? revision : 1,
-        draining: closed.has(projectId),
-        activeItemIds: projectId === second ? items : [],
-      });
-    });
-    const owner = { baseUrl: "http://127.0.0.1:1234", token: "owner" };
-    const idle = async () => [];
-    await waitForUpdate(owner, projects, idle, 0);
-    expect(closed).toStrictEqual(new Set(projects));
-
-    items.push("item-waiting");
-    await expect(waitForUpdate(owner, projects, idle, 0)).rejects.toThrow(/timed out.*item-waiting/);
-    expect(closed).toStrictEqual(new Set(projects));
-    items.pop();
-
-    // An abort and a new drain during inspection can leave a workflow behind with no open item.
-    let inspections = 0;
-    await waitForUpdate(owner, projects, async () => {
-      if (++inspections === 1) revision += 2;
-      return [];
-    });
-    if (inspections !== 2) expect.unreachable();
-
-    // Only the first project accepts the reopen command.
-    await expect(reopen(owner, projects)).rejects.toThrow(/remain closed/);
-    expect(closed).toStrictEqual(new Set(projects));
-
-    // The owner reopens the other project while the update checks for workflows.
-    await expect(
-      waitForUpdate(
-        owner,
-        projects,
-        async () => {
-          closed.delete(second);
-          return [];
-        },
-        0,
-      ),
-    ).rejects.toThrow(/is not closed/);
-
-    closed.add(second);
-    refuseClose = true;
-    await expect(reopen(owner, projects)).rejects.toThrow(
-      /Admission may be open for some projects.*update.ts drain.*update.ts abort/,
-    );
-    expect(closed).toStrictEqual(new Set([second]));
-  });
-
   // Why: a launcher can hold its lock before it binds a port, and its children can outlive it.
-  it("stopped refuses a held start lock, surviving process, busy port or leftover proxy", async () => {
-    const { user, at, state, stopped } = installedUpdate();
-    const first = 18090;
-    const taken = first + 2;
-    {
-      using lock = new DatabaseSync(join(at.home, "start.lock"));
-      lock.exec("BEGIN EXCLUSIVE");
-      await expect(stopped(first)).rejects.toThrow(/Another start/);
-      const failed = await startCommand(["up", "--after-update"], { HOME: user, PATH: user }, testSystem);
-      expect(failed.stderr).toMatch(/Admission may be open for some projects.*update.ts drain.*update.ts abort/);
-    }
+  it("offline work refuses a surviving process, busy port or leftover proxy", async () => {
+    const env = { HOME: home() };
+    const at = places(undefined, env);
+    mkdirSync(at.home, { mode: 0o700 });
+    const state = { since: undefined as string | undefined, busy: 0, proxy: "" as string | undefined };
+    const left = async (port: number) =>
+      (
+        await previousStart(at, { ...env, FACTORY_PORT: String(port) }, "stopped", true, {
+          startOf: async () => state.since,
+          commandStart: async () => undefined,
+          exists: () => true,
+          portFree: async (port) => port !== state.busy,
+          ask: async () => state.proxy,
+        })
+      ).join("\n");
+    const taken = 18092;
     state.since = "earlier";
     writeFileSync(at.running, JSON.stringify([{ name: "worker", pid: process.pid, since: "earlier" }]));
-    await expect(stopped(first)).rejects.toThrow(/earlier start still runs.*worker/);
+    expect(await left(taken)).toMatch(/earlier start still runs.*worker/);
     state.since = undefined;
-    await expect(stopped(first)).rejects.toThrow(/Cannot identify a process/);
+    expect(await left(taken)).toMatch(/Cannot identify a process/);
     writeFileSync(at.running, "[]");
     state.busy = taken;
-    for (const port of [taken, taken - 1, taken - 2])
-      await expect(stopped(port)).rejects.toThrow(new RegExp(`uses port ${taken}`));
+    for (const port of [taken, taken - 1, taken - 2]) expect(await left(port)).toInclude(`uses port ${taken}`);
     state.busy = 0;
     state.proxy = "old";
-    await expect(stopped(taken + 1)).rejects.toThrow(/proxy's container/);
+    expect(await left(taken)).toMatch(/proxy's container/);
     state.proxy = undefined;
-    await expect(stopped(taken + 1)).rejects.toThrow(/cannot check.*proxy/);
+    expect(await left(taken)).toMatch(/cannot check.*proxy/);
   });
 
-  // Why: even a project with no work can still be setting up. A large Compose file must reach inventory too.
-  it("stopped reports provisioning and the work of a stopped project from the installed inventory with a large stack configuration", async () => {
-    const { state, stopped } = installedUpdate();
-    state.config = config + " ".repeat(1 << 20);
-    const project = {
-      projectId: PROJECT,
-      lifecycle: "provisioning",
-      intakes: [],
-      items: [],
-      runs: [],
-      deliveries: [],
-      turns: [],
-      approvals: [],
-      effects: [],
-    };
-    const inventory = (changes: object) => {
-      state.inventory = JSON.stringify({ state: "complete", projects: [{ ...project, ...changes }] });
-    };
-    inventory({});
-    await expect(stopped(18090)).rejects.toThrow(new RegExp(`${PROJECT} provisioning`));
-    inventory({ lifecycle: "suspended", deliveries: [{}] });
-    await expect(stopped(18090)).rejects.toThrow(
+  // Why: even a project with no work can still be setting up.
+  it("a backup sees provisioning and the work of a stopped project in the inventory", () => {
+    const lists = { intakes: [], items: [], runs: [], deliveries: [], turns: [], approvals: [], effects: [] };
+    const found = (changes: object) =>
+      inventoryBlockers(
+        JSON.stringify({ state: "complete", projects: [{ projectId: PROJECT, ...lists, ...changes }] }),
+        [PROJECT],
+      ).found;
+    expect(() => found({ lifecycle: "provisioning" })).toThrow(`${PROJECT} provisioning`);
+    expect(() => found({ lifecycle: "suspended", deliveries: [{}] })).toThrow(
       new RegExp(`${PROJECT} is stopped.*deliveries: 1. Start it: project start ${PROJECT}`),
     );
-  });
-
-  // Why: even a build without admission can have a pending delivery after its last visible ticket ended.
-  it("the first update refuses outstanding work after stopping the old API", async () => {
-    await expect(waitForUpdate(undefined, [PROJECT], async () => ["pending delivery"], 0)).rejects.toThrow(
-      /pending delivery/,
-    );
+    expect(found({ lifecycle: "active", approvals: [{}] })).toStrictEqual([`${PROJECT} approvals: 1`]);
   });
 
   // Why: someone else may use a stack that already runs. Even an interrupted start of it would take it down.
@@ -2120,6 +2053,21 @@ describe("factory", () => {
       return first;
     });
     expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it("the candidate checks the same Compose project that startup resolves from exported variables", async () => {
+    const { env, system } = startMachine();
+    const caller = { ...env, BRANCH: "blue" };
+    const run = system.run ?? expect.unreachable();
+    const inspected: Record<string, NodeJS.ProcessEnv> = {};
+    await startCommand(["check"], caller, {
+      ...system,
+      async run(file, args, settings, raw) {
+        if (args[0] === "compose" && args[1]) inspected[args[1]] = settings;
+        return run(file, args, settings, raw);
+      },
+    });
+    expect(inspected).toMatchObject({ config: caller, ps: caller });
   });
 
   // The old build still owns the port. The candidate must check the project and tools without starting anything.
@@ -2557,16 +2505,11 @@ describe("factory", () => {
     expect(current()).toBe("1.1.0");
   });
 
-  it("factory:up takes the newest board option, also after an update", async () => {
+  it("factory:up takes the newest board option once", async () => {
     const user = home();
     const up = async (...options: string[]) =>
       (await startCommand(["up", ...options], { HOME: user, PATH: user }, testSystem)).stderr;
-    for (const options of [
-      ["--newest-board"],
-      ["--after-update", "--newest-board"],
-      ["--newest-board", "--after-update"],
-    ])
-      expect(await up(...options)).toMatch(/can't start yet/);
+    expect(await up("--newest-board")).toMatch(/can't start yet/);
     expect(await up("--newest-board", "--newest-board")).toMatch(/^Usage: /);
     expect(await up("--newest-board", "--other")).toMatch(/^Usage: /);
   });

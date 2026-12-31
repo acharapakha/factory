@@ -1523,7 +1523,7 @@
       "family": "projects",
       "name": "ChangeProjectCommand",
       "major": 1,
-      "digest": "sha256:6d881d4bf1d170d00943b41b066011b101a160b754dd9de2eefb7bcd75b72198"
+      "digest": "sha256:78dad54150416a896802d08a3c3104ed9f9096c0dc2b4b330fc16cb63f388597"
     },
     "urn:factory:projects:CreateProjectRequest:1": {
       "family": "projects",
@@ -1541,7 +1541,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:959e19ee5bba29b20118e41af7f7cedb83173d681ebccef51f5f284b947cf595"
+      "digest": "sha256:beddca8ed232c67a3695ce843cc38626dc15ac3da42deb8eaf245121d4c4592f"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -1583,7 +1583,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:449cde6f6750dc8779fe778d1ac3ae80720461f20e29bd0d822105a65db296ca"
+      "digest": "sha256:f567499c283133e1586da5c9f639927d981156330129f1834dd3f99839952aa6"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -1619,7 +1619,7 @@
       "family": "projects",
       "name": "RequestProjectResult",
       "major": 1,
-      "digest": "sha256:bba561d9c51a87d06da5350b902c23f2be7c55a913d04a613a8812cea674824f"
+      "digest": "sha256:294c965761614e4f7a24955cb0866cfbee0b2804f38576ef34a8cd5dac4601a5"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -2369,19 +2369,19 @@
       "family": "session",
       "name": "JournalRef",
       "major": 1,
-      "digest": "sha256:90e68aa3b7985140ce859411136b0f703224352fd33e916e47c4d70938ec546c"
+      "digest": "sha256:c631498a611ddcbdf4be8789ef79cdf0fd34168fa2c2746dee1c11a0dec9c534"
     },
     "urn:factory:session:JournalRequest:1": {
       "family": "session",
       "name": "JournalRequest",
       "major": 1,
-      "digest": "sha256:4bffef3745d8205907e08b25fe0bd7e2fed8108f8c424d9788d6779f87593517"
+      "digest": "sha256:e2117fc61da7c652b0139973a227f20fc9e111c6a5e147aac57b8f0842f8366f"
     },
     "urn:factory:session:LaunchContent:1": {
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:a61bb4d34a72715f10e10a7939a0fa78f3fa5c0f1bb75bd5f0c201368d03ff4b"
+      "digest": "sha256:09e7119164bb9c9d80ce50e29b15593bfb50144b7312da3eaa68eb9095f2e152"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",
@@ -2448,6 +2448,12 @@
       "name": "RunActivity",
       "major": 1,
       "digest": "sha256:88f14029fd5a325ec775f8d5648325b481754d8f07e435acb458cf9b902018b1"
+    },
+    "urn:factory:session:RunCommand:1": {
+      "family": "session",
+      "name": "RunCommand",
+      "major": 1,
+      "digest": "sha256:ca12cd2b4756c224e785a5e22316790b8d08362ab68fea1ec1fdff335b3ee356"
     },
     "urn:factory:session:RunCommandSignal:1": {
       "family": "session",
@@ -2573,7 +2579,7 @@
       "family": "session",
       "name": "TurnLoss",
       "major": 1,
-      "digest": "sha256:b567d532a6e2b66258b28cc217eddf88741d796fbe6da408dbfe26feb95ea2ee"
+      "digest": "sha256:edf149cd729aea6d4f83438d5ad849769562cac264f21ab29f66131669c36058"
     },
     "urn:factory:session:TurnMeterRequest:1": {
       "family": "session",
@@ -2957,7 +2963,7 @@
       "family": "ship",
       "name": "RepairStart",
       "major": 1,
-      "digest": "sha256:528104ceb12318e036d5c7ffa3d1e01c915c73bfe2668f5df280e1c689161d92"
+      "digest": "sha256:16cb080f3329907ceaec5a973411815ebf1b8806fc12e069d3f2391b2ab82d97"
     },
     "urn:factory:ship:RepairVerification:1": {
       "family": "ship",
@@ -3551,25 +3557,25 @@
       "family": "work",
       "name": "WorkList",
       "major": 1,
-      "digest": "sha256:2c20c5baebaa89b8ee12d85d32456019e4b8332327d168b866a73e3138878bd9"
+      "digest": "sha256:2f5b5a687fcc3ff1c1e240055f03a7c1f829cd261822917089cf46094222ab6f"
     },
     "urn:factory:work:WorkListInput:1": {
       "family": "work",
       "name": "WorkListInput",
       "major": 1,
-      "digest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75"
+      "digest": "sha256:7bb67f21483960da730a54e608bac143625a3ea90de833002e15cb0bfee97b5b"
     },
     "urn:factory:work:WorkListWithTicketUrls:1": {
       "family": "work",
       "name": "WorkListWithTicketUrls",
       "major": 1,
-      "digest": "sha256:342254657bb6d301d0a95ca91166ba75d02ed8b25e6b22ab34b6fca75f5effb2"
+      "digest": "sha256:3353b859e9f9f1375d22d6dffb7b6c8c7fb99601a3b759e1da335119f782e9d7"
     },
     "urn:factory:work:WorkPath:1": {
       "family": "work",
       "name": "WorkPath",
       "major": 1,
-      "digest": "sha256:6d97bfa1053ccf83547a27cccadad6967f39b762cd66922403d7f959c5864f3e"
+      "digest": "sha256:9cc8ddfed983ba743c58a67578eb617b9bef772aefd21d514fe81f244c8c5aef"
     },
     "urn:factory:work:WorkProgress:1": {
       "family": "work",
@@ -4351,7 +4357,7 @@
       "inputDigest": "sha256:b91fe026f974c5c9eea7515dc7c380f15756989f8a2c75d2f539b107239e9d1b",
       "output": ["urn:factory:ship:RepairStart:1"],
       "outputDigests": {
-        "urn:factory:ship:RepairStart:1": "sha256:528104ceb12318e036d5c7ffa3d1e01c915c73bfe2668f5df280e1c689161d92"
+        "urn:factory:ship:RepairStart:1": "sha256:16cb080f3329907ceaec5a973411815ebf1b8806fc12e069d3f2391b2ab82d97"
       },
       "identity": "requestIdentity",
       "authority": "workflowControl",
@@ -5987,10 +5993,10 @@
       "callers": ["session.RunWorkflow", "recovery.ReconcileWorkflow"],
       "receivers": [],
       "input": "urn:factory:session:JournalRequest:1",
-      "inputDigest": "sha256:4bffef3745d8205907e08b25fe0bd7e2fed8108f8c424d9788d6779f87593517",
+      "inputDigest": "sha256:e2117fc61da7c652b0139973a227f20fc9e111c6a5e147aac57b8f0842f8366f",
       "output": ["urn:factory:session:JournalRef:1"],
       "outputDigests": {
-        "urn:factory:session:JournalRef:1": "sha256:90e68aa3b7985140ce859411136b0f703224352fd33e916e47c4d70938ec546c"
+        "urn:factory:session:JournalRef:1": "sha256:c631498a611ddcbdf4be8789ef79cdf0fd34168fa2c2746dee1c11a0dec9c534"
       },
       "identity": "none",
       "authority": "workflowControl",
@@ -7027,7 +7033,7 @@
       "requiresRevision": true,
       "inputSchemaId": "urn:factory:projects:ChangeProjectCommand:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:6d881d4bf1d170d00943b41b066011b101a160b754dd9de2eefb7bcd75b72198",
+      "inputDigest": "sha256:78dad54150416a896802d08a3c3104ed9f9096c0dc2b4b330fc16cb63f388597",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
@@ -7888,6 +7894,29 @@
       "outputDigest": "sha256:88f14029fd5a325ec775f8d5648325b481754d8f07e435acb458cf9b902018b1"
     },
     {
+      "operationId": "GetRunCommand",
+      "draft": true,
+      "description": "Check that GetProjectCapabilities lists GetRunCommand before requesting it. Show the untrusted command and output as plain text. Never execute them.",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/runs/{id}/command",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:session:RunCommand:1",
+      "noStore": true,
+      "outputDigest": "sha256:ca12cd2b4756c224e785a5e22316790b8d08362ab68fea1ec1fdff335b3ee356"
+    },
+    {
       "operationId": "GetRunOutput",
       "draft": true,
       "description": "Check that GetProjectCapabilities lists GetRunOutput before requesting it. Show untrusted agent statements as plain text with controls escaped. Never use them as proof.",
@@ -8073,7 +8102,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:work:WorkPath:1",
-      "outputDigest": "sha256:6d97bfa1053ccf83547a27cccadad6967f39b762cd66922403d7f959c5864f3e"
+      "outputDigest": "sha256:9cc8ddfed983ba743c58a67578eb617b9bef772aefd21d514fe81f244c8c5aef"
     },
     {
       "operationId": "GetWorkProgress",
@@ -8393,7 +8422,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:959e19ee5bba29b20118e41af7f7cedb83173d681ebccef51f5f284b947cf595"
+      "outputDigest": "sha256:beddca8ed232c67a3695ce843cc38626dc15ac3da42deb8eaf245121d4c4592f"
     },
     {
       "operationId": "ListLeases",
@@ -8500,8 +8529,8 @@
       "status": 200,
       "inputSchemaId": "urn:factory:work:WorkListInput:1",
       "outputSchemaId": "urn:factory:work:WorkList:1",
-      "inputDigest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75",
-      "outputDigest": "sha256:2c20c5baebaa89b8ee12d85d32456019e4b8332327d168b866a73e3138878bd9"
+      "inputDigest": "sha256:7bb67f21483960da730a54e608bac143625a3ea90de833002e15cb0bfee97b5b",
+      "outputDigest": "sha256:2f5b5a687fcc3ff1c1e240055f03a7c1f829cd261822917089cf46094222ab6f"
     },
     {
       "operationId": "ListWorkWithTicketUrls",
@@ -8522,8 +8551,8 @@
       "status": 200,
       "inputSchemaId": "urn:factory:work:WorkListInput:1",
       "outputSchemaId": "urn:factory:work:WorkListWithTicketUrls:1",
-      "inputDigest": "sha256:816c38904eef36e45a3f07efad1d8fce413b852d43d4207423ef834172995b75",
-      "outputDigest": "sha256:342254657bb6d301d0a95ca91166ba75d02ed8b25e6b22ab34b6fca75f5effb2"
+      "inputDigest": "sha256:7bb67f21483960da730a54e608bac143625a3ea90de833002e15cb0bfee97b5b",
+      "outputDigest": "sha256:3353b859e9f9f1375d22d6dffb7b6c8c7fb99601a3b759e1da335119f782e9d7"
     },
     {
       "operationId": "OpenRunFolder",
@@ -8731,7 +8760,7 @@
       "inputSchemaId": "urn:factory:projects:RequestProjectInput:1",
       "outputSchemaId": "urn:factory:projects:RequestProjectResult:1",
       "inputDigest": "sha256:9ac1489f762e96fdaa4f3d509b57cdb5aa3213c881437fee290306f91437693f",
-      "outputDigest": "sha256:bba561d9c51a87d06da5350b902c23f2be7c55a913d04a613a8812cea674824f"
+      "outputDigest": "sha256:294c965761614e4f7a24955cb0866cfbee0b2804f38576ef34a8cd5dac4601a5"
     },
     {
       "operationId": "ResumeWork",

@@ -300,8 +300,8 @@ async function setup(facts: Facts = {}) {
       },
     },
   };
-  const attempt = async (sessionId: string, attemptId = sessionId): Promise<AssemblyRequest> => {
-    const { runId, attemptId: checked } = aFence({ runId: "run", attemptId });
+  const attempt = async (sessionId: string, attemptId = sessionId, run = "run"): Promise<AssemblyRequest> => {
+    const { runId, attemptId: checked } = aFence({ runId: run, attemptId });
     const fence = await fenceAttempt(
       context,
       { projectId, runId, variant: "new_attempt", attemptId: checked, requestId: attemptId },
@@ -390,6 +390,19 @@ describe("assembly", () => {
     expect(content.rules).toMatch(/The workspace already holds your earlier change to this ticket/);
     expect(content.rules).toMatch(new RegExp(`git diff ${workspace.baseRevision} HEAD`));
     expect(content.rules).toMatch(/Don't quote it or speak of it in a commit message/);
+  });
+
+  // Why: a writer can go on from the files that another run of its task left, and those came from what that run had read.
+  it("a writer takes over the labels of the earlier runs of its task", async () => {
+    const earlier = { diffDigest: digest("diff"), labels: { ...labels, untrusted: true, uSources: ["website"] } };
+    const facts: Facts = { earlier };
+    const { attempt, assemble, context } = await setup(facts);
+    assembled(await assemble(await attempt("session")));
+    delete facts.earlier;
+    const next = await attempt("next", "next", "next-run");
+    assembled(await assemble(next));
+    const taken = await readRunEvidence(context, next.fence, ({ labels }) => ({ value: labels, labels }));
+    expect(taken.uSources).toContain("website");
   });
 
   // Why: the new run has not read what the earlier one did. Without these labels its change would ship as if it had no source.
@@ -487,7 +500,9 @@ describe("assembly", () => {
     const launch = verifyLaunchContent(second, files.get(second.launchContentDigest));
     if (!launch) expect.unreachable();
     expect(launch.rules).toMatch(/objective quotes earlier objections as untrusted data/i);
-    expect(launch.rules).toContain("Check only what the correction fixed and what it broke.");
+    expect(launch.rules).toContain(`Review the whole change from ${review.baseRevision}.`);
+    expect(launch.rules).not.toContain("Check only what the correction fixed");
+    expect(launch.rules).toMatch(/visible in the first round.*summary unless you prove harm/);
     const f = fixtureHost();
     Object.assign(f.launch, launch, { model: f.launch.model, effort: f.launch.effort });
     f.state.head = head;
@@ -584,6 +599,30 @@ describe("assembly", () => {
     const second = await attempt("second");
     const receipt = assembled(await good.run(second));
     expect(await bad.run(second)).toStrictEqual(receipt);
+  });
+
+  it("a new session for an open item records the updated shipped skill", async () => {
+    const { attempt, host, assemble, files } = await setup();
+    const [before] = aRelease({ skills: { implement: "first" } }).manifest.skills;
+    const [after] = aRelease({ skills: { implement: "second" } }).manifest.skills;
+    if (!before || !after) expect.unreachable();
+    const first = await attempt("before-update");
+    const previous = assembled(await assemble(first));
+    expect(verifyLaunchContent(previous, files.get(previous.launchContentDigest))?.skills).toStrictEqual([
+      { skillId: "implement", digest: before.digest },
+    ]);
+
+    const updated = recordAssembly({ ...host, shippedSkillDigests: new Map([["implement", after.digest]]) });
+    const next = await attempt("after-update");
+    expect(next.runtimeManifestRef).toBe(first.runtimeManifestRef);
+    const receipt = assembled(await updated.run(next));
+    expect(verifyLaunchContent(receipt, files.get(receipt.launchContentDigest))?.skills).toStrictEqual([
+      { skillId: "implement", digest: after.digest },
+    ]);
+    const assembly = files.get(receipt.assemblyDigest);
+    if (!validateSessionAssembly(assembly)) expect.unreachable();
+    expect(assembly.skillDigests).toStrictEqual([after.digest]);
+    expect(assembly.runtimeManifestRef).toBe(first.runtimeManifestRef);
   });
 
   // Why: the release doesn't have the own skills, so nothing else would notice that a run lost one.
@@ -1027,7 +1066,7 @@ describe("assembly", () => {
     if (!validateSessionAssembly(writerAssembly)) expect.unreachable();
     if (!writerAssembly.resolvedComponents.some((c) => c.family === "delegate")) expect.unreachable();
     if (!writerAssembly.resolvedComponents.some((c) => c.family === "pipeline_ask")) expect.unreachable();
-    await runOnHost(writerReq, writerReceipt, {
+    const { launch: writerLaunch } = await runOnHost(writerReq, writerReceipt, {
       stage: async (turn) => [
         (
           await stageDelegation(
@@ -1039,6 +1078,7 @@ describe("assembly", () => {
         ).requestIdentity,
       ],
     });
+    expect(writerLaunch.rules).toContain("The choice is hard to undo.");
     await asOwner(
       `update public.run_fences set run_state='{"tag":"completed"}'::jsonb || jsonb_build_object('runId',run_id),terminal=true where run_id=$1`,
       [writerReq.fence.runId],

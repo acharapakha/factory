@@ -25,6 +25,7 @@ The host also removes those directories; the connector never does. On Linux the 
 - `buildEnvironment(input, docker?)` builds an immutable export through the classic Docker CLI and caches a checked local repository digest in a host-owned folder outside the export.
   The host supplies a pinned factory base, a dedicated isolated network with only its proxy, short-lived proxy settings and optionally a local socket URL and executable search path.
   Build output is untrusted project text.
+  A failed Docker build retains the last classic step heading even when it precedes the last twenty lines.
   The host must retire the build token after use because project code can read it.
   See [the build lifecycle](environment.md).
 
@@ -34,6 +35,7 @@ The host also removes those directories; the connector never does. On Linux the 
   - `skills` at `/etc/factory/skills`, read-only, when the specification lists skills. Each skill must match its digest and hold no writable file or link, before the create, before the start and after it. Anything else is refused with the rule `skills`.
 - PID 1 collects every process that lost its parent, so ended commands don't fill the process limit.
 - `runReproduction` runs one Node test with a fixed command in a new read-only sandbox on its own isolated network. The host checks the file and supplies a scanner. The assertion and outcome are a report by untrusted code. A red report may let the writer begin. Neither report replaces review of the whole diff or approval. The connector refuses excess output, uncertain memory kills and incomplete results. It reports failed cleanup separately.
+- `runTest` runs the same command and reads the same report through the `exec` of a sandbox that the caller made and removes.
 - `reproductionReporter(events, setExitCode?)` consumes Node test events and yields the sandbox report.
   The optional callback receives a refused reporter exit code.
 - `dockerRuntime(options)` returns the port's `ContainerRuntime`, or an error if the sandbox profile or an option is invalid.

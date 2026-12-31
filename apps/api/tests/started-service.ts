@@ -1577,13 +1577,16 @@ export function startedServiceTests(cli: {
     it("the owner and their chat ask for a project once the owner owns the installation", projectRequests);
     it("the API serves only FACTORY_PROJECTS and drains each project separately", separateDrains);
     it("the API follows only the current boot’s published projects for reads and commands", publishedProjects);
+    // Why: Even on replay, only the instance owner can resume, and only in the writer's own folder.
     it("keeps cancelled parked work for a week and starts that week again at the first takeover", async () => {
       const { s, item_id } = await changeFixture();
       const day = 86_400_000;
       s.items.set(item_id, { ...s.items.get(item_id), status: "cancelled", ended_at: new Date(Date.now() - 6 * day) });
       const runs = join(s.home, "projects", s.projectId, "runs");
       const path = join(runs, "kept", "a".repeat(64), `${s.runId}.${"b".repeat(64)}`);
+      const unread = join(runs, "kept", "c".repeat(64), `${s.runId}.${"b".repeat(64)}`);
       fs.mkdirSync(path, { recursive: true });
+      fs.mkdirSync(unread, { recursive: true });
       const sweep = () =>
         removeEndedWork(
           runs,
@@ -1592,18 +1595,31 @@ export function startedServiceTests(cli: {
         );
       await sweep();
       expect(fs.existsSync(path)).toBe(true);
-      const take = async () => (await s.factory("take-over", item_id)).output;
-      expect(await take()).not.toContain(path);
+      const take = async () => (await s.factory("take-over", item_id, "--command-id", "mine")).output;
+      const root = join(s.home, s.projectId, "host");
+      const file = join(root, `conversation-${digestBytes(Buffer.from(s.runId)).slice(7)}.json`);
+      const nativeSessionId = "019aabc0-32ef-7713-b0cf-ffbe36fa7483";
+      fs.mkdirSync(root, { recursive: true });
+      const { dev, ino } = fs.lstatSync(path, { bigint: true });
+      writeFileSync(file, JSON.stringify({ directory: `${dev}:${ino}`, ref: { nativeSessionId } }));
+      const withheld = await take();
+      expect(withheld).not.toContain(path);
+      expect(withheld).not.toContain(nativeSessionId);
       s.grantInstance();
       const answer = await take();
-      expect(answer).toContain(path);
+      expect(answer).toContain(`cd '${path}' && codex resume ${nativeSessionId} "`);
+      expect(answer).toContain(`${unread}. The conversation can't be continued here.`);
       const taken = Date.parse((await s.owner.getWorkStatus(item_id)).lastTransitionAt ?? "");
       const until = new Date(taken + 7 * day).toISOString();
       expect(answer).toContain(until);
       fixtureCleanups.push(() => jest.useRealTimers());
       jest.setSystemTime(taken + 6 * day);
       await sweep();
-      expect(await take()).toContain(until);
+      writeFileSync(file, "null");
+      const forgotten = await take();
+      expect(forgotten).toContain(until);
+      expect(forgotten).toContain(path);
+      expect(forgotten).toContain("The conversation can't be continued here.");
       jest.setSystemTime(taken + 8 * day);
       await sweep();
       expect(fs.existsSync(path)).toBe(false);
@@ -1615,7 +1631,7 @@ export function startedServiceTests(cli: {
       const id = "item-1";
       await seedItem(id);
       const take = () => factory("take-over", id);
-      expect((await take()).output).toContain("Only a cancelled or failed item can be taken over.");
+      expect((await take()).output).toContain("Nothing was changed.");
       items.set(id, {
         item_id: id,
         status: "cancelled",
@@ -1790,7 +1806,7 @@ export function startedServiceTests(cli: {
       const chat = enableChat();
       for (const result of [await factory("status", itemId), await terminalOf(chat, "list", "--json")]) {
         expect(result.code, result.output).toBe(0);
-        expect(result.output).toMatch(/checking tests, 60 % done, about 15 more minutes/);
+        expect(result.output).toMatch(/checking tests, 60 % of this turn done, about 15 more minutes/);
         expect(result.output).not.toMatch(/Private details/);
       }
       const end: ActivityRow = {
@@ -1839,7 +1855,7 @@ export function startedServiceTests(cli: {
         await say(`Progress: ${protectedValue} | 30% | 7 min`, sequence + 2);
         const status = await factory("status", itemId);
         expect(status.code, status.output).toBe(0);
-        expect(status.output).not.toMatch(/synthetic-runner-key|synthetic-postgres-password|30 % done/);
+        expect(status.output).not.toMatch(/synthetic-runner-key|synthetic-postgres-password|30 % of this turn done/);
       }
     });
 
@@ -1939,7 +1955,7 @@ export function startedServiceTests(cli: {
       for (const [index, { activity, percent, minutes }] of agents.entries()) {
         expect(status.output).toMatch(
           new RegExp(
-            `Agent ${index + 1} was last active [^.]* and reported ${activity}, ${percent} % done, about ${minutes} more minutes`,
+            `Agent ${index + 1} was last active [^.]* and reported ${activity}, ${percent} % of this turn done, about ${minutes} more minutes`,
           ),
         );
       }
@@ -2006,6 +2022,41 @@ export function startedServiceTests(cli: {
         })
         .catch(() => {});
       expect(liveOutput()?.nextRun(projectId)).toBeUndefined();
+    });
+
+    // Why: Only the current owner may see a command, and some values are known only to the API.
+    it("live commands are private to the owner and disappear with the reservation", async () => {
+      const { owner, enableChat, client, asProgram, grant, phase, runId, replace, observations, logicalTurn, fence } =
+        await watchService();
+      await phase("in_turn");
+      await grant(1);
+      expect((await owner.getProjectCapabilities()).operations).toContain("GetRunCommand");
+      const read = async () => (await owner.getRunCommand(runId)).snapshot;
+      expect(await read()).toBeNull();
+      const startedAt = new Date().toISOString();
+      const publish = (command: string) =>
+        observations().output?.({
+          logicalTurn,
+          fence,
+          state: "command",
+          snapshot: {
+            startedAt,
+            view: { variant: "visible", command, lines: [], cut: false, partial: false },
+            end: null,
+          },
+        });
+      await publish("pwd");
+      expect(await read()).toMatchObject({ view: { command: "pwd" } });
+      for (const viewer of [client(enableChat()), await asProgram()])
+        await expect(viewer.getRunCommand(runId)).rejects.toThrow(
+          expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "access_denied"),
+        );
+      await publish(runnerKey);
+      expect((await read())?.view).toStrictEqual({ variant: "withheld" });
+      await publish("pwd");
+      expect((await read())?.view).toStrictEqual({ variant: "withheld" });
+      await replace();
+      expect(await read()).toBeNull();
     });
 
     // A second scan at the public address protects values known only to the API.

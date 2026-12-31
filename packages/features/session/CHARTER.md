@@ -173,7 +173,12 @@ The `runState` query reports the current run state tag.
 The `slotHeldBy` query names the runs that hold the slot this one waits for.
 
 An agent turn interrupted by worker shutdown follows the same journal and fence recovery as a timed-out turn.
+Worker shutdown and a stop recorded by the host cost no recovery, but a heartbeat timeout alone still counts.
+On the runner's stop signal, `stopping()` marks prepared attempts so recovery can identify a stop even when the journal is missing or says only that the turn started.
+A recorded loss still counts if the worker shuts down while saving the workspace.
 Other run activities that exhaust their retries with `WorkerShutdown` are scheduled again with the same input.
+An interrupted preparation gets up to five reschedules in all, including any that time out waiting for the host to return.
+When the host has already issued or closed the attempt and cannot repeat preparation, the workflow tries once with a fresh fence.
 A new turn that meets a stranded reservation waits up to sixty times for five seconds before returning the conflict.
 Patch markers preserve the previous behaviour when replaying earlier history.
 
@@ -185,7 +190,11 @@ An unavailable host during the initial worker check or provisioning ends the run
 
 The workflow records a confirmed plan limit, a provider outage or a committed success once for the attempt that ran the turn. It also stores stream readings from a live result or its journal. An old or missing reading alone leaves admission open.
 
-A run started by role gives up a turn interrupted by a plan limit or confirmed provider outage with `failover_fresh_session`. A sealed or committed result wins first, even at the recovery limit. The parent can replace the run only after the refusal is stored, the turn and slot are released, the run is fenced and the host confirms teardown. The replacement marks its input as possibly seen and starts from the saved base or review head. A change of provider loses unfinished edits.
+A run started by role gives up a turn interrupted by a plan limit or confirmed provider outage with `failover_fresh_session`.
+A sealed or committed result wins first, even at the recovery limit.
+The parent can replace the run only after the refusal is stored, the turn and slot are released, the run is fenced and the host confirms teardown.
+The replacement marks its input as possibly seen and starts from the saved base or review head.
+A writer's replacement goes on from the unfinished files of this run, also with another provider, if everything that its agents wrote was searched.
 
 On an exact profile, a turn that hits a plan limit waits for the reported reset or uses exponential backoff if the reset is unknown. The run allows three retries, then ends with `quota_retries_exhausted`.
 
@@ -305,6 +314,8 @@ Assembly checks `question_holds` for the item before selecting tools, including 
 
 The session host can check both without a token.
 A tool outside `servedTools`, a skill the release lacks, a revoked release and an unknown model profile give a stored refusal.
+With `shippedSkillDigests`, new assemblies pin the build's digest for each skill selected from the release.
+A selected skill missing from that build gives a stored refusal and a message naming it.
 A stage of the validator reviews the finished change that `reviewed(itemId, traversalId)` names, and fails when there is none.
 For a `big` one each of the two reviewers gets a `focus` and its own task.
 A reviewer returning alone to an objection keeps that assignment and checks both concerns on the entire correction.
@@ -373,8 +384,18 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
   Silence leaves the window intact.
   Final timing clears it.
   A restart loses it.
+- The same private `output` channel accepts the latest scanned workspace command for a live execution.
+  Each snapshot replaces the last in memory and expires with the turn.
+  `readRunCommand(context, runId, output, clean)` checks the verified owner, the reservation and the fence before applying the API's scan to the answer.
+  A match hides this command even if later lines would pass.
+  Commands never enter agent messages or progress reports.
 - `readRunOutput(context, runId, output)` requires the verified owner's context. Both publication and reading check the live reservation and fence. An ended or replaced turn has no readable text. Show these untrusted statements as plain text with controls escaped. They prove nothing.
 - `readRunActivity(context, runId, activity)` takes a freshly authorized owner context and that same buffer. It reads the stored phase and fence on every call. Only a matching live reservation in `in_turn` can show observations. Without observations the answer has `absent` freshness and no rows.
+- `roundScope` reads a ticket's scope decision or sends one from the existing round design turn after three review objections.
+  It checks the live turn and its labels.
+  Writers and reviewers get the current decision verbatim from the tracker-backed reader.
+  A later owner decision takes precedence, and reviewers still block on real harm.
+  If the current decision cannot be read safely, the affected turn stops before sending its objective.
 - `split` sends a bounded ticket list from the private runner to the API after checking the live turn and its labels.
   The API allows up to 110 seconds for the tracker operation.
 - `timing` stores the final counts and times against the executed turn's lineage, even after replacement. The app can pass separate repositories as `observations` to isolate these questions from the other calls.
@@ -386,7 +407,7 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
   It defends against the agent, its container and web pages.
   A program that takes the port before the API does would receive the key, which is the same limit.
   A question and its answer each have at most 256 KiB.
-  Answers other than split results have ten seconds.
+  Answers other than split and round-scope results have ten seconds.
   A second `Host` is refused like a wrong one.
   Anything outside these questions is refused before the store is asked.
 - **Limit:** `policy` fails for an item with more than 5,000 pieces of evidence, because it reads all their labels.
@@ -394,6 +415,10 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 - A turn with bound messages gives `invalid_request` for `original`, because messages can't be delivered yet.
 
 ### Host activities
+
+`serveEnvironments` keeps a checked failure report in the private project host directory for the refused item.
+`environmentFailure` reads that untrusted text for the API.
+Another request for the same item clears the previous report.
 
 `reviewChanges` compares sealed Git objects in a temporary bare repository and returns changed files and line counts (from the conflicted tree when there is one) or proof that the new target preserved the change.
 It grants no approval.
@@ -429,7 +454,8 @@ The read-only researcher can also return a triage finding or a single test for t
   With `workspace.start` the clone begins at the commit of an earlier turn, taken from that turn's mirror, and the agent is told so.
   The change still counts from the base commit, and a turn that adds nothing to that start made none.
   When `workspace.nextWriter` is set, the repository check still records its result on the summary without prompting the first writer to repair a failure.
-  When `workspace.start.adoptable` is set, a clean checkout left at the starting commit checks that commit, reports no missing commit when it passes, and records a failure observation on the completed turn when uncommitted edits remain or the check fails.
+  When `workspace.start.adoptable` is explicitly false, the host verifies the owner's returned snapshot before showing it to the writer, who replaces the snapshot with the finished commit.
+  When `workspace.start.adoptable` is true, a clean checkout left at the starting commit checks that commit, reports no missing commit when it passes, and records a failure observation on the completed turn when uncommitted edits remain or the check fails.
   The first stage of a new round receives its reason at the beginning of its rules.
   On every third return to work, `rulesWithRoundHistory` from `./activities` asks the writer to diagnose the latest round ends and pick one next step before editing.
   Helpers receive their assigned work without these instructions.
@@ -445,8 +471,11 @@ The read-only researcher can also return a triage finding or a single test for t
   The host scans these patches before sharing them with the model.
   Missing evidence is named together in the prompt.
   The host scans the advice before adding it to the writer's objective and reports `round_design_failed` if the writer must diagnose the round on its own.
-  With `workspace.earlier` the host lays the stored diff of the preceding round over a writer's fresh clone as uncommitted changes, with conflict markers where it clashes, and the first turn is told so, with any quoted reviewer objection.
-  A diff that is gone or can't be laid down leaves the clean clone and omits the objection.
+  With `workspace.earlier` the host lays the finished change of the preceding round over a writer's fresh clone as uncommitted changes, with every conflict in it, and the first turn is told so, with any quoted reviewer objection.
+  With `earlier.merge` it takes that commit from its sealed local copy into `refs/factory/finished` and merges it from the commit it began with, without committing, so the resolution becomes one commit on the target.
+  It applies the stored diff instead when the copy is gone or the merge fails.
+  A diff that is gone or can't be laid down leaves the clean clone and gives the writer the reason, the private diff reference and any objection.
+  After a clash the round's rules name the resolution as the writer's only task.
   The run takes over `earlier.labels` when its assembly is stored.
   With `workspace.pushed` the host takes the last pushed commit from a sealed local copy into `refs/factory/last-pushed` without moving the checkout.
   The first turn points to the ref when the worker found fewer files in the carried change.
@@ -454,12 +483,43 @@ The read-only researcher can also return a triage finding or a single test for t
   Resolve repository IDs to local paths and approved hosts.
   Supply skill files as relative names, executable bits and bytes.
   Use the private content store for launch, since the run has no bound bearer yet.
+- With `machine`, the host prepares only writers with a workspace and no project environment image.
+  It refuses reviews and research before creating any run resources.
+  The `ready` result echoes the launch image digest even though the host skips image checks, network creation and container startup.
+  The prompt and the file tools name the run's real skills folder instead of the container's mount.
+  `machine.open` receives the workspace path, that skills folder, the attempt's private scratch folder and the proxy environment.
+  For a run with allowed hosts, the host requires a local proxy and passes its port to `open`.
+  The caller supplies an OS sandbox that enforces file access, sets a private `TMPDIR` and returns its command runtime and an ID.
+  To recover parked work, the host calls `machine.open` again with the same workspace, skills and scratch folders, the parked folder as `kept`, an empty environment and no proxy port.
+  Commands in both sandboxes may read the skills folder but never change it.
+  The reader has no network and read-only access to the workspace and parked folder.
+  It can write only in its own temporary folder.
+  The host accepts a capture only after the reader's `endAll` confirms its processes have ended.
+  If the read fails or times out, the host allows another 30 seconds for `open` to settle and `endAll` to confirm that the reader has stopped.
+  A rejected `open` makes the capture unusable.
+  If `open` stays pending or `endAll` fails to confirm the stop within that time, preparation fails with `machine_stop_failed` even for inherited work.
+  The host records the machine run in its cleanup plan before opening the sandbox.
+  It stops a finished writer through the sandbox runtime.
+  After closing the program and tools, cleanup calls `machine.end(scratch)` even if preparation failed or the host restarted.
+  The caller must find and end every process of the writer and its reader by the scratch path alone and return true only when none remain, including when none started.
+  Without that confirmation the host revokes the proxy grant but keeps the marker and folders for another try.
+  If recovery throws on startup, the host keeps the scratch folder whose operation ID matches the marker's filename, since it may be of a machine run.
+  Once the processes have ended, the host parks unfinished work under the same conditions as for a container.
+  Before removal it restores owner access to directories in the workspace and scratch folder without following symbolic links.
+  Stopping and cleanup make no container engine calls.
+  The host inventories machine agents without querying the container engine or reporting a container ID.
+  A missing container cannot interrupt a machine agent.
 - Provision returns the token hash.
   Control binds it to the project, fence and assembly.
   `binding(request)` must verify that complete binding against the live fence on every call.
   The proxy uses a separate random credential.
-  Only the proxy hash, assigned network address and host list enter its settings file.
-  The sandbox's proxy environment bypasses the proxy for local loopback addresses.
+  Only the proxy token digest, proxy address and host list enter its settings file.
+  The proxy environment bypasses the proxy for local loopback addresses.
+- Supply `proxy` with a `settingsFile` and either a `containerId` or a `port`.
+  The host connects a container proxy to the run's network and uses its address there on port 8080.
+  With a port, it publishes `127.0.0.1` and uses that port without attaching the proxy to a network.
+  Teardown revokes either grant and disconnects only a container proxy.
+  Building a project environment requires a container proxy.
 - `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies.
   For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented.
   The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence.
@@ -473,6 +533,7 @@ The read-only researcher can also return a triage finding or a single test for t
   A conversation that reached its length limit is forgotten while its workspace is kept for the replacement agent.
   Cleanup checks the saved directory identity before parking a workspace whose restoration was interrupted.
   A refusal before a session opens is handled in the same activity, after the old program has closed and its tool calls have ended.
+  If the refused program's output could not be read in full, or one of its tool calls could not be searched, a writer's turn ends instead, and its files are not continued.
   The runner log and live work status say which choice was made and why.
 - Supply private output sinks, the list of rotated secrets and a scanner. `facts` returns trusted failures, staged requests and outstanding waits. A normal end without a wait is a result. What a reviewer says after its last tool call is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff. The host scans it, gives it to `keepArtifact` and seals its digest in the journal. Anything else is no answer: the host reports `review_unanswered`, and the run still completes.
 - Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request.
@@ -487,38 +548,57 @@ The read-only researcher can also return a triage finding or a single test for t
   When a connector reports cumulative counts, its saved conversation includes the latest counters reported by that connector.
   Call `retryUsage()` during periodic cleanup to resume a pass stopped by an unavailable store.
   Permanently refused, unreadable and invalid records are reported with fixed codes and discarded.
+- Before the check below, the host looks for what `checkPush` would refuse as `protected_path` in the finished commit.
+  A finding gives the writer, also a helper, one correction turn of its own in the same session, with the rule and up to 20 files of each kind.
+  The names are scanned first, or the note says that they are withheld.
+  A commit from the correction turn of the next paragraph gets the same look, unless the writer has had this correction.
+  While commits stay refused, the factory check doesn't run, since it resets the workspace.
+  The correction counts only if it commits any new files left by the first go and leaves nothing uncommitted.
+  A writer who takes the refused commits back altogether ends without a commit.
+  The look decides nothing: `checkPush` still checks the last commit, also when the look failed or its time ended.
+  If `checkPush` then refuses it as `protected_path`, the turn is lost, and `report` gets the reason with the run and the scanned names.
+  The run's next attempt gets the same rule and names with its objective, also when it restores the conversation.
+  The host keeps at most eight of these notes in memory, and a restart loses them.
+  A run whose last fresh start ends that way fails with `protected_path`.
+  The workflow logs the run and the reason of every lost turn.
 - When a writer ends with a commit, `runChangeChecks` from `./activities/host` reads the root scripts from the pinned base revision and runs `pnpm run check:changed` if the base defines it.
-  Before that check can reset the workspace, or when the writer ends with a delegation request, the host looks for applied carried paths that are still staged, edited or untracked.
-  It gives the writer the usual correction in the same session and lists the paths after scanning them.
+  When an isolated writer finishes its assignment, the host looks for staged or untracked additions and for applied carried paths that are still dirty before running checks or accepting delegation.
+  It gives the writer a correction in the same session and lists the paths after scanning them.
   The writer can commit the remaining work or restore it.
-  If the carried paths are still dirty, the host reports the incomplete work and seals a normal completion without a change summary or delegation request, so the existing round restart carries the last finished diff again.
+  If those paths are still dirty, the host reports the incomplete work and cleanup parks the workspace for recovery.
+  For a helper, the host validates any commit against its assigned paths and includes a notice about the remaining files in the report the closing writer reads.
+  For other writers, the host seals a normal completion without a change summary or delegation request, and a later round can still carry the last finished diff.
   The command runs for up to ten minutes in a fresh home in the writer's sandbox, on the finished commit with ignored files kept and `BASE` set to the pinned revision.
   It applies the same loopback proxy bypass to checks in existing sandboxes.
   The root scripts used during the check come from the base, including scripts called by `check:changed`.
   The summary's `checks` records how the command ended.
-  For a nonzero exit it also carries up to 20 lines and 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
-  The retained output prefers lines naming failed tests and check steps.
+  For a nonzero exit it also carries up to 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
+  The host sets `BUN_OPTIONS` so that `bun test` also writes its JUnit report, and collects the reports of all runs in the check.
+  Each check collects them through a pipe in a new private folder in the run's temporary folder and deletes that folder before the writer goes on, also when the check, the collection or a scan fails.
+  The pipe leads to the host over the command's error stream, so the check writes no report file that a process left by a test could move or link.
+  If a test moved, filled or replaced the pipe or its folder, reports can be missing and the check's verdict stands.
+  If the folder can't be deleted, the host reports `check_report_not_deleted`, keeps the finished commit and gives the writer no further turn in that sandbox.
+  From them it takes the first failed tests, each with its name and the first line of its message, and the number of the others.
+  The report says only that a test timed out, so the limit comes from the result line in the output that has the same name and measured time.
+  Without such a line the text says that the output doesn't give the limit.
+  Nothing else in the output names a failed test or gives a message, because a test can print anything.
+  If the runs count more failed tests than the reports name, the text gives the number that no report names.
+  Reports that are incomplete or mixed name nothing, and if the report can't be set up, the check still runs.
+  The writer and the summary get the same text about failed tests, and a sentence in it says what is left out.
+  Below it the summary keeps up to 20 last lines of the output, as far as they fit.
+  If failed tests are named and the output is at most 260 KiB long, only its line about failed steps follows.
+  The host scans what each part was cut from, and then the note to the writer, the stored output and its form in the status, each exactly as it is shown.
+  One finding withholds the output from all of them.
+  The summary is scanned as it is stored when the commit is sealed, and a finding there keeps the output out of storage and the status.
   The result is evidence of mistakes in a workspace the writer also controlled.
-  A nonzero exit gives the writer one correction turn in the same session, with up to 4 KB of scanned output framed as untrusted data.
+  A nonzero exit gives the writer one correction turn in the same session, with the same text about failed tests and by the same rule up to 4 KB of the end of the output, framed as untrusted data.
+  A file correction can precede or follow that check correction when both are needed.
   Without a clean scan the note says that the output is withheld.
   The host checks a new finished commit from that turn and otherwise keeps the first commit and result.
   Both end five minutes before the turn's time limit so the host can still seal the commit.
   `previousCheckFailure` from `./activities` frames the scanned output from the previous sealed summary for the new round's writer, using the output's digest so a retry gives the same frame.
   The note withholds the output if the summary or an earlier change in its lineage has sensitive labels.
   A summary that is stored already keeps its first `checks`.
-- Before it stops the sandbox, the host looks for what `checkPush` would refuse as `protected_path` in the finished commit.
-  A finding gives the writer, also a helper, one correction turn of its own in the same session, with the rule and up to 20 files of each kind.
-  The names pass the exact and pattern scans first, or the note says that they are withheld.
-  A writer who takes the refused commits back and leaves no edits ends without a commit.
-  The look decides nothing: `checkPush` still checks the last commit.
-  The host stops waiting for the look when the time for corrections ends.
-  It comes before each factory check, which resets the workspace and so doesn't run on refused commits.
-  After a look that failed, the factory check runs only if the workspace has no uncommitted edits, and otherwise counts as not finished.
-  If `checkPush` refuses a commit that still breaks these rules, `report` gets its reason with the run and the scanned names, and the turn is lost.
-  That reason is `out_of_scope` for a helper whose link also leaves its paths.
-  A writer's workspace is then parked for the next attempt like other interrupted work.
-  A run whose last fresh start ends that way fails with `protected_path`.
-  The workflow logs the run and the reason of every lost turn.
 - With `ask`, the host also takes one quick look at the first finished commit of a writer who works on the whole ticket: a small model gets the ticket, the added source lines without tests and generated files, the folders touched and the diff, and says whether the change is more than the ticket needs. A "yes" names at most three places, which go to the writer in the same second go, so it uses none of the item's returns. The look takes at most two minutes. If it fails, or a scan withholds its text, `report` gets `lean_look_failed` and the commit goes on unchanged. Its tokens are not in the turn's usage.
 - On a changed result the host closes the tools, stops the sandbox and calls `checkPush` with the policy for that exact head. `stage` stores the summary, diff and private mirror location by journal ID. The mirror gets to that location just before the turn is sealed, so a turn that ends any other way leaves none. A summary without a completed journal names no mirror. The seal covers the summary digest. Unchanged work produces no mirror. **`removeEndedMirrors` removes the mirror after the item has ended.** Session teardown removes the disposable clone and preserves the mirror and journal.
 - Optional `tracing` hooks register the proxy token, run token and digest for local redaction until attempt cleanup. Only a new execution starts a trace. Hooks receive turn identities, provider and model, and a success or failure indication. They must return immediately. The host never hands them the execution function.
@@ -528,12 +608,35 @@ The read-only researcher can also return a triage finding or a single test for t
 - Only a recorded stall leaves a note for the next attempt at the same starting revision. The host keeps at most eight entries in memory. A restart loses them. Incomplete or late capture reports `progress_capture_failed` and leaves only the reason and a warning that changes could not be kept.
 - A clean patch goes into the new workspace as uncommitted changes. A failed apply reports `progress_apply_failed` and the attempt starts without those changes. After an interrupted apply the host resets and checks the tree first. If it cannot confirm a clean start, preparation fails with the same code.
 - Interrupted writer work is parked by run and assignment, with its starting revision in the member name.
-  The host reads only files with Git metadata from the fresh clone and scans the patch, literal paths and changed blobs before restoration.
+  The host uses the fresh clone's Git configuration and checks the parked index for staged additions.
+  If a staged addition differs from its working copy, the host retains both versions in the original workspace because the handoff carries one tree.
+  The host scans the patch, literal paths and changed blobs before restoration.
   The host verifies the applied patch against the captured tree, or restores from the tree and leaves overlaps with a moved target as unmerged index entries.
-  If recovery cannot be verified, preparation fails and the kept workspace stays for a later attempt.
+  A run without kept work of its own takes the newest that another run of the same assignment left, whichever provider that run had.
+  A writer that ends normally without a commit of its own leaves its files in the same way.
+  A run in which a protected value was seen keeps no work, also if the host crashes right after.
+  Everything in a writer's request to the workspace tools is searched before it is answered, also its ID, a repeated name and what no tool would accept.
+  A protected value in it ends the turn with `protected_value_shown`, except for the login of the run's own proxy.
+  A call whose text could not be searched still runs, and one that could not be read, or is not valid UTF-8, is refused, but after either no later agent takes the work over.
+  The search also covers the text that a connector tells as `dropped`, which is never stored and which no answer and no live view contains.
+  If the output ended with something that could not be read, or could not be searched in full, no later agent takes the work over, not even one of the same run.
+  This also holds after a stop or a silence, and for a stream without its last event.
+  The folder stays until the item ends, the log names it, and the status of the next agent says that it started from the last finished change.
+  Work that a crash of the host cut off stays with its own run, and no other run takes it.
+  If the reader's stop cannot be confirmed, preparation fails with `machine_stop_failed` and the kept workspace stays in place, even for inherited work.
+  If a handoff exceeds the size limit, the host sets the work aside until the item ends and the run starts without those edits.
+  For other recovery failures, the run's own work stays for a later attempt and preparation fails.
+  If the work came from another run, the host sets it aside until the item ends and the run starts without those edits.
+  The writer's objective gives the reason and location of the latest retained copy for each reason in its run.
+  Older copies move aside using the existing kept-work storage.
   The host records the verified replacement before retiring the kept workspace.
   The runner can still remove kept work from ended runs.
-- `report(code, next)` gives the owner fixed advice for an unreadable program, a failed probe, a missing or refused login, or a plan limit during a turn. It never includes program output.
+- For an owner takeover, `savedConversationId` returns the run's native conversation ID only when the kept folder's device and inode match the saved workspace.
+  A missing or unreadable record or folder gives no ID.
+  The offline operator requests strict reads to distinguish an unreadable checkpoint from a missing one.
+- `report(code, next)` gives the owner fixed advice for an unreadable program, a failed probe, a missing or refused login, or a plan limit during a turn.
+  It also names the fixed code of output that the connector doesn't know or can't read.
+  It never includes program output.
 - `report` also receives fixed cleanup and missing-commit codes. A cleanup step that takes more than two minutes reports `cleanup_pending` and keeps the host occupied. The host retries failed program and view closes with their original handles while the worker lives. It empties the folders only after the agent’s container is known to be gone. The network and folders stay for a retry if inventory, removal or emptying failed. If a restarted worker finds the network gone, it makes it again to empty the folders. A completed turn keeps its result when its cleanup fails: the next provision or teardown tries again. Startup retries interrupted cleanup by operation ID. An attempt whose worker was killed before its token existed can be provisioned again, after a new check. Once a token was issued or teardown confirmed absence, even a delayed provision needs a new fence. `turn_lost` names every loss of a turn, `attempt_superseded` as its reason included. A run keeps its slot on the host until its teardown, also while it waits. When all slots are taken, another run gets `host_busy`, and its teardown answers `absent`. A sealed turn can be read again without dispatch.
 
 ### Live text
@@ -557,6 +660,35 @@ Missing, failed or late scans stop release.
 **Limit:** a fragment already shown before another message completes a secret cannot be recalled.
 
 One scan runs at a time beside the turn, with five seconds for each message and room for eight waiting messages. A full queue drops the newest message and marks a gap. Its text still counts in later scans. The turn never waits for this view and a failed observation cannot fail it. The independent final transcript check still applies.
+
+### Live commands
+
+The host observes the workspace `run` command, including a review's requested Git diff.
+File helpers, review preparation and cleanup commands are private to the host.
+Only the latest command can send a changed snapshot, at most once per second.
+The host checks the original command and the latest output with the same exact and pattern scans as live messages.
+The output scan includes up to 64 KiB before the last 8 KiB, and only deeply indented base64 lines can exceed that margin of 16 times the maximum protected value length.
+The host checks the displayed text again after replacing controls and shortening it to one command line and up to 20 output lines.
+Only complete lines appear while running.
+A normal exit completes the last line too, showing its tail if the line alone exceeds 8 KiB.
+As with any streamed text, a fragment shorter than 16 characters can appear while a value is still being written.
+A match withholds both texts for that command, and a failed or missing scan makes them unavailable after at most five seconds.
+Neither affects the independent tool answer or starts containment.
+A lost update, a newer command or the end of the turn can leave a command or its exit unseen.
+
+For each live command the host samples CPU time and bytes written at the start and every 30 seconds.
+The machine runtime must supply `usage` to report the run's CPU time in hundredths of a second including reaped children, and bytes written.
+With `usage` the host takes one reading at a time and ignores any result arriving after the watch closes.
+Without it the host starts a Node monitor in the sandbox that reports the keeper's starting counters and then the totals for the command and its descendants.
+Those totals include work the keeper collects from reaped orphans and exclude the monitor itself.
+The host counts elapsed monotonic time between readings when CPU use rose by less than 0.3 seconds and there were no writes or command output.
+Activity resets `idleMs` to zero.
+An unreadable reading or a gap of 35 seconds makes `idleMs` unknown and absent until a fresh interval can be measured.
+The command never waits for a reading.
+The same sweep ends the command and any in-sandbox monitor, and the host must confirm that both have ended before another command can run.
+If the host cannot follow either to its end, it stops the container.
+After five idle minutes the host ends the command with reason `idle` and tells the agent why even when the scan withholds the output.
+The turn and workspace continue.
 
 ### Output checks
 
@@ -599,7 +731,11 @@ A clash still returns the conflicting files.
 
 `serveWorkspaceTools({ runtime, containerId, scope, token, scan, review })` returns `{ url, names, identicalFailures, endCalls, close }`.
 By default it serves `read_file`, `write_file`, `edit_file`, `search` and `run`.
-The description of `run` names the optional `hosts` that the container's network allows, or says that there is no network.
+The description of `run` names the allowed hosts, describes public internet access for `hosts: "any"`, or says that there is no network.
+Only with `hosts: "any"` does `run` use Node in the sandbox to ask the run's proxy for recent refusals after a command.
+The request has two seconds and a failed lookup adds nothing to the answer.
+Host names can come from the command, so up to 20 scanned lines appear in their own untrusted frame under the fixed heading `Proxy refusals`.
+The command keeps its full 40,000-byte output budget.
 With `review: { baseRevision, headRevision }` it lists and accepts only `read_file`, `search` and `run`.
 Then `run` calls Git directly with the pinned revisions and accepts only `git diff BASE HEAD`, `git diff --stat BASE HEAD` and `git diff BASE HEAD -- PATH`.
 A later review uses `fullBaseRevision` only for generated file attributes.
@@ -624,13 +760,19 @@ The agent's CLI on the host has no other way to act.
   The sandbox program opens each path before checking the open descriptor through `/proc/self/fd`.
   Without it the program may check resolved names only when the caller sets `osSandboxed` to confirm that the operating system enforces the same limits even if a path changes.
 - **One call at a time.** When a command ends, reaches its time limit or is cancelled, every process in the container but its first is killed. If that fails or isn't confirmed, or the command can't be followed to its end, the container is stopped, and each later call says so. A closed connection, a cancel notice and `close()` cancel. If the container could not be stopped, `close()` returns `container_not_stopped`, and the caller must remove it by force.
-- **Limits:** 40,000 bytes shown of each output, 1 MiB for a file, 64 MiB written by a command, 30 seconds for a file tool, 120 seconds for a command unless it asks for up to an hour. An answer says when it is cut.
+- **Limits:** 40,000 bytes shown of each output, 1 MiB for a file, 64 MiB written by a command and 30 seconds for a file tool.
+  The agent can ask for a time limit of up to an hour on a command.
+  Otherwise a working command can continue until the turn ends.
+  An answer says when it is cut.
 - **Output** passes `scan` whole, with a margin around each cut, before it leaves the host. Anything but a clean scan withholds it. It is framed as untrusted under a random number. The caller's `scan` also starts containment. An answer with a protected value also ends the turn as failed with `protected_value_shown`, because the agent has the value in its container and could commit it in another form. The same holds for the agent's own text, its commits and the result. The journal says so even after a stop, and a journal read waits until a running turn has ended and its last record is written, but not until its sandbox is cleared away. One value is an exception: the login for the run's own proxy is in the container's environment, so it is only withheld. The search goes on after a match, so that login can't hide another value. A turn ends only when every tool request is done, also one whose client is gone, and a value found by then decides how it ends. The margin is 256 KiB, which covers every encoding the scan undoes, with one exception: a value in base64 lines with so much indentation that it is longer than the margin. Across a cut, a part of it can be shown.
 - Not offered: more than one call at a time, processes that outlive their command, images and other binary files.
 
 `canAbandonTurn(root, turn, lineage)` checks the host after the run workflow closes. It returns false while cleanup is pending or when an attempt sealed a completion or limit. An unreadable journal rejects the check.
 
 `removeMirrors(root, journalIds)` deletes the Git mirrors of these turns at `<root>/<journalId>.git`. The host itself calls it for a turn that is lost. For an ended item, call it on the host after the item's workflow has closed, because a push can read a mirror until then. It can be repeated, and it refuses a name that could lead out of the folder. The root itself is trusted: it is a private folder of the owner, and a link in its place is followed.
+
+`savedChanges(root, projectId, runs)` verifies the on-disk journals and returns the sealed mirror revisions for the specified project and runs.
+The offline operator uses these revisions to restore finished work before runner cleanup.
 
 `removeEndedMirrors(root, ended)` does this for every mirror in the folder whose item has ended, as `ended` says of its run. A mirror without a whole journal stays, and is returned, because nothing says whose it is.
 

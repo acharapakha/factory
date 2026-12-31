@@ -146,7 +146,9 @@ export async function workTiming(context: ProjectContext, itemId: string): Promi
   // Only old dead starts count as undelivered. A pending start is still received.
   const refused =
     intake.record.disposition === "dismissed" ? intake.record.rejectionRef : intake.undelivered && START_NOT_DELIVERED;
-  const status = item?.takenOverAt ? "taken_over" : (item?.status ?? (refused ? "failed" : "received"));
+  const status = item?.takenOverAt
+    ? "taken_over"
+    : (item?.status ?? (refused === "environment_refused" ? "cancelled" : refused ? "failed" : "received"));
   return divideTiming(
     rows,
     {

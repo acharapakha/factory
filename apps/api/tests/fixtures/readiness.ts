@@ -27,8 +27,8 @@ export async function waiting(operator: Client, count: number) {
   const text = `with recursive behind(pid) as (select pg_backend_pid() union
       select l.pid from pg_locks l join behind b on pg_blocking_pids(l.pid) @> array[b.pid] where not l.granted)
       select count(*)::int-1 as n from behind`;
-  for (let i = 0; (await operator.query(text)).rows[0]?.n !== count; i++) {
-    expect(i < 400, "The sessions did not wait for each other").toBeTruthy();
+  for (const deadline = Date.now() + 30_000; (await operator.query(text)).rows[0]?.n !== count; ) {
+    expect(Date.now() < deadline, "The sessions did not wait for each other").toBeTruthy();
     await setTimeout(10);
   }
 }

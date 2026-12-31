@@ -43,6 +43,28 @@ export function criticalPathsIn(setting = "[]"): readonly string[] {
   return paths;
 }
 
+export function internetOf({ internet = "listed" }: Record<string, unknown>) {
+  return internet === "open" || internet === "listed" ? internet : undefined;
+}
+
+/** The owner may grant a named npm HTTPS endpoint and a separate credential reference. */
+export function npmRegistryOf(value: unknown) {
+  if (!mapping(value) || Object.keys(value).length !== 3) return;
+  const { url, credential, privateNetwork } = value;
+  const host =
+    typeof url === "string" && /^https:\/\/([a-z0-9.-]+)(?:\/(?:[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*\/)*)?$/.exec(url)?.[1];
+  if (
+    typeof url !== "string" ||
+    !isAllowedHost(host) ||
+    host === "npm.proxy.invalid" ||
+    typeof credential !== "string" ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(credential) ||
+    typeof privateNetwork !== "boolean"
+  )
+    return;
+  return { url: url.endsWith("/") ? url : `${url}/`, credential, privateNetwork };
+}
+
 /** The same hostname grammar as the runner and proxy. */
 export const isAllowedHost = (name: unknown): name is string =>
   typeof name === "string" &&

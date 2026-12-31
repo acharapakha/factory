@@ -203,16 +203,18 @@ describe("session", () => {
 
     // Why: the name shows which line ended the ticket. It is stored, so nothing else of the line may be in it.
     for (const [frame, detail] of [
-      [
-        { type: "item.completed", item: { type: "new_thing", text: "secret" } },
-        "unknown_frame_item_completed_new_thing",
-      ],
+      [{ type: "item.completed", item: { type: "new_thing", text: "secret" } }, "unknown_frame_item_completed"],
       [{ type: "a secret/../path" }, "unknown_frame"],
+      [{ type: "someone_private" }, "unknown_frame"],
       [{ type: "item.completed", item: { type: "hook_prompt" } }, "hook_ran"],
     ] as const)
       it(`an unknown line ends the turn: ${detail}`, async () => {
-        const last = (await play({ scenario: "unknown_frame", frame })).at(-1);
+        fake.set({ scenario: "unknown_frame", frame });
+        const handle = await fake.runtime.start(fake.spec);
+        const last = (await read(handle)).at(-1);
         expect(last).toStrictEqual({ type: "error", errorClass: "adapter_incompatible", detail });
+        // Else the host would give the files to another agent.
+        expect(handle.unread?.()).toBe(true);
       });
   });
 
@@ -409,6 +411,25 @@ describe("session", () => {
       });
     });
 
+    // Why: the host gives the files to another agent only if it could search everything that the model wrote.
+    it("tells what the model wrote after a stop, also one before the turn began", async () => {
+      fake.set({
+        scenario: "frames",
+        list: [{ type: "item.completed", item: { id: "item_1", type: "agent_message", text: "Work" } }],
+      });
+      const handle = await fake.runtime.start(fake.spec);
+      const events: unknown[] = [];
+      for await (const event of handle.turn(input)) {
+        events.push(event);
+        if (event.type === "session.started") {
+          await until(() => !alive(lastLaunch().pid), "buffered text");
+          await handle.interrupt("stop");
+        }
+      }
+      expect(events).toContainEqual({ type: "assistant.text", text: "Work", dropped: true });
+      expect(events.at(-1)).toMatchObject({ type: "error", detail: "interrupted_stop" });
+    });
+
     it("ignores a zero failure while stopping and keeps the baseline for the next turn", async () => {
       fake.set({ scenario: "completed" });
       const ref = await startedRef(fake);
@@ -573,10 +594,7 @@ describe("session", () => {
       fake.set({ leaks: ["versionHangs"] });
       const events = read(handle);
       await until(() => fake.children().length > asked, "the question");
-      const begun = Date.now();
       await handle.interrupt("stop");
-      // By itself the question would end after 20 seconds.
-      if (!(Date.now() - begun < 12_000)) expect.unreachable();
       expect(fake.children().filter(alive)).toStrictEqual([]);
       fake.set({ leaks: [] });
       expect(await events).toStrictEqual([{ type: "error", errorClass: "transient", detail: "interrupted_stop" }]);

@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { isAbsolute } from "node:path";
+import { type NpmRegistry, npmHost } from "./npm.ts";
 
 export interface Run {
   readonly file: string;
@@ -8,7 +9,8 @@ export interface Run {
   readonly tokenSha256: Buffer;
   /** This proxy's own address on the run's network. A connection that arrived elsewhere isn't the run's. */
   readonly proxyAddress: string;
-  readonly hosts: ReadonlySet<string>;
+  readonly hosts: ReadonlySet<string> | "any";
+  readonly npmRegistry?: NpmRegistry;
 }
 
 /** A full lower-case DNS name with a letter in its last label, so never an address and never a pattern. */
@@ -20,17 +22,46 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const hasOnly = (value: Record<string, unknown>, keys: readonly string[]) =>
   Object.keys(value).sort().join() === [...keys].sort().join();
 
+function readRegistry(value: unknown): NpmRegistry {
+  if (!isRecord(value) || !hasOnly(value, ["url", "credential", "privateNetwork"])) throw new Error("npmRegistry");
+  const { url, credential, privateNetwork } = value;
+  const host =
+    typeof url === "string" && /^https:\/\/([a-z0-9.-]+)(?:\/(?:[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*\/)*)?$/.exec(url)?.[1];
+  if (
+    typeof url !== "string" ||
+    !host ||
+    !isHostName(host) ||
+    host === npmHost ||
+    typeof credential !== "string" ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(credential) ||
+    typeof privateNetwork !== "boolean"
+  )
+    throw new Error("npmRegistry");
+  return { url: url.endsWith("/") ? url : `${url}/`, credential, privateNetwork };
+}
+
 function readRun(value: unknown, file: string): Run {
-  if (!isRecord(value) || !hasOnly(value, ["tokenSha256", "proxyAddress", "hosts"])) throw new Error("run");
+  if (
+    !isRecord(value) ||
+    !hasOnly(value, ["tokenSha256", "proxyAddress", "hosts", ...("npmRegistry" in value ? ["npmRegistry"] : [])])
+  )
+    throw new Error("run");
   const { tokenSha256, proxyAddress, hosts } = value;
   if (typeof tokenSha256 !== "string" || !/^[a-f0-9]{64}$/.test(tokenSha256)) throw new Error("tokenSha256");
   if (typeof proxyAddress !== "string" || !isIPv4(proxyAddress)) throw new Error("proxyAddress");
+  const run = {
+    file,
+    tokenSha256: Buffer.from(tokenSha256, "hex"),
+    proxyAddress,
+    ...("npmRegistry" in value && { npmRegistry: readRegistry(value.npmRegistry) }),
+  };
+  if (hosts === "any") return { ...run, hosts };
   if (!Array.isArray(hosts)) throw new Error("hosts");
   const names = hosts.map((host: unknown) => {
     if (typeof host !== "string" || !isHostName(host)) throw new Error("hosts");
     return host;
   });
-  return { file, tokenSha256: Buffer.from(tokenSha256, "hex"), proxyAddress, hosts: new Set(names) };
+  return { ...run, hosts: new Set(names) };
 }
 
 /** Throws on anything it doesn't know, so a mistake in the settings never opens a way out. */

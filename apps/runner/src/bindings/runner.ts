@@ -9,6 +9,7 @@ import {
   validateSettingsPatchForUser,
 } from "@acharapakha/factory-contracts";
 import { type ActivityName, activities as declared } from "@acharapakha/factory-contracts/temporal";
+import { type ProjectEnvironment, projectEnvironment } from "@acharapakha/factory-features/projects/activities/host";
 import {
   assertNamespaceMode,
   NAMESPACE_MODE_PER_PROJECT,
@@ -38,6 +39,8 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_AGY_PROGRAM",
   "FACTORY_DATA_ROOT",
   "FACTORY_DOCKER_SOCKET",
+  "FACTORY_ENVIRONMENT",
+  "FACTORY_HAND_BACK_TRIAL",
   "FACTORY_HELPERS",
   "FACTORY_HOST_ID",
   "FACTORY_MCP_URL",
@@ -49,6 +52,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_PROJECT_FILE",
   "FACTORY_PROJECTS",
   "FACTORY_PROXY_ID_FILE",
+  "FACTORY_PROXY_PORT_FILE",
   "FACTORY_PROXY_SETTINGS",
   "FACTORY_RUNNER_KEY_FILE",
   "FACTORY_RUNNER_URL",
@@ -79,6 +83,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
 ]);
 
 export interface RunnerShellConfig {
+  readonly held?: boolean;
   readonly hostId: string;
   readonly temporalAddress: string;
   readonly namespaceMode: SupportedNamespaceMode;
@@ -94,6 +99,7 @@ export interface HostSettings {
   readonly scanner: string;
   readonly traces?: { build: string; url: string };
   readonly helpers: boolean;
+  readonly environment?: ProjectEnvironment;
   /** The user's own folder, with the own skills of a run. */
   readonly ownRoot?: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
@@ -109,6 +115,7 @@ export interface HostSettings {
   readonly proxy?: {
     readonly hosts: readonly string[];
     readonly idFile: string;
+    readonly portFile?: string;
     readonly settingsFile: string;
     readonly projectFile?: string;
   };
@@ -175,7 +182,20 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   const image = setting("FACTORY_SANDBOX_IMAGE");
   if (!/^[\w./:-]+@sha256:[a-f0-9]{64}$/.test(image))
     throw new Error("FACTORY_SANDBOX_IMAGE must name the image by digest: <name>@sha256:<digest>");
+  let raw: unknown;
+  if (env.FACTORY_ENVIRONMENT !== undefined) {
+    try {
+      raw = JSON.parse(env.FACTORY_ENVIRONMENT);
+    } catch {
+      throw new Error("Invalid FACTORY_ENVIRONMENT");
+    }
+  }
+  const environment = projectEnvironment(raw);
+  if (typeof environment === "string") throw new Error(environment);
   const hosts = allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "");
+  const portFile = env.FACTORY_PROXY_PORT_FILE === undefined ? undefined : path("FACTORY_PROXY_PORT_FILE");
+  const proxy =
+    hosts.length > 0 || portFile || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS || env.FACTORY_PROJECT_FILE;
   const build = env.FACTORY_WORKFLOW_BUILD;
   const url = env.FACTORY_OTLP_TRACES_URL;
   const port = url && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/v1\/traces$/.exec(url)?.[1];
@@ -189,6 +209,7 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     image,
     scanner: path("FACTORY_SCANNER"),
     ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
+    ...(environment && { environment }),
     helpers: env.FACTORY_HELPERS === "on",
     ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: path("FACTORY_OWN_ROOT") }),
     profiles,
@@ -198,10 +219,11 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     toolsUrl: setting("FACTORY_MCP_URL"),
     live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
     accountFile: path("FACTORY_ACCOUNT_FILE"),
-    ...((hosts.length > 0 || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS || env.FACTORY_PROJECT_FILE) && {
+    ...(proxy && {
       proxy: {
         hosts,
         idFile: path("FACTORY_PROXY_ID_FILE"),
+        ...(portFile && { portFile }),
         settingsFile: path("FACTORY_PROXY_SETTINGS"),
         ...(env.FACTORY_PROJECT_FILE && { projectFile: path("FACTORY_PROJECT_FILE") }),
       },
@@ -222,10 +244,13 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
   if (raw === undefined) {
     if (projectIds.length > 1 && allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "").length > 0)
       throw new Error("FACTORY_ALLOWED_HOSTS is for one project. Give each project its hosts in FACTORY_PROJECT_HOSTS");
+    if (projectIds.length !== 1 && env.FACTORY_ENVIRONMENT !== undefined)
+      throw new Error("FACTORY_ENVIRONMENT is for one project. Use FACTORY_PROJECT_HOSTS.");
     return parseHostSettings(env);
   }
   const invalid = new Error("Invalid FACTORY_PROJECT_HOSTS");
   const shared = [
+    "FACTORY_ENVIRONMENT",
     "FACTORY_PROFILES",
     "FACTORY_ALLOWED_HOSTS",
     // One switch for all would give some projects other tools than their release names.
@@ -242,7 +267,12 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
   const projects = new Map<ProjectId, HostSettings>();
   for (const id of projectIds) {
     const entry = input[id];
-    if (!formats.uuid(id) || !record(entry) || Object.keys(entry).length !== 2) throw invalid;
+    if (
+      !formats.uuid(id) ||
+      !record(entry) ||
+      Object.keys(entry).some((k) => !["profiles", "allowedHosts", "environment"].includes(k))
+    )
+      throw invalid;
     const { profiles, allowedHosts } = entry;
     if (
       !record(profiles) ||
@@ -254,6 +284,7 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
       id,
       parseHostSettings({
         ...env,
+        ...(entry.environment !== undefined && { FACTORY_ENVIRONMENT: JSON.stringify(entry.environment) }),
         FACTORY_PROFILES: JSON.stringify(profiles),
         FACTORY_ALLOWED_HOSTS: allowedHosts.join(","),
       }),
@@ -293,7 +324,7 @@ export function parseRunnerConfig(env: Readonly<Record<string, string | undefine
   for (const projectId of projectIds) {
     projectNamespace(projectId);
   }
-  return { hostId, temporalAddress, namespaceMode, projectIds };
+  return { hostId, temporalAddress, namespaceMode, projectIds, held: env.FACTORY_HAND_BACK_TRIAL === "1" };
 }
 
 const isActivity = (name: string): name is ActivityName => Object.hasOwn(declared, name);
@@ -326,7 +357,18 @@ async function hostRegistrations(
     settings,
     report,
     (host, id) =>
-      openSessionHost(host, id, config.hostId, report, checks, lifetime, tracing, dependencies.session, ownProviders),
+      openSessionHost(
+        host,
+        id,
+        config.hostId,
+        report,
+        checks,
+        lifetime,
+        tracing,
+        dependencies.session,
+        ownProviders,
+        config.held,
+      ),
     undefined,
     dependencies.wait,
   );
@@ -388,16 +430,25 @@ export async function runRunner(
 ) {
   await using lifetime = new AsyncDisposableStack();
   const checks = await checkReports(settings.live, config.projectIds, report);
-  const { stop, connected } = reporting(checks);
+  const { stop: withdraw, connected } = reporting(checks);
+  const hosts: (() => Promise<void>)[] = [];
+  let recorded: Promise<unknown> | undefined;
+  const stop = () => {
+    void withdraw();
+    recorded ??= Promise.allSettled(hosts.map((notify) => notify()));
+  };
   try {
-    const registrations = await hostRegistrations(config, settings, report, checks, lifetime, dependencies);
+    const registrations = await hostRegistrations(config, settings, report, checks, lifetime, {
+      ...dependencies,
+      session: { ...dependencies.session, onStop: (notify) => hosts.push(notify) },
+    });
     const served = registrations.map(({ projectId }) => projectId);
     // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     await (dependencies.workers ?? runWorkers)(
       config.temporalAddress,
-      { namespaceMode: config.namespaceMode, registrations },
+      { namespaceMode: config.namespaceMode, registrations, held: config.held ?? false },
       () => {
         connected(served, () => ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`));
       },
@@ -405,7 +456,7 @@ export async function runRunner(
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
-    await stop();
+    await Promise.all([withdraw(), recorded]);
   }
 }
 

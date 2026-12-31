@@ -9,7 +9,6 @@ import {
   statusSentence,
 } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
-import { versionLine } from "./commands.ts";
 import { criticalOf } from "./critical.ts";
 import type { Outcome, Verb } from "./index.ts";
 import { summary } from "./status-text.ts";
@@ -53,7 +52,7 @@ async function openRequests({ client, operations }: Scope, project: string | und
 type Row = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 
 async function allWork({ client }: Scope, call: CallOptions) {
-  // Starts are newest first. Even a page of ended items can have an older writer behind it.
+  // Later pages can contain ended work that still needs attention.
   const rows: Row[] = [];
   let cursor: string | undefined;
   do {
@@ -111,7 +110,6 @@ async function openSteps({ client }: Scope, call: CallOptions) {
 }
 
 function nothingWaits(data: object): boolean {
-  if ("newVersion" in data) return false;
   const { approvals, questions, steps, stopped, retries, stalled, unknown } = data as Record<
     "approvals" | "questions" | "steps" | "stopped" | "retries" | "stalled" | "unknown",
     readonly unknown[]
@@ -144,8 +142,14 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
       }
       // One read of the work for each look, for the questions and for what is stopped.
       let pages: Promise<Row[]> | undefined;
+      let openOmitted = false;
       const work = () => {
-        pages ??= allWork(scope, call);
+        pages ??= allWork(scope, {
+          ...call,
+          onWorkListOpenCount: (shown, total) => {
+            openOmitted ||= total > shown;
+          },
+        });
         return pages;
       };
       const asked = part("questions", ["ListWork", "GetWriterConversation"], async () =>
@@ -178,7 +182,12 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
         if (progress.waitsFor?.kind === "plan_publication") {
           const { now, next, action } = statusSentence(facts, clock);
           if (!action && work.status === "running") retries.push({ itemId, ticket: ticket.key, now, next });
-        } else if (retry || progress.waitsFor?.kind === "workflow_missing") {
+        } else if (
+          retry ||
+          progress.waitsFor?.kind === "workflow_missing" ||
+          (progress.waitsFor?.kind === "standstill" &&
+            (progress.waitsFor.reason === "answer" || progress.waitsFor.reason === "restart"))
+        ) {
           const { now, next } = statusSentence(facts, clock);
           retries.push({ itemId, ticket: ticket.key, now, next });
         } else {
@@ -186,7 +195,7 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
           if (entry) stalled.push({ itemId, ticket: ticket.key, ...entry });
         }
       }
-      const more = approvals.more || questions.more || steps.more;
+      const more = approvals.more || questions.more || steps.more || openOmitted;
       const lines = [
         ...approvals.found.flatMap(({ approvalId, itemId, title, critical, ownerDecides }) => [
           `Approval ${approvalId}${itemId ? ` of ${itemId}` : ""}: ${quoted(title)}. Critical: ${critical}`,
@@ -208,9 +217,6 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
           `  See what to do: ${commandLine(project, "status", itemId)}`,
         ]),
       ];
-      const notice = await scope.version();
-      const due = notice?.state === "due" ? notice : undefined;
-      if (due) lines.push(versionLine(due));
       const end = [
         ...(unknown.length ? [`Unknown, because it can't be read: ${unknown.sort().join(", ")}.`] : []),
         ...(more ? ["There may be more than is shown."] : []),
@@ -218,7 +224,6 @@ export function waitingVerb(commands: ReturnType<typeof createCommands>): Verb {
       return {
         status: "ok",
         data: {
-          ...(due && { newVersion: due }),
           approvals: approvals.found,
           questions: questions.found,
           steps: steps.found,

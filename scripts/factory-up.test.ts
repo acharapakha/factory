@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { EventEmitter } from "node:events";
 import {
   chmodSync,
   copyFileSync,
@@ -10,13 +11,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
 import { closeFixtures } from "../apps/api/tests/fixtures/folder.ts";
 import { service } from "../apps/api/tests/fixtures/http.ts";
 import { admissionVerb } from "../apps/cli/src/admission.ts";
 import { createCommands } from "../apps/cli/src/commands.ts";
 import { ask } from "../deploy/local/command.ts";
-import { addresses, factoryCommand } from "../deploy/local/factory.ts";
+import { addresses, factoryCommand, onlyStart } from "../deploy/local/factory.ts";
 import { startTickets } from "../deploy/local/setup.ts";
 import { cleanHomes, PROJECT, recoveryHome, repository } from "../deploy/local/test/home.ts";
 import { startCommand } from "../deploy/local/test/start-command.ts";
@@ -134,6 +136,267 @@ describe("factory up", () => {
       await cleanHomes();
     }
   });
+  function chosen(updaterChannel = true) {
+    const calls: string[][] = [];
+    const signals: NodeJS.Signals[] = [];
+    const replacements: { pid: number; args: string[]; env: NodeJS.ProcessEnv; children: number }[] = [];
+    let children = 0;
+    let stop: () => void = () => expect.unreachable();
+    let finish = (_code: number, _said = "") => {};
+    const ipc = Object.assign(new EventEmitter(), { connected: true });
+    const fixture = recoveryHome(undefined, standInFor, {
+      ...(updaterChannel && { ipc, progress() {} }), // A manual update can also be the parent.
+      startUpdate(args, _cwd, _env, requestStop) {
+        calls.push([...args]);
+        children++;
+        stop = requestStop;
+        const ended = Promise.withResolvers<{ code: number; said: string }>();
+        finish = (code, said = "") => ended.resolve({ code, said });
+        return { ended: ended.promise.finally(() => children--), kill: (signal) => signals.push(signal) };
+      },
+      execve(_file, args, env) {
+        replacements.push({ pid: process.pid, args, env, children });
+      },
+    });
+    const file = join(fixture.at.data, "new-version.json");
+    const due = { state: "due", available: "b".repeat(40), choice: "once-idle", changes: [] };
+    const read = () => JSON.parse(readFileSync(file, "utf8"));
+    return {
+      fixture,
+      ipc,
+      file,
+      read,
+      due,
+      calls,
+      signals,
+      replacements,
+      get children() {
+        return children;
+      },
+      stop: () => stop(),
+      finish: (code: number, said?: string) => finish(code, said),
+    };
+  }
+
+  it("a hand-back trial leaves a new choice for the returning launcher", async () =>
+    withStartLock(async () => {
+      const { fixture, file, read, due, calls, finish } = chosen();
+      const marks: [string, string | undefined][] = [];
+      for (const name of ["API", "proxy", "worker", "runner"]) {
+        fixture.onProgram(name, (env) => {
+          marks.push([name, env.FACTORY_HAND_BACK_TRIAL]);
+          return name === "runner" ? { line: `Runner ready for ${PROJECT} on host ${env.FACTORY_HOST_ID}` } : {};
+        });
+      }
+      const trial = { ...fixture.env, FACTORY_HAND_BACK_TRIAL: "1" };
+      const result = await fixture.runCommand(
+        ["up"],
+        async () => {
+          writeFileSync(file, JSON.stringify(due));
+          fixture.notify();
+          finish(0);
+          await setImmediate();
+          expect(calls).toHaveLength(0);
+          expect(read()).toEqual(due);
+          expect(JSON.parse(fixture.get("admission")).ready).toEqual([]);
+        },
+        trial,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(marks).toEqual([
+        ["API", undefined],
+        ["proxy", undefined],
+        ["worker", "1"],
+        ["runner", "1"],
+      ]);
+      marks.length = 0;
+      await fixture.start("up", async () => {
+        expect(JSON.parse(fixture.get("admission")).ready).toEqual([PROJECT]);
+        expect(marks).toEqual([
+          ["API", undefined],
+          ["proxy", undefined],
+          ["worker", undefined],
+          ["runner", undefined],
+        ]);
+        expect(calls).toHaveLength(1);
+        finish(0);
+        await setImmediate();
+      });
+    }));
+
+  it("a trial stops if the update disconnected before startup", async () =>
+    withStartLock(async () => {
+      const { fixture, ipc } = chosen();
+      fixture.env.FACTORY_HAND_BACK_TRIAL = "1";
+      ipc.connected = false;
+      const result = await fixture.run("up");
+      expect(result.stdout).not.toContain("Starting local stack");
+      expect(result.status, result.stderr).toBe(0);
+      using _free = onlyStart(fixture.at);
+    }));
+
+  it("a ready trial releases the start lock when the update disconnects", async () =>
+    withStartLock(async () => {
+      const { fixture, ipc } = chosen();
+      fixture.env.FACTORY_HAND_BACK_TRIAL = "1";
+      fixture.onProgram("runner", (env) => ({ line: `Runner ready for ${PROJECT} on host ${env.FACTORY_HOST_ID}` }));
+      await fixture.start("up", async () => {
+        ipc.connected = false;
+        ipc.emit("disconnect");
+        await setImmediate();
+        using _free = onlyStart(fixture.at);
+      });
+    }));
+
+  it("rollback stays held when a worker fails and another project's runner sits out", async () =>
+    withStartLock(async () => {
+      const { fixture } = chosen();
+      fixture.env.FACTORY_HAND_BACK_TRIAL = "rollback";
+      fixture.projectFile(2);
+      const marks: (string | undefined)[] = [];
+      fixture.onProgram("worker", (env) => {
+        marks.push(env.FACTORY_HAND_BACK_TRIAL);
+        return env.FACTORY_PROJECTS === PROJECT ? { code: 1 } : {};
+      });
+      fixture.onProgram("runner", (env) => {
+        marks.push(env.FACTORY_HAND_BACK_TRIAL);
+        return { code: 75 };
+      });
+      await fixture.start("up");
+      expect(fixture.read("admission").ready).toEqual([]);
+      expect(marks).toEqual(["1", "1", "1"]);
+    }));
+
+  it("a hand-back trial fails if a worker fails or a runner sits out", async () =>
+    withStartLock(async () => {
+      for (const name of ["worker", "runner"]) {
+        const { fixture } = chosen();
+        fixture.env.FACTORY_HAND_BACK_TRIAL = "1";
+        fixture.onProgram(name, () => ({ code: name === "runner" ? 75 : 1 }));
+        const result = await fixture.run("up");
+        expect(result.status, result.stdout).toBe(1);
+      }
+    }));
+
+  it("retries saving a refusal while the same choice is still updating", async () =>
+    withStartLock(async () => {
+      const { fixture, file, read, due, calls, finish } = chosen();
+      await fixture.start("up", async () => {
+        for (const changed of [false, true]) {
+          writeFileSync(file, JSON.stringify(due));
+          fixture.notify();
+          writeFileSync(`${file}.writing`, "");
+          finish(1, "Checks failed.");
+          await setImmediate();
+          fixture.notify();
+          expect(read().state).toBe("updating");
+          rmSync(`${file}.writing`);
+          const other = { ...due, state: "waiting", available: "c".repeat(40) };
+          if (changed) writeFileSync(file, JSON.stringify(other));
+          fixture.notify();
+          expect(read()).toEqual(changed ? other : { state: "failed", reason: "Checks failed." });
+        }
+        expect(calls).toHaveLength(2);
+      });
+    }));
+
+  it("starts the chosen update once and releases the pause with the refusal or an already included version", async () =>
+    withStartLock(async () => {
+      const { fixture, file, read, due, calls, finish } = chosen();
+      await fixture.start("up", async () => {
+        writeFileSync(file, JSON.stringify(due));
+        fixture.notify();
+        fixture.notify();
+        expect(calls).toEqual([["deploy/local/factory.ts", "update", due.available, "--hand-back"]]);
+        expect(read()).toEqual({ ...due, state: "updating" });
+        finish(1, "The checks are not green.");
+        await setImmediate();
+        expect(read()).toEqual({ state: "failed", reason: "The checks are not green." });
+        fixture.notify();
+        expect(calls).toHaveLength(1);
+        writeFileSync(file, JSON.stringify(due));
+        fixture.notify();
+        finish(0);
+        await setImmediate();
+        expect(read()).toEqual({ state: "updated" });
+      });
+    }));
+
+  it("hands back twice to the same launcher with no child left, then Ctrl-C ends it", async () =>
+    withStartLock(async () => {
+      const test = chosen(false);
+      const { fixture, file, due, calls, signals, replacements } = test;
+      // Even a stale mark on a normal start must not hold it or survive execve.
+      fixture.env.FACTORY_HAND_BACK_TRIAL = "1";
+      const marks: (string | undefined)[] = [];
+      for (const role of ["worker", "runner"]) {
+        fixture.onProgram(role, (env) => {
+          marks.push(env.FACTORY_HAND_BACK_TRIAL);
+          return {};
+        });
+      }
+      fixture.env.FACTORY_ENV_FILTERED = String(process.pid);
+      fixture.env.NODE_CHANNEL_FD = "3";
+      writeFileSync(`${file}.writing`, "interrupted write");
+      for (const available of [due.available, "c".repeat(40)]) {
+        writeFileSync(file, JSON.stringify({ ...due, available, choice: "now" }));
+        const result = await fixture.runCommand(["up"], async () => {
+          expect(calls.at(-1)?.[2]).toBe(available);
+          test.stop();
+          try {
+            while (readFileSync(fixture.at.running, "utf8") !== "[]") await setImmediate();
+            expect(test.children).toBe(1);
+            using _held = onlyStart(fixture.at);
+            expect(replacements).toHaveLength(calls.length - 1);
+            writeFileSync(file, JSON.stringify({ state: "updated" }));
+          } finally {
+            test.finish(0);
+          }
+          return "wait" as const;
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(existsSync(`${file}.writing`)).toBe(false);
+        expect(replacements).toHaveLength(calls.length);
+        expect(replacements.at(-1)).toMatchObject({
+          pid: process.pid,
+          children: 0,
+          args: [process.execPath, join(fixture.root, "deploy/local/factory.ts"), "up"],
+        });
+        expect(replacements.at(-1)?.env).not.toHaveProperty("FACTORY_HAND_BACK_TRIAL");
+        expect(replacements.at(-1)?.env).not.toHaveProperty("FACTORY_ENV_FILTERED");
+        expect(replacements.at(-1)?.env).not.toHaveProperty("NODE_CHANNEL_FD");
+        expect(marks.splice(0)).toEqual([undefined, undefined]);
+      }
+      await fixture.start("up", () => {
+        fixture.stop();
+        return undefined;
+      });
+      expect(signals).toEqual([]);
+      expect(replacements).toHaveLength(2);
+      expect(test.children).toBe(0);
+      expect(readFileSync(fixture.at.running, "utf8")).toBe("[]");
+    }));
+
+  it("passes Ctrl-C to the command before or after giving up the lock and never restarts", async () =>
+    withStartLock(async () => {
+      for (const stopped of [false, true]) {
+        const test = chosen();
+        const { fixture, file, due, signals, replacements } = test;
+        writeFileSync(file, JSON.stringify(due));
+        const result = await fixture.runCommand(["up"], async () => {
+          if (stopped) test.stop();
+          await setImmediate();
+          fixture.stop();
+          test.finish(stopped ? 0 : 7);
+        });
+        expect(result.status).toBe(stopped ? 1 : 7);
+        expect(signals).toEqual(["SIGINT"]);
+        expect(replacements).toHaveLength(0);
+        expect(test.children).toBe(0);
+        expect(readFileSync(fixture.at.running, "utf8")).toBe("[]");
+      }
+    }));
+
   it("an empty home is told everything it lacks, and once it has it the factory starts, stops and starts again", async () =>
     withStartLock(async () => {
       const fixture = recoveryHome(undefined, standInFor);

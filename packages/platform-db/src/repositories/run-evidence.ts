@@ -8,7 +8,7 @@ import {
 } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { StorageRefusal } from "../errors.ts";
-import { earlierChange, launchOf } from "../statements/assemblies.ts";
+import { earlierChange, lastChecks, launchOf } from "../statements/assemblies.ts";
 import { binding, labelSources, mail } from "../statements/channel.ts";
 import { appendCheckpoint, checkpoints, visits } from "../statements/checkpoints.ts";
 import { byItem } from "../statements/citations.ts";
@@ -451,11 +451,18 @@ export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.W
     for (const { traversalId, checkpoint } of await tx.query(checkpoints, itemId))
       byVisit.get(traversalId)?.checkpoints.push(checkpoint);
     const [result] = await tx.query(earlierChange, itemId);
+    const [checks] = await tx.query(lastChecks, itemId);
+    const failed = checks?.find(
+      ({ command, end }) => command === "pnpm run check:changed" && end.variant === "exited" && end.exitCode !== 0,
+    );
     return {
       projectId: ctx.projectId,
       itemId,
       ...(result !== undefined && { earlierChange: true }),
       ...(result && { earlierChangeResult: result }),
+      ...(failed && {
+        failedCheck: { command: failed.command, ...(failed.output !== undefined && { output: failed.output }) },
+      }),
       passes,
     };
   });
@@ -540,8 +547,12 @@ async function requireWriter(tx: Tx, fence: C.Fence, run: RunEvidence["run"]) {
   if (!(await isWriter(tx, fence, run))) superseded();
 }
 
-async function ownerMail(tx: Tx, { runId, assignmentId, itemId }: RunEvidence["run"], writes: boolean) {
-  const rows = await tx.query(pending, runId, assignmentId, writes);
+async function ownerMail(
+  tx: Tx,
+  itemId: string,
+  assignmentId: string | null,
+  rows: readonly ReturnType<typeof pending.decode>[],
+) {
   const questions = rows.some((r) => r.answer) ? await tx.query(sql.answered, itemId, assignmentId) : [];
   return rows.map(({ citation, possiblySeen, sequence, answer }) => {
     const base = { citation, possiblySeen };
@@ -606,8 +617,9 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       };
     });
     const writes = await isWriter(tx, fence, stored.run);
-    const remarks = await ownerMail(tx, stored.run, writes);
-    const decided = reviewing ? await tx.query(decisions, stored.run.itemId, round?.sequence ?? null) : [];
+    const { itemId, assignmentId, runId } = stored.run;
+    const remarks = await ownerMail(tx, itemId, assignmentId, await tx.query(pending, runId, assignmentId, writes));
+    const decided = reviewing ? await ownerMail(tx, itemId, null, await tx.query(decisions, itemId)) : [];
     const deliveries = await tx.query(mail, logicalTurn.assignmentId, null, fence.runId);
     const expired = await tx.query(fallback, stored.run.itemId, stored.run.assignmentId);
     if (!writes && (expired.length || remarks.length || deliveries.length)) superseded();
@@ -633,6 +645,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       sentBack,
       returns,
       reviewing,
+      writes,
       delegation: launch.delegation,
     };
   });

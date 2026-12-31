@@ -21,6 +21,8 @@ export interface Program {
    * before the next starts.
    */
   readonly ready?: RegExp;
+  /** Checks a required program after its ready line, within the same limit. Gives what is wrong, if anything. */
+  readonly answers?: (line: string) => Promise<string | undefined>;
   readonly onLine?: (line: string) => void;
   /**
    * Allows exit 75 before readiness when there is nothing to serve. With true, skip the rest of startup.
@@ -337,8 +339,10 @@ export async function supervise(options: Supervision, system: SupervisorSystem =
     const started = start(program);
     // Its partner can fail before this program announces readiness.
     active.add(started);
+    const { answers } = program;
+    const usable = answers ? started.ready.then(async (said) => (await answers(said.line)) ?? said) : started.ready;
     // Keep the first result even if the program exits while its PID is being recorded.
-    const outcome = Promise.race([started.ended, started.ready]);
+    const outcome = Promise.race([started.ended, usable]);
     try {
       await record();
     } catch (error) {

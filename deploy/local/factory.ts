@@ -27,6 +27,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
 import { loadCodeHosts } from "../../apps/api/src/bindings/code-hosts.ts";
+import { readVersion, replaceVersion, transition } from "../../apps/api/src/bindings/new-version.ts";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { trackers } from "../../apps/api/src/bindings/trackers.ts";
 import { deviceLogins } from "../../packages/connectors/client-auth-file/src/index.ts";
@@ -35,11 +36,13 @@ import { uuid } from "../../packages/contracts/src/formats.ts";
 import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { whyOwnWorkTypeCannotRun } from "../../packages/features/intake/src/api/index.ts";
 import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
+import { type ProjectEnvironment, projectEnvironment } from "../../packages/features/projects/src/environment.ts";
 import { namesNoModel, readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
 import {
   criticalPathsOf,
   helpersOf,
+  internetOf,
   isAllowedHost,
   passthroughOf,
   reviewApprovalOf,
@@ -62,8 +65,9 @@ import {
 } from "./board.ts";
 import { hasReleaseManifest, readBuild, sameBuild } from "./build.ts";
 import { writeClientFile } from "./client.ts";
-import { ask, type Env, PLAIN, pick } from "./command.ts";
+import { ask, type Env, forDocker, forProgram, forStack, PLAIN, pick } from "./command.ts";
 import { connectorCommand, machineConnectors } from "./connectors.ts";
+import { machineProxy } from "./gate.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
 import { compatible, directory, inventory, launch } from "./launch.ts";
 import {
@@ -73,9 +77,8 @@ import {
   requireClear,
   restartRequested,
   selected,
-  updateSet,
   watchIncident,
-  type watchPath,
+  watchPath,
 } from "./maintenance.ts";
 import { refreshModels, withMachineModels } from "./models.ts";
 import { ownCommand } from "./own.ts";
@@ -83,6 +86,7 @@ import { checkConflicts, type Draft, ProjectConflict, readProjects } from "./pro
 import { installation, lastProjects, localReport, type recoveryReport, verifiedStorage } from "./recovery.ts";
 import { askLine, firstProject, hasProject, startTickets } from "./setup.ts";
 import { DEFAULT_STOP_WITHIN_MS, type Program, type Projects, type SupervisorSystem, supervise } from "./supervisor.ts";
+import { type Ended, startUpdate, updateCommand } from "./update.ts";
 
 const REPOSITORY = realpathSync(join(import.meta.dirname, "../.."));
 const LOOPBACK = "127.0.0.1";
@@ -90,10 +94,6 @@ const SELF = "factory:up";
 const TRACKER_STOP_WITHIN_MS = 150_000;
 
 export class Refused extends Error {}
-
-export const ADMISSION_WARNING =
-  "Admission may be open for some projects. With the API running and FACTORY_TOKEN set for the owner, " +
-  "run node deploy/local/update.ts drain to close admission or node deploy/local/update.ts abort to reopen it.";
 
 /**
  * The factory's four ports and the names that go with them. `FACTORY_PORT` is the first of the ports, for a machine
@@ -118,6 +118,13 @@ export function addresses(env: NodeJS.ProcessEnv) {
     host: `local${own}`,
     proxy: `factory-proxy${own}`,
   };
+}
+/** A test run on this machine may connect to every port from 49152 up, for the test's own servers. */
+function keepBelowTestPorts(ports: readonly number[]) {
+  // A port that isn't fixed may be any.
+  const high = ports.find((port) => !(port > 0 && port < 49152));
+  if (high !== undefined)
+    throw new Refused(`A project that runs on this machine needs the factory's ports below 49152, not ${high}.`);
 }
 const INSTANCE_ID = "local";
 /** The login for setup lives 30 days. The last day is left for what is under way. */
@@ -145,6 +152,8 @@ export interface Stack {
   readonly postgresPort: number;
   readonly temporalPort: number;
   readonly tracesPort?: number;
+  /** The ports that Compose publishes on this computer, as set and as a running stack has them. 0: not fixed. */
+  readonly published?: readonly number[];
   readonly passwords: Readonly<Record<string, string>>;
 }
 
@@ -194,6 +203,7 @@ export interface Project {
   readonly reviewApproval: boolean;
   /** Whether the agent that writes a change may split it among helpers. */
   readonly helpers: boolean;
+  readonly environment?: ProjectEnvironment;
 }
 /** What a project needs on this machine. */
 export interface Machine {
@@ -208,10 +218,6 @@ export interface Machine {
   readonly image: string;
   readonly scanner: string;
 }
-const forDocker = (env: NodeJS.ProcessEnv): Env =>
-  pick(env, [...PLAIN, ...Object.keys(env).filter((name) => name.startsWith("DOCKER_"))]);
-/** The stack takes its settings from the caller's variables, as `pnpm stack:up` does. */
-const forStack = (env: NodeJS.ProcessEnv): Env => pick(env, Object.keys(env));
 
 export function databaseEnv({ secrets }: Places, stack: Stack) {
   return {
@@ -227,14 +233,13 @@ interface Start {
   readonly token: string;
   readonly boardToken: string;
   readonly board?: Board;
-  readonly afterUpdate?: boolean;
 }
 
 type Computer = Omit<Machine, "project">;
 
 /**
- * The single project rehearsal uses the same programs as a normal start. `token` is a login of the owner. Only setup,
- * the inventory and the two update steps get it. `boardToken` is another one, for the board alone.
+ * The single project rehearsal uses the same programs as a normal start. `token` is a login of the owner. Only setup
+ * and the inventory get it. `boardToken` is another one, for the board alone.
  */
 export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.ProcessEnv, start: Start): Program[] {
   const p = programs(at, stack, machine, env, start, [machine.project]);
@@ -243,14 +248,12 @@ export function plan(at: Places, stack: Stack, machine: Machine, env: NodeJS.Pro
     ...p.stack,
     p.migration,
     p.setup(project),
-    ...(start.afterUpdate ? [p.close([project])] : []),
     p.api([project]),
     ...p.board(project),
     p.proxy,
     p.worker(project),
+    ...p.machineProxy(project),
     p.runner(project),
-    // The supervisor skips the rest of the plan when the runner sits out.
-    ...(start.afterUpdate ? [p.reopen([project])] : []),
   ];
 }
 
@@ -267,8 +270,9 @@ export function programs(
   const { logins, proxy, runner, data } = at;
   // The host serializes proxy settings updates within one process. Give each additional runner its own file.
   const settings = (id: string) => (id === projects[0]?.projectId ? "settings.json" : `${id}.json`);
+  const portFile = (id: string) => join(runner, `proxy-${id}.port`);
   const cwd = REPOSITORY;
-  const plain = pick(env, PLAIN);
+  const plain = forProgram(env);
   const node = process.execPath;
   const database = databaseEnv(at, stack);
   const script = join(REPOSITORY, "deploy/local/stack.sh");
@@ -292,11 +296,6 @@ export function programs(
   const temporal = (projects: readonly Project[]) => ({
     TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`,
     FACTORY_PROJECTS: projects.map((p) => p.projectId).join(","),
-  });
-  const gate = (projects: readonly Project[]) => ({
-    ...plain,
-    FACTORY_PROJECTS: temporal(projects).FACTORY_PROJECTS,
-    FACTORY_TOKEN: token,
   });
   // Setup records these, and every other program must be started with the same ones.
   const same = {
@@ -380,30 +379,6 @@ export function programs(
         FACTORY_INSTANCE_ID: INSTANCE_ID,
         FACTORY_LOGIN_ROOT: logins,
         FACTORY_TOKEN: token,
-      },
-    }),
-    close: (projects: readonly Project[]): Program => ({
-      name: "close admission",
-      command: [node, "deploy/local/close.ts"],
-      cwd,
-      env: {
-        ...gate(projects),
-        ...database,
-        FACTORY_LOGIN_ROOT: logins,
-        FACTORY_SCANNER: machine.scanner,
-        FACTORY_ACCOUNT_FILE: accountFile(at),
-      },
-    }),
-    reopen: (projects: readonly Project[]): Program => ({
-      name: "reopen admission",
-      // Discovery, reopen and rollback (each change followed by a read), up to 15 seconds per call.
-      withinMs: 90_000,
-      command: [node, "deploy/local/update.ts", "abort"],
-      cwd,
-      env: {
-        // It reads the stack's settings again, so it needs every variable that they came from.
-        ...forStack(env),
-        ...gate(projects),
       },
     }),
     migration: {
@@ -511,6 +486,12 @@ export function programs(
       ready: /"ready":true/,
       withinMs: 300_000,
     } satisfies Program,
+    /** Each project has its own, so it starts and ends with the project's worker and runner. */
+    machineProxy: ({ environment, projectId }: Project): Program[] => {
+      if (environment?.run !== "machine") return [];
+      keepBelowTestPorts([own.api, own.tools, own.runner, own.board, ...(stack.published ?? [])]);
+      return [machineProxy(cwd, proxy, plain, portFile(projectId))];
+    },
     worker: (project: Project): Program => ({
       name: "worker",
       command: [node, "apps/worker/src/main.ts"],
@@ -522,6 +503,7 @@ export function programs(
         ...same,
         ...mode(project),
         FACTORY_REVIEW_APPROVAL: project.reviewApproval ? project.projectId : "false",
+        ...(project.environment && { FACTORY_ENVIRONMENT: "on" }),
         ...(project.helpers && { FACTORY_HELPERS: "on" }),
         ...ownEnv(at),
         FACTORY_ACCOUNT_FILE: accountFile(at),
@@ -563,6 +545,7 @@ export function programs(
         FACTORY_MCP_URL: `http://${LOOPBACK}:${own.tools}/mcp/v1`,
         FACTORY_OWN_ROOT: join(at.home, "own"),
         FACTORY_PROXY_ID_FILE: proxyIdFile(at),
+        ...(project.environment?.run === "machine" && { FACTORY_PROXY_PORT_FILE: portFile(project.projectId) }),
         FACTORY_PROXY_SETTINGS: join(proxy, settings(project.projectId)),
         FACTORY_RUNNER_KEY_FILE: join(runner, "key"),
         FACTORY_RUNNER_URL: `http://${LOOPBACK}:${own.runner}`,
@@ -579,10 +562,11 @@ export function programs(
 
 export type Programs = ReturnType<typeof programs>;
 
-function runnerProfiles({ profiles, helpers }: Project, env: NodeJS.ProcessEnv, legacy: boolean): Env {
+function runnerProfiles({ profiles, helpers, environment }: Project, env: NodeJS.ProcessEnv, legacy: boolean): Env {
   const fallback = legacy ? env.FACTORY_ALLOWED_HOSTS?.split(",").flatMap((host) => host.trim() || []) : undefined;
   return {
     FACTORY_PROFILES: JSON.stringify(profiles),
+    ...(environment && { FACTORY_ENVIRONMENT: JSON.stringify(environment) }),
     ...(helpers && { FACTORY_HELPERS: "on" }),
     ...(fallback?.every(isAllowedHost) && { FACTORY_ALLOWED_HOSTS: fallback.join(",") }),
   };
@@ -679,6 +663,9 @@ export function readProject(at: Places): Project | string[] {
     (!namesNoModel(input) && (!input.profileId || !input.model || !input.effort))
   )
     return [`${file} needs the lines projectId, profileId, model and effort, each with its value.`];
+  if (!internetOf(input)) return [`${file}: internet must be open or listed.`];
+  const environment = projectEnvironment(input.environment);
+  if (typeof environment === "string") return [environment];
   const parsed = readProfiles(input);
   if (!parsed.ok)
     return [`${file} has invalid profile settings. Run: node apps/api/src/main.ts project check '${file}'`];
@@ -693,6 +680,7 @@ export function readProject(at: Places): Project | string[] {
     passthrough,
     reviewApproval,
     helpers,
+    ...(environment && { environment }),
   };
 }
 
@@ -845,7 +833,7 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
   prepareApiSecrets(at);
   // Docker refuses to start a container over the name file of an earlier one.
   rmSync(proxyIdFile(at), { force: true });
-  // The proxy runs as another user in its container and must read this. It holds no secret.
+  // The proxy runs as another user in its container and must read this mount.
   if (!existsSync(proxy)) mkdirSync(proxy);
   if (realpathSync(proxy) !== proxy) throw new Error(`${proxy} must be a real folder, not a link`);
   chmodSync(proxy, 0o755);
@@ -858,20 +846,9 @@ export function prepare(at: Places, { passwords }: Pick<Stack, "passwords">): vo
     if (name.endsWith(".control.json")) rmSync(join(requestFolder(at), name));
 }
 
-/** One project that can't start must not keep the others closed, so the owner can end the update without it. */
-function unfinishedUpdate(missing: readonly LocalProject[], served: readonly LocalProject[]) {
-  const names = missing.map(({ label, projectId }) => `${label} (${projectId})`).join(", ");
-  const repair = names && ` Not running: ${names}. Repair that and start with --after-update again`;
-  const command = `FACTORY_PROJECTS=${served.map((p) => p.projectId).join(",")} node deploy/local/update.ts abort`;
-  const end = `end the update with the projects that are served. Set FACTORY_TOKEN to your login and run: ${command}`;
-  return `The update is not finished, so no project can be added.${repair}${served.length ? `${repair ? ", or" : " To open it,"} ${end}` : repair && "."}`;
-}
-
 function clearProxy(file: string) {
   writePrivate(file, JSON.stringify({ version: 1, runs: [] }), 0o644);
 }
-
-const compose = (env: NodeJS.ProcessEnv, ...args: string[]) => ask("docker", ["compose", ...args], forStack(env));
 
 /**
  * Whether every lasting service of the stack is healthy, or none runs. Anything else is neither the factory's to
@@ -892,8 +869,11 @@ export function stackState(config: string, running: string | undefined, strict =
 }
 
 const ROLE = /^FACTORY_(\w+)_PASSWORD$/;
-/** Reads the stack's resolved settings from Compose, which holds the defaults and applies `.env`. */
-export function readStack(config: string): Stack {
+/**
+ * Reads the stack's resolved settings from Compose, which holds the defaults and applies `.env`. A stack that runs
+ * already may have been started with other ports, which `running`, the answer of `compose ps`, tells.
+ */
+export function readStack(config: string, running = ""): Stack {
   const { services } = JSON.parse(config);
   const port = (service: string) => Number(services[service].ports[0].published);
   const roles: Env = services["postgres-bootstrap"].environment;
@@ -902,6 +882,17 @@ export function readStack(config: string): Stack {
     database: services.postgres.environment.POSTGRES_DB,
     postgresPort: port("postgres"),
     temporalPort: port("temporal"),
+    published: [
+      ...Object.values<{ ports?: { published?: string }[] }>(services).flatMap(({ ports = [] }) =>
+        ports.map(({ published }) => Number(published) || 0),
+      ),
+      // Publishers also names ports that are only exposed, with 0.
+      ...running
+        .split("\n")
+        .filter((line) => line.trim())
+        .flatMap((line): { PublishedPort: number }[] => JSON.parse(line).Publishers ?? [])
+        .flatMap(({ PublishedPort }) => (PublishedPort ? [PublishedPort] : [])),
+    ],
     ...(tracesPort && { tracesPort: Number(tracesPort) }),
     passwords: Object.fromEntries(
       Object.entries(roles).flatMap(([name, password]) => {
@@ -925,14 +916,14 @@ const portFree = (port: number, host = LOOPBACK) =>
 /** A process ID is used again after a while, so the start time belongs to it. */
 const startOf = (pid: number, zone?: { TZ: string }) =>
   ask("ps", ["-o", "lstart=", "-p", String(pid)], { ...pick(process.env, ["PATH"]), ...zone });
-/** For the command of a backup or an update: ps prints local time, and the machine's time zone can change meanwhile. */
+/** For the command of a backup: ps prints local time, and the machine's time zone can change meanwhile. */
 export const commandStart = (pid: number) => startOf(pid, { TZ: "UTC" });
 
 type Started = {
   readonly name: string;
   readonly pid: number;
   readonly since?: string | undefined;
-  /** The command of a backup or an update. Its whole process group has to end, not only the program that leads it. */
+  /** The command of a backup. Its whole process group has to end, not only the program that leads it. */
   readonly group?: true;
 };
 /** Zero and a negative number would ask about other processes. */
@@ -1140,8 +1131,16 @@ export function providerRequirements(projects: readonly LocalProject[], env: Nod
   }
   return { requirements, apiEnv };
 }
+/**
+ * Every version sends the same steps to the update that started it: before it touches the database, and once it runs,
+ * with the projects whose new tickets stay closed. It sends those again when they can have changed.
+ */
+export type StartStep = "migrating" | { readonly closed: readonly string[] };
+
 /** What this machine has for the projects, and in words that say what to do, everything that is missing. */
 export interface StartSystem {
+  startUpdate?: typeof startUpdate;
+  execve?: (file: string, args: string[], env: NodeJS.ProcessEnv) => void;
   boardContractFile?: string;
   watch?: typeof watchPath;
   poll?: (check: () => void) => () => void;
@@ -1168,11 +1167,15 @@ export interface StartSystem {
   writeReadiness?: typeof writeReadiness;
   refreshModels?: typeof refreshModels;
   tickets?: typeof startTickets;
+  /** Tells the update that started this factory how far it is. Settles once that is sent. */
+  progress?: (step: StartStep) => void | Promise<void>;
+  ipc?: NodeJS.EventEmitter & { readonly connected: boolean };
   now?: () => number;
 }
 
 function stackCommand(run: typeof ask, env: NodeJS.ProcessEnv, ...args: string[]) {
-  return run("docker", ["compose", ...args], forStack(env));
+  // Compose can use any exported variable to resolve the project name in .env.
+  return run("docker", ["compose", ...args], pick(env, Object.keys(env)));
 }
 
 async function lookAtMachine(
@@ -1249,10 +1252,11 @@ async function lookAtMachine(
 
 type StartMode = "start" | "resume" | "update";
 
+const TEST_VARIABLES = ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"];
 const testVariables = (env: NodeJS.ProcessEnv) =>
-  ["FACTORY_CLAUDE_PROGRAM", "FACTORY_TEST_STAND_INS"]
-    .filter((name) => env[name] !== undefined)
-    .map((name) => `Unset ${name}. It is only for tests: the factory uses the installed program.`);
+  TEST_VARIABLES.filter((name) => env[name] !== undefined).map(
+    (name) => `Unset ${name}. It is only for tests: the factory uses the installed program.`,
+  );
 
 /** Everything that stands in the way of a start, whatever the project. */
 async function problems(
@@ -1299,7 +1303,7 @@ function commandLeft(old: readonly Started[]) {
       `Wait until it has ended${command.since ? `, or stop it with: kill -- -${command.pid}` : `. See what is left of it with: pgrep -lg ${command.pid}`}`
   );
 }
-/** Names the command of a killed backup or update, if it still runs. */
+/** Names the command of a killed backup, if it still runs. */
 export const runningCommand = async (at: Places, system?: Parameters<typeof leftOver>[2]) =>
   commandLeft(await leftOver(at, undefined, system));
 
@@ -1470,7 +1474,7 @@ export function prerequisites(
   homeProblem = folderProblem(at.home),
   system: StartSystem = {},
 ) {
-  return checkPrerequisites(at, env, mode, homeProblem, "look", undefined, system);
+  return checkPrerequisites(at, env, mode, homeProblem, mode === "update" ? "get" : "look", undefined, system);
 }
 
 const dockerInfo = (run: typeof ask, env: NodeJS.ProcessEnv) =>
@@ -1564,7 +1568,11 @@ async function checkPrerequisites(
     );
   if (config === undefined)
     throw new Error(`The local stack's settings are not valid.${resume ? "" : " Run: pnpm stack:up"}`);
-  const stackNow = async () => stackState(config, await stackCommand(run, env, "ps", "--format", "json"), resume);
+  let running: string | undefined;
+  const stackNow = async () => {
+    running = await stackCommand(run, env, "ps", "--format", "json");
+    return stackState(config, running, resume);
+  };
   const state = await stackNow();
   if (mode === "update" && state !== "up") throw new Error("The running stack must be healthy to check an update.");
   if (state === "unclear" && installedStart)
@@ -1574,7 +1582,7 @@ async function checkPrerequisites(
       "The local stack runs only in part, or Docker doesn't say. Run: " +
         (resume ? "pnpm stack:down, then resume again." : "pnpm stack:up or pnpm stack:down"),
     );
-  const stack = readStack(config);
+  const stack = readStack(config, running);
   if (mode === "update") {
     for (const [role, password] of Object.entries(stack.passwords))
       checkPassword(join(at.secrets, "postgres", role), password);
@@ -1595,10 +1603,15 @@ export async function up(
   at: Places,
   env: NodeJS.ProcessEnv,
   rehearse: (program: Program) => Program = (program) => program,
-  kind: "start" | "after-update" | "resume" | "maintenance" = "start",
+  kind: "start" | "resume" | "maintenance" = "start",
   newestBoard = false,
   system: StartSystem = {},
-): Promise<void> {
+): Promise<number> {
+  // Only the updater's IPC child can be a trial. Never carry its mark into another launch.
+  const { FACTORY_HAND_BACK_TRIAL, ...original } = env;
+  const mark = kind === "start" && system.progress && FACTORY_HAND_BACK_TRIAL;
+  const trial = mark === "1" ? "candidate" : mark === "rollback" && mark;
+  env = original;
   const say = (line: string) => (system.output ?? console).log(line);
   const installed = await checkInstalledStart(system, env);
   const own = addresses(env);
@@ -1618,14 +1631,13 @@ export async function up(
     requireClear(at);
     return requested;
   };
-  if (!continueStartup()) return;
+  if (!continueStartup()) return 0;
   // A crash can leave a request behind after acknowledging a pause but before finishing teardown.
   // The command of a killed backup is no launcher that failed to stop. Whether it still runs is asked below.
   const stopped = () => JSON.parse(readFileSync(at.running, "utf8")).every(({ group }: Started) => group);
   if (temporary && (!existsSync(at.running) || !stopped()))
     throw new Refused("The last start did not stop cleanly. Check it before resuming manually.");
   const resume = kind === "resume" || temporary;
-  const afterUpdate = kind === "after-update";
   const mode = resume ? "resume" : "start";
   // A folder that is gone from a used home is said first: setup must not make a new one in its place.
   const whole = homeProblem === undefined && !privateFolders(at).some(folderProblem);
@@ -1682,7 +1694,7 @@ export async function up(
     compatible(restored);
     check(restored);
   }
-  if (!continueStartup()) return;
+  if (!continueStartup()) return 0;
   prepare(at, stack);
   // Before the logins, which pin the board for this whole start.
   const boardLine = newestBoard ? await installNewestBoard(at.home, env, system.boardContractFile) : undefined;
@@ -1704,11 +1716,6 @@ export async function up(
     }
   };
   const jobs = programs(at, stack, machine, env, { stackRuns: state === "up", ...logins }, projects);
-  const updates = () =>
-    updateSet(
-      at,
-      projects.map((p) => p.projectId),
-    );
   const boot = launch(
     at.home,
     projects,
@@ -1719,10 +1726,9 @@ export async function up(
     system.writeReadiness ?? writeReadiness,
     say,
     check,
-    updates,
     {
-      afterUpdate,
       room,
+      trial,
       managed: !!choice.pair,
       installed: installed !== undefined,
       refresh: (open) => (system.refreshModels ?? refreshModels)(at.home, open, { env, signal: stop.signal }, say),
@@ -1733,16 +1739,39 @@ export async function up(
               (await (system.run ?? ask)("docker", ["image", "inspect", "--", machine.image], forDocker(env))) !==
               undefined
           : undefined,
+      onReport: () => ready && tellClosed(),
     },
     { inventory: system.inventory ?? inventory, directory: system.directory ?? directory },
   );
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  if (system.signal) system.signal.addEventListener("abort", ownerStop, { once: true });
-  else for (const signal of signals) process.on(signal, ownerStop);
-  if (system.signal?.aborted) ownerStop();
+  let update: ReturnType<typeof startUpdate> | undefined;
+  let interrupted = false;
+  const interrupt = (signal: NodeJS.Signals) => {
+    interrupted = true;
+    update?.kill(signal);
+    ownerStop();
+  };
+  const cancel = () => interrupt("SIGINT");
+  if (system.signal) system.signal.addEventListener("abort", cancel, { once: true });
+  else for (const signal of signals) process.on(signal, interrupt);
+  const ipc = system.ipc ?? process;
+  if (trial) {
+    ipc.once("disconnect", ownerStop);
+    if (!ipc.connected) ownerStop();
+  }
+  using _signals = {
+    [Symbol.dispose]() {
+      if (trial) ipc.off("disconnect", ownerStop);
+      system.signal?.removeEventListener("abort", cancel);
+      for (const signal of signals) process.off(signal, interrupt);
+    },
+  };
+  if (system.signal?.aborted) cancel();
   const startedAt = (pid: number) =>
     system.run ? system.run("ps", ["-o", "lstart=", "-p", String(pid)], pick(env, ["PATH"])) : startOf(pid);
-  const launcher = { name: SELF, pid: process.pid, since: await startedAt(process.pid) };
+  // An update replaces only the version that runs, in the checkout that it runs from.
+  const from = { root: system.repository ?? REPOSITORY, build: machine.build };
+  const launcher = { name: SELF, pid: process.pid, since: await startedAt(process.pid), ...from };
   let known: Started[] = [];
   const publish = () =>
     writePrivate(
@@ -1752,8 +1781,10 @@ export async function up(
   const save = async (programs: readonly Started[]) => {
     known = await Promise.all(programs.map(async (each) => ({ ...each, since: await startedAt(each.pid) })));
     publish();
+    // No program begins before it is on record here, and no migration before the update knows of it.
+    if (programs.some(({ name }) => name === jobs.migration.name)) await system.progress?.("migrating");
   };
-  const hold = () => readAdditionHold(join(requestFolder(at), "hold.json"));
+  const hold = () => readAdditionHold(at);
   let unpublished = false;
   const show = (next: ProjectAdditions) => {
     try {
@@ -1764,6 +1795,12 @@ export async function up(
       unpublished = true;
     }
   };
+  const poll =
+    system.poll ??
+    ((look: () => void) => {
+      const timer = setInterval(look, 250);
+      return () => clearInterval(timer);
+    });
   /** Without a queue nothing is ever busy, but maintenance goes on only once its own hold is acknowledged. */
   const refuseAdditions = () => {
     const look = () => {
@@ -1778,12 +1815,7 @@ export async function up(
         show({ open: false, because: "maintenance" });
       }
     };
-    const end = system.poll
-      ? system.poll(look)
-      : (() => {
-          const timer = setInterval(look, 250);
-          return () => clearInterval(timer);
-        })();
+    const end = poll(look);
     stop.signal.addEventListener("abort", end, { once: true });
     look();
   };
@@ -1830,13 +1862,55 @@ export async function up(
   };
   let adding: Promise<void> | undefined;
   let ready = false;
+  const tellClosed = () => void system.progress?.({ closed: boot.closed() });
+  // Under the start lock, after the previous API has ended and before the next one starts.
+  const version = join(at.data, "new-version.json");
+  rmSync(`${version}.writing`, { force: true });
+  let pending: (() => boolean) | undefined;
+  let retry: (() => void) | undefined;
+  const saveResult = () => {
+    // A changed choice also ends the retry. Only a write error leaves the result pending.
+    pending?.();
+    pending = undefined;
+    retry?.();
+    retry = undefined;
+  };
+  const checkVersion = async () => {
+    if (update || stop.signal.aborted) return;
+    if (pending) saveResult();
+    const due = readVersion(version);
+    if (due?.state !== "due") return;
+    const updating = transition(due, { type: "began" });
+    if (!replaceVersion(version, due, updating)) return;
+    const args = ["deploy/local/factory.ts", "update", due.available, "--hand-back"];
+    let result: Ended;
+    try {
+      update = (system.startUpdate ?? startUpdate)(args, from.root, original, ownerStop);
+      result = await update.ended;
+    } catch (error) {
+      result = { code: 1, said: error instanceof Error ? error.message : String(error) };
+    }
+    // Once stopped, the next start decides from the version it finds.
+    if (stop.signal.aborted) return;
+    update = undefined;
+    const reason = result.said || `The update ended with exit code ${result.code}.`;
+    const next = transition(updating, result.code ? { type: "refused", reason } : { type: "included" });
+    pending = () => replaceVersion(version, updating, next);
+    saveResult();
+  };
+  const look = () =>
+    void checkVersion().catch((error: unknown) => {
+      if (retry || stop.signal.aborted) return;
+      if (pending) retry = poll(() => look());
+      say(`Could not save the factory version choice. Check the data folder. ${String(error)}`);
+    });
   const endWatch = watchIncident(at, ownerStop, system.watch);
   try {
     publish();
     await supervise(
       {
         programs: boot.programs,
-        onProjectFailure: boot.onProjectFailure,
+        onProjectFailure: trial === "candidate" ? () => false : boot.onProjectFailure,
         signal: stop.signal,
         report: say,
         running: save,
@@ -1853,29 +1927,28 @@ export async function up(
           }
         },
         onReady: (without, off, programs) => {
-          // The hold closes the queue for additions, and is no reason to stop a factory that works. Only opening
-          // admission again ends the update, and that clears it.
-          try {
-            if (hold()?.kind === "update") say(unfinishedUpdate(boot.added.missing(), boot.added.served()));
-          } catch (error) {
-            say(`Project additions stay closed. ${error instanceof Error ? error.message : String(error)}`);
-          }
           if (maintenance) cancelResume(at);
           if (maintenance && !off.includes("recovery check")) {
             unwatch = acceptPause(at, maintenance, stop, system.watch);
             publish();
           }
           ready = true;
-          if (resume || boot.apiOnly()) refuseAdditions();
+          if (trial || resume || boot.apiOnly()) refuseAdditions();
           else
             adding = takeAdditions(programs).catch((error) => {
               say(`This start takes no new projects. ${error instanceof Error ? error.message : ""}`);
               if (!stop.signal.aborted) refuseAdditions();
             });
-          const closed = afterUpdate && (without || !boot.reopened()) ? "New starts remain closed.\n" : "";
+          tellClosed();
+          if (machine.checkout && !trial) {
+            const end = (system.watch ?? watchPath)(version, look);
+            stop.signal.addEventListener("abort", end, { once: true });
+            stop.signal.addEventListener("abort", () => retry?.(), { once: true });
+            look();
+          }
           if (boot.apiOnly()) {
             say(
-              `\nThe factory runs for reads and recovery. API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n${closed}`,
+              `\nThe factory runs for reads and recovery. API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n`,
             );
             return;
           }
@@ -1884,10 +1957,9 @@ export async function up(
           say(
             `\n${without ? `The factory runs without its ${without}, for the reason above` : boot.status()}. ` +
               `API: http://${LOOPBACK}:${own.api}. Stop it with Ctrl-C.\n` +
-              closed +
               `${boardStatus(logins.board, own.board, off)}\n`,
           );
-          if (kind === "start") {
+          if (kind === "start" && !trial) {
             const canAsk = process.stdin.isTTY && process.stdout.isTTY && !boot.added.missing().length;
             const answer = canAsk ? (question: string) => askLine(question, stop.signal) : undefined;
             void (system.tickets ?? startTickets)(at, env, REPOSITORY, system.run, answer, say).then(
@@ -1898,16 +1970,28 @@ export async function up(
       },
       system.supervisor,
     );
-    if (afterUpdate && !ready) throw new Error("Startup after the update was interrupted.");
     say("The factory is stopped.");
     requireClear(at);
   } finally {
     endWatch();
-    system.signal?.removeEventListener("abort", ownerStop);
-    for (const signal of signals) process.off(signal, ownerStop);
     // A restart request that could not be removed must never count as a clean pause.
     if (!cancellationFailed) writePrivate(at.running, "[]");
   }
+  if (!update) return 0;
+  _held?.close();
+  const { code } = await update.ended;
+  if (code || interrupted) return code || 1;
+  const execve = system.execve ?? process.execve;
+  if (!execve) throw new Refused("Restarting the factory needs Node.js with process.execve support.");
+  // The PID survives execve, the manual update's IPC channel does not.
+  const clean = { ...original };
+  delete clean[FILTERED];
+  delete clean.NODE_CHANNEL_FD;
+  delete clean.NODE_CHANNEL_SERIALIZATION_MODE;
+  const args = [process.execPath, join(from.root, "deploy/local/factory.ts"), "up"];
+  if (newestBoard) args.push("--newest-board");
+  execve(process.execPath, args, clean);
+  return 0;
 }
 
 /** Ends the board of a running factory. Its supervisor then starts it again. */
@@ -1962,7 +2046,7 @@ async function lockSettings(at: Places, system?: Parameters<typeof leftOver>[2])
     const lock = onlyStart(at);
     if (!(await leftOver(at, undefined, system)).some(({ group }) => group)) return lock;
     lock.close();
-    throw new Error("The command of a killed backup or update still runs");
+    throw new Error("The command of a killed backup still runs");
   } catch {
     if ((await leftOver(at, undefined, system)).some(({ name }) => name === "API")) return undefined;
     throw new Refused(
@@ -2055,11 +2139,7 @@ export async function runProject(
   }
   const choice = selected(at, stackEnv, undefined, system.docker);
   at = choice.at;
-  const config =
-    choice.config ??
-    (await (system.run
-      ? stackCommand(system.run, choice.env, "config", "--format", "json")
-      : compose(choice.env, "config", "--format", "json")));
+  const config = choice.config ?? (await stackCommand(system.run ?? ask, choice.env, "config", "--format", "json"));
   if (!config) throw new Error("Could not read the local stack's settings.");
   const stack = readStack(config);
   // An unreadable project file must not hide a setting, but nothing is allowed without it.
@@ -2128,6 +2208,101 @@ export async function runProject(
   return result.status ?? 1;
 }
 
+async function localOwnerWork(
+  [itemId, commandId, project, ...extra]: readonly string[],
+  env: NodeJS.ProcessEnv,
+  system: StartSystem,
+  returning?: "done" | { folder: string },
+) {
+  const at = places(undefined, env);
+  if (!itemId || !commandId || extra.length || !env.FACTORY_TOKEN || env.FACTORY_TOKEN_FILE !== undefined)
+    throw new Refused("Use this command with the owner's terminal login.");
+  const problem = folderProblem(at.home);
+  if (problem) throw new Refused(problem);
+  const own = addresses(env);
+  if (env.FACTORY_API_URL && env.FACTORY_API_URL !== `http://${LOOPBACK}:${own.api}`)
+    throw new Refused("Use this command on the machine that runs the local factory.");
+  const { ownerLogin, SetupProblem } = await import("../../apps/api/src/bindings/project-operator.ts");
+  const login = { FACTORY_TOKEN: env.FACTORY_TOKEN, FACTORY_LOGIN_ROOT: at.logins };
+  const owner = await ownerLogin(login).catch(() => undefined);
+  if (owner?.channel !== "api" && owner?.channel !== "cli") throw new Refused("Use the owner's terminal login.");
+  using _held = returning ? undefined : onlyStart(at);
+  if (
+    !returning &&
+    (await previousStart(at, env, "stopped", true, system.processes && { ...priorSystem, ...system.processes })).length
+  )
+    throw new Refused("Cannot verify that the factory and its previous programs have stopped.");
+  const choice = selected(at, forStack(env), undefined, system.docker);
+  const run = system.run ?? ask;
+  const compose = (...args: string[]) => stackCommand(run, choice.env, ...args);
+  const config = await compose("config", "--format", "json");
+  if (!config) throw new Refused("Cannot read the local stack settings. Check Docker Compose.");
+  const state = stackState(config, await compose("ps", "--format", "json"));
+  const temporary = state === "down";
+  if (returning && state !== "up") throw new Refused("Start the local factory before returning the item.");
+  let saved: ReturnType<typeof verifiedStorage>;
+  try {
+    const storage = state === "up" ? "running" : state === "down" ? "down" : "inspection";
+    saved = verifiedStorage(choice.at, config, choice.env, storage, system.docker);
+  } catch {
+    throw new Refused(
+      "Cannot verify the data and stack from the last successful setup. Check their disks and settings.",
+    );
+  }
+  const projects = saved.projectId.split(",");
+  const chosen = project ?? (projects.length === 1 ? projects[0] : undefined);
+  if (!chosen || !projects.includes(chosen))
+    throw new Refused(
+      returning
+        ? "Pass the project ID as the last argument to return-work."
+        : "Select a project from the last successful start with --project.",
+    );
+  const stack = readStack(config);
+  if (choice.pair && restartRequested(at, choice.pair))
+    throw new Refused("Resume the previous maintenance stop before using this command.");
+  if (!returning) {
+    const sandboxes = await run(
+      "docker",
+      ["ps", "-q", "--filter", "label=factory.run_id", "--filter", `label=factory.project_id=${chosen}`],
+      forDocker(env),
+    );
+    if (sandboxes !== "") throw new Refused("Cannot verify that the previous sandboxes have stopped. Check Docker.");
+  }
+  try {
+    if (temporary) {
+      if (
+        (await compose("up", "-d", "--wait", "--wait-timeout", "20", "--no-deps", "postgres", "temporal")) === undefined
+      )
+        throw new Refused("Cannot open the local storage services. Check PostgreSQL and Temporal.");
+      verifiedStorage(choice.at, config, choice.env, "inspection", system.docker);
+    }
+    const local = {
+      ...login,
+      ...ownEnv(choice.at),
+      ...databaseEnv(choice.at, stack),
+      FACTORY_DATA_ROOT: choice.at.data,
+      TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`,
+    };
+    if (returning) {
+      const { returnWork } = await import("../../apps/api/src/bindings/return-work.ts");
+      return await returnWork({ itemId, commandId, project: chosen, source: returning }, local, (args, env) =>
+        run("git", args, env, true),
+      );
+    }
+    const { offlineTakeover } = await import("../../apps/api/src/bindings/offline-takeover.ts");
+    return await offlineTakeover({ itemId, commandId, project: chosen }, at.home, local);
+  } catch (error) {
+    if (error instanceof SetupProblem || error instanceof Refused) throw error;
+    if (returning) throw new Refused("Could not confirm the return. Check the item status and local factory storage.");
+    throw new Refused(
+      "Could not confirm the takeover. Check local storage and the takeovers directory, then repeat the command while the factory is stopped.",
+    );
+  } finally {
+    if (temporary && (await compose("stop", "temporal", "postgres")) === undefined)
+      (system.output ?? console).error("Could not stop the temporary storage services. Check Docker Compose.");
+  }
+}
+
 export async function factoryCommand(
   args: string[],
   env: NodeJS.ProcessEnv,
@@ -2136,10 +2311,7 @@ export async function factoryCommand(
   const output = system.output ?? console;
   const [command, ...rest] = args;
   const options =
-    command === "up" &&
-    new Set(rest).size === rest.length &&
-    rest.every((option) => option === "--after-update" || option === "--newest-board");
-  const afterUpdate = options && rest.includes("--after-update");
+    command === "up" && new Set(rest).size === rest.length && rest.every((option) => option === "--newest-board");
   const newestBoard = options && rest.includes("--newest-board");
   const resume = command === "resume";
   const temporary = resume && rest.length === 1 && rest[0] === "--maintenance";
@@ -2149,6 +2321,16 @@ export async function factoryCommand(
         ...system.project,
         say: output.log,
       });
+    else if (command === "take-over") output.log(JSON.stringify(await localOwnerWork(rest, env, system)));
+    else if (command === "return-work") {
+      const [item, mode, project, ...extra] = rest;
+      if (!item || !mode || extra.length)
+        throw new Refused("Use return-work <item> <absolute-folder> [project] or return-work <item> --done [project].");
+      const source = mode === "--done" ? "done" : { folder: mode };
+      output.log(
+        JSON.stringify(await localOwnerWork([item, randomUUID(), ...(project ? [project] : [])], env, system, source)),
+      );
+    } else if (command === "update") return await updateCommand(rest, env);
     else if (command === "own") output.log(await ownCommand(rest, places(undefined, env).home));
     else if (command === "board")
       output.log(
@@ -2171,7 +2353,7 @@ export async function factoryCommand(
       !["up", "resume", "recovery", "secrets"].includes(command ?? "")
     )
       throw new Error(
-        "Usage: factory.ts up [--after-update] [--newest-board]|resume|recovery|secrets|board [install [version]]|connector list [--json]|project",
+        "Usage: factory.ts up [--newest-board]|update|resume|recovery|secrets|board [install [version]]|connector list [--json]|project|return-work <item> <absolute-folder>|--done [project]",
       );
     else if (command === "secrets") output.log(makeSecrets(places(undefined, env)));
     else if (command === "recovery") {
@@ -2190,21 +2372,87 @@ export async function factoryCommand(
       });
       if (result.state !== "consistent") return 1;
     } else
-      await up(
+      return await up(
         places(undefined, env),
         env,
         undefined,
-        temporary ? "maintenance" : resume ? "resume" : afterUpdate ? "after-update" : "start",
+        temporary ? "maintenance" : resume ? "resume" : "start",
         newestBoard,
         system,
       );
   } catch (error) {
     if (command === "recovery") output.error("Recovery check: incomplete.");
     output.error(error instanceof Error ? error.message : String(error));
-    if (afterUpdate) output.error(ADMISSION_WARNING);
     return 1;
   }
   return 0;
 }
 
-if (import.meta.main) process.exitCode = await factoryCommand(process.argv.slice(2), process.env);
+// Replace the process before taking locks. Deleting variables in place can leave the original environment visible.
+/** Says that this process has restarted itself already: it holds its ID, which a restart keeps and no parent shares.
+ * Whoever forges it on purpose only keeps their own variables: the list is not a guard against the person who starts the factory. */
+export const FILTERED = "FACTORY_ENV_FILTERED";
+
+export async function restartEnvironment(command: string | undefined, env: NodeJS.ProcessEnv, run = ask) {
+  // Once only, and by the mark alone: a system adds variables of its own to every new process, so comparing what is
+  // there with what was kept would restart it forever.
+  if ((command !== "up" && command !== "resume") || env[FILTERED] === String(process.pid)) return;
+  const stack = forStack(env);
+  const clean: Record<string, string> = {
+    ...stack,
+    ...pick(env, [
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy",
+      "NODE_USE_ENV_PROXY",
+      "NODE_EXTRA_CA_CERTS",
+      "NODE_USE_SYSTEM_CA",
+      "GH_CONFIG_DIR",
+      "XDG_CONFIG_HOME",
+      "SSH_AUTH_SOCK",
+      "FACTORY_PORT",
+      "FACTORY_ALLOWED_HOSTS",
+      "FACTORY_BOARD_APP",
+      "FACTORY_CODEX_PROGRAM",
+      "FACTORY_AGY_PROGRAM",
+      "FACTORY_LINEAR_PLUGIN",
+      "FACTORY_SANDBOX_IMAGE",
+      "FACTORY_TELEMETRY",
+    ]),
+  };
+  // Keep the startup refusal for test switches without carrying their values.
+  for (const name of TEST_VARIABLES) if (env[name] !== undefined) clean[name] = "";
+  clean[FILTERED] = String(process.pid);
+  if (env.COMPOSE_PROJECT_NAME === undefined) {
+    const config = await stackCommand(run, env, "config", "--format", "json");
+    const name = config && JSON.parse(config).name;
+    if (typeof name !== "string" || !name) throw new Error("Cannot determine the local Compose project.");
+    clean.COMPOSE_PROJECT_NAME = name;
+  }
+  return clean;
+}
+
+if (import.meta.main) {
+  // Only an update starts the factory with a channel. It gives a clean environment itself, because the channel doesn't
+  // outlive a replaced process. Only a trial stops when the update disconnects.
+  const send = process.send?.bind(process);
+  const clean = send
+    ? undefined
+    : await restartEnvironment(process.argv[2], process.env).catch(() => {
+        console.error("Cannot determine the local Compose project. Check Docker Compose and the stack settings.");
+        process.exit(1);
+      });
+  if (clean) {
+    if (!process.execve) throw new Error("Starting the factory needs Node.js with process.execve support.");
+    process.execve(process.execPath, process.argv, clean);
+  }
+  delete process.env[FILTERED];
+  process.exitCode = await factoryCommand(
+    process.argv.slice(2),
+    process.env,
+    send ? { progress: (step) => new Promise((sent) => void send(step, () => sent())) } : {},
+  );
+}

@@ -44,7 +44,7 @@ import { ApplicationFailure, condition, ParentClosePolicy, uuid4, WorkflowIdReus
 import { commandRefusal, failureLeadsOn, isOver, leaseRelease, runEnded } from "./decisions.ts";
 import { signalExternal, startChild } from "./generated/calls.ts";
 import { declaredCalls } from "./io.ts";
-import type { EndReason } from "./reasons.ts";
+import { countsAsTry, type EndReason } from "./reasons.ts";
 import { itemEndEnabled, planReviewReturnsEnabled, roundsEnabled, unlimitedReturnsEnabled } from "./round-patch.ts";
 import type { WorkItemState } from "./types.ts";
 
@@ -371,10 +371,20 @@ export class ItemRun {
   ): Promise<void> {
     const { state } = this;
     const history = state.roundHistory;
-    const thinking = history && history.count % 3 === 0 && (state.enteringRound || returned);
+    const scopeRound =
+      returned &&
+      history?.ends.at(-1)?.reason === "review_objection" &&
+      history.ends.filter(({ reason }) => reason === "review_objection").length >= 3;
+    // An end that didn't count leaves the count of an earlier one, which the writer has thought about already.
+    const thinking =
+      scopeRound ||
+      (history &&
+        history.count % 3 === 0 &&
+        (state.enteringRound || returned) &&
+        (!state.round || countsAsTry(state.round.reason)));
     await this.#record(state.item, {
       causation: { variant: "root", correlationId: state.correlationId },
-      enteredStage: thinking ? { ...enteredStage, roundHistory: history } : enteredStage,
+      enteredStage: history && thinking ? { ...enteredStage, roundHistory: history } : enteredStage,
       ...(state.enteringRound && state.round && { reasonRef: state.round.reason }),
     });
     state.roundStartedAt ??= Date.now();
@@ -634,6 +644,11 @@ export class ItemRun {
     this.#notStopped(runId);
     // The owner has to find out how the value got there, so the item says it. `follow` has noted it.
     if (endedBy(error, SHOWN)) return;
+    const secret = endedBy(error, "secret_detected");
+    if (secret) {
+      const detail = secret.details?.[0];
+      return this.#endsWith(typeof detail === "string" ? `secret_detected:${detail}` : "secret_detected");
+    }
     for (const reason of [
       "brief_withheld",
       "report_withheld",
@@ -1062,7 +1077,7 @@ const SHOWN = "protected_value_shown";
 const MISFITS = ["unknown_frame", "program_mismatch"] as const;
 /** A run that the owner stopped got no new session. */
 const NOT_RESUMED = ["provision_failed", "auth_isolation_unsupported"] as const;
-/** What several fresh starts of the same run didn't change. */
+/** What several fresh starts of the same run did not change. */
 const STUCK = ["progress_silent", "progress_loop", "protected_path"] as const;
 const SPEND = ["spend_limit", "spend_unknown"] as const;
 

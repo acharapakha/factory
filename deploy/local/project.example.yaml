@@ -66,6 +66,16 @@ configuration:
       configDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   profileImports: []
 
+# With open, sandboxes and environment builds can send code to any public internet address over HTTP or HTTPS.
+# To limit access to named hosts, change open to listed and set allowedHosts below. An empty list blocks general internet access.
+# Files without an internet key still use listed.
+internet: open
+# allowedHosts: [registry.npmjs.org]
+# npmRegistry:
+#   url: https://packages.example.org/repository/npm/
+#   credential: team-read
+#   privateNetwork: true
+
 settings:
   project.parallelism.max_sessions: 1
   # Optional. A limit covers one start, including reviews, returns and resumes. A new start gets a fresh limit.
@@ -76,6 +86,15 @@ settings:
   # spend.hard_cap: { variant: money, limit: { amount: "<positive decimal>", currency: USD } }
   # spend.warn_thresholds: [0.5, 1, 2]
 
-# For starts that read a set of project files, list sandbox network destinations as plain lowercase hostnames.
-# An empty list allows no network. If the list is absent, only the legacy project.yaml can inherit FACTORY_ALLOWED_HOSTS.
-# allowedHosts: [registry.npmjs.org]
+# Optional. Each ticket uses the target commit at admission. Choose at most one
+# image, dockerfile or devcontainer. File paths are relative to the repository.
+# Instructions add Dockerfile lines. Commands are advice for the agents.
+# environment:
+#   run: container
+#   dockerfile: Dockerfile
+#   instructions: |
+#     RUN python --version
+#   commands:
+#     install: python -m pip install -r requirements.txt
+#     build: python -m build
+#     test: python -m pytest

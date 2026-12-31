@@ -22,9 +22,15 @@ Of the workspace it may import the generated client (`contracts/sdk`), the HTTP 
 Its tests may also import the process testkit.
 It can also use Node built-ins and declared packages.
 
-A token is never read from the command line. The registry escapes control codes in all command output. The separate read-only viewer draws activity on the terminal during attach.
+A token is never read from the command line.
+The registry escapes control codes in all command output.
+The separate read-only viewer draws activity and the latest command on the terminal during attach.
 
 ## Interface
+
+`ticket status <item>` and `ticket start <ticket>` also accept the shorter forms `status` and `start`.
+With `--wait <seconds>`, an applied start shows its receipt and then follows the returned item as status does.
+On a refused environment build, status quotes the untrusted build output and includes the lines as `untrustedBuildOutput` in JSON when available.
 
 - `factory [--project <id>] <command> [--json]`, `factory --help`. Command outcomes are `applied` (exit 0), `declined` (exit 1), `pending` (exit 3 after a server confirmation), and `unknown` (exit 3 when no answer is available). Both exit 3 outcomes include the command ID. Reads exit 0, refusals and errors exit 1, and wrong usage exits 2.
 - Below, `factory` stands for the program. Its own texts name it as it runs from the repository's folder, `node apps/cli/src/main.ts`, so a printed command can be copied.
@@ -56,11 +62,26 @@ A token is never read from the command line. The registry escapes control codes 
   A refusal of the own layer is printed unchanged.
   Only the owner's login may use these.
 - `factory guide` prints what an agent has to know: the flow, the commands, the exit codes, what only the owner does and what a program's own login may do.
-- `factory project list` names the projects that the login opens and the requests that it may see, and says for each what happens now. `factory project add <owner>/<repository> --team <team> [--name <name>]` asks for one more and looks for up to 20 seconds what comes of it. A refused request and a project whose programs do not run exit 1. A request still under way exits 0 and says so. `factory project change <name>` with `--team` (once for each team), `--model`, `--effort` or `--work-type` asks for other settings, for the owner only. What isn't named stays, and `--team` names all teams of the project from then on. The receipt says only that the factory has the change, so the command looks for up to 20 seconds what comes of it, and exits 3 if that isn't clear by then. An open ticket refuses it and is named. If another project has the same profile name, this one gets a profile of its own, `p-` and the first eight characters of its ID. The owner can repeat `--allowed-host <host>` in `project add` to approve the named package hosts.
+- `factory project list` names the projects that the login opens and the requests that it may see, and says for each what happens now.
+  `factory project add <owner>/<repository> --team <team> [--name <name>]` asks for one more and looks for up to 20 seconds what comes of it.
+  A refused request and a project whose programs do not run exit 1.
+  A request still under way exits 0 and says so.
+  `factory project change <name>` with `--team` (once for each team), `--model`, `--effort` or `--work-type` asks for other settings, for the owner only.
+  What isn't named stays, and `--team` names all teams of the project from then on.
+  The receipt says only that the factory has the change, so the command looks for up to 20 seconds what comes of it, and exits 3 if that isn't clear by then.
+  An open ticket refuses it and is named.
+  If another project has the same profile name, this one gets a profile of its own, `p-` and the first eight characters of its ID.
+  When the factory reports `internet: open` on an addition or retry, `project add` warns that the sandbox can send code to any public internet address and explains how to limit access.
+  The owner can repeat `--allowed-host <host>` to limit the project to named hosts.
   A refusal for missing package hosts tells the owner which flags to add.
-  For a project added on request, `project add` and `project list` name the hosts allowed when it was added, or say that there were none.
+  When an addition records a list, `project add` and `project list` name the hosts allowed at setup or say the list was empty.
   While setup is under way they name the hosts that will be allowed after it, and with a problem they name none.
   The owner edits the project's file to change its hosts for future sandboxes or its passthrough setting for the next factory start.
+- `factory project change <name> --tools "Java 25, Maven, gh, Postgres client"` requests setup on the first ticket after restart.
+  The ticket waits for a successful build and then refuses to start until the owner approves.
+  Read the proposed instructions there or in `factory project list`, then run `factory project change <name> --approve-setup <digest>`.
+  The command refuses a proposal whose digest differs from the one shown.
+  Edit the lines below the setup comment in `environment.instructions` if needed, or repeat `--tools` after approval to request a fresh setup.
 - In `project add`, `--team` accepts a key or full name, or `"Tracker: Team"` to search within one tracker.
   Use `"The folder of tickets: Notes"` for a folder named `Notes` in the factory’s tickets directory.
   Repeat `--provider` to restrict the new project to the named installed providers.
@@ -70,6 +91,8 @@ A token is never read from the command line. The registry escapes control codes 
   The ticket’s spend report lists chat separately.
 - `factory ticket <ticket>` shows a ticket as a start would use it, with the digest for `start --seen`.
 - `factory list`, `factory status` and `factory waiting` mark open tickets with no active agent and no stored move for 30 minutes, with the time and the visible wait.
+- `factory list`, `factory status` and `factory waiting` say when a ticket waits in vain and why.
+  When the wait is over or can't be judged, `status` gives the command that cancels the item.
 - `factory list`, `factory status` and `factory waiting` show the next try time and reason as soon as a round retry is scheduled.
   `factory resume <item>` can start that try immediately.
   A scheduled retry also ends the polling of `status --wait` and `waiting --wait`.
@@ -80,10 +103,26 @@ A token is never read from the command line. The registry escapes control codes 
   Without a run ID and with no agent working, the command tries only the newest run that has not ended.
   A folder can open only after preparation and before the run ends.
   The agent can see and overwrite edits, so keep the editor in restricted mode.
-- `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input. Leave with Ctrl-B d. It takes no `--json`. The CLI sends the client binding over private IPC. Only the viewer draws the activity, and the registry prints the outcome.
-- `factory take-over <item>` records that the owner took over a cancelled or failed item.
-  Status and list show when the owner took over.
+- `factory attach <run>` opens the checkout’s local read-only tmux viewer on the terminal connected to standard input.
+  Leave with Ctrl-B d.
+  It takes no `--json`.
+  The CLI sends the client binding and whether the project offers `GetRunCommand` over private IPC.
+  The viewer draws the activity and command, and the registry prints the outcome.
+- `factory take-over <item>` records who took over a cancelled or failed item.
+  An agent with a takeover login can use the command without a terminal, and its `--json` answer includes the handoff.
+  A takeover login can take over running work through the same command, which first ends the item.
+  Before cancelling open work at the revision it read, the owner path asks for a typed yes at a terminal.
+  If cancellation is applied, pending or already underway (`stopping`), it waits up to a minute for the item to end without cancelling again.
+  If it cannot confirm the end, it says the takeover was not recorded and prints the command to repeat.
+  For an owner it sends the takeover after the item ends, and for an agent it waits up to a minute for the takeover receipt to settle.
+  It repeats the same command ID to retrieve the handoff after receipt polling or while waiting for the folder.
+  If the agent's receipt is still pending, text and JSON give the exact takeover command to repeat to retrieve the handoff.
+  It shows each kept folder and how long it stays, with a command to continue the writer's conversation only in its matching folder.
+  Status and list show who took over and when, and the reported tracker state with its read time, or that it is unknown.
   The queue marks a taken-over last try as “Taken over”.
+  If the local API is unreachable, the same command asks for a typed yes and calls the local launcher with the owner's terminal login.
+  The launcher checks the stopped installation and returns the locations of private copies of saved work and the available resume commands.
+  For cancelled or failed work, the CLI also shows which finished changes have no saved mirror.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.
 - The queue gives one reason beside each ticket whose labels prevent an automatic start.
 - A ticket whose earlier try has ended is listed under “Cannot start automatically” with how that try ended and the command that starts it.
@@ -105,7 +144,12 @@ A token is never read from the command line. The registry escapes control codes 
   A recent conversation recovery report gives the decision and its reason.
   The same notes appear in `now` in the list JSON and the MCP answers.
   They change no action or wait.
-- `factory list [--after <cursor>]` tells each open item in the words of `status`, without its time, its tokens and the approvals already given (`--json` adds `now` and `next` to each), under the key and the quoted title of its ticket. Ended ones follow in a line each. When there are older items, the last line names the command that shows them.
+- `factory list [--after <cursor>]` tells each open item in the words of `status`, without its time, its tokens and the approvals already given, under the key and the quoted title of its ticket.
+  The first page shows the open items and gives the total when they exceed the default page size.
+  At the response limit it also says how many open items are omitted.
+  Ended ones follow in a line each.
+  When there are older ended items, the last line names the command that shows them.
+  JSON adds `now` and `next` to each row and gives `openCount` and any `openOmitted` count when the service supplies them.
 - `factory approve <approval>` and `factory reject <approval> "<reason>"` print the text of a change first and what would be done last, right above the digest. Long text is cut and says so; `--full` prints all of it. An approval then asks for a code or for a typed yes, whichever the server wants. With `--digest <digest>` it asks only while the request has that digest, and is refused otherwise; the board's command names it. Without a terminal `approve --yes <digest>` answers yes for exactly the change with that digest. Where a code is needed it is refused. With `--unless-critical` it also refuses a change that is critical or where nobody can say so, also when the answer is not the mark that the approval's evidence names, and asks the server for nothing more. With `--json` the card comes with `critical`: its `state` and `hits`. After the decision they say what happens now and how to follow it.
 - `factory diff <approval>` prints the exact change the approval is bound to, before anything is pushed. It names the commit, the digest of the change and the digest of the card, and first compares the bytes with the digest that the card names for them. Control, direction and unseen characters and bytes that are no UTF-8 are written out, in lines that start with `!` and double their own backslashes. Every other line is printed as it is. A binary file is named and its content is not shown. A change that can't be read or doesn't match is refused, and no part of it is shown. The last lines say that the change ends there. `--json` gives the bytes in Base64. The card of `approve` and `reject` and the `status` of an item with an open approval name this command when the server offers the read.
 - `factory answer <item> <question> [<number>]` shows an agent's question with its numbered options and sends the chosen one. Without a number it asks at a terminal and only shows the question on a pipe. An answer approves nothing. `waiting` and `talk` print the command for each open question.

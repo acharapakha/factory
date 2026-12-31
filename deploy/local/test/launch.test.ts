@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { readLocal } from "../factory.ts";
 import { cleanHomes, id, PROJECT, recoveryHome } from "./home.ts";
 import { runLaunch } from "./launch-machine.ts";
@@ -31,5 +33,61 @@ describe("launch", () => {
     expect(resumed.ready).toBe(true);
     expect(resumed.calls.map(({ name }) => name).join("\n")).not.toMatch(/project setup/);
     expect(counts(resumed, "runner")).toStrictEqual(["4", "3"]);
+  });
+
+  // Why: only a project without a container needs a way out on this computer, and one that is silent must not count.
+  it("starts and checks a proxy on this computer only for a project whose work runs without a container", async () => {
+    const fixture = recoveryHome();
+    fixture.projectFile(2);
+    const { projects } = await readLocal(fixture.at, fixture.env);
+    const local = projects.map((project) =>
+      project.projectId === id(2) ? { ...project, environment: { run: "machine" as const } } : project,
+    );
+    const states = new Map(projects.map((p) => [p.projectId, { lifecycle: "active" as const }]));
+    const proxies = ({ calls }: Awaited<ReturnType<typeof runLaunch>>) =>
+      calls.flatMap(({ name }) => (name.startsWith("machine proxy") ? [name] : []));
+    using asked = spyOn(globalThis, "fetch");
+    const answer = (headers: Record<string, string>) =>
+      asked.mockImplementation(Object.assign(async () => new Response("", { headers }), { preconnect() {} }));
+
+    answer({ "X-Proxy-Answer": "not_connect" });
+    const without = await runLaunch(fixture, projects, { installed: states });
+    expect(without.ready).toBe(true);
+    expect(proxies(without)).toStrictEqual([]);
+    expect(asked).not.toHaveBeenCalled();
+
+    for (const resume of [false, true]) {
+      const start = await runLaunch(fixture, local, { resume, installed: states });
+      expect(start.failure).toBeUndefined();
+      expect(start.ready).toBe(true);
+      const names = start.calls.map(({ name }) => name);
+      expect(proxies(start)).toStrictEqual([`machine proxy ${id(2)}`]);
+      expect(names.at(names.indexOf(`machine proxy ${id(2)}`) + 1)).toBe(`runner ${id(2)}`);
+      const portFile = (project: string) =>
+        start.calls.find((p) => p.name === `runner ${project}`)?.env.FACTORY_PROXY_PORT_FILE;
+      expect(portFile(PROJECT)).toBeUndefined();
+      const file = portFile(id(2));
+      if (!file) expect.unreachable();
+      expect(dirname(file)).not.toBe(fixture.at.proxy);
+      expect(readFileSync(file, "utf8").trim()).toBe("9123");
+      expect(String(asked.mock.lastCall?.[0])).toBe("http://127.0.0.1:9123/");
+      // A project that is added later gets its own, too.
+      const later = local.map((p) => start.added.pair(p, 1).map(({ name }) => name.split(" ").slice(0, -1).join(" ")));
+      expect(later).toStrictEqual([
+        ["worker", "runner"],
+        ["worker", "machine proxy", "runner"],
+      ]);
+    }
+
+    const high = await runLaunch({ ...fixture, env: { ...fixture.env, FACTORY_PORT: "50000" } }, local, {
+      installed: states,
+    });
+    expect(String(high.failure)).toContain("ports below 49152, not 50000");
+
+    answer({});
+    const silent = await runLaunch(fixture, local.slice(1), { installed: states });
+    expect(silent.ready).toBe(false);
+    expect(String(silent.failure)).toContain("machine proxy did not answer on port 9123");
+    expect(silent.calls.map(({ name }) => name)).not.toContain("runner");
   });
 });

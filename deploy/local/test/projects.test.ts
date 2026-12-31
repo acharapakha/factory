@@ -56,6 +56,7 @@ const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { common, pre
 const example = readFileSync(new URL("../project.example.yaml", import.meta.url), "utf8");
 const file = (n: number) =>
   example
+    .replace(/^internet: open\n/m, "") // Model an existing file without the switch.
     .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
     .replace("<uuid>", `11111111-aaaa-4111-8111-11111111111${n}`)
     .replace(/<a model[^>]*>/, "claude-test")
@@ -92,7 +93,7 @@ function localMachine() {
   return { home, at: places(home), machine };
 }
 
-async function start(mode: "resume" | "update", failure = "") {
+async function start(mode: "resume" | "start", failure = "") {
   const { home, at, machine } = localMachine();
   const { projects } = await readLocal(at, {});
   const [one, two] = projects;
@@ -145,9 +146,7 @@ async function start(mode: "resume" | "update", failure = "") {
     },
     (line) => notices.push(line),
     () => {},
-    () => projects.map((p) => p.projectId),
     {
-      afterUpdate: !resume,
       managed: false,
       room: { processors: 8, memory: 14 * 2 ** 30 },
       refresh: async (open) => {
@@ -442,6 +441,29 @@ describe("projects", () => {
       ["zebra", []],
     ]);
     expect(result.notices).toStrictEqual([]);
+  });
+
+  it("only open ignores the host list and the legacy fallback", () => {
+    const { home, write } = installation();
+    const settings = `${file(1)}\nallowedHosts: [docs.example.org]\n`;
+    const path = write("project.yaml", settings);
+    const [listed] = readProjects(home, defaults).projects;
+    if (!listed) expect.unreachable();
+    expect(readFileSync(path, "utf8")).toBe(settings);
+    expect(listed.allowedHosts).toStrictEqual(["docs.example.org"]);
+    write("project.yaml", `${settings}internet: open\n`);
+    listed.checkFile(true);
+    const opened = readProjects(home, defaults, "legacy.example.org");
+    expect(opened.projects[0]?.allowedHosts).toStrictEqual([]);
+    expect(opened.notices).toStrictEqual([expect.stringMatching(/allowedHosts.*internet: open/)]);
+    write("project.yaml", `${file(1)}\ninternet: open\n`);
+    expect(readProjects(home, defaults, "legacy.example.org").projects[0]?.allowedHosts).toStrictEqual([]);
+    write("project.yaml", `${settings}internet: listed\n`);
+    expect(readProjects(home, defaults).projects[0]?.allowedHosts).toStrictEqual(["docs.example.org"]);
+    write("project.yaml", `${settings}internet: all\n`);
+    expect(() => readProjects(home, defaults)).toThrow(/internet must be open or listed/);
+    expect(readProject(places(home))).toEqual([expect.stringMatching(/internet must be open or listed/)]);
+    expect(() => listed.checkFile(true)).toThrow();
   });
 
   // A status grant must not expose unrelated projects.
@@ -783,12 +805,9 @@ describe("projects", () => {
     expect(() => compatible([project, { ...project, approvalCode: !project.approvalCode }])).toThrow(/approvalCode/);
   });
 
-  // Reopening before every registered runner is available admits work nobody can take.
-  it("an update closes before the API and reopens only for a complete installation", async () => {
-    const { names, steps, one, two, state, notices } = await start("update");
-    expect(names.indexOf("close admission")).toBeGreaterThan(-1);
-    expect(names.indexOf("close admission")).toBeLessThan(names.indexOf("API"));
-    expect(names.at(-1)).toBe("reopen admission");
+  // One project that can't serve must not hold back the others.
+  it("a full start serves every project whose setup, worker and runner work", async () => {
+    const { steps, one, two, state, notices } = await start("start");
     expect(state().ready).toEqual([one.projectId, two.projectId]);
     expect(steps.filter((p) => p.name.startsWith("project setup")).map((p) => p.env.FACTORY_AGENT_PLACES)).toEqual([
       "6",
@@ -797,11 +816,12 @@ describe("projects", () => {
     expect(steps.filter((p) => p.name.startsWith("runner")).map((p) => p.env.FACTORY_AGENT_PLACES)).toEqual(["3", "4"]);
     for (const p of [one, two]) expect(notices.join(" ")).toContain(`Project ${p.projectId}: A passed review`);
     for (const failure of ["host", `worker ${one.projectId}`, `project setup ${one.projectId}`]) {
-      const partial = await start("update", failure);
-      expect(partial.names).not.toContain("reopen admission");
-      expect(partial.state().ready).toEqual([two.projectId]);
+      const { result, state } = await start("start", failure);
+      expect(state().ready).toEqual([two.projectId]);
+      // Its owner reads after an update that new tickets stay closed there.
+      expect(result.closed()).toEqual([one.projectId]);
     }
-    await expect(start("update", "setup")).rejects.toThrow("No project completed");
+    await expect(start("start", "setup")).rejects.toThrow("No project completed");
   });
 
   // A failed inspection must retain read access without dispatching any work.

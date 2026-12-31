@@ -165,7 +165,7 @@ export const conversationIds = declare<[string], { kind: string; id: string }>(
 
 /** A replacement writer may receive an answer to a question that its predecessor asked. */
 export const answered = declare<
-  [string, string],
+  [string, string | null],
   {
     id: string;
     answerId: string | null;
@@ -175,7 +175,7 @@ export const answered = declare<
     options: string[];
     labels: C.Labels;
   }
->("callback", `${questions.text} and a.assignment_id=$2 and a.answer_id is not null`, (row) => {
+>("callback", `${questions.text} and ($2::text is null or a.assignment_id=$2) and a.answer_id is not null`, (row) => {
   const question = questions.decode(row);
   if (!C.validateMessage(row.body)) throw new Error("Invalid question");
   return { ...question, labels: row.body.body.labels };

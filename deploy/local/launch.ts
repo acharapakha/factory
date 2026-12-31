@@ -102,23 +102,24 @@ export function launch(
   write: (path: string, text: string) => void,
   say: (line: string) => void,
   check: (projects: readonly LocalProject[]) => void,
-  /** Holds additions until admission is open again, and names the projects of the update. */
-  updateSet: () => readonly string[],
   {
-    afterUpdate,
     managed,
+    trial,
     room,
     refresh,
     checkImage,
     installed,
+    onReport,
   }: {
-    readonly afterUpdate: boolean;
     readonly managed: boolean;
+    readonly trial?: false | "candidate" | "rollback";
     readonly room: DockerRoom | undefined;
     /** Finds the models of this machine. The named projects have an open ticket and keep the ones they started with. */
     readonly refresh: (open: readonly string[]) => Promise<Models>;
     readonly checkImage?: (() => Promise<boolean>) | undefined;
     readonly installed?: boolean;
+    /** A runner said something about its program checks, so `closed` can have changed. */
+    readonly onReport?: () => void;
   },
   database: { inventory: typeof inventory; directory: typeof directory } = { inventory, directory },
 ) {
@@ -138,7 +139,7 @@ export function launch(
     const names = Object.fromEntries(
       known.flatMap(({ projectId, label }) => (served.includes(projectId) ? [[projectId, label]] : [])),
     );
-    write(file, JSON.stringify({ bootId, served, ready, names, additions }));
+    write(file, JSON.stringify({ bootId, served, ready: trial ? [] : ready, names, additions }));
   };
   /** The last word of this start. Whoever publishes late changes nothing any more. */
   const clear = () => {
@@ -151,13 +152,8 @@ export function launch(
   const name = (job: string, p: LocalProject) => (several ? `${job} ${p.projectId}` : job);
   let selected = restored ?? projects;
   let archived: string[] = [];
-  /** Projects that should serve after this start. Admission stays closed unless every one of them can. */
-  let expected = selected.length;
-  /** Projects of the update without a project file. */
-  let lost: readonly string[] = [];
   let states = new Map<string, Stored>();
   let places: number | undefined;
-  let reopened = false;
   let models: Models | undefined;
   const findArchived = () => {
     archived = [...states].flatMap(([id, { lifecycle }]) => (lifecycle === "archived" ? [id] : []));
@@ -183,7 +179,6 @@ export function launch(
       places = plan.places;
       say(plan.message);
     }
-    expected = selected.length;
     // A stopped project is served too, and its owner may start it at any time.
     compatible(participants);
     check(selected);
@@ -241,7 +236,6 @@ export function launch(
       }
       findArchived();
       selected = selected.filter((p) => !archived.includes(p.projectId));
-      expected = selected.length;
     }
     for (const project of selected) project.checkFile();
     // A project stays readable even if its worker or runner subsequently stops.
@@ -256,12 +250,6 @@ export function launch(
     // Keep the shared ports and proxy for a later start, even if the last project was suspended.
     const api = jobs.api(readable, readsOnly);
     const start: Program[] = [];
-    if (afterUpdate && readable.length) {
-      lost = updateSet().filter(
-        (id) => !projects.some((p) => p.projectId === id) && !stopped(states.get(id)?.lifecycle),
-      );
-      start.push(rehearse(jobs.close(readable)));
-    }
     const history = archived.length ? { FACTORY_ARCHIVED_PROJECTS: archived.join(",") } : {};
     start.push(
       rehearse({ ...api, env: { ...api.env, ...history, FACTORY_BOOT_ID: bootId, FACTORY_READINESS_FILE: file } }),
@@ -294,6 +282,7 @@ export function launch(
     if (report !== "waiting") waits.get(id)?.(report === "confirmed");
     reported.add(id);
     reportsChanged?.();
+    onReport?.();
   };
   const runnerFirst = restored && !several;
   function reviewNotice(p: LocalProject) {
@@ -310,18 +299,24 @@ export function launch(
         ({ projectId }) => !waitingForDependencies.has(projectId),
       );
       if (role === "worker") hosts.forEach(reviewNotice);
-      return hosts.map(
-        (p): Program =>
+      return hosts.flatMap((p): Program[] => {
+        const job = role === "runner" ? withPlaces(jobs.runner(p), states.get(p.projectId)?.places) : jobs.worker(p);
+        return [
+          ...(role === "runner"
+            ? jobs.machineProxy(p).map((job) => rehearse({ ...job, name: name(job.name, p), project: p.projectId }))
+            : []),
           rehearse({
-            ...(role === "runner" ? withPlaces(jobs.runner(p), states.get(p.projectId)?.places) : jobs.worker(p)),
+            ...job,
+            ...(trial && { env: { ...job.env, FACTORY_HAND_BACK_TRIAL: "1" } }),
             name: name(role, p),
             ...(role === "runner" && {
               onLine: listen(p.projectId),
-              maySitOut: several || restored ? "continue" : true,
+              maySitOut: trial !== "candidate" && (several || restored ? "continue" : true),
             }),
             project: p.projectId,
           }),
-      );
+        ];
+      });
     };
   const workers = start("worker");
   const runner = start("runner");
@@ -350,13 +345,6 @@ export function launch(
       });
     }
     return [];
-  };
-  // One gate covers the installation. If a project cannot serve yet, the owner reopens admission after the repair.
-  const reopen: ProgramStage = () => {
-    if (lost.length) say(`Projects of the update without a project file: ${lost.join(", ")}.`);
-    if (!served.length || ready.length !== expected || lost.length) return [];
-    reopened = true;
-    return [rehearse(jobs.reopen(added.served()))];
   };
   // A previous selection may have left a stopped container with the old mount.
   const mounted: ProgramStage = () => {
@@ -395,7 +383,6 @@ export function launch(
     // Single-project recovery checks the runner first. Otherwise start runners for projects whose workers are ready.
     ...(runnerFirst ? [runner, workers] : [workers, runner]),
     admit,
-    ...(afterUpdate ? [reopen] : []),
     async () => {
       await firstReports;
       return [];
@@ -443,11 +430,12 @@ export function launch(
     pair(p: LocalProject, places: number | undefined): Program[] {
       reviewNotice(p);
       confirmed.delete(p.projectId);
-      return (["worker", "runner"] as const).map((role) => ({
-        ...rehearse(role === "runner" ? withPlaces(jobs.runner(p), places) : jobs.worker(p)),
-        name: `${role} ${p.projectId}`,
-        ...(role === "runner" && { onLine: listen(p.projectId) }),
-      }));
+      const named = (job: Program): Program => ({ ...rehearse(job), name: `${job.name} ${p.projectId}` });
+      return [
+        named(jobs.worker(p)),
+        ...jobs.machineProxy(p).map(named),
+        { ...named(withPlaces(jobs.runner(p), places)), onLine: listen(p.projectId) },
+      ];
     },
     /** Whether the API takes tickets for it. False if its runner has no checks, ends or says nothing in time. */
     async confirmed(id: string, signal: AbortSignal) {
@@ -525,8 +513,10 @@ export function launch(
     clear,
     onProjectFailure,
     status,
+    /** Projects that take no new ticket yet, except those that their owner stopped. */
+    closed: () =>
+      known.map((p) => p.projectId).filter((id) => !idle.has(id) && !(ready.includes(id) && confirmed.has(id))),
     apiOnly: () => !served.length || (!!restored && !selected.length),
-    reopened: () => reopened,
     hasDependencyHold: () => waitingForDependencies.size > 0,
     added,
   };

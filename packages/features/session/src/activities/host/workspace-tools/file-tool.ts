@@ -29,7 +29,7 @@ type FileRoots = { readonly workspace: string; readonly skills: string; readonly
 export type FileInput = FileRequest & {
   readonly maxFileBytes: number;
   readonly maxSearchBytes: number;
-  readonly fileRoots?: FileRoots | undefined;
+  readonly fileRoots: FileRoots;
 };
 
 /**
@@ -53,7 +53,7 @@ export async function fileTool(): Promise<void> {
   const isMissing = (error: unknown) => codeOf(error) === "ENOENT";
 
   const input: FileInput = JSON.parse(fs.readFileSync(0, "utf8"));
-  const { workspace = "/workspace", skills = "/etc/factory/skills", osSandboxed } = input.fileRoots ?? {};
+  const { workspace, skills, osSandboxed } = input.fileRoots;
   // Without /proc another process can swap a path between check and use. The OS sandbox must then confine us.
   const byName = osSandboxed === true && !fs.existsSync("/proc/self/fd");
   const roots = input.tool === "read_file" || input.tool === "search" ? [workspace, skills] : [workspace];

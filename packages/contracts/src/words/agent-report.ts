@@ -1,4 +1,5 @@
 import type { WorkStatus } from "../../generated/types/work/WorkStatus.ts";
+import words from "./en.json" with { type: "json" };
 import { span } from "./usage-text.ts";
 
 export const AGENT_REPORTS_HEADER = "Factory-Agent-Reports";
@@ -13,6 +14,8 @@ export interface AgentReport {
 export const CONVERSATION_REPORTS = {
   resumed: "The agent continued its conversation after an interruption because its task and workspace were recovered",
   refused: "A new agent took over because the program refused the previous conversation",
+  work_unread:
+    "A new agent started from the last finished change because the previous agent's output could not be read in full. The previous files are kept for the owner",
   objective_changed: "A new agent took over because the objective changed",
   binding_changed: "A new agent took over because the task, permissions or program changed",
   workspace_missing: "A new agent took over because the previous workspace could not be restored",
@@ -59,8 +62,9 @@ export function agentNotes({ tasks }: WorkStatus, reports: readonly AgentReport[
     }
     const reportAge = span(Math.floor((clock - Date.parse(report.at)) / 60_000));
     const { activity: estimate, percent, minutes } = parsed;
+    const turnPercent = words.status.turnPercent.replace("{percent}", percent ?? "");
     notes.push(
-      `${activity} and reported ${estimate}, ${percent} % done, about ${minutes} more minute${minutes === 1 ? "" : "s"} (said ${reportAge} ago)`,
+      `${activity} and reported ${estimate}, ${turnPercent}, about ${minutes} more minute${minutes === 1 ? "" : "s"} (said ${reportAge} ago)`,
     );
   }
   if (notes.length) return { count: active.length, text: notes.join(". ") };

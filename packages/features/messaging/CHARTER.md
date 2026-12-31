@@ -44,10 +44,13 @@ The closing writer reads each helper report as quoted, untrusted text. The objec
   The bug reproducer gets the triage finding.
   The writer gets the sealed test with an explicit warning that untrusted code can fabricate the failure report.
   Within a round, only a finding recorded with a return of that round can explain a pass.
-  Only the writer gets the check output or reviewer’s finding on the pass right after that return, matched by artifact ID, digest, assignment and return number.
+  Only the writer gets the recorded finding on the pass right after its return, matched by artifact ID, digest, assignment and return number.
+  After the ticket the writer also gets the latest completed review’s safe objections once, with the reviewers’ labels, even after a failed check or a new round.
   Only an automatic return proves a push.
   Outside a round, a later ordinary finding gets the usual wording.
-  A review counts all returns and its own findings, but quotes no finding. It also quotes the owner's remarks to the writers of its round, received or not, without binding them.
+  A review counts all returns and its own findings, but quotes no finding.
+  It quotes the owner's remarks, answered questions with the chosen options and send-backs across the ticket in time order, without binding them.
+  It skips decisions whose labels prevent disclosure.
   The content goes to the project's file store first and is then registered with the labels of everything it was made from.
   The digest, ordered membership and owner citations are bound together.
   A repeat keeps the first content.

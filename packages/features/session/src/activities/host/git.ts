@@ -130,12 +130,11 @@ class Clash extends Error {
 export class TooLarge extends Error {}
 
 /** The folder with a repository's objects and their size. It borrows none from elsewhere and holds `maxBytes` at most. */
-async function ownObjects(repository: string, maxBytes = Number.POSITIVE_INFINITY, signal?: AbortSignal) {
+async function ownObjects(repository: string, maxBytes = Number.POSITIVE_INFINITY) {
   const objects = join(repository, "objects");
   for (const path of [repository, objects]) requireValid((await lstat(path)).isDirectory());
   let size = 0;
   for await (const entry of await opendir(objects, { recursive: true })) {
-    signal?.throwIfAborted();
     requireValid((entry.isFile() || entry.isDirectory()) && !/^(http-)?alternates$/i.test(entry.name));
     if (maxBytes !== Number.POSITIVE_INFINITY && entry.isFile())
       size += (await lstat(join(entry.parentPath, entry.name))).size;
@@ -156,14 +155,7 @@ function quoted(path: string) {
 }
 
 export type RunGit = (
-  request: {
-    cwd: string;
-    args: string[];
-    env: NodeJS.ProcessEnv;
-    input: Buffer | undefined;
-    maxBuffer: number;
-    signal?: AbortSignal;
-  },
+  request: { cwd: string; args: string[]; env: NodeJS.ProcessEnv; input: Buffer | undefined; maxBuffer: number },
   done: (
     error: Pick<childProcess.ExecFileException, "code" | "killed" | "signal"> | null,
     stdout: Buffer,
@@ -171,12 +163,12 @@ export type RunGit = (
     writeFailed?: boolean,
   ) => void,
 ) => void;
-const execute: RunGit = ({ cwd, args, env, input, maxBuffer, signal }, done) => {
+const execute: RunGit = ({ cwd, args, env, input, maxBuffer }, done) => {
   let writeFailed = false;
   const child = childProcess.execFile(
     "git",
     args,
-    { cwd, env, encoding: "buffer", timeout: 30000, killSignal: "SIGKILL", maxBuffer, ...(signal && { signal }) },
+    { cwd, env, encoding: "buffer", timeout: 30000, killSignal: "SIGKILL", maxBuffer },
     (error, stdout, stderr) => done(error, stdout, stderr, writeFailed),
   );
   child.stdin
@@ -189,7 +181,7 @@ const execute: RunGit = ({ cwd, args, env, input, maxBuffer, signal }, done) => 
 
 // Only the pack operations see another repository's objects. Git always runs in a new bare repository, so no setting,
 // hook, filter or merge driver of the others can apply.
-export function mirror(cwd: string, length: number, run: RunGit = execute, signal?: AbortSignal) {
+export function mirror(cwd: string, length: number, run: RunGit = execute) {
   function git(
     args: readonly [string, ...string[]],
     input?: Buffer,
@@ -200,14 +192,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute, signa
     return new Promise<Buffer>((resolve, reject) => {
       requireValid(!debuglog("child_process").enabled);
       run(
-        {
-          cwd,
-          args: [...flags, ...args],
-          env: { ...env, GIT_DIR: cwd },
-          input,
-          maxBuffer: EXACT_LIMITS.maxInputBytes,
-          ...(signal && { signal }),
-        },
+        { cwd, args: [...flags, ...args], env: { ...env, GIT_DIR: cwd }, input, maxBuffer: EXACT_LIMITS.maxInputBytes },
         (error, stdout, stderr, writeFailed) => {
           // A buffer limit can also kill the child. Keep the bounded evidence for the scan.
           if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
@@ -250,7 +235,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute, signa
 
   const init = () => git(["init", "--bare", "--template=", `--object-format=${length === 64 ? "sha256" : "sha1"}`]);
   async function take(repository: string, head: string, maxBytes?: number) {
-    const { objects, size } = await ownObjects(repository, maxBytes, signal).catch(filesystemFailure);
+    const { objects, size } = await ownObjects(repository, maxBytes).catch(filesystemFailure);
     // Git writes a temporary pack to its own object folder. The source stays as it is for its other readers.
     const scratch = join(cwd, "scratch");
     await mkdir(join(scratch, "pack"), { recursive: true }).catch(filesystemFailure);
@@ -352,7 +337,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute, signa
     requireValid(fields.pop() === "" && fields.length % 3 === 0);
     const files: ChangeSummary["files"] = [];
     /** Each new content with the one that stood in the same file before, if there was one. */
-    const blobs: { readonly id: string; readonly before: string | undefined }[] = [];
+    const blobs: { readonly path: string; readonly id: string; readonly before: string | undefined }[] = [];
     const symlinks = new Set<string>();
     const count = fields.length / 3;
     for (let i = 0; i < count; i++) {
@@ -367,7 +352,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute, signa
       if (oldMode === "120000" || mode === "120000") symlinks.add(path);
       if (kind !== "D") {
         requireValid(objectId(blob, length));
-        blobs.push({ id: blob, before: oldMode === "000000" ? undefined : before });
+        blobs.push({ path, id: blob, before: oldMode === "000000" ? undefined : before });
       }
       files.push({
         path,
@@ -424,11 +409,19 @@ export function mirror(cwd: string, length: number, run: RunGit = execute, signa
     return !(await git(["rev-list", "--max-count=1", base, `^${main}`, "--"])).length;
   }
 
-  /** Merges by content alone: Git has no work tree here, so it writes and runs no file of either side. */
-  async function merge(main: string, change: string): Promise<{ tree: string } | { tree: string; clashes: string[] }> {
+  /**
+   * Merges by content alone: Git has no work tree here, so it writes and runs no file of either side. `base` is where the
+   * change began, for a target that may have dropped that commit.
+   */
+  async function merge(
+    main: string,
+    change: string,
+    base?: string,
+  ): Promise<{ tree: string } | { tree: string; clashes: string[] }> {
     try {
-      const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, change] as const;
-      const [tree, ...rest] = text(await git(args)).split("\0");
+      const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z"] as const;
+      const from = base ? [`--merge-base=${base}`] : [];
+      const [tree, ...rest] = text(await git([...args, ...from, main, change])).split("\0");
       requireValid(objectId(tree, length) && rest.join() === "");
       return { tree };
     } catch (error) {
@@ -436,6 +429,51 @@ export function mirror(cwd: string, length: number, run: RunGit = execute, signa
       const [tree, ...files] = error.output.toString("utf8").split("\0");
       requireValid(objectId(tree, length));
       return { tree, clashes: [...new Set(files.filter(Boolean))] };
+    }
+  }
+
+  /**
+   * The conflicted tree with a first line added to every clashing file. Git marks no conflict in a file that one side
+   * deleted or that isn't text. Without the line, a resolution that keeps such a file would look like no edit at all.
+   * The line names `resolved`, the commit under review. No file can hold the ID of its own commit, so none equals its mark.
+   */
+  async function markClashes(main: string, change: string, resolved: string, conflicted: string, clashes: string[]) {
+    const blobsOf = async (id: string) =>
+      new Map(
+        (await git(["ls-tree", "-r", "-z", id]))
+          .toString("utf8")
+          .split("\0")
+          .flatMap((entry) => {
+            const [, mode, blob, path] = /^(\d+) blob ([0-9a-f]+)\t(.+)$/s.exec(entry) ?? [];
+            return mode && blob && path ? [[path, { mode, blob }] as const] : [];
+          }),
+      );
+    const [ours, theirs, both] = [await blobsOf(main), await blobsOf(change), await blobsOf(conflicted)];
+    const marked: string[] = [];
+    for (const path of clashes) {
+      const entry = both.get(path);
+      if (!entry) continue;
+      const why = !ours.has(path)
+        ? "The target branch has no file at this path."
+        : !theirs.has(path)
+          ? "The reviewed change has no file at this path."
+          : "Both sides changed it.";
+      const line = Buffer.from(`<<<<<<< Git could not merge this file before ${resolved}. ${why}\n`);
+      const bytes = Buffer.concat([line, await git(["cat-file", "blob", entry.blob])]);
+      const id = text(await git(["hash-object", "-w", "--stdin"], bytes)).trim();
+      requireValid(objectId(id, length));
+      marked.push(`${entry.mode} ${id}\t${path}\0`);
+    }
+    const index = join(cwd, "clash-index");
+    const env = { ...environment, GIT_INDEX_FILE: index };
+    try {
+      await git(["read-tree", conflicted], undefined, env);
+      await git(["update-index", "-z", "--index-info"], Buffer.from(marked.join("")), env);
+      const id = text(await git(["write-tree"], undefined, env)).trim();
+      requireValid(objectId(id, length));
+      return id;
+    } finally {
+      await rm(index, { force: true });
     }
   }
 
@@ -469,6 +507,7 @@ export function mirror(cwd: string, length: number, run: RunGit = execute, signa
     updateRef: (ref: string, id: string) => git(["update-ref", ref, id]),
     descends,
     merge,
+    markClashes,
     messages,
     treeOf,
     commitOn,
@@ -507,8 +546,9 @@ export async function reviewChanges(
     let base = previous.head;
     let conflictTree: string | undefined;
     if (target) {
-      const result = await git.merge(target, previous.head);
-      if ("clashes" in result) conflictTree = result.tree;
+      const result = await git.merge(target, previous.head, previous.base);
+      if ("clashes" in result)
+        conflictTree = await git.markClashes(target, previous.head, head, result.tree, result.clashes);
       // A fresh writer on the new target has no stored join. Apply the same proof as joinBase.
       else if (result.tree === (await git.treeOf(head))) {
         const unchanged =
@@ -517,7 +557,7 @@ export async function reviewChanges(
         return { unchanged };
       }
       // Count only the writer's further edits towards a rewrite.
-      base = result.tree;
+      base = conflictTree ?? result.tree;
     }
     const { files } = await git.changes(base, head);
     return { files, whitespaceOnly: await git.whitespaceOnly(base, head), ...(conflictTree && { conflictTree }) };

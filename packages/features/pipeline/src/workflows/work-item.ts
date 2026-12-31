@@ -42,7 +42,7 @@ import {
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
 import { orNull } from "./io.ts";
 import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
-import { type EndReason, reported } from "./reasons.ts";
+import { countsAsTry, type EndReason, reported } from "./reasons.ts";
 import {
   itemEndEnabled,
   progressBackoffEnabled,
@@ -51,7 +51,7 @@ import {
   unlimitedReturnsEnabled,
 } from "./round-patch.ts";
 import { finishMerge } from "./ship-stage.ts";
-import { resumePlanTickets, resumePublication, routeShip, traverse } from "./traversal.ts";
+import { resumeBrief, resumePlanTickets, resumePublication, routeShip, traverse } from "./traversal.ts";
 import {
   WORK_ITEM_CURSOR_QUERY,
   WORK_ITEM_STATE_QUERY,
@@ -152,7 +152,10 @@ export async function WorkItemWorkflow(input: WorkItemInput): Promise<WorkItemRe
         outcome: { variant: "passed" },
         findings: [],
       };
+      if (recovery.publishing) state.planPublicationTraversalId = traversalId;
+      if (recovery.chosen && !committedOutputs.includes("brief")) state.chosenBriefTraversalId = traversalId;
     }
+    if (typeId === "research" && committedOutputs.includes("brief")) state.resumeAt = "investigate";
   }
   const run = new ItemRun(state, recovery ? recovery.commandKey : undefined);
   setHandler(receiveSignal("pipeline.intakeReceived.v1"), (raw) => {
@@ -438,7 +441,7 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     await run.item({ type: "human_cancel", openTasks: [] }, { causeRef: itemId });
     return false;
   }
-  if (state.planPublicationTraversalId) {
+  if (state.planPublicationTraversalId || state.chosenBriefTraversalId) {
     await waitForRound(run, reason);
     return !isOver(state.item);
   }
@@ -458,15 +461,16 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   }
   if (run.intakeSignal) state.admission = run.intakeSignal;
   if (state.item.tag === "parked_runtime") await run.item({ type: "runtime_available" });
-  const history =
-    state.stage && state.stage.tag !== "pending" && roundThinkingEnabled()
-      ? endedRound(state, reason, stored.headRevision, stored.finishedRevision)
-      : undefined;
+  const worked = state.stage && state.stage.tag !== "pending" && roundThinkingEnabled();
   const progressBackoff = progressBackoffEnabled();
-  const count = !progressBackoff && history ? pausingCount(state, history) : 0;
-  if (history) state.roundHistory = history;
+  let count = 0;
+  if (worked && progressBackoff) countRound(state, reason, stored.headRevision, stored.finishedRevision);
+  else if (worked) {
+    state.roundHistory = endedRound(state, reason, stored.headRevision, stored.finishedRevision);
+    count = pausingCount(state, state.roundHistory);
+  }
   state.enteringRound = true;
-  state.nextStageId = stored.implemented ? "implement" : state.workDefinition.initialStage;
+  state.nextStageId = stored.implemented ? "implement" : (state.resumeAt ?? state.workDefinition.initialStage);
   state.stage = null;
   state.tasks = {};
   state.setups = {};
@@ -545,6 +549,12 @@ function endedRound(
   };
 }
 
+/** Leaves out an end that says nothing about the change. Earlier histories count all, because a timer depends on it. */
+function countRound(state: WorkItemState, reason: EndReason, headRevision?: string, writerRevision?: string) {
+  if (countsAsTry(reason)) state.roundHistory = endedRound(state, reason, headRevision, writerRevision);
+  else delete state.roundStartedAt;
+}
+
 /**
  * Only a shipping stage opens approvals, and no other stage is entered while one is open. So after a round that ended
  * before shipping nobody can answer an approval in vain during the pause. The other rounds go on without this pause.
@@ -573,8 +583,13 @@ async function work(run: ItemRun, def: ValidWorkType): Promise<boolean> {
     return false;
   for (;;) {
     const publishingPlan = state.planPublicationTraversalId;
-    if (!publishingPlan) await migrate(run);
-    const next = publishingPlan ? await resumePlanTickets(run, def, publishingPlan) : await traverse(run, def);
+    const chosenBrief = state.chosenBriefTraversalId;
+    if (!publishingPlan && !chosenBrief) await migrate(run);
+    const next = publishingPlan
+      ? await resumePlanTickets(run, def, publishingPlan)
+      : chosenBrief
+        ? await resumeBrief(run, def, chosenBrief)
+        : await traverse(run, def);
     if (next) {
       const more = await advanceStage(run, next);
       if (publishingPlan) delete state.planPublicationTraversalId;
@@ -628,7 +643,7 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
       if (progressBackoffEnabled()) {
         const { projectId, itemId } = state;
         const { headRevision, finishedRevision } = await run.outlast(run.call.readRound({ projectId, itemId }));
-        state.roundHistory = endedRound(state, next.returnReason, headRevision ?? finishedRevision, finishedRevision);
+        countRound(state, next.returnReason, headRevision ?? finishedRevision, finishedRevision);
         await waitForRound(run, next.returnReason, finishedRevision);
       } else {
         const history = endedRound(state, next.returnReason);
@@ -709,7 +724,7 @@ async function admit(run: ItemRun, def: ValidWorkType): Promise<boolean> {
         if (outcome === "done") assessment = await run.during(run.call.prepareAdmission(input));
         if (assessment.variant === "held") {
           const reason = outcome === "done" ? "access_lost_again" : outcome;
-          if (roundsEnabled()) await run.stop(reported(reason));
+          if (roundsEnabled()) await run.stop(reason);
           assessment = await run.during(run.call.dismissAdmission({ ...input, reason }));
         }
       }

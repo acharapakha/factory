@@ -53,7 +53,7 @@ describe("program mismatch", () => {
         expect.unreachable();
     });
 
-  // An agent that is stuck gets fresh attempts, but the owner still needs the last journal's reason.
+  // A stalled agent gets fresh attempts, but the owner still needs the last journal's reason.
   for (const [reason, message] of [
     ["progress_silent", /no activity/],
     ["progress_loop", /same failing call/],
@@ -93,10 +93,9 @@ describe("program mismatch", () => {
       await expect(lab.run(f)).rejects.toSatisfy(endedWith(reason, message, true));
       if (new Set(f.executions.map((e) => e.fence.attemptId)).size !== 3) expect.unreachable();
       if (f.executions.length !== 3) expect.unreachable();
-      // The log names the run and the reason of every lost turn.
-      const lines = f.warnings.filter(([line]) => line === "A turn was lost");
-      expect(lines).toHaveLength(3);
-      for (const [, facts] of lines) expect(facts).toMatchObject({ runId: f.start.runId, reason });
+      expect(f.warnings.filter(([line]) => line === "A turn was lost")).toMatchObject(
+        f.executions.map(({ logicalTurn }) => ["A turn was lost", { runId: f.start.runId, logicalTurn, reason }]),
+      );
       if (f.transitions.at(-1)?.toState !== "failed") expect.unreachable();
     });
 });

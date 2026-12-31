@@ -311,6 +311,7 @@ describe("sdk", () => {
       "getResult",
       "getRunActions",
       "getRunActivity",
+      "getRunCommand",
       "getRunOutput",
       "getSettingsChallenge",
       "getSpend",
@@ -409,6 +410,29 @@ describe("sdk", () => {
       `${baseUrl}/v1/projects/proj-1/work`,
       `${baseUrl}/v1/projects/proj-1/work`,
     ]);
+  });
+
+  it("reads tracker observations in row order and ignores invalid or absent observations", async () => {
+    const client = sdk.createClient(options);
+    const page = fixture("work/WorkList/two-items");
+    const readAt = "2026-01-02T03:04:05.000Z";
+    const onTrackerStatuses = mock();
+    replies(
+      Response.json(page, {
+        headers: {
+          "Factory-Tracker-Status": JSON.stringify([
+            ["done", readAt],
+            ["open", "yesterday"],
+          ]),
+        },
+      }),
+      Response.json(page),
+    );
+
+    expect<unknown>(await client.listWork({}, { onTrackerStatuses })).toStrictEqual(page);
+    expect(onTrackerStatuses).toHaveBeenLastCalledWith([{ state: "done", readAt }, undefined]);
+    await client.listWork({}, { onTrackerStatuses });
+    expect(onTrackerStatuses).toHaveBeenLastCalledWith([]);
   });
 
   // Why: a successful HTTP status alone proves neither schema validity nor receipt identity.
@@ -642,6 +666,18 @@ describe("sdk", () => {
     replies(Response.json(fixture("commands/CommandReceipt/accepted-pending"), { headers: { Deprecation: "@1" } }));
     await expect(client.awaitDisposition("cmd-1")).rejects.toMatchObject({ name: "AbortError" });
     if (getEventListeners(signal, "abort").length !== 0) expect.unreachable();
+  });
+
+  // Why: A cached response could expose another run's private command.
+  it("live command requires the requested run and an uncached answer", async () => {
+    const output = fixture("session/RunCommand/live");
+    const requests = replies(uncached(output), uncached(output), Response.json(output));
+    const client = sdk.createClient(options);
+    expect<unknown>(await client.getRunCommand("run-1")).toStrictEqual(output);
+    expect(requests[0]?.url).toBe(`${baseUrl}/v1/projects/proj-1/runs/run-1/command`);
+    if (requests[0]?.cache !== "no-store") expect.unreachable();
+    await expect(client.getRunCommand("other")).rejects.toThrow(/Invalid response target/);
+    await expect(client.getRunCommand("run-1")).rejects.toThrow(/Invalid API response/);
   });
 
   // Why: A cached response could expose another run's output.

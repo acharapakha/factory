@@ -9,4 +9,5 @@ export interface RequestProjectResult {
   name: ProjectName;
   state: "checking" | "setting_up" | "starting" | "ready" | "down" | "refused" | (string & {});
   since: Instant;
+  internet?: "open" | "listed";
 }

@@ -4,7 +4,8 @@ name: projects
 purpose: Validate project setup input, report settings requiring owner proof, and set up a project.
 owner: core
 imports: []
-entries: ["./api"]
+entries: ["./api", "./activities/host"]
+host_activities: { imports: [] }
 tables:
   owns: [project_setups, project_changes, question_holds, project_deny_sources]
 external:
@@ -33,14 +34,27 @@ The configuration ID binds the resolved settings.
 Success includes ownerProof requirements with source lines.
 Failure gives a code and line without echoing file values.
 
-Both parsers validate the optional `allowedHosts` list against the runner's hostname grammar. `parseProjectFileWithLaunch(text, defaults)` returns the same setup result alongside the launch switches, including `allowedHosts` when specified. The caller decides whether to supply the legacy host list when this field is absent.
+The optional `environment` launch switch selects a container image source, tools described in the owner's words, extra instructions and project commands.
+A change with only `tools` keeps the source, manual instructions and commands and replaces any generated setup.
+Approval writes the proposal into `instructions` only if its header still matches the description and build inputs.
+After approval the first digest in the header identifies the description, so the owner can edit the following lines.
+The runner imports the validator and `setupProposal` through `./activities/host`, which imports no project provisioning or storage code.
+The runner supplies the model question, scans, build and private proposal storage for [sandbox setup](setup.md).
+The switch stays out of stored setup.
+
+Both parsers treat an absent `internet` as `listed` and validate `allowedHosts` against the runner's hostname grammar in that mode.
+With `internet: open` they ignore the list.
+`parseProjectFileWithLaunch(text, defaults)` returns the same setup result alongside the launch switches.
+The caller decides whether to supply the legacy host list when a listed project omits it.
+Both parsers validate the optional `npmRegistry` grant for container environments and keep it out of stored setup.
 
 The parsers accept `merge: direct`, `merge: queue` and files that omit `merge`.
 They refuse `merge: external` with a fixed message.
 
 The optional launch switch `trackerStatusTeamIds` lists distinct IDs from `allowedTeamIds`. Omitting it or supplying an empty list disables status changes. Otherwise the launcher gets those teams together with the project's work-source connector ID. This permission stays out of stored setup.
 
-`newProjectFile({ projectId, codeHost, tracker }, defaults)` writes the file of a first project from what the two connectors gave, without provider, model or roles, and validates it. `connections(codeHost, tracker)` gives only the lines about the two connectors.
+`newProjectFile({ projectId, codeHost, tracker }, defaults)` writes the file of a first project with `internet: open`, without provider, model or roles, and validates it.
+`connections(codeHost, tracker)` gives only the lines about the two connectors.
 
 `draftProjectFile` takes the first project's parsed file and stored settings, checks the setup digest and validates the new file.
 It keeps the work type, approval rule and effective hard denies, carrying over a `skill:` or `tool:` denial only when the source file names it.
@@ -53,7 +67,7 @@ When the file exactly matches the generated Codex reviewer, the draft omits that
 Paths beginning with `**/` and protections held only in storage carry over.
 It lists the other file patterns it skipped.
 The new project copies the effective `approvalCode` and `reviewApproval` values.
-It gives the draft only the hosts the owner explicitly allowed for this addition.
+It writes `internet: open` unless the owner supplies `allowedHosts` for this addition, in which case it writes `internet: listed` with that exact list.
 Passthrough is off.
 
 `changeProjectFile(text, change, taken, defaults)` edits the teams, model, effort and work type in a file and keeps its comments. If no value is new, the text stays as it is. If a profile name is `taken` by another project, a new model or effort gets profiles named `p-<first eight characters of the project ID>` and `…-review`, and the roles are bound to them. If that name is taken too, a number follows it. A removed team also leaves `trackerStatusTeamIds`. `custom_profiles` refuses all but new teams where the roles use several models or another provider than the project. A model or effort change keeps the automatic Codex reviewer and binds `lead` to a Claude profile of this project’s own if another project shares the primary name. Choosing `ticket_without_validation` removes the automatic reviewer and keeps any separate Claude profile and its role. The result is parsed again, and everything else must be equal.

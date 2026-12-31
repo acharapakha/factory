@@ -92,7 +92,7 @@ describe("host journal", () => {
     expect<unknown>(sent).toStrictEqual([first, first, first === 1 ? 2 : 1]);
     expect(await fs.readdir(dir)).toStrictEqual([name("c")]);
     expect(f.errors).toStrictEqual(["usage_store_failed", "usage_store_failed"]);
-  }, 5_000);
+  });
 
   it.each([5, 1])(
     "recovers an interrupted invocation only when the native count %i covers the snapshot",
@@ -406,7 +406,7 @@ describe("host journal", () => {
         if (!exposed) if (outcome?.variant !== "completed") expect.unreachable();
       }
       expect((await fs.readdir(spool(f))).length).toBe(exposed ? 1 : 0);
-    }, 5_000);
+    });
   }
 
   it("a heartbeat delivers cancellation while a sealed turn waits for usage", async () => {
@@ -555,7 +555,7 @@ describe("host journal", () => {
               : counts,
         ]);
       }
-    }, 10_000);
+    });
   }
 
   // Stop the final write at every boundary. A reader must see precisely the pre-rename or post-rename seal.
@@ -572,6 +572,7 @@ describe("host journal", () => {
         throw new Error(f.root);
       };
       f.state.turn = async function* () {
+        await a.stopping();
         writing = true;
         yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
         yield { type: "turn.completed", stopReason: "end" };
@@ -601,6 +602,7 @@ describe("host journal", () => {
       const visible = await a.read();
       if (!(visible.variant === "found")) expect.unreachable();
       expect(visible.phase).toBe(cut === "directory" ? "completed" : "started");
+      expect(visible.stoppedByFactory).toBe(cut === "directory" ? undefined : true);
       expect(visible.result?.variant).toBe(cut === "directory" ? "completed" : undefined);
     });
   }

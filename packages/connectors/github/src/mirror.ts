@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { type CodeHostResult, GIT_OBJECT_ID, type RepositoryMirror } from "@acharapakha/factory-ports/code-host";
-import { type Access, authorization, environment, flags, validBranch } from "./git.ts";
+import { type Access, environment, flags, validBranch, withAuthorization } from "./git.ts";
 import type { GitReply, gitRunner } from "./git-runner.ts";
 import { authFailed, fail, invalid, ok, unavailable, validRepo } from "./http.ts";
 
@@ -47,7 +47,10 @@ export async function mirrorRepository(
     return await runner.run(async (execute) => {
       const granted = await access(repo, "read");
       if (!granted.ok) return granted;
-      const remote = { ...environment, GIT_ALLOW_PROTOCOL: "https", ...authorization(hostname, granted.value.token) };
+      const remote = (args: string[]) =>
+        withAuthorization(hostname, granted.value.token, (env) =>
+          execute(args, { ...env, GIT_ALLOW_PROTOCOL: "https" }),
+        );
 
       /** Undefined: there is no copy yet. */
       async function update(): Promise<CodeHostResult<{ revision: string }> | undefined> {
@@ -70,10 +73,8 @@ export async function mirrorRepository(
         // A name of its own, so an update at the same time can't change what this call reports.
         const own = `refs/fetched/${randomUUID()}`;
         try {
-          const fetched = await execute(
-            [...git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", `+${ref}:${own}`],
-            remote,
-          );
+          const fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
+          const fetched = await remote([...git, ...fetch, "origin", `+${ref}:${own}`]);
           if (fetched.code !== 0) return failed(fetched);
           const { code, stdout } = await execute([...git, "rev-parse", "--verify", `${own}^{commit}`], environment);
           const revision = stdout.trimEnd();
@@ -92,7 +93,7 @@ export async function mirrorRepository(
       const partial = await mkdtemp(join(dirname(path), `.${basename(path)}-`));
       try {
         const copy = ["clone", "--quiet", "--bare", "--template=", "--no-tags", "--single-branch", "--branch", branch];
-        const cloned = await execute([...settings, ...copy, "--", url, partial], remote);
+        const cloned = await remote([...settings, ...copy, "--", url, partial]);
         if (cloned.code !== 0) return failed(cloned);
         // Another call may have finished first. Its copy stays, and the fetch below checks it.
         await rename(partial, path).catch(() => {});

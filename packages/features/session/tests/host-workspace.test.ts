@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
@@ -10,13 +10,13 @@ import { git } from "./git.ts";
 import { askTools, closeHostFixtures, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 /** A run whose agent committed one change. */
-function changed(second = "second") {
+function changed(second = "second", filename = "file") {
   const f = fixtureHost();
-  mkdirSync(f.workspace);
+  mkdirSync(join(f.workspace, dirname(filename)), { recursive: true });
   git(f.workspace, "init", "--template=", "--initial-branch=work");
   function commit(body: string) {
-    writeFileSync(join(f.workspace, "file"), body);
-    git(f.workspace, "add", "file");
+    writeFileSync(join(f.workspace, filename), body);
+    git(f.workspace, "add", filename);
     git(f.workspace, "commit", "-qm", "change");
     return git(f.workspace, "rev-parse", "HEAD");
   }
@@ -73,18 +73,25 @@ function delegatedHost(
     baseRevision,
     continueFrom: { headRevision: parentHead, journalId },
   };
+  const workspace = join(f.root, "runs", execution.fence.runId, "workspace");
   const { prepare } = f.options.workspace;
   f.options.workspace.prepare = async (request) => {
     if (!request.repository) expect.unreachable();
-    mkdirSync(f.workspace);
-    git(f.workspace, "init", "--quiet", "--template=", "--initial-branch=work");
-    git(f.workspace, "fetch", "--quiet", "--", request.repository.path, request.repository.baseRevision);
-    git(f.workspace, "reset", "--quiet", "--hard", request.repository.baseRevision);
-    mutate(f.workspace);
-    f.state.head = git(f.workspace, "rev-parse", "HEAD");
-    return prepare(request);
+    const result = await prepare(request);
+    if (!result.ok) return result;
+    mkdirSync(workspace, { recursive: true });
+    git(workspace, "init", "--quiet", "--template=", "--initial-branch=work");
+    git(workspace, "fetch", "--quiet", "--", request.repository.path, request.repository.baseRevision);
+    git(workspace, "reset", "--quiet", "--hard", request.repository.baseRevision);
+    mutate(workspace);
+    f.state.head = git(workspace, "rev-parse", "HEAD");
+    return ok({ ...result.value, workspace });
   };
-  return f;
+  f.options.workspace.remove = async () => {
+    rmSync(dirname(workspace), { recursive: true, force: true });
+    return ok(undefined);
+  };
+  return { ...f, workspace };
 }
 
 describe("host workspace", () => {
@@ -403,6 +410,31 @@ describe("host workspace", () => {
     expect(mirrors()).toStrictEqual(["unknown.git"]);
   });
 
+  it("publishes and revokes a loopback proxy grant without attaching the proxy to a network", async () => {
+    const f = fixtureHost();
+    const settingsFile = join(f.root, "settings.json");
+    const read = () => JSON.parse(readFileSync(settingsFile, "utf8"));
+    f.options.proxy = { port: 9123, settingsFile };
+    f.options.repository = async () => ({ path: f.workspace, hosts: "any" });
+    f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
+    f.options.containers.inspectNetwork = async () => expect.unreachable();
+    const a = await f.open();
+    await a.ready();
+    const env = f.sandboxes[0]?.env;
+    if (!env?.HTTPS_PROXY) expect.unreachable();
+    const { username } = new URL(env.HTTPS_PROXY);
+    const url = `http://${username}:@127.0.0.1:9123`;
+    expect(env).toMatchObject({ HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url });
+    expect(read()).toStrictEqual({
+      version: 1,
+      runs: [{ tokenSha256: hash(username).slice(7), proxyAddress: "127.0.0.1", hosts: "any" }],
+    });
+    await a.end();
+    expect(read()).toStrictEqual({ version: 1, runs: [] });
+    expect(f.steps).not.toContain("connect");
+    expect(f.steps).not.toContain("disconnect");
+  });
+
   // A refused launch must also withdraw the network grant and preserve unrelated entries.
   for (const fails of [false, true])
     it(`proxy entry is scoped to the run, start failure ${fails}`, async () => {
@@ -413,7 +445,8 @@ describe("host workspace", () => {
       writeFileSync(file, JSON.stringify(initial));
       const read = () => JSON.parse(readFileSync(file, "utf8"));
       f.options.proxy = { containerId: "proxy", settingsFile: file };
-      f.options.repository = async () => ({ path: f.workspace, hosts: ["registry.npmjs.org"] });
+      const npmRegistry = { url: "https://packages.example.org/npm/", credential: "team-read", privateNetwork: true };
+      f.options.repository = async () => ({ path: f.workspace, hosts: [], npmRegistry });
       f.launch.workspace = { repository: "repo", baseRevision: "1".repeat(40) };
       if (fails)
         f.options.containers.start = async () => {
@@ -426,6 +459,7 @@ describe("host workspace", () => {
       const url = new URL(env.HTTPS_PROXY);
       if (url.host !== "172.19.0.2:8080") expect.unreachable();
       expect(env.HTTP_PROXY).toBe(url.href.slice(0, -1));
+      expect(JSON.stringify(env)).not.toContain(npmRegistry.credential);
       for (const bypass of [env.NO_PROXY, env.no_proxy]) {
         expect(bypass?.split(",")).toEqual(["localhost", "127.0.0.1", "::1", "[::1]"]);
         const destination = (request: string) => {
@@ -442,7 +476,8 @@ describe("host workspace", () => {
         if (!(hash(url.username) !== result.tokenHash)) expect.unreachable();
         expect(read().runs[1]).toStrictEqual({
           tokenSha256: hash(url.username).slice(7),
-          hosts: ["registry.npmjs.org"],
+          hosts: [],
+          npmRegistry,
           proxyAddress: "172.19.0.2",
         });
         await a.end();
@@ -454,9 +489,10 @@ describe("host workspace", () => {
   // Why: an agent that is told there is no network never installs the packages, so it can't run the repository's checks.
   for (const [hosts, says] of [
     [[], /There is no network\.$/],
+    ["any", /internet is reachable over HTTP and HTTPS.*This computer, the local network and cloud metadata/],
     [["registry.npmjs.org", "github.com"], /The network allows only HTTPS to registry\.npmjs\.org, github\.com\.$/],
   ] as const)
-    it(`the agent is told what its network allows, with ${hosts.length} hosts`, async () => {
+    it(`the agent is told what its network allows, with ${hosts === "any" ? hosts : hosts.length} hosts`, async () => {
       const f = changed();
       const settingsFile = join(f.root, "settings.json");
       f.options.proxy = { containerId: "proxy", settingsFile };
@@ -467,7 +503,7 @@ describe("host workspace", () => {
         yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
         listed = await askTools(f, "tools/list");
         granted = existsSync(settingsFile)
-          ? JSON.parse(readFileSync(settingsFile, "utf8")).runs.flatMap((run: { hosts: string[] }) => run.hosts)
+          ? JSON.parse(readFileSync(settingsFile, "utf8")).runs.map((run: { hosts: unknown }) => run.hosts)
           : [];
         yield { type: "turn.completed", stopReason: "end" };
       };
@@ -476,7 +512,16 @@ describe("host workspace", () => {
       await a.run(execution);
       const { tools } = JSON.parse(listed).result;
       expect(tools.find(({ name }: { name: string }) => name === "run").description).toMatch(says);
-      expect(granted).toStrictEqual(hosts);
+      expect(granted).toStrictEqual(hosts.length ? [hosts] : []);
+      const env = f.sandboxes[0]?.env;
+      if (hosts === "any") {
+        if (!env?.HTTP_PROXY || !env.HTTPS_PROXY) expect.unreachable();
+        expect(env.http_proxy).toBe(env.HTTP_PROXY);
+        expect(env.https_proxy).toBe(env.HTTPS_PROXY);
+      } else {
+        expect(env).not.toHaveProperty("http_proxy");
+        expect(env).not.toHaveProperty("https_proxy");
+      }
       await a.end();
     });
 
@@ -520,6 +565,42 @@ describe("host workspace", () => {
       ).toStrictEqual([]);
       if (end === "killed") await stop();
     });
+
+  it("a held change names only the rule and a clean filename in the log and journal", async () => {
+    for (const [mode, path, value] of [
+      ["clean", "file", "key = invented-42"],
+      ["flagged", "file", "key = invented-42"],
+      ["suffix", "FILE.ts", "key = invented-42\nkey = invented-file"],
+      ["separator", "12/34.ts", "key = invented-12~34"],
+      ["punctuation", "12-34.ts", "key = invented-12-34"],
+    ] as const) {
+      const unsafe = mode !== "clean";
+      const f = changed(value, path);
+      const output = f.options.output;
+      f.options.output = (receipt) => ({
+        ...output(receipt),
+        scanner: {
+          scan: async (bytes) => {
+            const lines = Buffer.from(bytes).toString().split("\n");
+            return ok(
+              lines.flatMap((text, i) =>
+                text.includes("invented-") || (mode === "flagged" && text === "file")
+                  ? [{ kind: "rule", rule: "example", startLine: i + 1, endLine: i + 1, startColumn: 1, endColumn: 18 }]
+                  : [],
+              ),
+            );
+          },
+        },
+      });
+      const a = await f.open();
+      await a.ready();
+      await expect(a.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+      expect(await a.read()).toMatchObject({
+        loss: { reason: "secret_detected", scanDetail: unsafe ? "example" : "example:file" },
+      });
+      expect(f.advice).toContain(unsafe ? "example" : 'example "file"');
+    }
+  });
 
   // A record that could not be written names no mirror, so nobody would ever remove it.
   it("a failed seal takes the mirror with it", async () => {
@@ -584,7 +665,21 @@ describe("host workspace", () => {
       writeFileSync(join(ws, "inside", "part.txt"), "helper-work");
       git(ws, "add", ".");
       git(ws, "commit", "-qm", "helper part");
+      writeFileSync(join(ws, "inside", "scratch.txt"), "uncommitted helper scratch");
+      writeFileSync(join(ws, "inside", "staged.txt"), "staged helper addition");
+      git(ws, "add", "inside/staged.txt");
     });
+    const exec = committed.options.containers.exec;
+    committed.options.containers.exec = async (id, scope, command) => {
+      const result = await exec(id, scope, command);
+      if (!result.ok || !command.argv.includes("--porcelain=v1")) return result;
+      return ok({
+        ...result.value,
+        stdout: (async function* () {
+          yield Buffer.from("A  inside/staged.txt\0?? inside/scratch.txt\0");
+        })(),
+      });
+    };
     committed.state.reply = "Implemented inside/part.txt";
     let summary: ChangeSummary | undefined;
     committed.options.stage = async (_id, s) => {
@@ -598,13 +693,26 @@ describe("host workspace", () => {
     expect(r1.wipCommit).toBe(committed.state.head);
     expect(summary?.baseRevision).toBe(parent.baseRevision);
     expect(summary?.files.map(({ path }) => path).sort()).toStrictEqual(["inside/part.txt", "outside/writer.txt"]);
-    expect(committed.kept).toStrictEqual(["Implemented inside/part.txt"]);
+    expect(committed.inputs).toHaveLength(2);
+    expect(committed.inputs[1]?.objective.text).toContain(
+      'New files are still uncommitted:\n"inside/staged.txt"\n"inside/scratch.txt"',
+    );
+    expect(committed.errors).toContain("new_files_uncommitted");
+    const parked = readdirSync(committed.root, { recursive: true, encoding: "utf8" }).find(
+      (path) => path.startsWith("runs/kept/") && path.endsWith("/inside/scratch.txt"),
+    );
+    if (!parked) expect.unreachable();
+    expect(readFileSync(join(committed.root, parked), "utf8")).toBe("uncommitted helper scratch");
+    expect(readFileSync(join(committed.root, dirname(parked), "staged.txt"), "utf8")).toBe("staged helper addition");
+    const [report] = committed.kept;
+    expect(report).toContain("The helper left uncommitted files");
+    expect(report).toContain("Implemented inside/part.txt");
     expect(committed.released).toStrictEqual([]);
     const journal1 = JSON.parse(readFileSync(join(committed.root, `${r1.journalRef}.json`), "utf8")) as {
       reportDigest?: string;
       summaryDigest?: string;
     };
-    expect(journal1.reportDigest).toBe(hash("Implemented inside/part.txt"));
+    expect(journal1.reportDigest).toBe(hash(report ?? ""));
     if (!journal1.summaryDigest) expect.unreachable();
 
     const reportOnly = delegatedHost(parent, delegation, () => {});

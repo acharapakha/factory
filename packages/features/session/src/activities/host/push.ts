@@ -2,7 +2,6 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import fs, { mkdir } from "node:fs/promises";
 import { isAbsolute, posix, win32 } from "node:path";
-import { setImmediate as pause } from "node:timers/promises";
 import {
   type ChangeSummary,
   type Digest,
@@ -13,7 +12,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
-import { matchProtected, type ProtectedHit } from "@acharapakha/factory-domain/policy";
+import { matchProtected } from "@acharapakha/factory-domain/policy";
 import { EXACT_LIMITS, exceedsDecodeDepth, type ScanError, type Scanner } from "@acharapakha/factory-platform/scan";
 import { GIT_BRANCH_NAME, POC_BRANCH_NAME } from "@acharapakha/factory-ports/code-host";
 import { exhausted, filesystemFailure, GitFailed, Interrupted, mirror, objectId, ScanOverflow } from "./git.ts";
@@ -22,12 +21,11 @@ import { type ScanHost, type ScanReason, scan, withhold } from "./scan.ts";
 type PushReason = ScanReason | "secret_detected";
 
 export interface PushHost extends ScanHost<PushReason> {
+  finding?(rule: string, path?: string): void;
   readonly runGit?: import("./git.ts").RunGit | undefined;
   readonly scanner: Scanner;
   /** Private, labelled storage bound to this run and diff reference. */
   stage(summary: ChangeSummary, bytes: Uint8Array): Promise<void>;
-  /** Gets what breaks the rules for protected files and links, also when the check ends for another reason. */
-  refused?(paths: RefusedPaths): void;
 }
 
 export interface RefusedPaths {
@@ -128,28 +126,6 @@ function valid(input: PushInput) {
   );
 }
 
-/** Resolving many links or matching many paths would keep the timer behind `signal` from firing. */
-async function breathe(signal: AbortSignal) {
-  await pause();
-  signal.throwIfAborted();
-}
-
-const MATCH_STEP = 100;
-/** Matches every path by itself, so the steps find the same as one go. Only a check with a `signal` takes steps. */
-async function inSteps(
-  paths: readonly string[],
-  match: (some: readonly string[]) => readonly ProtectedHit[],
-  signal: AbortSignal | undefined,
-) {
-  if (!signal) return match(paths);
-  const hits: ProtectedHit[] = [];
-  for (let from = 0; from < paths.length; from += MATCH_STEP) {
-    await breathe(signal);
-    for (const hit of match(paths.slice(from, from + MATCH_STEP))) hits.push(hit);
-  }
-  return hits;
-}
-
 const MAX_LINK_STEPS = 40;
 /** For all ways of one link together. Names that differ only in case can double them at each step. */
 const MAX_LINK_WALKS = 1_000;
@@ -243,25 +219,23 @@ function resolveLink(tree: LinkTree, from: string, changed: ReadonlySet<string>,
   return { affected, valid, places };
 }
 
-async function resolveCommitLinks(
+function resolveCommitLinks(
   before: LinkTree,
   after: LinkTree,
   changed: ReadonlySet<string>,
   blobs: ReadonlyMap<string, Buffer>,
-  signal?: AbortSignal,
 ) {
   const symlinks = new Set(changed);
   const targets = new Set<string>();
-  const unsafeLinks: string[] = [];
+  const unsafeLink: string[] = [];
   for (const path of after.links.keys()) {
-    if (signal) await breathe(signal);
     const current = resolveLink(after, path, changed, blobs);
     if (!current.affected && !resolveLink(before, path, changed, blobs).affected) continue;
     symlinks.add(path);
-    if (!current.valid) unsafeLinks.push(path);
+    if (!current.valid) unsafeLink.push(path);
     for (const place of current.places) targets.add(place);
   }
-  return { symlinks, targets, unsafeLinks };
+  return { symlinks, targets, unsafeLink };
 }
 
 /** Content that leaves with the push. */
@@ -269,25 +243,24 @@ interface Part {
   readonly bytes: Buffer;
   /** Each content that stood in the same file before a commit of the push, or `undefined` where the file was new. */
   readonly before?: ReadonlySet<string | undefined>;
-  readonly patch?: true;
+  readonly patch?: ChangeSummary["files"];
+  readonly path?: string | undefined;
 }
 
-async function collect(
-  input: PushInput,
-  runGit: PushHost["runGit"],
-  joined: boolean,
-  add: (part: Part) => void,
-  signal?: AbortSignal,
-) {
+async function collect(input: PushInput, runGit: PushHost["runGit"], joined: boolean, add: (part: Part) => void) {
   const { baseRevision, headRevision } = input;
-  const git = mirror(input.mirrorPath, headRevision.length, runGit, signal);
+  const git = mirror(input.mirrorPath, headRevision.length, runGit);
   const commits = await git.fetch(input.runPath, baseRevision, headRevision);
   const combined = await git.changes(baseRevision, headRevision);
   // Include intermediate versions and raw blob bytes, even when the final diff is empty or binary.
   const paths = new Set(combined.files.map((file) => file.path));
   const blobs = new Map<string, Set<string | undefined>>();
+  const blobPaths = new Map<string, string>();
   function addBlobs(change: typeof combined) {
-    for (const { id, before } of change.blobs) blobs.set(id, (blobs.get(id) ?? new Set()).add(before));
+    for (const { id, before, path } of change.blobs) {
+      blobs.set(id, (blobs.get(id) ?? new Set()).add(before));
+      blobPaths.set(id, path);
+    }
   }
   addBlobs(combined);
   type Change = typeof combined;
@@ -303,14 +276,14 @@ async function collect(
     commitChanges.set(key, change);
     return change;
   }
-  add({ bytes: combined.patch, patch: true });
+  add({ bytes: combined.patch, patch: combined.files });
   for (const { id, parent, parents } of commits) {
     // A join can have the pushed change as first parent. Its diff against that parent belongs to main.
     const target = input.joins?.includes(id) ? parents[1] : undefined;
     const change = joined && id === headRevision ? combined : await changes(target ?? parent, id);
     pushChanges.add(change);
     patches.push(change.patch);
-    if (change !== combined) add({ bytes: change.patch, patch: true });
+    if (change !== combined) add({ bytes: change.patch, patch: change.files });
     add({ bytes: await git.read("commit", id) });
     // Scan tree names once, including unchanged entries. Only changes are subject to path policy.
     const listing = await git.tree(id);
@@ -328,7 +301,7 @@ async function collect(
   for (const [blob, before] of blobs) {
     const bytes = await git.read("blob", blob);
     blobBytes.set(blob, bytes);
-    add({ bytes, before });
+    add({ bytes, before, path: blobPaths.get(blob) });
   }
 
   const start = input.scope?.startHead;
@@ -356,32 +329,31 @@ async function collect(
   await git.readBlobs(missing, blobBytes);
   const symlinks = new Set<string>();
   const targets = new Set<string>();
-  const unsafeLinks = new Set<string>();
+  const unsafeLink = new Set<string>();
   const pushLinks: { after: LinkTree; changed: ReadonlySet<string>; links: ReadonlySet<string> }[] = [];
   const scopePaths = new Set<string>();
   for (const change of scopeChanges) for (const file of change.files) scopePaths.add(file.path);
   let scopeUnsafeLink = false;
   for (const { change, before, after } of pairs) {
-    const resolved = await resolveCommitLinks(before, after, change.symlinks, blobBytes, signal);
+    const resolved = resolveCommitLinks(before, after, change.symlinks, blobBytes);
     if (pushChanges.has(change)) {
       pushLinks.push({ after, changed: change.symlinks, links: resolved.symlinks });
-      for (const path of resolved.unsafeLinks) unsafeLinks.add(path);
+      for (const path of resolved.unsafeLink) unsafeLink.add(path);
       for (const path of resolved.symlinks) symlinks.add(path);
       for (const target of resolved.targets) targets.add(target);
     }
     if (scopeChanges.has(change)) {
-      scopeUnsafeLink ||= resolved.unsafeLinks.length > 0;
+      scopeUnsafeLink ||= resolved.unsafeLink.length > 0;
       for (const path of resolved.symlinks) scopePaths.add(path);
       for (const target of resolved.targets) scopePaths.add(target);
     }
   }
   /** Asked only after a refusal, so a check doesn't have to keep every way of every link. */
-  async function linksTo(places: ReadonlySet<string>) {
+  function linksTo(places: ReadonlySet<string>) {
     const leading: string[] = [];
     for (const { after, changed, links } of pushLinks)
       for (const path of links) {
         if (!after.links.has(path)) continue;
-        if (signal) await breathe(signal);
         if ([...resolveLink(after, path, changed, blobBytes).places].some((p) => places.has(p))) leading.push(path);
       }
     return leading;
@@ -395,7 +367,7 @@ async function collect(
     changed,
     symlinks: [...symlinks],
     targets: [...targets],
-    unsafeLinks: [...unsafeLinks],
+    unsafeLink: [...unsafeLink],
     linksTo,
     scopeResult,
   };
@@ -404,7 +376,7 @@ async function collect(
 type Collected = Awaited<ReturnType<typeof collect>>;
 
 /** What a check does with the content, whoever made it. */
-interface Inspector extends Pick<PushHost, "runGit" | "scanner" | "stage" | "refused"> {
+interface Inspector extends Pick<PushHost, "runGit" | "scanner" | "stage" | "finding"> {
   readonly joined?: boolean;
   /** Compares the content with the values in use, such as the agent's login. */
   exact(bytes: Buffer): Promise<PushReason | "too_large" | undefined>;
@@ -469,6 +441,15 @@ async function oldLines({ git }: Collected, part: Part): Promise<(line: string) 
   return (line) => versions.every((version) => version.has(line));
 }
 
+function repeatsPath(path: string, found: string) {
+  const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/gu, "~");
+  const name = normalize(path);
+  const lines = normalize(found);
+  const width = Math.min(4, name.length);
+  for (let i = 0; i + width <= name.length; i++) if (lines.includes(name.slice(i, i + width))) return true;
+  return false;
+}
+
 async function scanPush(
   host: Inspector,
   collected: Collected,
@@ -503,12 +484,34 @@ async function scanPush(
       host.failed?.("report-malformed");
       return "scan_failed";
     }
-    const added = result.value.some(({ startLine, endLine, endColumn }) => {
+    const added = result.value.find(({ startLine, endLine, endColumn }) => {
       const found = lines.slice(startLine - 1, endLine);
       // gitleaks leaves the column at 0 when it doesn't know where a finding ends.
       return endColumn < 1 || !found.length || !found.every(isOld);
     });
-    if (added) return "secret_detected";
+    if (!added) continue;
+    if (host.finding) {
+      const { rule, startLine } = added;
+      let path = part.path;
+      // Git emits patches in raw diff order. Attribute added content only, never a header.
+      const line = lines[startLine - 1];
+      if (part.patch && line?.startsWith("+") && !line.startsWith("+++ ")) {
+        const index = lines.slice(0, startLine).filter((l) => l.startsWith("diff --git ")).length - 1;
+        path = part.patch[index]?.path;
+      }
+      // A name can repeat part of any value in the report.
+      if (path) {
+        for (const { startLine, endLine, endColumn } of result.value) {
+          const found = lines.slice(startLine - 1, endLine).join("\n");
+          if (!endColumn || !found || repeatsPath(path, Buffer.from(found, "latin1").toString())) {
+            path = undefined;
+            break;
+          }
+        }
+      }
+      host.finding(rule, path);
+    }
+    return "secret_detected";
   }
   return host.exact(bytes);
 }
@@ -542,35 +545,23 @@ function redirects(symlinks: readonly string[], rules: readonly string[]) {
 }
 
 /** Protected files that only the commits show. */
-async function historicalPaths({ protectedPaths }: PushInput, { changed, combined }: Collected, signal?: AbortSignal) {
+function historicalPaths({ protectedPaths }: PushInput, { changed, combined }: Collected) {
   const named = new Set(combined.files.map(({ path }) => path));
-  const hits = await inSteps(changed, (paths) => matchProtected(paths, protectedPaths), signal);
+  const hits = matchProtected(changed, protectedPaths);
   return [...new Set(hits.map(({ path }) => path))].filter((path) => !named.has(path));
-}
-
-async function refusedPaths(
-  { protectedPaths }: PushInput,
-  { symlinks, targets, unsafeLinks, linksTo }: Collected,
-  unnamed: readonly string[],
-  signal?: AbortSignal,
-): Promise<RefusedPaths | undefined> {
-  const covered = (paths: readonly string[]) => matchProtected(paths, protectedPaths);
-  const hits = await inSteps(symlinks, (paths) => [...covered(paths), ...redirects(paths, protectedPaths)], signal);
-  const reached = new Set((await inSteps(targets, covered, signal)).map(({ path }) => path));
-  if (!unsafeLinks.length && !unnamed.length && !hits.length && !reached.size) return undefined;
-  const leading = reached.size ? await linksTo(reached) : [];
-  return { hidden: unnamed, links: [...new Set([...unsafeLinks, ...hits.map(({ path }) => path), ...leading])] };
 }
 
 function checkPaths(
   input: PushInput,
-  { changed, symlinks }: Collected,
-  refused: RefusedPaths | undefined,
+  { changed, symlinks, targets, unsafeLink }: Collected,
+  unnamed: readonly string[],
 ): Result<Digest, PushError> {
   const { protectedPaths, maskedPaths, contractTests, amendedTests } = input;
   const masks = maskedPaths.map((root) => `${root}/**`);
   if (matchProtected(changed, masks).length || redirects(symlinks, masks).length) return err({ kind: "masked_path" });
-  if (refused) return err({ kind: "protected_path" });
+  const leadsToOne = matchProtected([...symlinks, ...targets], protectedPaths).length > 0;
+  if (unsafeLink.length || unnamed.length || leadsToOne || redirects(symlinks, protectedPaths).length)
+    return err({ kind: "protected_path" });
   const tests = matchProtected(changed, contractTests);
   if (
     matchProtected(symlinks, contractTests).length ||
@@ -646,7 +637,7 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
   }
   const { combined, commits } = collected;
   const diffDigest = digestBytes(combined.patch);
-  const historical = await historicalPaths(input, collected);
+  const historical = historicalPaths(input, collected);
   const summary: ChangeSummary = {
     repository,
     baseRevision,
@@ -682,13 +673,11 @@ async function inspect(host: Inspector, input: PushInput): Promise<CheckResult> 
     host.scanning?.(undefined);
     if (failure) return host.refuse(bytes, failure);
   }
-  const refused = await refusedPaths(input, collected, host.joined ? [] : historical);
-  if (refused) host.refused?.(refused);
   if (input.scope) {
     const scoped = checkScope(input.scope, collected);
     if (!scoped.ok) return scoped;
   }
-  const paths = checkPaths(input, collected, refused);
+  const paths = checkPaths(input, collected, host.joined ? [] : historical);
   if (!paths.ok) return paths;
   const poc = await checkPoc(input, collected);
   if (!poc.ok) return poc;
@@ -735,8 +724,8 @@ async function check(host: Inspector, request: PushInput): Promise<CheckResult> 
 }
 
 /**
- * What `checkPush` would refuse as `protected_path`, for a writer who can still correct it. Nothing is scanned or kept,
- * and only `checkPush` decides about the push. `signal` ends it early.
+ * Names what `checkPush` refuses as `protected_path`. Nothing is scanned or kept, and it decides nothing about the
+ * push. After `signal` it reads no further.
  */
 export async function findRefusedPaths(
   runGit: PushHost["runGit"],
@@ -745,15 +734,22 @@ export async function findRefusedPaths(
 ): Promise<RefusedPaths | undefined> {
   if (!valid(input)) return undefined;
   signal.throwIfAborted();
+  const { protectedPaths } = input;
   let total = 0;
   try {
     await mkdir(input.mirrorPath, { mode: 0o700 });
-    const add = ({ bytes }: Part) => {
+    const collected = await collect(input, runGit, false, ({ bytes }) => {
+      signal.throwIfAborted();
       total += bytes.length;
       if (total > MAX_SCAN_BYTES) throw new ScanOverflow(bytes);
-    };
-    const collected = await collect(input, runGit, false, add, signal);
-    return await refusedPaths(input, collected, await historicalPaths(input, collected, signal), signal);
+    });
+    const { symlinks, targets, unsafeLink, linksTo } = collected;
+    const hidden = historicalPaths(input, collected);
+    const hits = [...matchProtected(symlinks, protectedPaths), ...redirects(symlinks, protectedPaths)];
+    const reached = new Set(matchProtected(targets, protectedPaths).map(({ path }) => path));
+    const leading = reached.size ? linksTo(reached) : [];
+    const links = [...new Set([...unsafeLink, ...hits.map(({ path }) => path), ...leading])];
+    return hidden.length || links.length ? { hidden, links } : undefined;
   } finally {
     await fs.rm(input.mirrorPath, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
@@ -778,10 +774,10 @@ export async function checkPush(
     cause = kind;
   };
   const inspector: Inspector = {
+    ...(host.finding && { finding: host.finding }),
     runGit: host.runGit,
     scanner: host.scanner,
     stage: (summary, bytes) => host.stage(summary, bytes),
-    refused: (paths) => host.refused?.(paths),
     exact: (bytes) => scan(host, bytes, failed),
     failed,
     refuse: (bytes, reason) => withhold(host, bytes, reason === "too_large" ? "scan_failed" : reason),

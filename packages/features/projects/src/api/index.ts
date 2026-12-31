@@ -19,14 +19,42 @@ import {
 } from "@acharapakha/factory-domain/settings";
 import { kindOfWork } from "@acharapakha/factory-domain/work";
 import { isMap, isNode, isScalar, stringify } from "yaml";
+import { projectEnvironment } from "../environment.ts";
 import { mergeWayOf } from "../merge-way.ts";
 import { namesNoModel, profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
-import { criticalPathsOf, helpersOf, isAllowedHost, passthroughOf, reviewApprovalOf } from "../switches.ts";
+import {
+  criticalPathsOf,
+  helpersOf,
+  internetOf,
+  isAllowedHost,
+  npmRegistryOf,
+  passthroughOf,
+  reviewApprovalOf,
+} from "../switches.ts";
 import { changeFile, generatedModel, type ProjectFileChange } from "./change.ts";
 
 export type { ProjectChange } from "@acharapakha/factory-domain/policy";
+export {
+  currentProposal,
+  type ProjectEnvironment,
+  projectEnvironment,
+  setupApproved,
+  setupHeader,
+} from "../environment.ts";
+
+/** Read only the owner's switch and the branch where a proposal could come from. */
+export function environmentOfFile(text: string, projectId: string) {
+  const parsed = readProjectYaml(text);
+  if (!parsed.ok) return;
+  const input: unknown = parsed.value.doc.toJSON();
+  if (!mapping(input) || input.projectId !== projectId || !validateProjectConfiguration(input.configuration)) return;
+  const environment = projectEnvironment(input.environment);
+  if (typeof environment === "string") return;
+  return { environment, repository: input.configuration.repos[0] };
+}
+
 export type { MergeWay } from "../merge-way.ts";
 export { choosesModels, modelProfiles, parseWorkerProfiles, profilesForProviders, withModels } from "../models.ts";
 export {
@@ -87,10 +115,13 @@ const fields = [
   "settings",
   "approvalCode",
   "criticalPaths",
+  "internet",
   "allowedHosts",
+  "npmRegistry",
   "passthrough",
   "reviewApproval",
   "helpers",
+  "environment",
   "linearProjectId",
   "merge",
 ];
@@ -156,7 +187,7 @@ export function parseProjectFileWithLaunch(
   if (!mapping(input)) return fail("expected_project");
   const { projectId, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads its switches each time. Setup stores none of them, so they can change.
-  const { settings = {}, approvalCode = false, allowedHosts, linearProjectId } = input;
+  const { settings = {}, approvalCode = false, linearProjectId } = input;
   for (const key of Object.keys(input)) if (!fields.includes(key)) return fail("unknown_key", key);
   // The contract allows any text without spaces. The database knows a project by this exact form only.
   if (!validateProjectId(projectId) || !UUID.test(projectId)) return fail("invalid_project", "projectId");
@@ -187,6 +218,9 @@ export function parseProjectFileWithLaunch(
   const reviewApproval = reviewApprovalOf(input);
   if (reviewApproval === undefined || (reviewApproval && input.approvalCode !== false))
     return fail("invalid_review_approval", "reviewApproval");
+  const environment = projectEnvironment(input.environment);
+  if (typeof environment === "string")
+    return err({ code: "invalid_environment", line: line("environment"), message: environment });
   const helpers = helpersOf(input);
   if (helpers === undefined) return fail("invalid_helpers", "helpers");
   const mergeWay = mergeWayOf(input);
@@ -195,6 +229,12 @@ export function parseProjectFileWithLaunch(
     return err({ code: "unsupported_merge", line: line("merge"), message: "`merge: external` isn't supported yet." });
   const criticalPaths = criticalPathsOf(input);
   if (!criticalPaths) return fail("invalid_critical_paths", "criticalPaths");
+  const internet = internetOf(input);
+  if (!internet)
+    return err({ code: "invalid_internet", line: line("internet"), message: "internet must be open or listed." });
+  if (input.npmRegistry !== undefined && (!npmRegistryOf(input.npmRegistry) || environment?.run === "machine"))
+    return fail("invalid_npm_registry", "npmRegistry");
+  const allowedHosts = internet === "open" ? undefined : input.allowedHosts;
   if (allowedHosts !== undefined && (!Array.isArray(allowedHosts) || !allowedHosts.every(isAllowedHost)))
     return fail("invalid_allowed_hosts", "allowedHosts");
   if (linearProjectId !== undefined && !validateId(linearProjectId))
@@ -333,7 +373,10 @@ export function parseProjectFileWithLaunch(
       passthrough,
       reviewApproval,
       helpers,
+      ...(environment && { environment }),
       criticalPaths,
+      ...(input.internet !== undefined && { internet }),
+      ...(internet === "open" && input.allowedHosts !== undefined && { ignoredAllowedHosts: true }),
       allowedHosts,
       ...(linearProjectId !== undefined && { linearProjectId }),
       ...(tracker &&
@@ -396,6 +439,7 @@ export function newProjectFile(
   const text = stringify({
     projectId: given.projectId,
     approvalCode: false,
+    internet: "open",
     workType: "ticket_with_review",
     ...connections(given.codeHost, given.tracker),
   });
@@ -465,7 +509,7 @@ export function draftProjectFile(
     workType: project.workType,
     approvalCode: launch.approvalCode,
     criticalPaths: launch.criticalPaths.filter(general),
-    allowedHosts: target.allowedHosts ?? [],
+    internet: target.allowedHosts === undefined ? "open" : "listed",
     passthrough: false,
     reviewApproval: launch.reviewApproval,
     settings,

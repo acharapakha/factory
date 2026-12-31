@@ -1,4 +1,5 @@
 import childProcess, { type ChildProcess, type SpawnOptions } from "node:child_process";
+import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +26,7 @@ export type GitExec = (command: {
 }) => Promise<GitReply>;
 
 const groups = new Set<number>();
+const authDirs = new Set<string>();
 function killGroup(pid: number) {
   try {
     process.kill(-pid, "SIGKILL");
@@ -32,7 +34,29 @@ function killGroup(pid: number) {
     // The group may already have exited.
   }
 }
-const onExit = () => groups.forEach(killGroup);
+function onExit() {
+  groups.forEach(killGroup);
+  for (const dir of authDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Still try to remove the other login folders.
+    }
+  }
+}
+
+function track<T>(active: Set<T>, value: T) {
+  if (!groups.size && !authDirs.size) process.on("exit", onExit);
+  active.add(value);
+  return () => {
+    active.delete(value);
+    if (!groups.size && !authDirs.size) process.off("exit", onExit);
+  };
+}
+
+export function trackAuthorizationDir(dir: string) {
+  return track(authDirs, dir);
+}
 
 interface GitChild {
   readonly pid?: number | undefined;
@@ -80,15 +104,13 @@ export const gitExecutor =
       child.stdin?.on("error", stop).end(input);
       pipe?.on("error", stop);
       if (pid === undefined) return stop();
-      if (!groups.size) process.on("exit", onExit);
-      groups.add(pid);
+      const forgetGroup = track(groups, pid);
       cancel.addEventListener("abort", stop);
       // Helpers can keep stdout open after Git exits. Reap the group, then drain the pipe.
       child.once("exit", () => {
         cancel.removeEventListener("abort", stop);
         if (!failure) killGroup(pid);
-        groups.delete(pid);
-        if (!groups.size) process.off("exit", onExit);
+        forgetGroup();
       });
       child.once("close", (code) => resolve(failure ?? { code, stdout }));
       if (!pipe) return stop();

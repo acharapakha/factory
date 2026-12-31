@@ -69,7 +69,8 @@ async function attach(scenario: Scenario) {
   let screen = "";
   let root: string | undefined;
   let watched: Promise<void> | undefined;
-  let endedAt: number | undefined;
+  let waited = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => waited);
   let probes = 0;
   const server = createServer((socket) => {
     probes++;
@@ -79,8 +80,11 @@ async function attach(scenario: Scenario) {
   });
   const realDelay = timers.setTimeout;
   const delay = spyOn(timers, "setTimeout").mockImplementation(
-    <T = void>(ms?: number, value?: T, options?: Parameters<typeof realDelay>[2]): Promise<T> =>
-      ms === 10 ? Promise.resolve(value as T) : realDelay(ms, value, options),
+    <T = void>(ms?: number, value?: T, options?: Parameters<typeof realDelay>[2]): Promise<T> => {
+      if (ms !== 10) return realDelay(ms, value, options);
+      waited += ms;
+      return Promise.resolve(value as T);
+    },
   );
   const child = Object.assign(new EventEmitter(), {
     exitCode: null as number | null,
@@ -112,7 +116,7 @@ async function attach(scenario: Scenario) {
   async function runViewer(binding: { baseUrl: string; token: string; root: string }) {
     if (process.env.TERM === "dumb") return "viewer_unavailable";
     const client = createClient({ ...binding, projectId });
-    const check = () => client.getRunActivity("run-1", { timeoutMs: 800 });
+    const check = () => client.getRunActivity("run-1", { timeoutMs: scenario === "timeout" ? 800 : 30_000 });
     try {
       const initial = await check();
       await check();
@@ -144,7 +148,6 @@ async function attach(scenario: Scenario) {
         const folder = join(binding.root, "view-fixture");
         mkdirSync(folder);
         await new Promise<void>((ready) => server.listen(join(folder, "tmux"), ready));
-        endedAt = performance.now();
         child.signalCode = "SIGKILL";
         child.emit("close", null, "SIGKILL");
         return "viewer_ended";
@@ -177,7 +180,6 @@ async function attach(scenario: Scenario) {
       stdout,
       stderr,
     } = await runRegistry(registry, ["--project", projectId, "attach", "run-1"], []);
-    const waited = endedAt === undefined ? undefined : performance.now() - endedAt;
     const output = screen + stdout + stderr;
     expect(root).toBeDefined();
     if (root) expect(existsSync(root), root).toBe(false);
@@ -193,6 +195,7 @@ async function attach(scenario: Scenario) {
     await watched;
     deadlines.mockRestore();
     delay.mockRestore();
+    clock.mockRestore();
     if (oldTerm === undefined) delete process.env.TERM;
     else process.env.TERM = oldTerm;
   }

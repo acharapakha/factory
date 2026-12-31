@@ -1,0 +1,19 @@
+{
+  "value": {
+    "projectId": "proj-1",
+    "runId": "run-1",
+    "turn": 1,
+    "snapshot": {
+      "startedAt": "2026-01-02T03:04:05.000Z",
+      "idleMs": 30000,
+      "view": {
+        "variant": "visible",
+        "command": "pnpm test",
+        "lines": ["Starting tests"],
+        "cut": false,
+        "partial": false
+      },
+      "end": null
+    }
+  }
+}

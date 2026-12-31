@@ -71,18 +71,19 @@ async function setup(setGate: (gate: Awaited<ReturnType<typeof operatorClient>>)
       servingBuild: "test",
     };
   }
-  function change(payload: { draining: boolean } | { mode: string; maxOpen: number }) {
+  function change(payload: { draining: boolean } | { mode: string; maxOpen: number }, commandId?: string) {
     const request = command("draining" in payload ? "DrainAdmission" : "SetAdmission");
+    const id = commandId ?? request.commandId;
     return changeAdmission(
       owner.context,
-      { ...request, payload },
+      { ...request, commandId: id, payload },
       {
         projectId,
         kind: "admission",
         id: projectId,
         labels: clean,
         schemaId: "urn:factory:intake:Admission:1",
-        provenanceRef: request.commandId,
+        provenanceRef: id,
       },
     );
   }
@@ -127,8 +128,8 @@ async function setup(setGate: (gate: Awaited<ReturnType<typeof operatorClient>>)
     const sql = `with recursive behind(pid) as (select pg_backend_pid() union
       select l.pid from pg_locks l join behind b on b.pid=any(pg_blocking_pids(l.pid)) where not l.granted)
       select count(*)::int-1 as n from behind`;
-    for (let i = 0; (await gate.query(sql)).rows[0]?.n !== count; i++) {
-      if (!(i < 300)) expect.unreachable("Expected competing transactions");
+    for (const deadline = Date.now() + 30_000; (await gate.query(sql)).rows[0]?.n !== count; ) {
+      if (!(Date.now() < deadline)) expect.unreachable("Expected competing transactions");
       await setTimeout(10);
     }
   }
@@ -149,7 +150,7 @@ async function setup(setGate: (gate: Awaited<ReturnType<typeof operatorClient>>)
       await gate.query("commit");
     }
   }
-  return { ...project, owner, command, automatic, auto, manual, enable, drain, race, gate, waiting };
+  return { ...project, owner, command, change, automatic, auto, manual, enable, drain, race, gate, waiting };
 }
 
 async function inDelivery(project: Awaited<ReturnType<typeof setup>>, maxOpen: number) {
@@ -270,6 +271,45 @@ describe("auto intake", () => {
         { try_number: 1 },
       ]);
       expect(await asOwner("select target_ref from public.outbox")).toStrictEqual([{ target_ref: "item-one-1" }]);
+    });
+  }
+
+  for (const run of ["container", "machine"]) {
+    it(`starts two free tickets according to the project's ${run} mode`, async () => {
+      const { context, enable, auto, race, asOwner, projectId, manual } = project;
+      if (run === "machine")
+        await asOwner("update public.project_setups set setup=setup || jsonb_build_object('run','machine'::text)");
+      await enable(2);
+      const places = () => readTogether(context, (read) => read.automaticPlaces());
+      expect(await places()).toEqual(run === "machine" ? { machinePlaces: 1 } : 2);
+      const [first, second] = await race(
+        () => auto(),
+        () => auto("two"),
+      );
+      if (first.variant !== "applied") expect.unreachable();
+      if (run === "container") {
+        expect(second.variant).toBe("applied");
+        expect((await readAdmission(context)).activeItemIds.toSorted()).toEqual(["item-one-1", "item-two-1"]);
+        return;
+      }
+
+      expect<unknown>(second).toStrictEqual(refused("machine_ticket_open"));
+      expect(await places()).toEqual({ machinePlaces: 0 });
+      expect((await manual("two")).disposition).toBe("declined");
+      expect(await readAdmission(context)).toMatchObject({ maxOpen: 1, activeItemIds: ["item-one-1"] });
+      await recordAdmission(context, first.resultingRef.provenanceRef, {
+        variant: "admitted",
+        repository: "repo",
+        baseRevision: "base",
+      });
+      await asOwner(
+        `insert into public.items_projection values
+         ($1,'item-one-1',$2,'closed',0,'{"variant":"stable"}',null,'[]',4,'end')`,
+        [projectId, workType],
+      );
+      expect(await places()).toEqual({ machinePlaces: 1 });
+      expect((await auto("two")).variant).toBe("applied");
+      expect((await readAdmission(context)).activeItemIds).toEqual(["item-two-1"]);
     });
   }
 
@@ -514,7 +554,7 @@ describe("auto intake", () => {
     });
 
   it("one concurrent repair at capacity takes the next agent turn while dependents stay blocked", async () => {
-    const { enable, auto, automatic, context, projectId, asOwner, race, provenance, drain } = project;
+    const { enable, change, auto, automatic, context, projectId, asOwner, race, provenance, drain } = project;
     await enable(1);
     const itemId = "item-one-1";
     if (!validateItemId(itemId)) expect.unreachable();
@@ -566,6 +606,10 @@ describe("auto intake", () => {
     // The merged ticket gave up its place, and another one took it.
     const filler = await auto("filler");
     if (filler.variant !== "applied") expect.unreachable();
+    await change({ mode: "manual", maxOpen: 1 }, "manual-repair");
+    expect<unknown>(await readRepairSource(context, input)).toStrictEqual(refused("admission_closed"));
+    expect<unknown>(await repair()).toStrictEqual(refused("admission_closed"));
+    await change({ mode: "auto", maxOpen: 1 }, "resume-repair");
     const [first, second] = await race(repair, repair);
     expect(first).toStrictEqual(second);
     if (first.variant !== "started") expect.unreachable();

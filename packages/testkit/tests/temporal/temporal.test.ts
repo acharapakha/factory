@@ -881,7 +881,7 @@ describe("temporal", () => {
         COMMAND,
       );
       expect(outcome).toStrictEqual({ state: "uncertain", updateId: COMMAND.commandKey });
-    }, 5_000);
+    });
   });
 
   describe("workers", () => {
@@ -971,7 +971,7 @@ describe("temporal", () => {
       await expect(runWorkers("127.0.0.1:1", { registrations: [{ ...host, activities: [] }] })).rejects.toThrow(
         /no host activities are registered/,
       );
-    }, 5_000);
+    });
 
     /** Fakes with the SDK's life cycle: `shutdown` throws unless the worker runs. */
     function fakeWorker(failure?: Error): ManagedWorker & { state: string } {
@@ -1031,7 +1031,7 @@ describe("temporal", () => {
       });
       await expect(group.run()).rejects.toThrow(/poll failed/);
       expect(workers.map(({ state }) => state)).toStrictEqual(["stopped", "stopped", "stopped"]);
-    }, 5_000);
+    });
 
     // Why: a worker that was created holds the connection until it stops, so a failed start must stop it.
     it("a worker that can't be created stops the ones before it", async () => {
@@ -1044,7 +1044,7 @@ describe("temporal", () => {
       };
       await expect(createWorkers({ registrations: [control, host], workerFactory })).rejects.toThrow(/create failed/);
       if (first.state !== "stopped") expect.unreachable();
-    }, 5_000);
+    });
   });
 
   describe("activity guard", () => {
@@ -1444,6 +1444,21 @@ describe("temporal", () => {
       state: "open",
     });
     expect(calls.map((call) => call.method)).toStrictEqual(["describeWorkflowExecution"]);
+  });
+
+  // Why: a closed workflow still answers, with a state that nothing will change any more.
+  it("only an open item is asked what it waits for", async () => {
+    const answer = { queryResult: { payloads: [defaultPayloadConverter.toPayload({ effectSeq: 7 })] } };
+    for (const [status, found, asked] of [
+      [1, { effectSeq: 7 }, ["describeWorkflowExecution", "queryWorkflow"]],
+      [3, null, ["describeWorkflowExecution"]],
+    ] as const) {
+      const { connection, calls } = recordingConnection(({ method }) =>
+        method === "describeWorkflowExecution" ? described(status) : answer,
+      );
+      expect(await outboxSink(clientFor(connection, P1)).ask("i1", "pipeline.state.v1")).toEqual(found);
+      expect(calls.map(({ method }) => method)).toStrictEqual([...asked]);
+    }
   });
 
   // Why: a run that was started a moment ago is in no table yet, and it goes on when its item's workflow is terminated.

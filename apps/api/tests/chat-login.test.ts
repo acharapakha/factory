@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { validateProjectId } from "@acharapakha/factory-contracts";
+import { type ClientPrincipal, validateProjectId } from "@acharapakha/factory-contracts";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
 import { closeFixtures } from "./fixtures/folder.ts";
@@ -88,6 +88,7 @@ const REFUSED = [
   "OpenRunFolder",
   "GetRunActions",
   "GetRunActivity",
+  "GetRunCommand",
   "GetRunOutput",
   "GetWorkPath",
   "GetWorkTiming",
@@ -143,6 +144,59 @@ function serve() {
     return (await response.json()) as { code?: string; operations?: string[] };
   };
 }
+
+describe("takeover login", () => {
+  afterEach(closeFixtures);
+
+  it("can take over through HTTP and cannot issue another write", async () => {
+    const owner = principal("owner");
+    const agent: ClientPrincipal = { ...chatOf(owner), origin: "takeover" };
+    const run: ClientPrincipal = { ...agent, origin: "run" };
+    const connector: ClientPrincipal = { ...agent, origin: "connector" };
+    const calls: ClientPrincipal[] = [];
+    const fetch = service(
+      {
+        clientAuth: (token) => ({
+          authenticate: async () => ({
+            ok: true,
+            value: token === "test-grant" ? agent : token === "test-run" ? run : connector,
+          }),
+        }),
+      },
+      [
+        [
+          "TakeOverWork",
+          (caller) => {
+            calls.push(caller);
+            return { reached: true };
+          },
+        ],
+        ...operations
+          .filter(({ method, operationId }) => method !== "GET" && operationId !== "TakeOverWork")
+          .map(({ operationId }) => [operationId, () => expect.unreachable()] as const),
+      ],
+    );
+    const post = (path: string, token: string) =>
+      fetch(base + path, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ commandId: "take", schemaId: "urn:factory:work:TakeOverWork:1", payload: {} }),
+      });
+    const path = "/v1/projects/p/items/i/take-over";
+    for (const token of ["test-run", "test-connector"]) {
+      const refusal = await post(path, token);
+      expect(refusal.status).toBe(404);
+      expect((await refusal.json()).title).toContain("login create <agent> --takeover");
+    }
+    expect(calls).toEqual([]);
+    expect((await post(path, "test-grant")).status).toBe(202);
+    expect(calls).toEqual([agent]);
+    for (const { method, path, operationId } of operations) {
+      if (method === "POST" && operationId !== "TakeOverWork")
+        expect((await post(path.replaceAll(/\{\w+\}/g, "p"), "test-grant")).status, operationId).toBe(404);
+    }
+  });
+});
 
 describe("chat login", () => {
   afterEach(() => closeFixtures());

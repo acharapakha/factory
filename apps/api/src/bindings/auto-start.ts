@@ -2,7 +2,13 @@ import type { ProjectId } from "@acharapakha/factory-contracts";
 import { commandLine, notMovingLine } from "@acharapakha/factory-contracts/words";
 import { chooseWorkType, selectReadyTicket } from "@acharapakha/factory-features/intake/api";
 import { quoteRetroData, readRetroObjective } from "@acharapakha/factory-features/session/api";
-import { type ProjectContext, RETRO_SOURCE, readTogether, SUGGESTION_SOURCE } from "@acharapakha/factory-platform-db";
+import {
+  MACHINE_TICKET_OPEN,
+  type ProjectContext,
+  RETRO_SOURCE,
+  readTogether,
+  SUGGESTION_SOURCE,
+} from "@acharapakha/factory-platform-db";
 import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
 import { type AutomaticStorage, admitAuto, admitWithoutTracker, type IntakeSource } from "./intake.ts";
@@ -39,7 +45,9 @@ const KIND_SPECIFIC = new Set([
   "unsatisfiable_diversity",
 ]);
 
-type Source = (context: ProjectContext) => Promise<(IntakeSource & { reader: TicketReader }) | undefined>;
+type Source = (
+  context: ProjectContext,
+) => Promise<(IntakeSource & { reader: TicketReader; queueReader?: Pick<TicketReader, "listQueue"> }) | undefined>;
 
 const queueStorage = {
   places: (context: ProjectContext) => readTogether(context, (read) => read.automaticPlaces()),
@@ -109,8 +117,10 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       return true;
     }
     const context = opened.value;
-    let places = await storage.places(context);
-    if (!places) return false;
+    const capacity = await storage.places(context);
+    if (!capacity) return false;
+    const machine = typeof capacity !== "number";
+    let places = machine ? capacity.machinePlaces : capacity;
     // The normal clock can be set back, and the steady one may stand still while the machine sleeps.
     const { asked } = known;
     if (asked && Math.max(Date.now() - asked.wall, performance.now() - asked.steady) < QUEUE_GAP_MS) return false;
@@ -136,12 +146,14 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
     for (const id of takenOver.keys()) local.set(id, "completed");
     for (const id of working.keys()) local.set(id, "working");
     known.asked = { wall: Date.now(), steady: performance.now() };
-    const queue = await reader.listQueue();
+    const queue = setup.queueReader
+      ? await setup.queueReader.listQueue([...takenOver.keys()])
+      : await reader.listQueue();
     known.asked = { wall: Date.now(), steady: performance.now() };
     const kept = { instanceId, getIssueFacts, listQueue: async () => queue };
 
     let queueExhausted = false;
-    while (!stopped && places > 0) {
+    while (!stopped && (places > 0 || machine)) {
       const selected = await selectReadyTicket({
         reader: kept,
         project,
@@ -161,6 +173,17 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         break;
       }
       const { key, ticket, labeled } = selected.value;
+      if (places === 0) {
+        const tried = await readTogether(context, (read) =>
+          read.lastTryStates(project.connectorInstanceId, [ticket.id]),
+        );
+        if (tried.has(ticket.id)) {
+          local.set(ticket.id, "failed");
+          continue;
+        }
+        report(MACHINE_TICKET_OPEN, key);
+        break;
+      }
       const result = await admitAuto(
         context,
         setup,
@@ -177,10 +200,9 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
         places--;
         continue;
       }
-      // Only an ended try needs the owner, so only that line names its ticket.
       report(
         result.reason,
-        result.reason === "earlier_try" ? key : undefined,
+        result.reason === "earlier_try" || result.reason === MACHINE_TICKET_OPEN ? key : undefined,
         "sentence" in result ? result.sentence : undefined,
       );
       const [code = ""] = result.reason.split(":", 1);
@@ -279,15 +301,17 @@ ${quoteRetroData({ title, change, expect })}`,
           process.stderr.write(
             sentence
               ? `${key === undefined ? `No automatic start for ${projectId}` : `Ticket ${key} cannot start automatically`}. ${sentence}\n`
-              : code === "incomplete_queue"
-                ? `The factory cannot start a ticket automatically for ${projectId} because it could not read all the open tickets. The tracker has more open tickets than the factory can read or the list kept changing. If this continues, move tickets that can wait to the backlog. The factory will look again in five minutes.\n`
-                : code === "conflicting_work_types"
-                  ? `Ticket ${key} cannot start automatically because its labels select different kinds of work.\n`
-                  : code === "work_type_not_allowed"
-                    ? `Ticket ${key} cannot start automatically because its label selects a kind of work this project cannot start.\n`
-                    : key === undefined
-                      ? `No automatic start for ${projectId} (${code}).\n`
-                      : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
+              : code === MACHINE_TICKET_OPEN && key !== undefined
+                ? `Ticket ${key} is waiting for the current ticket to finish.\n`
+                : code === "incomplete_queue"
+                  ? `The factory cannot start a ticket automatically for ${projectId} because it could not read all the open tickets. The tracker has more open tickets than the factory can read or the list kept changing. If this continues, move tickets that can wait to the backlog. The factory will look again in five minutes.\n`
+                  : code === "conflicting_work_types"
+                    ? `Ticket ${key} cannot start automatically because its labels select different kinds of work.\n`
+                    : code === "work_type_not_allowed"
+                      ? `Ticket ${key} cannot start automatically because its label selects a kind of work this project cannot start.\n`
+                      : key === undefined
+                        ? `No automatic start for ${projectId} (${code}).\n`
+                        : `Ticket ${key} is not started by itself, because an earlier try has ended. Start it with: ${commandLine(projectId, "start", key)}\n`,
           );
         reasons.add(entry);
       };

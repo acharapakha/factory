@@ -1,9 +1,15 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { skillDigest } from "@acharapakha/factory-contracts/digest";
+import { type Digest, skillDigest } from "@acharapakha/factory-contracts/digest";
 
 const SHIPPED = new URL("../shipped/", import.meta.url);
+
+/** Expected digests for this build. Update alongside the shipped files. */
+export const shippedSkillDigests: ReadonlyMap<string, Digest> = new Map([
+  ["least-change", "sha256:b0a0eeda9b0bb75fece9e589f5a328093c674dadf3eedfcbe613f0f502062798"],
+  ["tdd", "sha256:83bc4e045789f42dbd6fa8bff94d4ddbc16eaec87186b34949af89728f76be1c"],
+]);
 
 interface SkillFile {
   readonly path: string;

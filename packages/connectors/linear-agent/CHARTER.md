@@ -36,6 +36,9 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
   - `run` is the test seam for the process. The default uses `platform-host-program` to start a watched process group and ends the whole group on a deadline, too much output or `dispose()`.
 
   - `getIssueFacts(ids)` reads identity, team, state, revision and relations in one tracker call without text or comments. Missing or out-of-team tickets refuse the batch.
+  - With observation IDs, queue reads alternate refreshing the backlog count and looking up the requested tickets by ID, up to 50 at a time.
+    The lookup uses the last backlog count and can return a state for a ticket outside the open queue.
+    A new reader counts the backlog first.
   - `listQueue()` reads up to 500 tickets that are to do or in progress, 20 per call. It counts up to 50 in triage and backlog in one separate call. Linear gives no total, so each page after the first repeats the last ticket of the previous page. If the overlap shows that the list moved, the reader immediately discards the pages and starts again once, keeping the backlog count. If the list moves again, the reader finishes the second read and marks it incomplete. A list cut short by the limit alone is incomplete and is not read again. Reading 250 tickets takes 13 calls plus the count. A full list that moves can take up to 51 calls including the count.
 
     Linear gives the state of a related ticket in the same answer.

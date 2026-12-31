@@ -12,6 +12,7 @@ import {
   validateId,
 } from "@acharapakha/factory-contracts";
 import { type HttpOperation, operations } from "@acharapakha/factory-contracts/operations";
+import { TAKEOVER_GRANT } from "@acharapakha/factory-contracts/words";
 import { type GatewayOptions, scanJson } from "@acharapakha/factory-features/gateway/api";
 import type { ClientAuth } from "@acharapakha/factory-ports/client-auth";
 import { capabilityBindings, type VisibleProjects } from "./capabilities.ts";
@@ -288,14 +289,25 @@ export function httpHandler(
 
     const principal = await login(request, clientAuth, loginTimeout);
     if (response.destroyed) return;
-    if (typeof principal === "string") return problem(request, response, principal);
+    if (typeof principal === "string") {
+      const segments = principal === "unauthenticated" ? decodePath(path) : undefined;
+      const takeover = segments && match(request.method ?? "", segments)?.operationId === "TakeOverWork";
+      return problem(request, response, principal, takeover ? TAKEOVER_GRANT : undefined);
+    }
     const unsupported = versionProblem(path);
     if (unsupported) return problem(request, response, unsupported);
 
     const segments = decodePath(path);
     if (!segments) return problem(request, response, "invalid_request");
     const route = match(request.method ?? "", segments);
-    if (!route || !mayCall(principal, route.operationId)) return problem(request, response, "access_denied");
+    if (!route || !mayCall(principal, route.operationId)) {
+      return problem(
+        request,
+        response,
+        "access_denied",
+        route?.operationId === "TakeOverWork" ? TAKEOVER_GRANT : undefined,
+      );
+    }
     if (route.operationId === "GetRunActions" || route.operationId === "OpenRunFolder") {
       const peer = request.socket.remoteAddress?.replace(/^::ffff:/, "");
       if (peer !== "127.0.0.1" && peer !== "::1") return problem(request, response, "access_denied");
@@ -338,6 +350,8 @@ export function httpHandler(
     };
     const cleanResult = async (value: unknown) => {
       const result = await scan(value, route.operationId === "AskTicket");
+      if (route.operationId === "GetRunCommand" && result !== "clean" && result !== "quarantined")
+        throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
       if (route.operationId === "SubmitDirection" && result !== "clean" && result !== "quarantined")
         throw new OperationProblem(result);
       return result === "clean";
@@ -346,10 +360,18 @@ export function httpHandler(
     const checkLogin: CheckCommand = async () => {
       const again = await login(request, clientAuth, loginTimeout);
       if (typeof again === "string") throw new OperationProblem(again);
+      if (
+        principal.origin === "takeover" &&
+        (again.sessionId !== principal.sessionId || again.origin !== principal.origin)
+      )
+        throw new OperationProblem("unauthenticated");
     };
     const researchRead = route.operationId === "GetResult" || route.operationId === "GetResearchResult";
     const scansResult =
+      route.operationId === "ListInstanceProjects" ||
+      route.operationId === "ChangeProject" ||
       route.operationId === "AskTicket" ||
+      route.operationId === "GetRunCommand" ||
       researchRead ||
       route.operationId === "GetWorkStatus" ||
       route.operationId === "GetWorkReason" ||
@@ -386,7 +408,12 @@ export function httpHandler(
         answer = { ...(result as TicketText), answer: { variant: "refusal", reason: scanned } } satisfies TicketText;
       else if (scanned !== "clean") throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
     }
-    if (privateText || researchRead || route.operationId === "GetTicket")
+    if (
+      privateText ||
+      researchRead ||
+      route.operationId === "GetTicket" ||
+      route.operationId === "ListInstanceProjects"
+    )
       response.setHeader("cache-control", "no-store");
     if (answer instanceof JsonWithHeaders) {
       for (const [name, value] of Object.entries(answer.headers)) response.setHeader(name, value);

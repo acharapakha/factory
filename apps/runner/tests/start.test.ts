@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { ok } from "@acharapakha/factory-contracts/kernel";
+import {
+  createSessionHost,
+  handleOutput,
+  type SessionHostOptions,
+} from "@acharapakha/factory-features/session/activities/host";
+import { parseHostSettings, parseHosts, parseRunnerConfig } from "../src/bindings/runner.ts";
+import { openSessionHost } from "../src/bindings/session.ts";
 import { ACCOUNT, installCodex, KEY, MAIN, machine, PROJECT, versionReads } from "./machine.ts";
 import { closeMachineFiles } from "./machine-programs.ts";
 import { connected, fakeAnswers, run } from "./workers.ts";
@@ -59,12 +67,145 @@ async function startBeside(
 
 describe("start", () => {
   afterEach(closeMachineFiles);
+  // Why: sharing an image between projects would run code selected by another owner.
+  it("keeps the project's environment separate on a shared runner", () => {
+    const { env } = machine();
+    const projectIds = [PROJECT, second];
+    const host = { profiles: MAIN, allowedHosts: [] };
+    const environment = { devcontainer: ".devcontainer.json" };
+    delete env.FACTORY_PROFILES;
+    env.FACTORY_PROJECTS = projectIds.join(",");
+    env.FACTORY_PROJECT_HOSTS = JSON.stringify({ [PROJECT]: { ...host, environment }, [second]: host });
+    const result = parseHosts(env, parseRunnerConfig(env));
+    if (!("projects" in result)) expect.unreachable();
+    expect([...result.projects.values()].map((settings) => settings.environment)).toEqual([
+      { run: "container", ...environment },
+      undefined,
+    ]);
+  });
+
+  it("a machine host requires a successful check and uses the local port without a proxy container", async () => {
+    const { env, home } = machine();
+    const portFile = join(home, "proxy.port");
+    const settingsFile = join(home, "proxy", "settings.json");
+    env.FACTORY_PROXY_ID_FILE = join(home, "missing");
+    env.FACTORY_PROXY_SETTINGS = settingsFile;
+    env.FACTORY_PROXY_PORT_FILE = portFile;
+    const {
+      projectIds: [id],
+      hostId,
+    } = parseRunnerConfig(env);
+    if (!id) expect.unreachable();
+    expect(() => parseHostSettings({ ...env, FACTORY_PROXY_PORT_FILE: "relative" })).toThrow("absolute");
+    // Project validation still refuses machine runs. Supply the setting at the host boundary.
+    const settings = { ...parseHostSettings(env), environment: { run: "machine" as const } };
+    let options: SessionHostOptions | undefined;
+    const open = (reason: string | null) =>
+      openSessionHost(settings, id, hostId, () => {}, undefined, undefined, undefined, {
+        checkMachine: async () => reason,
+        scanner: async () => ok({ scan: async () => ok([]), extractSecret: async () => ok(undefined) }),
+        observer: () => {
+          throw new Error("No observer");
+        },
+        async createHost(given) {
+          options = given;
+          throw new Error("Host reached");
+        },
+      });
+    await expect(open("Process discovery failed.")).rejects.toThrow("Process discovery failed.");
+    await expect(open(null)).rejects.toThrow("proxy port");
+    writeFileSync(portFile, "65536");
+    await expect(open(null)).rejects.toThrow("proxy port");
+    writeFileSync(portFile, "9123\n");
+    await expect(open(null)).rejects.toThrow("Host reached");
+    expect(options?.proxy).toEqual({ port: 9123, settingsFile });
+    expect(typeof options?.machine?.open).toBe("function");
+    expect(typeof options?.machine?.end).toBe("function");
+  });
+
+  it("a trial checks programs and connects without recovering runs or observing agents", async () => {
+    const { env, data } = machine();
+    const root = join(data, PROJECT, "host");
+    const turns = join(root, "turns");
+    const pending = join(root, "usage", "pending", "mac-1");
+    mkdirSync(turns, { recursive: true, mode: 0o700 });
+    mkdirSync(pending, { recursive: true, mode: 0o700 });
+    const checkpoint = join(pending, `journal-${"1".repeat(64)}.json`);
+    writeFileSync(checkpoint, "{}");
+    let inspections = 0;
+    const result = await run(
+      { ...env, FACTORY_HAND_BACK_TRIAL: "1" },
+      {
+        session: {
+          async createHost(options) {
+            const host = await createSessionHost(options);
+            return {
+              ...host,
+              async observeAgents() {
+                inspections++;
+              },
+            };
+          },
+        },
+        async workers(_, config, ready) {
+          expect(config.held).toBe(true);
+          expect(config.registrations[0]?.role).toBe("host");
+          await ready?.();
+          process.emit("SIGTERM", "SIGTERM");
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe(`Runner ready for ${PROJECT} on host mac-1\n`);
+    expect(versionReads).toEqual(["claude"]);
+    expect(existsSync(turns)).toBe(true);
+    expect(existsSync(checkpoint)).toBe(true);
+    expect(inspections).toBe(0);
+  });
+
   it("the runner reads the program before it connects", async () => {
     const { env } = machine();
     const output = await start({ ...env, FACTORY_PROJECTS: `${PROJECT},${second}` }, () => {
       expect(versionReads).toEqual(["claude", "claude"]);
     });
     expect(output).toMatch(/Runner stopped: .*(connect|transport)/i);
+  });
+
+  // Why: the program took some words back, so the file that the owner can read must not bring them up again.
+  it("the stored transcript holds only the text that the agent showed", async () => {
+    const { env, data } = machine();
+    let options: SessionHostOptions | undefined;
+    await run(env, {
+      session: {
+        async createHost(given) {
+          options = given;
+          throw new Error("Not needed");
+        },
+      },
+    });
+    if (!options) expect.unreachable();
+    const output = options.output({ runId: "run-1" } as Parameters<SessionHostOptions["output"]>[0]);
+    const stored = await handleOutput(
+      {
+        ...output,
+        projectId: PROJECT,
+        activeValues: () => ({ provider: [], rotated: [], runToken: Buffer.from("the token of this run") }),
+        quarantine: async () => {},
+      },
+      {
+        kind: "transcript",
+        events: (async function* () {
+          yield { type: "session.started", nativeSessionId: "native", cliVersion: "1" };
+          yield { type: "assistant.text", text: "Shown. " };
+          yield { type: "assistant.text", text: "Discarded words.", dropped: true };
+          yield { type: "assistant.text", text: "Done." };
+          yield { type: "turn.completed", stopReason: "end" };
+        })(),
+      },
+    );
+    expect(stored).toStrictEqual(ok({ kind: "transcript", byteLength: 12 }));
+    const folder = join(data, PROJECT, "host", "outputs");
+    expect(readdirSync(folder).map((name) => readFileSync(join(folder, name), "utf8"))).toStrictEqual(["Shown. Done."]);
   });
 
   // A missing program must leave the other program available so the runner attempts to connect.

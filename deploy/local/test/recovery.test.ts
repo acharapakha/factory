@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { standInFor } from "@acharapakha/factory-testkit-processes";
 import { detection } from "../../../apps/api/src/bindings/incident-case.ts";
-import { sandboxHosts } from "../../../apps/runner/src/bindings/network.ts";
+import { sandboxNetwork } from "../../../apps/runner/src/bindings/network.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { verifyRoute, WORKFLOW_TYPE } from "../../../packages/platform/temporal/src/routes.ts";
 import { installBoard } from "../board.ts";
@@ -83,8 +83,7 @@ function temporal(open: Readonly<Record<string, OpenStatus>> = {}): Lookup {
     }));
 }
 
-async function managedHome(prepare?: (home: ReturnType<typeof recoveryHome>) => void) {
-  const home = recoveryHome();
+async function managedHome(prepare?: (home: ReturnType<typeof recoveryHome>) => void, home = recoveryHome()) {
   prepare?.(home);
   const { at, start, local, put, putJson, compose, volumes, containers, onProgram } = home;
   await start("up");
@@ -126,14 +125,11 @@ async function managedHome(prepare?: (home: ReturnType<typeof recoveryHome>) => 
 
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-const holdPath = (home: string) => join(home, "project-requests", "hold.json");
-
-async function newHold(home: string, previous?: string) {
-  const file = holdPath(home);
-  const deadline = performance.now() + 4_000;
+async function newHold(home: string) {
+  const deadline = performance.now() + 30_000;
   while (performance.now() < deadline) {
-    const since = readAdditionHold(file)?.since;
-    if (since && since !== previous) return since;
+    const since = readAdditionHold({ home })?.since;
+    if (since) return since;
     // A hold can be gone again within a millisecond, so look on every turn.
     await nextTurn();
   }
@@ -163,7 +159,7 @@ async function pausedBackup(change?: (home: Awaited<ReturnType<typeof managedHom
   let changed = false;
   let polls = 0;
   onSleep(() => {
-    const holdSince = readAdditionHold(holdPath(at.home))?.since;
+    const holdSince = readAdditionHold(at)?.since;
     if (!acknowledged && holdSince) {
       additions({ because: "maintenance", busy: false, holdSince });
       acknowledged = true;
@@ -600,18 +596,13 @@ describe("recovery", () => {
     }
   });
 
-  // Both startup modes and updates must fail closed even if an earlier setup is still readable.
-  it("an interrupted switch or a missing or open incident register blocks managed starts and updates", async () => {
+  // Both startup modes and backups must fail closed even if an earlier setup is still readable.
+  it("an interrupted switch or a missing or open incident register blocks managed starts and backups", async () => {
     const { path, run, local } = await managedHome();
     const register = path("register.json");
     const saved = JSON.parse(readFileSync(register, "utf8"));
     const blocked = async (why: RegExp) => {
-      for (const result of [
-        await run("up"),
-        await run("resume"),
-        await local("update", "stopped"),
-        await local("maintenance", "backup", "false"),
-      ]) {
+      for (const result of [await run("up"), await run("resume"), await local("maintenance", "backup", "false")]) {
         if (result.status !== 1) expect.unreachable();
         expect(result.stderr).toMatch(why);
       }
@@ -625,31 +616,17 @@ describe("recovery", () => {
     await blocked(/register.json/);
   });
 
-  // Why: an installation may have no project.yaml at all. Its update and incident tools must still know its projects.
-  it("the update and incident tools work with only named project files", async () => {
-    const { at, env, start, local, putJson, containers, projectFile, localWith, onProgram } = await managedHome(
-      (home) => {
-        rmSync(join(home.at.home, "project.yaml"));
-        home.projectFile(2);
-        home.putJson("inventory", home.snapshot({ projectId: id(2) }));
-      },
-    );
+  // Why: an installation may have no project.yaml at all. Its backup and incident tools must still know its projects.
+  it("the backup and incident tools work with only named project files", async () => {
+    const { env, start, local, putJson, containers, onProgram } = await managedHome((home) => {
+      rmSync(join(home.at.home, "project.yaml"));
+      home.projectFile(2);
+      home.putJson("inventory", home.snapshot({ projectId: id(2) }));
+    });
     await start("up");
-    const stopped = await local("update", "stopped", "echo", "copied");
-    expect(stopped.status, stopped.stderr).toBe(0);
-    expect(stopped.stdout).toMatch(/copied/);
-
-    // The running factory leaves out an archived project whose file is still there.
-    projectFile(3);
-    spyOn(webRequests, "fetch").mockImplementation(async () =>
-      Response.json({ versions: { bootstrap: 1, families: [] }, authorizedChoices: [id(2)], operations: [] }),
-    );
-    const abort = await localWith({ ...env, FACTORY_TOKEN: "owner" }, "update", ["abort"]);
-    expect(abort.status).toBe(1);
-    expect(abort.stderr).toInclude(
-      `archived or suspended project is missing, run this again with FACTORY_PROJECTS=${id(2)}.`,
-    );
-    rmSync(join(at.home, "projects/repo3.yaml"));
+    const backup = await local("maintenance", "backup", "echo", "copied");
+    expect(backup.status, backup.stderr).toBe(0);
+    expect(backup.stdout).toMatch(/copied/);
 
     const detected = randomUUID();
     const stop = await local("incident", "stop", id(2), detected, "empty");
@@ -665,7 +642,7 @@ describe("recovery", () => {
   });
 
   // A command that starts a competing launcher must still own the same lock as the final inspection.
-  it("backup and stopped update hold the start lock and pass the selected pair through the command", async () => {
+  it("backup holds the start lock and passes the selected pair through the command", async () => {
     const { start, local, data, put, get, run, putJson, containers, onCopy, runCommand } = await managedHome();
     putJson(
       "containers",
@@ -680,12 +657,9 @@ describe("recovery", () => {
       const result = await runCommand(["up"], undefined, { ...env, FACTORY_TEST_STAND_INS: "refuse" });
       return { line: `${env.FACTORY_DATA_ROOT} ${env.FACTORY_POSTGRES_VOLUME} ${result.stderr}` };
     });
-    for (const [program, action] of [
-      ["maintenance", "backup"],
-      ["update", "stopped"],
-    ] as const) {
+    {
       put("calls", "");
-      const result = await local(program, action, process.execPath, "copy");
+      const result = await local("maintenance", "backup", process.execPath, "copy");
       expect(result.status, result.stderr).toBe(0);
       if (!result.stdout.includes(`${data} selected-db Another start`)) expect.unreachable(result.stdout);
       const calls = get("calls");
@@ -712,6 +686,34 @@ describe("recovery", () => {
     if ((await local("maintenance", "stop")).status !== 0) expect.unreachable();
     if ((await run("resume", "--maintenance")).status !== 0) expect.unreachable();
     if (existsSync(path("resume"))) expect.unreachable();
+  });
+
+  it("watches for a chosen update after either kind of resume", async () => {
+    const calls: string[][] = [];
+    const home = makeRecoveryHome(undefined, standInFor, {
+      startUpdate(args) {
+        calls.push(args);
+        return { ended: Promise.resolve({ code: 1, said: "Checks failed." }), kill() {} };
+      },
+    });
+    const { start, data, requestResume, notify } = await managedHome(undefined, home);
+    await start("up");
+    const file = join(data, "new-version.json");
+    const available = "b".repeat(40);
+    for (const options of [[], ["--maintenance"]]) {
+      if (options.length) requestResume();
+      await start(
+        "resume",
+        async () => {
+          writePrivate(file, JSON.stringify({ state: "due", available, choice: "once-idle", changes: [] }));
+          notify();
+          await nextTurn();
+          expect(calls.pop()).toEqual(["deploy/local/factory.ts", "update", available, "--hand-back"]);
+          expect(JSON.parse(readFileSync(file, "utf8")).state).toBe("failed");
+        },
+        ...options,
+      );
+    }
   });
 
   // A copy failure must still allow recovery. Readiness consumes the request before the next owner stop.
@@ -742,209 +744,51 @@ describe("recovery", () => {
   });
 
   // A killed maintenance command can leave its group writing after the launcher dies.
-  for (const [program, action, kind] of [
-    ["maintenance", "backup", "backup"],
-    ["update", "stopped", "update"],
-  ] as const)
-    it(`a start waits for the command that a killed ${kind} left running`, async () => {
-      const { at, start, local, run, env, runCommand, copyPid, onCopy, onCopyStart, onCommandTime, onProcessGroup } =
-        await managedHome();
-      await start("up");
-      let ran = false;
-      onCopy(async () => {
-        ran = true;
-        const [copy] = JSON.parse(readFileSync(at.running, "utf8"));
-        expect(copy).toStrictEqual({ name: kind, pid: copyPid, since: "today", group: true });
-      });
-      onCopyStart(() => undefined);
-      expect((await local(program, action, "true")).stderr).toMatch(/command, so it was not started/);
-      expect(ran).toBe(false);
-      onCopyStart();
-      expect((await local(program, action, "true")).status).toBe(0);
-      expect(ran).toBe(true);
-      onCopy();
-
-      const record = JSON.stringify([{ name: kind, pid: copyPid, since: "today", group: true }]);
-      const crashed = { name: "factory:up", pid: copyPid, since: "yesterday" };
-      writePrivate(at.running, JSON.stringify([crashed, ...JSON.parse(record)]));
-      let helperRunning = true;
-      onProcessGroup((pid) => pid === copyPid && helperRunning);
-      const named = `The command of an earlier ${kind} still runs (process ${copyPid}). Wait until it has ended`;
-      const refused = async (hint: string) => {
-        const next = await run("up");
-        expect(next.status).toBe(1);
-        expect(next.stderr).toInclude(named + hint);
-        expect((await local(program, action, "true")).stderr).toInclude(named + hint);
-        const add = ["project", "settings", "add", PROJECT, "policy.protected_paths", "docs/**"];
-        const settings = await runCommand(add, undefined, { ...env, FACTORY_TOKEN: "owner" });
-        expect(settings.stderr).toMatch(/being started, updated or backed up/);
-      };
-      await refused(`, or stop it with: kill -- -${copyPid}`);
-      writePrivate(at.running, record);
-      onCommandTime(() => undefined);
-      await refused(`. See what is left of it with: pgrep -lg ${copyPid}`);
-      helperRunning = false;
-      expect((await local(program, action, "true")).status).toBe(0);
-      expect(readFileSync(at.running, "utf8")).toBe("[]");
-      if (kind === "update") {
-        const before = JSON.stringify([crashed]);
-        writePrivate(at.running, before);
-        expect((await local(program, action, "true")).status).toBe(0);
-        expect(readFileSync(at.running, "utf8")).toBe(before);
-      }
-      await start("up");
-    });
-
-  // An unmanaged installation can still check for late work, but cannot take the database offline.
-  it("stopped without init inspects work but refuses a command on the live stack", async () => {
-    const { local } = recoveryHome();
-    const check = await local("update", "stopped");
-    expect(check.status, check.stderr).toBe(0);
-    const copy = await local("update", "stopped", "echo", "copied");
-    expect(copy.stdout).not.toMatch(/copied/);
-    expect(copy.stderr).toMatch(/No managed installation/);
-  });
-
-  it("drain waits for its hold, freezes a just-added project, and abort releases the hold", async () => {
-    const { at, env, start, local, put, putJson, snapshot, projectFile, localWith, setProcessTime } =
+  it("a start waits for the command that a killed backup left running", async () => {
+    const { at, start, local, run, env, runCommand, copyPid, onCopy, onCopyStart, onCommandTime, onProcessGroup } =
       await managedHome();
     await start("up");
-    put("mounted", "db");
-    const readiness = join(at.home, "readiness.json");
-    const hold = holdPath(at.home);
-    const earlier = "2020-01-01T00:00:00.000Z";
-    mkdirSync(dirname(hold), { mode: 0o700, recursive: true });
-    writePrivate(hold, JSON.stringify({ kind: "update", since: earlier, projects: [PROJECT] }));
-    const closed = new Set<string>();
-    const projects = [PROJECT, id(2)];
-    // Its history is served without a file or an admission gate, so no update set may name it.
-    const archived = id(4);
-    let served = projects;
-    let discovered = false;
-    let crash = false;
-    spyOn(webRequests, "fetch").mockImplementation(async (input, init) => {
-      const url = new URL(String(input)).pathname;
-      if (url === "/v1/capabilities") {
-        discovered = true;
-        if (crash) setProcessTime();
-        return Response.json({
-          versions: { bootstrap: 1, families: [] },
-          authorizedChoices: [...served, archived],
-          operations: [],
-        });
-      }
-      const projectId = url?.split("/")[3] ?? "";
-      if (url?.endsWith("/capabilities"))
-        return Response.json({
-          projectId,
-          name: "test",
-          versions: { bootstrap: 1, families: [] },
-          operations: projectId === archived ? ["GetAdmission"] : ["DrainAdmission", "GetAdmission"],
-          channels: [],
-        });
-      if (init?.method === "POST") {
-        if (JSON.parse(String(init?.body)).payload.draining) closed.add(projectId);
-        else closed.delete(projectId);
-        throw new Error("Connection closed after commit.");
-      }
-      return Response.json({
-        projectId,
-        mode: "manual",
-        maxOpen: 1,
-        revision: 1,
-        draining: closed.has(projectId),
-        activeItemIds: [],
-      });
+    let ran = false;
+    onCopy(async () => {
+      ran = true;
+      const [copy] = JSON.parse(readFileSync(at.running, "utf8"));
+      expect(copy).toStrictEqual({ name: "backup", pid: copyPid, since: "today", group: true });
     });
-    const update = async (action: string, more = {}) => {
-      const { status, stderr } = await localWith({ ...env, FACTORY_TOKEN: "owner", ...more }, "update", [action]);
-      return { code: status, stderr };
+    onCopyStart(() => undefined);
+    expect((await local("maintenance", "backup", "true")).stderr).toMatch(/command, so it was not started/);
+    expect(ran).toBe(false);
+    onCopyStart();
+    expect((await local("maintenance", "backup", "true")).status).toBe(0);
+    expect(ran).toBe(true);
+    onCopy();
+
+    const record = JSON.stringify([{ name: "backup", pid: copyPid, since: "today", group: true }]);
+    const crashed = { name: "factory:up", pid: copyPid, since: "yesterday" };
+    writePrivate(at.running, JSON.stringify([crashed, ...JSON.parse(record)]));
+    let helperRunning = true;
+    onProcessGroup((pid) => pid === copyPid && helperRunning);
+    const named = `The command of an earlier backup still runs (process ${copyPid}). Wait until it has ended`;
+    const refused = async (hint: string) => {
+      const next = await run("up");
+      expect(next.status).toBe(1);
+      expect(next.stderr).toInclude(named + hint);
+      expect((await local("maintenance", "backup", "true")).stderr).toInclude(named + hint);
+      const add = ["project", "settings", "add", PROJECT, "policy.protected_paths", "docs/**"];
+      const settings = await runCommand(add, undefined, { ...env, FACTORY_TOKEN: "owner" });
+      expect(settings.stderr).toMatch(/being started, updated or backed up/);
     };
-
-    writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
-    const publish = (holdSince: string, busy: boolean) =>
-      writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "maintenance", holdSince, busy } }));
-    if (readAdditionHold(hold)?.since !== earlier) expect.unreachable();
-    publish(earlier, false);
-    const draining = update("drain");
-    const since = await newHold(at.home, earlier);
-    expect((await update("abort")).stderr).toMatch(/maintenance command/);
-    expect((await update("drain")).stderr).toMatch(/maintenance command/);
-    expect(discovered, "a stale acknowledgement must not allow enumeration").toBe(false);
-    publish(since, true);
-    await nextTurn();
-    expect(discovered, "a busy acknowledgement must not allow enumeration").toBe(false);
-    projectFile(2);
-    const settled = [
-      ...snapshot({}).projects,
-      ...snapshot({ projectId: id(2) }).projects,
-      ...snapshot({ projectId: archived, lifecycle: "archived" }).projects,
-    ];
-    putJson("inventory", { state: "complete", projects: settled });
-    publish(since, false);
-    expect(await draining).toStrictEqual({ code: 0, stderr: "" });
-    expect(closed).toStrictEqual(new Set(projects));
-    const frozen = JSON.parse(readFileSync(hold, "utf8"));
-    expect(frozen.projects).toStrictEqual(projects);
-
-    writePrivate(at.running, "[]");
-    projectFile(3);
-    putJson("inventory", { state: "complete", projects: [...settled, ...snapshot({ projectId: id(3) }).projects] });
-    for (const result of [await local("update", "stopped"), await local("update", "stopped", "echo", "copied")]) {
-      if (result.status !== 1) expect.unreachable();
-      expect(result.stderr).toMatch(/frozen update set/);
-      expect(result.stdout).not.toMatch(/copied/);
-    }
-    rmSync(join(at.home, "projects/repo3.yaml"));
-    putJson("inventory", { state: "complete", projects: settled });
-    writePrivate(hold, JSON.stringify({ ...frozen, since: earlier }));
-    if ((await local("update", "stopped")).status !== 0) expect.unreachable();
-    writePrivate(hold, JSON.stringify({ ...frozen, projects: [PROJECT] }));
-    expect(await update("drain")).toStrictEqual({ code: 0, stderr: "" });
-    expect<unknown>(readAdditionHold(hold)?.projects).toStrictEqual(projects);
-    const unfinished = join(dirname(hold), `${"a".repeat(64)}.state.json`);
-    const draftDigest = `sha256:${"f".repeat(64)}`;
-    writePrivate(unfinished, JSON.stringify({ state: "setting_up", projectId: id(3), since: earlier, draftDigest }));
-    expect(await update("abort"), "an unfinished addition must not block an abort").toStrictEqual({
-      code: 0,
-      stderr: "",
-    });
-    rmSync(unfinished);
-    expect(existsSync(hold)).toBe(false);
-    if (closed.size !== 0) expect.unreachable();
-
-    // One of the two can't start after the update. It must not keep the other one closed.
-    writePrivate(hold, JSON.stringify(frozen));
-    closed.add(PROJECT);
-    served = [PROJECT];
-    if ((await update("abort")).code !== 1) expect.unreachable();
-    if (!existsSync(hold)) expect.unreachable();
-    expect(await update("abort", { FACTORY_PROJECTS: PROJECT })).toStrictEqual({ code: 0, stderr: "" });
-    expect([existsSync(hold), closed.size]).toStrictEqual([false, 0]);
-    served = projects;
-
-    // An idle queue that waits for a restart still takes requests, until it has seen the hold.
-    writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
-    writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed", busy: false } }));
-    discovered = false;
-    const waiting = update("drain");
-    // The command takes its lock before it writes its hold, and the one of the earlier drain is still there.
-    const next = await newHold(at.home, since);
-    await nextTurn();
-    expect(discovered, "a record from before the hold must not allow enumeration").toBe(false);
-    publish(next, false);
-    expect(await waiting).toStrictEqual({ code: 0, stderr: "" });
-
-    // A pre-additions launcher has no acknowledgement to send.
-    writePrivate(readiness, JSON.stringify({ ready: projects }));
-    expect(await update("drain")).toStrictEqual({ code: 0, stderr: "" });
-    crash = true;
-    expect((await update("drain")).stderr).toMatch(/Cannot identify the running launcher/);
+    await refused(`, or stop it with: kill -- -${copyPid}`);
+    writePrivate(at.running, record);
+    onCommandTime(() => undefined);
+    await refused(`. See what is left of it with: pgrep -lg ${copyPid}`);
+    helperRunning = false;
+    expect((await local("maintenance", "backup", "true")).status).toBe(0);
+    expect(readFileSync(at.running, "utf8")).toBe("[]");
+    await start("up");
   });
 
-  it("a killed backup releases additions without leaving a frozen set", async () => {
+  it("a killed backup releases additions", async () => {
     const { at, env, localWith } = await managedHome();
-    const hold = holdPath(at.home);
     writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
     writePrivate(join(at.home, "readiness.json"), JSON.stringify({ additions: { open: true } }));
     const cancellation = new AbortController();
@@ -952,15 +796,7 @@ describe("recovery", () => {
     await newHold(at.home);
     cancellation.abort();
     expect((await done).status).toBe(1);
-    expect(readAdditionHold(hold)).toBe(undefined);
-    if (existsSync(hold)) expect.unreachable();
-  });
-
-  it("drain rejects a non-UUID in the single project file before publishing a hold", async () => {
-    const { at, local, projectFile } = recoveryHome();
-    projectFile(1, (text) => text.replace(PROJECT, PROJECT.toUpperCase()));
-    expect((await local("update", "drain")).stderr).toMatch(/Invalid project IDs/);
-    if (existsSync(holdPath(at.home))) expect.unreachable();
+    expect(readAdditionHold(at)).toBe(undefined);
   });
 
   it("backup defers a busy addition before requesting a stop", async () => {
@@ -982,40 +818,11 @@ describe("recovery", () => {
     );
     const result = await done;
     expect(result.status).toBe(1);
-    expect(result.stderr).toMatch(/Backup deferred: a project addition is running/);
+    expect(result.stderr).toMatch(/A project is being added or changed/);
     expect(readFileSync(at.running, "utf8")).toBe(running);
     expect(existsSync(path(maintenance))).toBe(false);
     expect(existsSync(path("resume"))).toBe(false);
-    expect(existsSync(holdPath(at.home))).toBe(false);
     expect(get("calls")).not.toMatch(/compose down|inventory/);
-  });
-
-  // Why: until admission is open again, the update may go on with exactly the projects that it froze.
-  it("no start clears a frozen update", async () => {
-    const { remove, at, start, run, put } = recoveryHome();
-    const hold = holdPath(at.home);
-    mkdirSync(dirname(hold), { mode: 0o700 });
-    const update = JSON.stringify({ kind: "update", since: new Date().toISOString(), projects: [PROJECT] });
-    writePrivate(hold, update);
-    put(`fail-${PROJECT}`, "");
-    if ((await run("up")).status !== 1) expect.unreachable();
-    expect(readFileSync(hold, "utf8")).toBe(update);
-    remove(`fail-${PROJECT}`);
-    expect((await start("up")).text).toMatch(
-      /The update is not finished, so no project can be added\. Not running: factory/,
-    );
-    expect(readFileSync(hold, "utf8")).toBe(update);
-  });
-
-  it("a start that ends during a maintenance command keeps its hold and runs", async () => {
-    const { at, start } = recoveryHome();
-    const hold = holdPath(at.home);
-    mkdirSync(dirname(hold), { mode: 0o700 });
-    writePrivate(hold, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects: [PROJECT] }));
-    using _command = onlyMaintenance(at);
-    const { text } = await start("up");
-    expect(text).toMatch(/The update is not finished/);
-    if (!existsSync(hold)) expect.unreachable();
   });
 
   // The driver's busy timeout gives the launcher's reader time to release the lock.
@@ -1043,39 +850,36 @@ describe("recovery", () => {
     expect(() => probe.exec("BEGIN EXCLUSIVE")).toThrow(/locked/);
   });
 
-  it("drain requires a live recorded launcher and readable readiness even before additions", async () => {
-    const { at, local, setProcessTime, onProcessTime } = recoveryHome();
-    const ready = join(at.home, "readiness.json");
-    writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
-    const drain = async () => (await local("update", "drain")).stderr;
-    const exited = await local("update", "drain");
-    expect(exited.stderr).toMatch(/readiness.json/);
-    writePrivate(ready, JSON.stringify({ additions: { open: false, because: "restart_needed", busy: "no" } }));
-    expect(await drain()).toMatch(/Invalid project additions/);
-    writePrivate(ready, JSON.stringify({ ready: [] }));
+  it("backup requires a live recorded launcher and readable readiness", async () => {
+    const { at, local, setProcessTime } = await managedHome();
+    const readiness = join(at.home, "readiness.json");
+    const launcher = (pid: number) =>
+      writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid, since: "today" }]));
+    const backup = async () => (await local("maintenance", "backup", "true")).stderr;
+    launcher(process.pid);
+    rmSync(readiness);
+    expect(await backup()).toMatch(/readiness.json/);
+    writePrivate(readiness, JSON.stringify({ additions: { open: false, because: "restart_needed", busy: "no" } }));
+    expect(await backup()).toMatch(/Invalid project additions/);
+    writePrivate(readiness, JSON.stringify({ additions: { open: true } }));
     setProcessTime();
-    expect(await drain()).toMatch(/Cannot identify the running launcher/);
-    writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid + 1, since: "today" }]));
-    writePrivate(ready, JSON.stringify({ additions: { open: true } }));
-    expect(await drain()).toMatch(/Cannot identify the running launcher/);
+    expect(await backup()).toMatch(/Cannot identify the running launcher/);
     setProcessTime("today");
-    let reads = 0;
-    onProcessTime(() => (reads++ === 0 ? "today" : undefined));
-    writePrivate(at.running, JSON.stringify([{ name: "factory:up", pid: process.pid, since: "today" }]));
-    expect(await drain()).toMatch(/Cannot identify the running launcher/);
+    launcher(process.pid + 1);
+    expect(await backup()).toMatch(/Cannot identify the running launcher/);
   });
 
-  it("stopped checks the private home before creating locks", async () => {
+  it("backup checks the private home before creating locks", async () => {
     const { at, local } = recoveryHome();
     chmodSync(at.home, 0o755);
-    expect((await local("update", "stopped")).stderr).toMatch(/chmod 700/);
+    expect((await local("maintenance", "backup", "true")).stderr).toMatch(/chmod 700/);
     if (existsSync(join(at.home, "start.lock"))) expect.unreachable();
   });
 
-  it("unfinished additions block update, backup and recovery even outside the served set", async () => {
+  it("unfinished additions block backup and recovery even outside the served set", async () => {
     const { at, start, put, putJson, snapshot, check, local } = await managedHome();
     await start("up");
-    const file = join(dirname(holdPath(at.home)), `${"a".repeat(64)}.state.json`);
+    const file = join(at.home, "project-requests", `${"a".repeat(64)}.state.json`);
     mkdirSync(dirname(file), { mode: 0o700, recursive: true });
     const request = { projectId: id(2), since: new Date().toISOString(), draftDigest: `sha256:${"f".repeat(64)}` };
     for (const state of ["provisioning", "setting_up", "starting", "invalid"]) {
@@ -1089,19 +893,11 @@ describe("recovery", () => {
       const recovery = await check();
       expect(recovery.status, recovery.stdout).toBe(75);
       expect(recovery.stdout).toMatch(advice);
-      if (state !== "provisioning") expect((await local("update", "drain")).stderr).toMatch(advice);
-      put("mounted", "db");
-      expect((await local("update", "stopped")).stderr).toMatch(advice);
       put("mounted", "");
-      for (const [program, action] of [
-        ["maintenance", "backup"],
-        ["update", "stopped"],
-      ] as const) {
-        const result = await local(program, action, "echo", "copied");
-        if (result.status !== 1) expect.unreachable();
-        expect(result.stderr).toMatch(advice);
-        expect(result.stdout).not.toMatch(/copied/);
-      }
+      const result = await local("maintenance", "backup", "echo", "copied");
+      if (result.status !== 1) expect.unreachable();
+      expect(result.stderr).toMatch(advice);
+      expect(result.stdout).not.toMatch(/copied/);
     }
     writePrivate(file, JSON.stringify({ ...request, state: "ready" }));
     if ((await check()).status !== 0) expect.unreachable();
@@ -1111,7 +907,7 @@ describe("recovery", () => {
   it("a project that is going back to its earlier settings doesn't block the backup of a stopped factory", async () => {
     const { at, start, put, putJson, snapshot, local } = await managedHome();
     await start("up");
-    const file = join(dirname(holdPath(at.home)), `${"a".repeat(64)}.state.json`);
+    const file = join(at.home, "project-requests", `${"a".repeat(64)}.state.json`);
     mkdirSync(dirname(file), { mode: 0o700, recursive: true });
     const digest = `sha256:${"f".repeat(64)}`;
     const state = { projectId: id(2), since: new Date().toISOString(), draftDigest: digest, earlierDigest: digest };
@@ -1144,121 +940,20 @@ describe("recovery", () => {
         state: "complete",
         projects: [...snapshot({}).projects, ...snapshot({ projectId: failed, ...changes }).projects],
       });
-      put("mounted", "db");
-      const updated = await local("update", "stopped");
       put("mounted", "");
       const backup = await local("maintenance", "backup", "echo", "copied");
       const recovery = await check();
-      expect(updated.status, updated.stderr).toBe(allowed ? 0 : 1);
       expect(backup.status, backup.stderr).toBe(allowed ? 0 : 1);
       expect(recovery.stdout).toMatch(allowed ? /Recovery check: consistent/ : /namespace .* is missing.*divergent/s);
-      if (!allowed) for (const result of [updated, backup]) expect(result.stderr).toMatch(/Cannot inspect workflows/);
+      if (!allowed) expect(backup.stderr).toMatch(/Cannot inspect workflows/);
     }
   });
 
-  // A read-only project has no file or admission gate. Only the installed directory proves it is archived.
-  it("an incident during the last drain read or abort discovery prevents success", async () => {
-    const { env, put, path, start, putJson, snapshot, localWith } = await managedHome();
-    await start("up");
-    const installed = snapshot({});
-    const [active] = installed.projects;
-    if (!active) expect.unreachable();
-    installed.projects.push({ ...active, projectId: id(2), lifecycle: "archived" });
-    putJson("inventory", installed);
-    put("mounted", "db");
-    const register = path("register.json");
-    const clear = readFileSync(register, "utf8");
-    const open = openRegister(JSON.parse(clear));
-    let closed = true;
-    let incident: "discovery" | "drain" | undefined = "drain";
-    let reads = 0;
-    spyOn(webRequests, "fetch").mockImplementation(async (input, init) => {
-      const url = new URL(String(input)).pathname;
-      if (url === "/v1/capabilities") {
-        if (incident === "discovery") writeFileSync(register, open);
-        return Response.json({
-          versions: { bootstrap: 1, families: [] },
-          authorizedChoices: [PROJECT, id(2)],
-          operations: [],
-        });
-      }
-      const archived = url?.includes(id(2));
-      if (url?.endsWith("/capabilities")) {
-        return Response.json({
-          projectId: archived ? id(2) : PROJECT,
-          name: "test",
-          versions: { bootstrap: 1, families: [] },
-          operations: archived ? ["GetAdmission"] : ["DrainAdmission", "GetAdmission"],
-          channels: [],
-        });
-      }
-      if (archived) expect.unreachable("The archived project has no writable admission gate");
-      if (init?.method === "POST") {
-        closed = incident === "drain";
-        throw new Error("Connection closed after commit.");
-      }
-      if (incident === "drain" && ++reads === 2) writeFileSync(register, open);
-      return Response.json({
-        projectId: PROJECT,
-        mode: "manual",
-        maxOpen: 1,
-        revision: 2,
-        draining: closed,
-        activeItemIds: [],
-      });
-    });
-    const update = async (action: string) =>
-      (await localWith({ ...env, FACTORY_TOKEN: "owner" }, "update", [action])).status;
-    expect(await update("drain")).toBe(1);
-    if (reads !== 2) expect.unreachable();
-    writeFileSync(register, clear);
-    incident = undefined;
-    putJson("inventory", snapshot({}));
-    expect(await update("abort")).toBe(1);
-    if (closed !== true) expect.unreachable();
-    putJson("inventory", installed);
-    expect(await update("abort")).toBe(0);
-    expect<unknown>(closed).toBe(false);
-    closed = true;
-    incident = "discovery";
-    expect(await update("abort")).toBe(1);
-    if (closed !== true) expect.unreachable();
-  });
-
-  // Without project files, an owner that sees nothing can't tell an archive from a login of somebody else.
-  it("an abort without a writable project says so, and refuses while one is unaccounted for", async () => {
-    const { at, env, start, putJson, snapshot, localWith } = recoveryHome();
-    await start("up");
-    rmSync(join(at.home, "project.yaml"));
-    spyOn(webRequests, "fetch").mockImplementation(async () =>
-      Response.json({ versions: { bootstrap: 1, families: [] }, authorizedChoices: [], operations: [] }),
-    );
-    const hold = holdPath(at.home);
-    mkdirSync(dirname(hold), { recursive: true, mode: 0o700 });
-    const abort = async () => {
-      writePrivate(hold, JSON.stringify({ kind: "update", since: new Date().toISOString(), projects: [PROJECT] }));
-      const { stdout, stderr, status: code } = await localWith({ ...env, FACTORY_TOKEN: "owner" }, "update", ["abort"]);
-      const text = stdout + stderr;
-      expect(text).not.toMatch(/Admission is open/);
-      return { code, text, held: existsSync(hold) };
-    };
-    const active = await abort();
-    if (active.code !== 1) expect.unreachable();
-    expect(active.text).toMatch(new RegExp(`Not archived: ${PROJECT} active`));
-    if (!active.held) expect.unreachable();
-    putJson("inventory", snapshot({ lifecycle: "archived" }));
-    const archived = await abort();
-    expect(archived.code, archived.text).toBe(0);
-    expect(archived.text).toMatch(/Every project is archived/);
-    if (archived.held) expect.unreachable();
-  });
-
   // A direct stack start can put an idle database on the right port while the selected one has work.
-  it("managed updates verify the live mount before inventory", async () => {
-    const { get, at, start, local, put, putJson, containers, env, onProgram } = await managedHome();
+  it("a recheck verifies the live mount first", async () => {
+    const { at, start, local, put, putJson, containers, env, onProgram } = await managedHome();
     await start("up");
     put("mounted", "db");
-    if ((await local("update", "stopped")).status !== 0) expect.unreachable();
     Object.assign(env, { FACTORY_TOKEN: "synthetic" });
     onProgram("recheck", () => ({ line: "checked" }));
     const recheck = async () => await local("factory", "project", "recheck", PROJECT, "operation");
@@ -1274,20 +969,14 @@ describe("recovery", () => {
       "containers",
       containers.map((c) => ({ ...c, Mounts: [] })),
     );
-    put("calls", "");
     if ((await recheck()).status !== 1) expect.unreachable();
-    for (const action of ["stopped", "legacy"]) if ((await local("update", action)).status !== 1) expect.unreachable();
-    expect(get("calls")).not.toMatch(/inventory/);
   });
 
   // The foreground command can exit while a helper is still writing.
   it("a signal during offline work keeps the lock until the command stops", async () => {
     const { at, start, local, onCopy, onSleep, onSignalGroup } = await managedHome();
     await start("up");
-    for (const [program, action] of [
-      ["maintenance", "backup"],
-      ["update", "stopped"],
-    ] as const) {
+    {
       let memberRunning = true;
       let stopped = false;
       let checkedLock = false;
@@ -1306,7 +995,7 @@ describe("recovery", () => {
         checkedLock = true;
         memberRunning = false;
       });
-      const result = await local(program, action, "copy");
+      const result = await local("maintenance", "backup", "copy");
       expect(result.status).toBe(1);
       expect(result.stderr).toMatch(/Maintenance command failed/);
       expect(checkedLock).toBe(true);
@@ -1402,33 +1091,29 @@ describe("recovery", () => {
     expect((await run("resume", "--maintenance")).stderr).toMatch(/did not stop cleanly/);
   });
 
-  it("an incident during prerequisites fails startup and warns about admission", async () => {
+  it("an incident during prerequisites fails startup", async () => {
     const { at, run, onProgram } = recoveryHome();
     onProgram("scanner", () => {
       reportIncident(at.home);
     });
-    const result = await run("up", "--after-update");
+    const result = await run("up");
     if (result.status !== 1) expect.unreachable();
-    expect(result.stderr).toMatch(/incident register.*Admission may be open/s);
+    expect(result.stderr).toMatch(/incident register/);
     expect(result.stdout).not.toMatch(/Starting/);
   });
 
-  for (const action of ["resume", "legacy"]) {
-    it(`an incident during inventory prevents ${action} from reporting success`, async () => {
-      const { at, run, start, local, put, onProgram } = recoveryHome();
-      if (action === "resume") {
-        await start("up");
-        put("mounted", "");
-      }
-      onProgram("inventory", () => {
-        reportIncident(at.home);
-      });
-      const result = action === "resume" ? await run(action) : await local("update", action);
-      expect(result.status, result.stdout).toBe(1);
-      expect(result.stderr).toMatch(/incident register/);
-      expect(result.stdout).not.toMatch(/Starting API|The factory runs/);
+  it("an incident during inventory prevents resume from reporting success", async () => {
+    const { at, run, start, put, onProgram } = recoveryHome();
+    await start("up");
+    put("mounted", "");
+    onProgram("inventory", () => {
+      reportIncident(at.home);
     });
-  }
+    const result = await run("resume");
+    expect(result.status, result.stdout).toBe(1);
+    expect(result.stderr).toMatch(/incident register/);
+    expect(result.stdout).not.toMatch(/Starting API|The factory runs/);
+  });
 
   // A broken database must not stand between detection and shutdown. Send no signal to the launcher.
   it("an offline incident stops the running group and blocks every restart and copy", async () => {
@@ -1451,11 +1136,9 @@ describe("recovery", () => {
     if (record.cases[0].detectionId !== detected) expect.unreachable();
     for (const result of [
       await run("up"),
-      await run("up", "--after-update"),
       await run("resume"),
       await run("resume", "--maintenance"),
       await local("maintenance", "backup", "true"),
-      await local("update", "stopped", "true"),
     ]) {
       if (result.status !== 1) expect.unreachable();
       expect(result.stderr).toMatch(/incident register/);
@@ -1630,7 +1313,7 @@ describe("recovery", () => {
     if (runner.FACTORY_TOKEN !== undefined) expect.unreachable();
     if (runner.PGHOST !== undefined) expect.unreachable();
     const other = parseHostSettings(runner);
-    expect(await sandboxHosts(other.proxy, runnerProject)).toStrictEqual(["docs.example.org"]);
+    expect(await sandboxNetwork(other.proxy, runnerProject)).toStrictEqual({ hosts: ["docs.example.org"] });
     if (other.profiles.other?.model !== "other-model") expect.unreachable();
     for (const n of [1, 4]) {
       const worker = read(`worker-${id(n)}`);
@@ -1681,7 +1364,7 @@ describe("recovery", () => {
   });
 
   it("an offline archive leaves other projects recoverable and history readable without a file", async () => {
-    const { start, put, putJson, read, projectFile, snapshot, at, local } = recoveryHome();
+    const { start, put, putJson, read, projectFile, snapshot, at } = recoveryHome();
     projectFile(2);
     await start("up");
     const installed = snapshot({ lifecycle: "archived" });
@@ -1693,8 +1376,6 @@ describe("recovery", () => {
     expect(resumed.text).toMatch(/Recovery check: consistent/);
     expect(read("api").env.FACTORY_PROJECTS).toBe(id(2));
     if (read("api").env.FACTORY_ARCHIVED_PROJECTS !== PROJECT) expect.unreachable();
-    put("mounted", "db");
-    if ((await local("update", "stopped")).status !== 0) expect.unreachable();
     rmSync(join(at.home, "project.yaml"));
     await start("up");
     if (read("api").env.FACTORY_ARCHIVED_PROJECTS !== PROJECT) expect.unreachable();
@@ -1932,67 +1613,16 @@ describe("recovery", () => {
     }
   });
 
-  // Why: one gate covers the installation. A project left out must keep it closed, or the owner would never learn of it.
-  it("an update closes the served projects before the API and reopens them only when all can serve", async () => {
-    const { at, start, put, putJson, projectFile, env, onProgram, log } = recoveryHome();
-    projectFile(2);
-    const projects = `${PROJECT},${id(2)}`;
-    // Reopening beside an archived project reads the stack's settings again. They can come from the caller's variables.
-    Object.assign(env, { POSTGRES_PORT: "25432", FACTORY_TOKEN: "caller" });
-    const hold = holdPath(at.home);
-    onProgram("close admission", (env) => {
-      log(`close ${env.FACTORY_PROJECTS}`);
-    });
-    onProgram("reopen admission", (env) => {
-      log(`reopen ${env.FACTORY_PROJECTS}`);
-      if (env.POSTGRES_PORT !== "25432" || env.FACTORY_TOKEN === "caller") return { code: 1 };
-      rmSync(hold);
-    });
-    onProgram("runner", (env) => ({ line: `Runner ready for ${env.FACTORY_PROJECTS} on host local-${PORT}` }));
-    const complete = await start("up", undefined, "--after-update");
-    expect(complete.calls).toMatch(new RegExp(`close ${projects}\ndata [^]*reopen ${projects}\n`));
-    expect(complete.text).not.toMatch(/New starts remain closed/);
-    put(`fail-${id(2)}`, "");
-    if (existsSync(hold)) expect.unreachable();
-    const partial = await start("up", undefined, "--after-update");
-    expect(partial.calls).toMatch(new RegExp(`close ${PROJECT}\ndata `));
-    expect(partial.calls).not.toMatch(/reopen/);
-    expect(partial.text).toMatch(/The factory runs.*New starts remain closed/s);
-    // The owner reads which project it is and how to go on without it. The test of the drain runs that command.
-    if (!partial.text.includes(`Not running: repo2 (${id(2)}).`)) expect.unreachable(partial.text);
-    if (!partial.text.includes(`run: FACTORY_PROJECTS=${PROJECT} node deploy/local/update.ts abort`))
-      expect.unreachable(partial.text);
-    // No drain came before this start. It closed admission, so additions stay closed with it.
-    const update = readFileSync(hold, "utf8");
-    expect(JSON.parse(update).projects).toStrictEqual(projects.split(","));
-
-    // The project's file is gone. Those that are left must not end the update without the owner.
-    rmSync(join(at.home, "projects/repo2.yaml"));
-    const stored = (lifecycle: string) =>
-      putJson("inventory", {
-        projects: [
-          { projectId: PROJECT, lifecycle: "active" },
-          { projectId: id(2), lifecycle },
-        ],
-      });
-    stored("active");
-    const lost = await start("up", undefined, "--after-update");
-    expect(lost.calls).not.toMatch(/reopen/);
-    if (!lost.text.includes(`Projects of the update without a project file: ${id(2)}.`)) expect.unreachable(lost.text);
-    expect(lost.text).toMatch(/New starts remain closed/);
-    expect(readFileSync(hold, "utf8")).toBe(update);
-    stored("archived");
-    expect((await start("up", undefined, "--after-update")).calls).toMatch(/reopen/);
-  });
-
   it("a failed setup of every project preserves the previous installation", async () => {
-    const { at, start, put, projectFile, run } = recoveryHome();
+    const { at, get, start, put, projectFile, run } = recoveryHome();
     projectFile(2);
     await start("up");
     const saved = () => readFileSync(join(at.home, "installation.json"), "utf8");
     const before = saved();
     for (const n of [1, 2]) put(`fail-${id(n)}`, "");
+    put("calls", "");
     const result = await run("up");
+    expect(get("calls")).not.toMatch(/^ready$/m);
     if (result.status !== 1) expect.unreachable();
     expect(result.stderr).toMatch(/No project completed setup/);
     expect(result.stdout).not.toMatch(/Starting API/);

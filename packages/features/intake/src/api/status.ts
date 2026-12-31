@@ -11,17 +11,20 @@ import type { WorkflowStateInfo } from "@acharapakha/factory-ports/work-source";
 
 export function desired({
   takenOver,
+  ownerCompleted,
   status,
   accepted,
   deliveredReport,
   unsettledMerge,
 }: {
   takenOver?: boolean;
+  ownerCompleted?: boolean;
   status: ItemState | null;
   accepted: boolean;
   deliveredReport?: boolean;
   unsettledMerge: boolean;
 }): TrackerStatus | "pause" | null {
+  if (ownerCompleted) return "completed";
   if (takenOver) return "started";
   if (status === "stopping") return "pause";
   if (status === "delivered" || status === "closed") return accepted || deliveredReport ? "completed" : null;

@@ -1,11 +1,12 @@
 import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import { type ProjectContext, readProjectSetup } from "@acharapakha/factory-platform-db";
+import { type ProjectContext, readProjectSetup, readTogether } from "@acharapakha/factory-platform-db";
 import type { WorkSource, WorkSourceResult } from "@acharapakha/factory-ports/work-source";
 import type { Repositories } from "./commands.ts";
 import { gateway } from "./database.ts";
 import type { IntakeSource } from "./intake.ts";
+import { takeoverTracker } from "./takeover-tracker.ts";
 import { trackerQuota } from "./tracker-quota.ts";
 import { loadTrackers, type OpenTracker, type TicketReader, type TrackerEntry, trackerNamed } from "./trackers.ts";
 
@@ -19,6 +20,7 @@ type PlanCapable = TicketReader &
     | "listIssues"
     | "listWorkflowStates"
     | "createIssue"
+    | "createComment"
     | "createBlockingRelation"
     | "updateIssueStatus"
   >;
@@ -67,6 +69,8 @@ export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
     effectDeclarations: () => [],
     health: () => raw.health(),
     render(destination, payload, labels) {
+      if (payload.kind === "comment" && destination.targetRef === payload.issueId)
+        return raw.render(destination, payload, labels);
       if (payload.kind !== "create_issue" || payload.teamId !== teamId || destination.targetRef !== teamId) {
         return teamDenied();
       }
@@ -120,7 +124,16 @@ export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
       if (issue.value.teamId !== teamId || issue.value.id !== input.issueId) return teamDenied();
       return raw.updateIssueStatus(input);
     },
-    createComment: async () => teamDenied(),
+    ...(typeof raw.createComment === "function" && {
+      async createComment(input) {
+        const fields = input.rendered.renderedFields;
+        if (fields.kind !== "comment" || input.rendered.targetRef !== fields.issueId) return teamDenied();
+        const issue = await raw.getIssue({ kind: "id", id: fields.issueId });
+        if (!issue.ok) return issue;
+        if (issue.value.teamId !== teamId || issue.value.id !== fields.issueId) return teamDenied();
+        return raw.createComment?.(input) ?? teamDenied();
+      },
+    }),
     async createBlockingRelation({ issueId, relatedIssueId, clientRelationId }) {
       if (issueId === relatedIssueId) {
         return { ok: false, error: { kind: "invalid_input", field: "relatedIssueId", reason: "is the same ticket" } };
@@ -152,12 +165,14 @@ export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
 
 export type ProjectSourceItem = IntakeSource & {
   readonly reader: TicketReader;
+  readonly queueReader: Pick<TicketReader, "listQueue">;
   publisher(teamId: string): WorkSource | undefined;
 };
 
 interface ActiveReaders {
   readonly digest: string;
   readonly reader: TicketReader;
+  readonly takeover: ReturnType<typeof takeoverTracker>;
   readonly publishers: Map<string, TicketReader>;
 }
 
@@ -227,10 +242,21 @@ export async function projectSource(
       );
     const reader = same?.current?.reader ?? open({ connectorInstanceId, allowedTeamIds });
     if (!reader) return undefined;
-    const current: ActiveReaders = same?.current ?? { digest, reader, publishers: new Map() };
+    const current: ActiveReaders = same?.current ?? {
+      digest,
+      reader,
+      takeover: takeoverTracker(reader, async () => {
+        const scope = await db.resolveScope(principal, projectId);
+        if (!scope.ok) return [];
+        const { takenOver } = await readTogether(scope.value, (read) => read.ticketsAtWork(connectorInstanceId));
+        return [...takenOver.keys()];
+      }),
+      publishers: new Map(),
+    };
     readers.set(projectId, { entry, open, current });
     return {
       reader,
+      queueReader: current.takeover,
       publisher(teamId: string) {
         if (stopping || !allowedTeamIds.includes(teamId) || readers.get(projectId)?.current !== current) {
           return undefined;
@@ -275,6 +301,18 @@ export async function projectSource(
     };
   };
   return Object.assign(source, {
+    async takeoverStatus(context: ProjectContext) {
+      const current = readers.get(context.projectId)?.current;
+      if (stopping || !current) return undefined;
+      const stored = await readProjectSetup(context);
+      if (!stored?.snapshot || stored.digest !== current.digest) return undefined;
+      const tracker = stored.setup.configuration.connectors.find(({ port }) => port === "work-source");
+      if (!tracker) return undefined;
+      return (instance: string, id: string) =>
+        !stopping && instance === tracker.connectorInstanceId && readers.get(context.projectId)?.current === current
+          ? current.takeover.read(id)
+          : undefined;
+    },
     stopReads() {
       stopping = true;
       for (const { current } of readers.values()) {

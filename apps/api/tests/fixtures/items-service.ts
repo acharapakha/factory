@@ -37,6 +37,13 @@ export function clientAuth(projectId: string) {
         } as const;
         return { ok: true, value: { ...identity, actor, origin: "connector", verifiedOwnerChannel: false } };
       }
+      if (credential === "token-takeover") {
+        const delegated = chatOf(owner);
+        return {
+          ok: true,
+          value: { ...delegated, origin: "takeover", actor: { ...delegated.actor, via: "outside-agent" } },
+        };
+      }
       if (credential === "token-chat") return { ok: true, value: chatOf(owner) };
       if (credential === "token-chat-of-member") return { ok: true, value: chatOf(principal(`member-${projectId}`)) };
       if (credential === "token-phone" && owner.verifiedOwnerChannel)

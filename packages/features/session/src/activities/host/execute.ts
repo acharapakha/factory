@@ -13,14 +13,16 @@ import {
 } from "@acharapakha/factory-ports/worker-runtime";
 import type { SessionHostOptions, Values } from "./bindings.ts";
 import { leftBehind } from "./cleanup.ts";
+import { earlierQuote } from "./fresh-start.ts";
 import type { liveOutput } from "./live-output.ts";
 import type { observations } from "./observer.ts";
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
-import { Refusal, requireHost } from "./private.ts";
+import { interruption, Refusal, requireHost } from "./private.ts";
 import { watchProgress } from "./progress.ts";
 import { forgetConversation, reportWork, saveConversation } from "./unfinished.ts";
 import type { attemptUsage } from "./used.ts";
+import { workspaceRoot } from "./workspace-tools/container.ts";
 import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
 type Event = RuntimeEvent<Values>;
@@ -29,13 +31,10 @@ export const WORKSPACE_TOOLS = WORKSPACE_TOOL_NAMES.map(sandboxTool);
 export class RuntimeLoss extends Error {
   readonly classification: TurnLoss["errorClass"];
   constructor(kind: TurnLoss["errorClass"], detail: string) {
-    super(REASON_CODE.test(detail) ? detail : "runtime_error");
+    // Only the host can report a stop.
+    super(detail !== "stopped" && REASON_CODE.test(detail) ? detail : "runtime_error");
     this.classification = kind;
   }
-}
-export function interruption(signal: AbortSignal) {
-  if (signal.reason instanceof Refusal) return signal.reason;
-  return new Refusal(signal.reason instanceof Error && signal.reason.name === "TimeoutError" ? "deadline" : "stopped");
 }
 export function interrupted(signal: AbortSignal) {
   if (signal.aborted) throw interruption(signal);
@@ -65,13 +64,14 @@ export async function execute(
   /** Told once it is certain that the turn ended without sending anything. */
   unsent: () => void,
 ) {
-  const { receipt, content, tools, resources, output } = p;
+  const { receipt, content, skillPrompt, tools, resources, output } = p;
   const { runtime, sessions, profile, providerAccountRef } = p.check;
   const readsOnly = content.review || content.research;
   const factoryTools = p.factoryTools.filter((name) =>
     name === "checkpoint" ? !content.review && content.delegation?.variant !== "helper" : !readsOnly,
   );
   const writes = resources.plan.workspace === "isolated_clone";
+  const workspace = workspaceRoot(p.box);
   const runDir = join(resources.scratch, randomUUID());
   const spec: SessionSpec<Values> = {
     project: receipt.projectId,
@@ -79,7 +79,7 @@ export async function execute(
     fence: request.fence,
     assembly: receipt.assemblyDigest,
     ceiling: receipt.authorityCeilingRef,
-    workspace: content.workspace ? { kind: "clone", path: "/workspace" } : { kind: "none" },
+    workspace: content.workspace ? { kind: "clone", path: workspace } : { kind: "none" },
     runDir,
     gatewayUrl: host.gatewayUrl,
     workspaceToolsUrl: tools.url,
@@ -88,13 +88,15 @@ export async function execute(
     tools: [...factoryTools.map((name) => `mcp__factory__${name}`), ...tools.names.map(sandboxTool)],
     prompt: [
       content.rules,
+      ...skillPrompt.rules,
+      ...(p.projectBrief && (content.writer || content.review) ? [p.projectBrief] : []),
       "About every 3 minutes and when you begin another part, write one line in a normal message before your next tool call, exactly like “Progress: writing tests | 60% | 15 min”. Use a short activity (up to 60 English letters, spaces or hyphens) and honest whole estimates of percent done (0-100) and minutes left (0-1440). Both may go up or down.",
       ...(factoryTools.includes("checkpoint")
         ? [
             "Before each larger step call checkpoint with what you do now and what you expect next, in plain words. Skip single commands. Continue working if the tool is unavailable.",
           ]
         : []),
-      "Use /workspace for work. Ignore the host folder.",
+      `Use ${workspace} for work. Ignore the host folder.`,
       ...(writes
         ? [
             content.delegation?.variant === "helper"
@@ -114,10 +116,8 @@ export async function execute(
         : [
             "Never put the ticket's code, a link to it or any of its text into a commit message, a branch name or a file.",
           ]),
-      ...(content.skills.length > 0
-        ? [
-            `Read the SKILL.md in each of these folders before you start: ${content.skills.map((s) => `/etc/factory/skills/${s.skillId}`).join(", ")}.`,
-          ]
+      ...(skillPrompt.folders.length > 0
+        ? [`Read the SKILL.md in each of these folders before you start: ${skillPrompt.folders.join(", ")}.`]
         : []),
     ].join("\n"),
   };
@@ -127,7 +127,14 @@ export async function execute(
     spec.tools ?? p.pins.expectedTools,
   );
   interrupted(signal);
-  const { restart, replacementReason, note: preparationNote } = p;
+  const { restart, replacementReason } = p;
+  const finding = content.workspace?.earlier?.objection;
+  // A cut finding shares its summary and first reasons with the full quote in the objective.
+  const prefix = finding?.replace(/\],"omittedReasons":[1-9]\d*}$/, "");
+  const preparationNote =
+    finding && text.objective.includes(JSON.stringify({ finding: prefix }).slice(0, -2))
+      ? p.note?.replace(earlierQuote(finding), "")
+      : p.note;
   p.note = undefined;
   p.restart = undefined;
   p.replacementReason = undefined;
@@ -151,7 +158,7 @@ export async function execute(
     possiblySeen = true;
     sessions?.refs.delete(receipt.sessionId);
     await forgetConversation(host, receipt.runId);
-    const files = restart?.directory ? "The earlier agent's files are in /workspace. " : "";
+    const files = restart?.directory ? `The earlier agent's files are in ${workspace}. ` : "";
     note = `${CONVERSATION_REPORTS[reason]}. ${files}Check any saved work and continue from there.`;
     report(reason);
   };
@@ -165,7 +172,7 @@ export async function execute(
       return await runtime.start(spec);
     } catch (error) {
       if (!(error instanceof RuntimeFault)) throw new Refusal("start_failed");
-      if (resuming && refusedResume.has(error.reason) && !error.requiresHostCheck) {
+      if (resuming && refusedResume.has(error.reason) && !error.requiresHostCheck && !resources.plan.work?.unread) {
         await replacement("refused");
         return open();
       }
@@ -209,10 +216,10 @@ export async function execute(
     while (true) {
       interrupted(signal);
       let opened = false;
-      let refused = false;
+      let refused: Event | undefined;
       for await (const event of handle.turn(input())) {
         if (event.type === "session.started") opened = true;
-        if (resuming && !opened && event.type === "error" && refusedResume.has(event.detail)) refused = true;
+        if (resuming && !opened && event.type === "error" && refusedResume.has(event.detail)) refused = event;
         else yield event;
       }
       if (!refused) return;
@@ -222,6 +229,13 @@ export async function execute(
       await resources.closeProgram();
       requireHost(resources.errors.length === 0, "cleanup_failed");
       await tools.endCalls();
+      interrupted(signal);
+      // Only now is every call searched. Nobody goes on from files if the output of their agent was not read in full.
+      const { work } = resources.plan;
+      if (work && (work.unread || handle.unread?.())) {
+        yield refused;
+        return;
+      }
       await meter.finish(runtime, true);
       await replacement("refused");
       handle = await open();
@@ -230,6 +244,7 @@ export async function execute(
       if (handle.processInfo) resources.program = () => handle.processInfo?.();
     }
   }
+  using _commands = observation && p.commands.listen(observation.output);
   if (observation) live.start(observation.output);
   let stalled: RuntimeLoss | undefined;
   const progress = watchProgress(host, request.fence, runtime.quietMs, (reason) => {
@@ -280,7 +295,7 @@ export async function execute(
             break;
           }
           case "assistant.text":
-            said.push(event.text);
+            if (!event.dropped) said.push(event.text);
             break;
           case "tool.requested":
             said = [];
@@ -311,11 +326,28 @@ export async function execute(
       delete resources.program;
     }
   }
+  let searched: true | undefined;
   try {
     await meter.start(handle);
     interrupted(signal);
+    // Saved before the agent can write: after a crash nobody has searched what it wrote.
+    if (resources.plan.work?.searched) {
+      delete resources.plan.work.searched;
+      await resources.save();
+      searched = true;
+    }
     const gate = await handleOutput(output, { kind: "transcript", events: events() });
     const { end, quota } = observed;
+    const { work } = resources.plan;
+    // Everything was read and searched. A turn that ends with an error has an incomplete transcript.
+    const whole =
+      !!end &&
+      !handle.unread?.() &&
+      (gate.ok || gate.error.kind === "release_failed" || (end.type === "error" && gate.error.kind === "incomplete"));
+    // Before anything can end the turn. After a protected value there is no work left to mark.
+    if (work && whole) await resources.saveWork({ ...work, ...(searched && { searched }) });
+    // Also after a stop: a handle always ends its stream with an event, so without one something was not read.
+    else if (work) await resources.saveWork({ ...work, unread: true });
     // Neither may be hidden by a stop: a program is still there, or one could act on this machine by itself.
     if (end?.type === "error" && (leftBehind(end.detail) || end.detail === "host_tool_answered"))
       throw new RuntimeLoss(end.errorClass, end.detail);

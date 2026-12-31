@@ -7,6 +7,13 @@ type ClientOrigin = "human" | "run" | "connector";
 type ClientActor = Readonly<ActorRef> & { readonly kind: Exclude<ActorRef["kind"], "run"> };
 type ChatActor = Readonly<ActorRef> & { readonly kind: "client"; readonly onBehalfOf: Id; readonly via: Id };
 
+type DelegatedClient<Origin> = Readonly<{
+  actor: ChatActor;
+  origin: Origin;
+  verifiedOwnerChannel: false;
+  channel?: never;
+}>;
+
 /** Identity established by a client verifier. Verified authorship grants no permissions. */
 export type ClientPrincipal = Readonly<{
   kind: "client";
@@ -28,13 +35,8 @@ export type ClientPrincipal = Readonly<{
         verifiedOwnerChannel: false;
         channel?: never;
       }>
-    | Readonly<{
-        /** A chat of the person in `onBehalfOf`, under the login named in `via`. It never speaks as that person. */
-        actor: ChatActor;
-        origin: "chat";
-        verifiedOwnerChannel: false;
-        channel?: never;
-      }>
+    | DelegatedClient<"chat">
+    | DelegatedClient<"takeover">
   );
 
 function hasKeys(value: object, keys: readonly string[]): boolean {
@@ -72,9 +74,14 @@ export function validateClientPrincipal(value: unknown): value is ClientPrincipa
 
   if (value.verifiedOwnerChannel === false) {
     const { actor, origin } = value;
-    const chat =
-      origin === "chat" && actor.kind === "client" && actor.onBehalfOf !== undefined && actor.via !== undefined;
-    return (chat || origin === "human" || origin === "run" || origin === "connector") && hasKeys(value, clientKeys);
+    const delegated =
+      actor.kind === "client" &&
+      actor.onBehalfOf !== undefined &&
+      actor.via !== undefined &&
+      (origin === "chat" || (origin === "takeover" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(actor.via)));
+    return (
+      (delegated || origin === "human" || origin === "run" || origin === "connector") && hasKeys(value, clientKeys)
+    );
   }
   return (
     value.verifiedOwnerChannel === true &&

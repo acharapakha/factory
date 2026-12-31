@@ -11,13 +11,15 @@ export {
 } from "./agent-comparison.ts";
 export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, TurnFacts, Values } from "./bindings.ts";
 export { runChangeChecks } from "./change-checks.ts";
-export { hostClean, REPRODUCTIONS } from "./cleanup.ts";
+export { hostClean, REPRODUCTIONS, restoreAccess } from "./cleanup.ts";
+export { environmentFailure, requestEnvironment, serveEnvironments, ticketEnvironment } from "./environment.ts";
 export { reviewChanges } from "./git.ts";
 export { createSessionHost } from "./host.ts";
 export { type Join, type JoinRequest, joinBase } from "./join.ts";
-export { canAbandonTurn } from "./journal.ts";
+export { canAbandonTurn, savedChanges } from "./journal.ts";
 export { liveAnswers } from "./live.ts";
 export {
+  mirrorPath,
   removeEndedMirrors,
   removeMirrors,
 } from "./mirrors.ts";
@@ -26,8 +28,8 @@ export { observeTurns, type TurnObservation } from "./observer.ts";
 export { handleOutput, type OutputHost, type OutputReason, type SessionOutput } from "./output.ts";
 export { Refusal } from "./private.ts";
 export { publishTurns } from "./publish.ts";
-export { checkPush, findRefusedPaths, type PocRecord, type PushHost, type PushInput } from "./push.ts";
-export { parkedFolders, removeEndedWork } from "./unfinished.ts";
+export { checkPush, type PocRecord, type PushHost, type PushInput } from "./push.ts";
+export { parkedFolders, removeEndedWork, savedConversationId } from "./unfinished.ts";
 export {
   emptyRunFolders,
   serveWorkspaceTools,

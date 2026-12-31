@@ -5,10 +5,17 @@ import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { operations } from "@acharapakha/factory-contracts/operations";
 import { ApiError, type CallOptions, createClient } from "@acharapakha/factory-contracts/sdk";
-import { type AgentReport, commandLine, PROGRAM, projectClosed } from "@acharapakha/factory-contracts/words";
+import {
+  type AgentReport,
+  commandLine,
+  OPEN_INTERNET_NOTICE,
+  PROGRAM,
+  projectClosed,
+  TAKEOVER_DETAILS_UNAVAILABLE,
+} from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
-import { shownProject } from "./project-text.ts";
+import { setupProposal, shownProject } from "./project-text.ts";
 import {
   digest,
   ID,
@@ -287,7 +294,6 @@ export function createCommands(
   }: Options = {},
 ) {
   const request = { timeoutMs: requestMs };
-  const wait = { timeoutMs: dispositionMs };
   // Counts the commands about to be sent, so that a read can tell whether one went out during it.
   let sends = 0;
 
@@ -419,7 +425,14 @@ export function createCommands(
       code: "projects_closed",
       sentence: projectClosed(closedBecause),
     };
-    return { client: client(), project: projectId, name: row.name, revision, closed };
+    return {
+      client: client(),
+      project: projectId,
+      name: row.name,
+      revision,
+      closed,
+      proposal: setupProposal(row.environment),
+    };
   }
 
   return {
@@ -435,10 +448,31 @@ export function createCommands(
       }
     },
     /** Asks for other settings, and looks for a while what comes of it. Its receipt says only that it was taken in. */
-    async changeProject(name: string, selected: string | undefined, payload: ProjectChange): Promise<Outcome> {
+    async changeProject(
+      name: string,
+      selected: string | undefined,
+      payload: ProjectChange,
+      approveSetup?: string,
+    ): Promise<Outcome> {
       try {
-        const { client, project, revision, closed, ...named } = await ownProject(name, selected);
+        const { client, project, revision, closed, proposal, ...named } = await ownProject(name, selected);
         if (closed) return closed;
+        if (approveSetup !== undefined) {
+          if (!proposal)
+            return {
+              status: "refused",
+              code: "no_setup",
+              sentence:
+                "No current setup proposal. Start a ticket with --tools configured, then run factory project list.",
+            };
+          if (approveSetup !== proposal.digest)
+            return {
+              status: "refused",
+              code: "stale_setup",
+              sentence: "The setup proposal changed. Review it again with factory project list.",
+            };
+          payload = { ...payload, environment: JSON.stringify({ approveSetup: proposal.proposedInstructions }) };
+        }
         const requestId = randomUUID();
         const result = await this.submit({
           project,
@@ -469,7 +503,9 @@ export function createCommands(
           payload.model || payload.effort
             ? ` If another project has the same profile name, this one has a profile of its own in its file now: p-${project.slice(0, 8)}.`
             : "";
-        const text = `${row.name}: The new settings count from the next ticket.${own}`;
+        const restart =
+          payload.environment !== undefined ? " Environment changes take effect after the project restarts." : "";
+        const text = `${row.name}: The new settings count from the next ticket.${own}${restart}`;
         return { status: "ok", data: { project: row, settled: true }, text };
       } catch (error) {
         return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
@@ -576,15 +612,16 @@ export function createCommands(
         });
         const send = () => submission.requestProject(body, request);
         // The same request can be sent twice, so a lost answer is no reason to leave the caller in doubt.
-        const { name, state } = await send().catch((error: unknown) => {
+        const { name, state, internet } = await send().catch((error: unknown) => {
           if (error instanceof ApiError || !sent) throw error;
           doubt = true;
           return send();
         });
 
         const { state: last, stopped, project } = await follow(client, requestId, { name, state, ...input });
-        if (stopped) return { status: "refused", ...stopped };
+        if (internet === "open" && last !== "refused") project.now += ` ${OPEN_INTERNET_NOTICE}`;
         const { now } = project;
+        if (stopped) return { status: "refused", code: stopped.code, sentence: now };
         if (last !== "ready")
           return {
             status: "project_request",
@@ -595,7 +632,7 @@ export function createCommands(
           };
         const { found } = project;
         const team = found && "team" in found ? found.team : undefined;
-        const summary = team ? `${now} Its tickets come from ${team.name}.` : now;
+        const summary = team ? now.replace(/^[^\n]*/, (line) => `${line} Its tickets come from ${team.name}.`) : now;
         const data = { project: { ...project, now: summary }, settled: true };
         return { status: "ok", data, text: `${project.name}: ${summary}` };
       } catch (error) {
@@ -664,11 +701,12 @@ export function createCommands(
       readonly operation: string;
       /** Its receipt never says more than that it was taken in, so there is nothing to wait for. */
       readonly takenIn?: true;
+      readonly dispositionMs?: number;
       /** Include the route target, preconditions and payload. The credential binding is separate. */
       readonly input: Input;
       send(client: Client, id: Receipt["commandId"], input: Input, call: CallOptions): Promise<Receipt>;
     }): Promise<Outcome> {
-      const { commandId, operation } = command;
+      const { commandId, operation, dispositionMs: timeoutMs = dispositionMs } = command;
       if (!ID.test(commandId)) return { status: "usage", message: "name a command ID" };
       if (!OPERATION.test(operation)) throw new Error("Invalid operation");
       const input = structuredClone(command.input);
@@ -702,12 +740,27 @@ export function createCommands(
           const receipt = await command.send(submission, commandId as Receipt["commandId"], input, request);
           return command.takenIn
             ? receiptOutcome(receipt, intent)
-            : await resolveReceipt(client, receipt, intent, wait);
+            : await resolveReceipt(client, receipt, intent, { timeoutMs });
         } catch (error) {
+          if (
+            operation === "ChangeProject" &&
+            error instanceof ApiError &&
+            error.problem.code === "invalid_request" &&
+            error.problem.title !== "Invalid request"
+          )
+            return { status: "refused", code: error.problem.code, commandId, sentence: error.problem.title };
           if (operation === "SubmitIntake" && error instanceof ApiError && error.problem.code === "invalid_request") {
             const { title } = error.problem;
             if (title.startsWith('Own work type "'))
               return { status: "refused", code: error.problem.code, commandId, sentence: title };
+          }
+          if (
+            operation === "TakeOverWork" &&
+            error instanceof ApiError &&
+            error.problem.code === "POLICY_STORE_UNAVAILABLE" &&
+            error.problem.title === TAKEOVER_DETAILS_UNAVAILABLE
+          ) {
+            return { status: "refused", code: error.problem.code, commandId, sentence: error.problem.title };
           }
           if (
             operation === "AnswerSuggestion" &&

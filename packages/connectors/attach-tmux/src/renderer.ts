@@ -2,17 +2,15 @@
 // this process would violate read-only mode, so fail closed even if a binding changes.
 import { connect } from "node:net";
 import { createInterface } from "node:readline";
-import { VIEW_LOADING_LABEL, VIEW_ROW_LIMIT } from "@acharapakha/factory-ports/attach-view";
+import { VIEW_LOADING_LABEL } from "@acharapakha/factory-ports/attach-view";
 
-const rows: string[] = [];
-let gap = false;
+import { pane } from "./format.ts";
+
+const display = pane();
 let empty = VIEW_LOADING_LABEL;
 function draw() {
   const { columns, rows: height } = process.stdout;
-  const visible = rows.slice(-Math.max(1, height - Number(gap)));
-  if (!visible.length) visible.push(empty);
-  if (gap) visible.unshift("[updates dropped]");
-  process.stdout.write(`\x1b[?25l\x1b[H\x1b[2J${visible.map((line) => line.slice(0, columns)).join("\r\n")}`);
+  process.stdout.write(`\x1b[?25l\x1b[H\x1b[2J${display.screen(columns, height, empty).replaceAll("\n", "\r\n")}`);
 }
 
 process.stdin.setRawMode(true);
@@ -26,16 +24,12 @@ feed.on("connect", () => {
   feed.write("ready");
   setTimeout(() => {
     empty = "Waiting for first turn";
-    if (!rows.length) draw();
+    draw();
   }, 2000);
 });
 let pending = false;
 createInterface({ input: feed }).on("line", (line) => {
-  if (line === "") gap = true;
-  else {
-    rows.push(line);
-    if (rows.length > VIEW_ROW_LIMIT) rows.shift();
-  }
+  display.receive(line);
   if (!pending) {
     pending = true;
     setImmediate(() => {

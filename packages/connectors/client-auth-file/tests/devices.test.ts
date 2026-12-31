@@ -16,7 +16,7 @@ function setup(now = Date.now) {
   const file = join(root, "logins");
   const store = {
     health: async () => ({ status: "ok" }),
-    get: async () => ({ ok: true as const, value: { reveal: () => readFileSync(file) } }),
+    get: async (name: string) => ({ ok: true as const, value: { reveal: () => readFileSync(join(root, name)) } }),
     async put(name: string, value: string) {
       writeFileSync(join(root, name), value, { mode: 0o600 });
       return { ok: true };
@@ -26,6 +26,35 @@ function setup(now = Date.now) {
 }
 
 describe("devices", () => {
+  it("issues and revokes a named takeover login in the device snapshot", async () => {
+    const { root, logins } = setup();
+    const grant = (name: string) => logins.create(name, undefined, undefined, false, true);
+    await expect(grant("delegate")).rejects.toMatchObject({ code: "none" });
+    const owner = (await logins.create("desk"))();
+    await expect(grant("desk")).rejects.toMatchObject({ code: "takeover" });
+    await expect(logins.revoke("desk", true)).rejects.toMatchObject({ code: "takeover" });
+    const token = (await grant("delegate"))();
+    expect(await logins.clientAuth(token).authenticate()).toMatchObject({
+      ok: true,
+      value: {
+        origin: "takeover",
+        actor: { kind: "client", via: "delegate", onBehalfOf: "owner" },
+        verifiedOwnerChannel: false,
+      },
+    });
+    expect(await logins.list()).toMatchObject([
+      { device: "desk", revoked: false },
+      { device: "delegate", revoked: false, takeover: true },
+    ]);
+    await expect(logins.create("delegate")).rejects.toMatchObject({ code: "takeover" });
+    const renewed = (await grant("delegate"))();
+    expect(await logins.clientAuth(token).authenticate()).toEqual({ ok: false, error: "unauthenticated" });
+    await logins.revoke("delegate", true);
+    expect(await logins.clientAuth(renewed).authenticate()).toEqual({ ok: false, error: "unauthenticated" });
+    expect(await logins.clientAuth(owner).authenticate()).toMatchObject({ ok: true });
+    expect(readdirSync(root)).toEqual(["logins"]);
+  });
+
   // Start the second command while the first is committing, without relying on scheduling.
   it("a competing command cannot remove the writer's lock or undo its revocation", async () => {
     const { root, store, logins } = setup();

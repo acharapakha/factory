@@ -1,10 +1,10 @@
 import { isIPv4 } from "node:net";
 import { resolve } from "node:path";
 import type { NetworkHandle } from "@acharapakha/factory-ports/container-runtime";
-import type { SessionHostOptions } from "./bindings.ts";
+import type { NpmRegistry, SandboxHosts, SessionHostOptions } from "./bindings.ts";
 import { hash, Refusal, read, replace, requireHost, take } from "./private.ts";
 
-type Entry = { tokenSha256: string; proxyAddress: string; hosts: readonly string[] };
+type Entry = { tokenSha256: string; proxyAddress: string; hosts: SandboxHosts; npmRegistry?: NpmRegistry };
 const loopback = "localhost,127.0.0.1,::1,[::1]";
 export const loopbackProxyEnv = { NO_PROXY: loopback, no_proxy: loopback } as const;
 
@@ -12,7 +12,17 @@ function entry(value: unknown): value is Entry {
   return (
     !!value &&
     typeof value === "object" &&
-    Object.keys(value).length === 3 &&
+    Object.keys(value).length === ("npmRegistry" in value ? 4 : 3) &&
+    (!("npmRegistry" in value) ||
+      (!!value.npmRegistry &&
+        typeof value.npmRegistry === "object" &&
+        Object.keys(value.npmRegistry).length === 3 &&
+        "url" in value.npmRegistry &&
+        typeof value.npmRegistry.url === "string" &&
+        "credential" in value.npmRegistry &&
+        typeof value.npmRegistry.credential === "string" &&
+        "privateNetwork" in value.npmRegistry &&
+        typeof value.npmRegistry.privateNetwork === "boolean")) &&
     "tokenSha256" in value &&
     typeof value.tokenSha256 === "string" &&
     /^[a-f0-9]{64}$/.test(value.tokenSha256) &&
@@ -20,8 +30,7 @@ function entry(value: unknown): value is Entry {
     typeof value.proxyAddress === "string" &&
     isIPv4(value.proxyAddress) &&
     "hosts" in value &&
-    Array.isArray(value.hosts) &&
-    value.hosts.every((h) => typeof h === "string")
+    (value.hosts === "any" || (Array.isArray(value.hosts) && value.hosts.every((h) => typeof h === "string")))
   );
 }
 
@@ -87,15 +96,13 @@ export async function publish(host: SessionHostOptions, key: string, add?: Entry
   writer.tail = settled;
   return next;
 }
-export async function attach(
-  host: SessionHostOptions,
-  network: NetworkHandle,
-  hosts: readonly string[],
-  token: string,
+
+async function connect(
+  containers: SessionHostOptions["containers"],
+  network: NetworkHandle | undefined,
+  containerId: string,
 ) {
-  const { containers, proxy } = host;
-  requireHost(proxy, "proxy_missing");
-  const { containerId } = proxy;
+  requireHost(network, "network_unavailable");
   take(
     await containers.connectNetwork(network.id, network.scope, { role: "proxy", containerId }),
     "proxy_connection_failed",
@@ -103,8 +110,31 @@ export async function attach(
   const info = take(await containers.inspectNetwork(network.id, network.scope), "network_unavailable");
   const proxyAddress = info.endpoints.find((e) => e.containerId === containerId)?.ipv4;
   requireHost(info.internal && proxyAddress && isIPv4(proxyAddress), "proxy_address_missing");
+  return { proxyAddress, port: 8080 };
+}
+
+export async function attach(
+  host: SessionHostOptions,
+  network: NetworkHandle | undefined,
+  hosts: SandboxHosts,
+  token: string,
+  npmRegistry?: NpmRegistry,
+) {
+  const { proxy } = host;
+  requireHost(proxy, "proxy_missing");
+  const { proxyAddress, port } =
+    "containerId" in proxy
+      ? await connect(host.containers, network, proxy.containerId)
+      : { proxyAddress: "127.0.0.1", port: proxy.port };
   const tokenSha256 = hash(token).slice(7);
-  await publish(host, tokenSha256, { tokenSha256, proxyAddress, hosts });
-  const url = `http://${token}@${proxyAddress}:8080`;
-  return { HTTPS_PROXY: url, HTTP_PROXY: url, ...loopbackProxyEnv };
+  await publish(host, tokenSha256, { tokenSha256, proxyAddress, hosts, ...(npmRegistry && { npmRegistry }) });
+  // On this machine tools need the empty password spelled out: without it git asks for one and pip is refused.
+  const user = "containerId" in proxy ? token : `${token}:`;
+  const url = `http://${user}@${proxyAddress}:${port}`;
+  return {
+    HTTPS_PROXY: url,
+    HTTP_PROXY: url,
+    ...(hosts === "any" && { https_proxy: url, http_proxy: url }),
+    ...loopbackProxyEnv,
+  };
 }

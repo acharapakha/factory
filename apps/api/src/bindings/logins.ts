@@ -19,6 +19,7 @@ const messages: Record<LoginError["code"], string> = {
   channel: "Invalid login channel.",
   changed: "Cannot change --channel on renewal.",
   chats: "Cannot change --chats on renewal.",
+  takeover: "Use --takeover only to create, renew or revoke a takeover login. Choose an unused name for a new grant.",
 };
 
 class InvalidCommand extends Error {}
@@ -75,27 +76,34 @@ export async function operator(
 ) {
   const [command, verb, device, flag, value] = args;
   if (command === "login") {
+    const takeover = flag === "--takeover" && args.length === 4;
     if (verb === "list" && args.length === 2) {
       write(`${JSON.stringify(await devices.list())}\n`);
       return;
     }
     if (verb === "create" && device !== undefined) {
       const chats = args.length === 4 && flag === "--chats";
-      if (args.length !== 3 && !chats && !(args.length === 5 && (flag === "--via" || flag === "--channel")))
+      if (
+        args.length !== 3 &&
+        !chats &&
+        !takeover &&
+        !(args.length === 5 && (flag === "--via" || flag === "--channel"))
+      )
         throw new InvalidCommand();
-      await ownerAtTerminal(chats, devices, token);
+      await ownerAtTerminal(chats || takeover, devices, token);
       const reveal = await devices.create(
         device,
         flag === "--via" ? value : undefined,
         flag === "--channel" ? value : undefined,
         chats,
+        takeover,
       );
       write(`${reveal()}\n`);
       return;
     }
-    if (verb === "revoke" && device !== undefined && args.length === 3) {
-      await ownerAtTerminal(false, devices, token);
-      await devices.revoke(device);
+    if (verb === "revoke" && device !== undefined && (args.length === 3 || takeover)) {
+      await ownerAtTerminal(takeover, devices, token);
+      await devices.revoke(device, takeover);
       return;
     }
   }

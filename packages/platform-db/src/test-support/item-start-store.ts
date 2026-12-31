@@ -12,9 +12,10 @@ import * as intakes from "../statements/intakes.ts";
 import * as items from "../statements/items.ts";
 import * as lost from "../statements/lost-items.ts";
 import { projectActive } from "../statements/project-active.ts";
+import { readSetup } from "../statements/projects.ts";
 import * as relay from "../statements/relay.ts";
 import { item as storedManifest } from "../statements/releases.ts";
-import { itemEvidence } from "../statements/run-evidence.ts";
+import { itemEvidence, itemLabels } from "../statements/run-evidence.ts";
 import type { Statement } from "../statements.ts";
 import type { ProjectTx, Tx } from "../transaction.ts";
 
@@ -98,9 +99,30 @@ export class ItemStartStore {
 
   #bindStatements() {
     this.#on(storedManifest, () => []);
+    this.#on(itemLabels, () => []);
     this.#raw(itemEvidence, () => [{ evidence: { entries: [], artifacts: [] } }]);
     this.#on(projectActive, () => [true]);
+    this.#on(readSetup, () => []);
     this.#on(intakes.lockStarts, () => []);
+    this.#on(intakes.lockEndedItem, (id) => {
+      const row = this.#items.get(id);
+      return row && !row.takeover_resolution && ["cancelled", "failed"].includes(row.status) ? [true] : [];
+    });
+    this.#on(intakes.takeOver, (_project, id, _key) => {
+      const row = this.#items.get(id);
+      if (row && !row.taken_at) this.#items.set(id, { ...row, taken_at: new Date() });
+      return [];
+    });
+    this.#on(intakes.unresolvedTakeover, (id) => {
+      const row = this.#items.get(id);
+      return row?.taken_at && !row.takeover_resolution ? [true] : [];
+    });
+    this.#on(intakes.resolveTakeover, (_project, id, resolution, _key) => {
+      const row = this.#items.get(id);
+      if (row) this.#items.set(id, { ...row, takeover_resolution: resolution });
+      return [];
+    });
+    this.#on(intakes.supersedeTrackerUpdates, () => []);
     this.#on(intakes.lockOrigin, () => []);
     this.#on(intakes.admissionPolicy, () => []);
     this.#on(intakes.deliveryWaits, () => []);
@@ -158,6 +180,11 @@ export class ItemStartStore {
       rows([...this.#receipts.values()].find((r) => r.principalScopeId === scope && r.commandId === id)),
     );
     this.#on(delivery.receiptByKey, (key) => rows(this.#receipts.get(key)));
+    this.#raw(delivery.deliveredCommand, (key) => {
+      const receipt = this.#receipts.get(key);
+      const dispatch = [...this.#outbox.values()].find((row) => row.kind === 1 && row.receipt_key === key);
+      return receipt && dispatch ? [{ receipt, target_ref: dispatch.target_ref, payload: dispatch.payload }] : [];
+    });
     this.#on(delivery.recordChannel, () => []);
     this.#raw(delivery.accept, (_project, _scope, _id, key, _digest, proposed) => {
       this.#receipts.set(key, JSON.parse(proposed));
@@ -231,7 +258,12 @@ export class ItemStartStore {
     this.#raw(items.itemsOf, (ids) =>
       ids.flatMap((id) => rows(this.#items.get(id)).map((row) => ({ ...row, last_run_change_at: null }))),
     );
-    this.#on(intakes.originalStart, () => []);
+    this.#raw(intakes.originalStart, (intake, item, open) => {
+      if (open && !["running", "paused"].includes(this.#items.get(item)?.status ?? "")) return [];
+      const row = [...this.#outbox.values()].find((o) => o.dedupe_key === intake && o.target_ref === item);
+      const envelope = row?.preconditions;
+      return envelope && typeof envelope === "object" && "start" in envelope ? [{ input: envelope.start }] : [];
+    });
     this.#raw(direction, (id) => rows(this.#directions.get(id)));
     this.#on(saveDirection, (_project, id, traversal_id, result_digest, choice, command_key) => {
       this.#directions.set(id, { traversal_id, result_digest, choice, command_key });

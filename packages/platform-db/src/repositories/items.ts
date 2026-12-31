@@ -26,16 +26,17 @@ import {
   saveDirection,
   saveSuggestionAnswer,
 } from "../statements/assemblies.ts";
+import { deliveredCommand } from "../statements/delivery.ts";
 import * as steps from "../statements/human-steps.ts";
-import { dismissObserved, lockStarts } from "../statements/intakes.ts";
+import { dismissObserved, lockStarts, supersedeTrackerUpdates, takeOver } from "../statements/intakes.ts";
 import * as sql from "../statements/items.ts";
 import { item as storedManifest } from "../statements/releases.ts";
 import type { Tx } from "../transaction.ts";
 import { recordActivityWith, repository } from "./activity.ts";
 import { type LedgerEntry, labelCursor } from "./evidence.ts";
-import { activeTries, intakeOf, policy, REPAIR_SOURCE, takenPlaces } from "./intakes.ts";
+import { activeTries, intakeOf, itemRef, policy, REPAIR_SOURCE, takenPlaces } from "./intakes.ts";
 import { enqueueIntent, type Intent } from "./outbox.ts";
-import { type CommandRequest, disposeCommand } from "./receipts.ts";
+import { type CommandRequest, type Disposed, disposeCommand, settleReceipt } from "./receipts.ts";
 import { conflict, invalid, stale } from "./refusal.ts";
 
 type AddWaitForEdge = (
@@ -212,6 +213,34 @@ export async function worksOf(tx: Tx, intakes: ReadonlyMap<string, Intake>) {
       ];
     }),
   );
+}
+
+export function takeoverShipmentPending(): Disposed {
+  return {
+    variant: "declined",
+    decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_pending_shipment" } },
+  };
+}
+
+export async function recordTakeover(tx: Tx, project: string, item: string, key: string): Promise<Disposed> {
+  await tx.query(takeOver, project, item, key);
+  await tx.query(supersedeTrackerUpdates, item, "pending", "unstarted");
+  return { variant: "applied", resultingRef: itemRef(project, "item", item, key) };
+}
+
+/** The delegated cancellation and takeover become final in the same transaction. */
+async function finishTakeoverCancellation(tx: Tx, project: string, item: string, key: string) {
+  const command = (await tx.query(deliveredCommand, key))[0];
+  if (
+    command?.target !== item ||
+    command.receipt.operationName !== "TakeOverWork" ||
+    command.receipt.disposition !== "accepted"
+  )
+    return;
+  const answer = (await tx.query(sql.pendingShipment, item)).length
+    ? takeoverShipmentPending()
+    : await recordTakeover(tx, project, item, key);
+  await settleReceipt(tx, project, key, answer);
 }
 
 /** The write of an item's state within a transaction that holds the label lock. */
@@ -435,6 +464,8 @@ export const itemArea = (tx: Tx, project: string) => ({
       const [count] = await tx.query(sql.takeEdge, project, itemId, edge.edgeId, edge.cap ?? null, revision);
       if (!count || (edge.cap !== undefined && count > edge.cap)) throw new Error("EDGE_CAP_EXCEEDED");
     }
+    if (fromState === "stopping" && toState === "cancelled" && request.commandKey)
+      await finishTakeoverCancellation(tx, project, itemId, request.commandKey);
     return { revision, stageId: route.at(-1)?.stageId, endReason, outputLabels };
   },
 });
@@ -483,6 +514,7 @@ const OUTLINE_REASONS = new Set([
   "head_moved",
   "host_unreadable",
   "in_merge_queue",
+  "merge_queue_unconfirmed",
   "inputs_unbound",
   "invalid_brief",
   "invalid_bug_result",

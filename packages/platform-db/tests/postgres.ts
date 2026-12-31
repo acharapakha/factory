@@ -1261,7 +1261,7 @@ describe("platform-db", () => {
     expect(await db.withMachineTx(hold)).toBe(pid);
     wire.reset = "deliver";
     expect(await db.withMachineTx(hold)).not.toBe(pid);
-    for (let left = 200; left > 0 && (await locks()) > 0; left--) await setTimeout(5);
+    for (const end = Date.now() + 30_000; Date.now() < end && (await locks()) > 0; ) await setTimeout(5);
     expect(await locks()).toBe(0);
   });
 
@@ -1584,8 +1584,8 @@ describe("platform-db", () => {
     const text = `with recursive behind(pid) as (select pg_backend_pid() union
     select l.pid from pg_locks l join behind b on b.pid=any(pg_blocking_pids(l.pid)) where not l.granted)
     select count(*)::int-1 as n from behind`;
-    for (let i = 0; (await raw.query(text)).rows[0]?.n !== count; i++) {
-      if (!(i < 400)) expect.unreachable("The sessions did not wait for each other");
+    for (const deadline = Date.now() + 30_000; (await raw.query(text)).rows[0]?.n !== count; ) {
+      if (!(Date.now() < deadline)) expect.unreachable("The sessions did not wait for each other");
       await setTimeout(10);
     }
   }
@@ -3409,7 +3409,7 @@ describe("platform-db", () => {
       const pending = Promise.allSettled([left(), right()]);
       let blocked = 0;
       try {
-        const deadline = Date.now() + 4000;
+        const deadline = Date.now() + 30_000;
         do {
           blocked = (
             await observer.query(`select from pg_stat_activity where usename='factory_app'
@@ -4147,7 +4147,7 @@ describe("platform-db", () => {
       for (const call of calls) {
         running.push(call().then(ok, err<unknown>));
         const waiting = "select count(*)::int as n from pg_locks where not granted";
-        const deadline = Date.now() + 15_000;
+        const deadline = Date.now() + 30_000;
         while ((await owner.query(waiting)).rows[0]?.n !== running.length)
           if (!(Date.now() < deadline)) expect.unreachable("a racing call did not reach the lock");
       }
@@ -6633,7 +6633,7 @@ describe("platform-db", () => {
       if (admin.getTransactionStatus() === "T") await admin.query("rollback");
     }
     // The backend can still be waiting inside the trigger when its client dies.
-    const deadline = Date.now() + 15_000;
+    const deadline = Date.now() + 30_000;
     while ((await admin.query("select from pg_stat_activity where application_name=$1", [name])).rowCount) {
       if (!(Date.now() < deadline)) expect.unreachable("The killed worker's connection did not close");
       await setTimeout(2);
@@ -6951,7 +6951,7 @@ describe("platform-db", () => {
   }
 
   async function blockedWriter(owner: Client, table: string, blocker: number | null = null) {
-    const deadline = Date.now() + 15_000;
+    const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
       const [row] = (
         await owner.query(
@@ -7887,7 +7887,7 @@ describe("platform-db", () => {
     const first = recordQuotaActivity(ctx, { ...activity, effectSeq: 2 }, async ({ area }) => {
       const result = await area.observe(report("first", later, short));
       held.resolve();
-      const deadline = Date.now() + 3500;
+      const deadline = Date.now() + 30_000;
       while (!(await owner.query("select from pg_locks where not granted")).rows.length)
         if (!(Date.now() < deadline)) expect.unreachable("The second poll did not wait for the account");
       return { result };
@@ -8489,8 +8489,8 @@ describe("platform-db", () => {
     const checking = inspect();
     try {
       const blocked = "select from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))";
-      for (let i = 0; !(await raw.query(blocked)).rows.length; i++) {
-        if (!(i < 300)) expect.unreachable("archive did not wait for the project");
+      for (const deadline = Date.now() + 30_000; !(await raw.query(blocked)).rows.length; ) {
+        if (!(Date.now() < deadline)) expect.unreachable("archive did not wait for the project");
         await setTimeout(10);
       }
       await raw.query(

@@ -6,8 +6,14 @@ import { validateProjectId, validateWorkList, validateWorkReason } from "@achara
 import { readRoundRetry } from "@acharapakha/factory-contracts/words";
 import * as broker from "@acharapakha/factory-features/broker/api";
 import * as db from "@acharapakha/factory-platform-db";
+import { JsonWithHeaders } from "../src/bindings/http.ts";
 import { workBindings } from "../src/bindings/work.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
+
+function listBody(answer: unknown) {
+  if (!(answer instanceof JsonWithHeaders)) expect.unreachable();
+  return answer.body;
+}
 
 describe("work retry reads", () => {
   afterEach(() => mock.restore());
@@ -26,23 +32,29 @@ describe("work retry reads", () => {
       runs: [],
     });
     const missing = new Set<string>();
+    const still = new Map<string, string>();
     let last: object | undefined;
     const reads = {
       work,
-      startedWork: async () => [
-        {
-          itemId,
-          ticket: {
-            identifier: "TICKET",
-            objective: { labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] } },
-          },
-          startedAt: new Date("2099-01-02T05:00:00.000Z"),
-          work: work(),
-        },
-      ],
+      openIntakes: async () => [{ itemId }],
+      startedWork: async (_after: unknown, _limit: number, selection: { include: boolean }) =>
+        selection.include
+          ? [
+              {
+                itemId,
+                ticket: {
+                  identifier: "TICKET",
+                  objective: { labels: { sensitive: false, untrusted: false, sSources: [], uSources: [] } },
+                },
+                startedAt: new Date("2099-01-02T05:00:00.000Z"),
+                work: work(),
+              },
+            ]
+          : [],
       itemEffects: async () => new Map(),
       waitingForSlot: async () => new Set(),
       missingWorkflows: async () => missing,
+      standstills: async () => still,
       repairWaits: async () => new Map(),
       lastReturns: async () => new Map(last ? [[itemId, last]] : []),
     } as unknown as db.Reads;
@@ -58,7 +70,7 @@ describe("work retry reads", () => {
     const reason = await getReason(caller, {}, params);
     if (!validateWorkReason(reason)) expect.unreachable();
     expect(readRoundRetry(reason)).toEqual(roundRetry);
-    const page = await list(caller, {}, params);
+    const page = listBody(await list(caller, {}, params));
     if (!validateWorkList(page)) expect.unreachable();
     expect(page.items[0]?.reason).toEqual(reason);
     traversal = { ...stage, traversalSeq: 5 };
@@ -85,13 +97,21 @@ describe("work retry reads", () => {
       );
       const progress = withHost.get("GetWorkProgress");
       if (!progress) expect.unreachable();
+      const progressAlone = handlers.get("GetWorkProgress");
+      if (!progressAlone) expect.unreachable();
+      still.set(itemId, "lost");
+      const waitsFor = { kind: "standstill", reason: "lost" };
+      expect(await progressAlone(caller, {}, params)).toMatchObject({ waitsFor });
+      expect(listBody(await list(caller, {}, params))).toMatchObject({ items: [{ progress: { waitsFor } }] });
+      expect(await progress(caller, {}, params)).toMatchObject({ waitsFor });
+      still.clear();
       for (const kind of ["plan_publication", "workflow_missing"]) {
         if (kind === "workflow_missing") missing.add(itemId);
         expect(await progress(caller, {}, params)).toMatchObject({ waitsFor: { kind } });
         for (const operation of ["ListWork", "ListWorkWithTicketUrls"]) {
           const listWithHost = withHost.get(operation);
           if (!listWithHost) expect.unreachable();
-          expect(await listWithHost(caller, {}, params)).toMatchObject({
+          expect(listBody(await listWithHost(caller, {}, params))).toMatchObject({
             items: [{ progress: { waitsFor: { kind } } }],
           });
         }
@@ -107,6 +127,11 @@ describe("work retry reads", () => {
       return answer.endReason;
     };
     expect(await code({ kind: "automatic_return" })).toBe("returned:unnamed_check");
+    expect(await code({ kind: "automatic_return", body: { number: 2 } })).toBe("returned:repair-2-unnamed_check");
+    expect(listBody(await list(caller, {}, params))).toMatchObject({
+      items: [{ status: { stage: { stageId: "ship" } }, reason: { endReason: "returned:repair-2-unnamed_check" } }],
+    });
+    expect(await code({ kind: "automatic_return", body: { number: "2" } })).toBe("returned:unnamed_check");
     expect(await code({ kind: "review_return", body: { objections: ["weaker_test", 1] } })).toBe(
       "returned:review:weaker_test",
     );
@@ -118,6 +143,9 @@ describe("work retry reads", () => {
     expect(await code({ kind: "sent_back" })).toBe("returned:person");
     traversal = { ...stage, roundRetry: { ...roundRetry, reason: "sent_back" } };
     expect(readRoundRetry({ endReason: (await code({ kind: "sent_back" })) ?? "" })?.reason).toBe("returned:person");
+    traversal = { ...stage, roundRetry: { ...roundRetry, reason: "review_objection" } };
+    const objection = await code({ kind: "review_return", body: { objections: ["weaker_test"] } });
+    expect(readRoundRetry({ endReason: objection ?? "" })?.reason).toBe("returned:review:weaker_test");
     for (const cause of ["base_clash", "ci_failed"]) {
       traversal = { ...stage, roundRetry: { ...roundRetry, reason: `${cause}:private` } };
       const waiting = await code({ kind: "round", reason: cause });
@@ -126,7 +154,13 @@ describe("work retry reads", () => {
 
     // The code host chose the check's name, so a member and a chat only get one that is public and passed the scan.
     traversal = { ...stage, traversalSeq: 6 };
-    last = { itemId, kind: "automatic_return", body: { dispatchAttemptId: "try-1" }, reason: null, operation: {} };
+    last = {
+      itemId,
+      kind: "automatic_return",
+      body: { dispatchAttemptId: "try-1", number: 2 },
+      reason: null,
+      operation: {},
+    };
     const check = { inQueue: true, names: ["unit"], hostNames: ["unit", "private lint"] };
     const failed = spyOn(broker, "readFailedCheck");
     const owner = principal("owner");
@@ -137,7 +171,7 @@ describe("work retry reads", () => {
       scanned.push(value);
       return passes;
     };
-    const unnamed = "returned:queue_check";
+    const unnamed = "returned:repair-2-queue_check";
     for (const [who, isPublic, clean, said] of [
       [member, false, scan(true), unnamed],
       [chat, false, scan(true), unnamed],
@@ -155,7 +189,7 @@ describe("work retry reads", () => {
       expect(one.endReason).toBe(said);
       for (const operation of ["ListWork", "ListWorkWithTicketUrls"]) {
         const rows = await handlers.get(operation)?.(who, {}, params, undefined, undefined, clean);
-        expect(rows).toMatchObject({ items: [{ reason: { endReason: said } }] });
+        expect(listBody(rows)).toMatchObject({ items: [{ reason: { endReason: said } }] });
       }
     }
     expect(failed).toHaveBeenLastCalledWith({}, "try-1");

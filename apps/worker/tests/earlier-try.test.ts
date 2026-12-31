@@ -81,10 +81,15 @@ describe("earlier try", () => {
       [headRevision, diff, []],
       [joined, joinedDiff, [join]],
     ] as const) {
-      const db = reads({}, { joins: [...joins] });
+      const db = { ...reads({}, { joins: [...joins] }), changeJournal: async () => "journal" };
       expect(await lastChange(first, db)).toEqual({ headRevision: revision, finishedRevision: headRevision });
       const next = await carry(first, revision, db);
       expect(next?.diffDigest).toBe(digest);
+      expect(next?.merge).toEqual({
+        baseRevision: revision === joined ? moved : baseRevision,
+        headRevision: revision,
+        mirror: revision === joined ? "mirror" : "journal",
+      });
       expect(next?.objection).toBeUndefined();
       expect(new Set(next?.labels.uSources)).toEqual(new Set(["website", "pass before"]));
     }
@@ -170,6 +175,8 @@ describe("earlier try", () => {
     expect(new Set(next?.labels.uSources)).toEqual(
       new Set(["website", "pass before", "reviewer-input", digest(["review", first, "review", reviewer])]),
     );
+    const long = { ...answer, reasons: Array(10).fill({ ...reason, text: "a".repeat(2000) }) };
+    expect((await objected({ review: { ...review, answer: long } }))?.objection?.length).toBeLessThanOrEqual(16_384);
     const both = { ...review, other: { runId: other, answer } };
     const two = await objected({ review: both, otherLabels: { ...labels, uSources: ["other-input"] } });
     expect(two?.labels.uSources).toEqual(expect.arrayContaining(["reviewer-input", "other-input"]));
@@ -359,9 +366,10 @@ describe("earlier try", () => {
         diffDigest: joinedDiff,
       });
       expect(movedReview?.review.mergeHead).toBe(conflictTree ? headRevision : undefined);
+      expect(movedReview?.review.mergeBase).toBe(conflictTree ? baseRevision : undefined);
       if (conflictTree) {
         const large = shipping(options, undefined, async () => ({ conflictTree, files: [file] }));
-        expect((await large.reviewed(first, "review", movedDb))?.planOfReview?.kind).toBe("rewrite");
+        expect((await large.reviewed(first, "review", movedDb))?.planOfReview?.kind).toBe("resolution");
       }
     }
     // A restart may pick up the target of an earlier join. Only its proof can exclude the target's edits.

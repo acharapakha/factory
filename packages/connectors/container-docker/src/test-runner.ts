@@ -4,6 +4,7 @@ import type {
   ContainerRuntimeResult,
   ContainerScope,
   ExecHandle,
+  ExecSpec,
 } from "@acharapakha/factory-ports/container-runtime";
 
 import { record } from "./transport.ts";
@@ -130,17 +131,19 @@ const command = [
   `--test-reporter=${moduleUrl(`export default (events) => (${reproductionReporter.toString()})(events);`)}`,
 ];
 
-interface Options {
-  readonly runtime: ContainerRuntime;
-  readonly scope: Extract<ContainerScope, { kind: "sandbox" }>;
-  readonly image: string;
+interface Test {
   readonly path: string;
   readonly timeoutMs: number;
   readonly signal: AbortSignal | undefined;
   readonly clean: (bytes: Uint8Array) => Promise<boolean>;
 }
+interface Options extends Test {
+  readonly runtime: ContainerRuntime;
+  readonly scope: Extract<ContainerScope, { kind: "sandbox" }>;
+  readonly image: string;
+}
 
-async function observe(exec: ExecHandle, abort: AbortController, { clean, path }: Options) {
+async function observe(exec: ExecHandle, abort: AbortController, expected: string, { clean }: Test) {
   const chunks: Uint8Array[] = [];
   let length = 0;
   async function drain(stream: AsyncIterable<Uint8Array>, errors: boolean) {
@@ -162,7 +165,7 @@ async function observe(exec: ExecHandle, abort: AbortController, { clean, path }
   const { name, line, column, file, passed } = result;
   if (JSON.stringify({ name, file, passed, line, column }) !== bytes.toString()) return;
   if (
-    file !== `/workspace/${path}` ||
+    file !== expected ||
     typeof name !== "string" ||
     !/^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,95}$/.test(name) ||
     typeof line !== "number" ||
@@ -202,7 +205,7 @@ export async function runReproduction(options: Options) {
 }
 
 async function execute(options: Options, cleanup: AsyncDisposableStack) {
-  const { runtime, scope, image, path, timeoutMs, signal } = options;
+  const { runtime, scope, image, signal } = options;
   const { projectId, runId } = scope;
   const network = { kind: "sandbox-network", projectId, runId } as const;
   const net = await runtime.createNetwork({ scope: network, operationId: runId });
@@ -231,21 +234,38 @@ async function execute(options: Options, cleanup: AsyncDisposableStack) {
   });
   if (!box.ok || signal?.aborted || !(await runtime.start(id, scope)).ok || signal?.aborted)
     return refused("unavailable");
-  const abort = new AbortController();
-  const timeout = AbortSignal.timeout(timeoutMs);
+  const inBox = (spec: ExecSpec) => runtime.exec(id, scope, { ...spec, stopTimeoutMs: 0 });
+  return runTest(inBox, "/workspace", box.value.imageId, options);
+}
 
-  const exec = await runtime.exec(id, scope, {
-    argv: [...command, "--", `/workspace/${path}`],
-    workdir: "/workspace",
+/**
+ * Runs the one test at `path` below `root` through `exec`, in a sandbox that the caller made and removes.
+ * `identity` names what ran it, so that only runs of the same kind can be compared.
+ */
+export async function runTest(
+  exec: (spec: ExecSpec) => Promise<ContainerRuntimeResult<ExecHandle>>,
+  root: string,
+  identity: string,
+  options: Test,
+  /** Time that the sandbox takes before the test starts. It is not part of what is compared. */
+  startMs = 0,
+) {
+  const { path, timeoutMs, signal } = options;
+  const file = `${root}/${path}`;
+  const abort = new AbortController();
+  const timeout = AbortSignal.timeout(timeoutMs + startMs);
+
+  const run = await exec({
+    argv: [...command, "--", file],
+    workdir: root,
     signal: AbortSignal.any([abort.signal, timeout, ...(signal ? [signal] : [])]),
-    stopTimeoutMs: 0,
   });
-  if (!exec.ok) return refused(timeout.aborted ? "timeout" : "unavailable");
-  const seen = await observe(exec.value, abort, options).catch(() => undefined);
+  if (!run.ok) return refused(timeout.aborted ? "timeout" : "unavailable");
+  const seen = await observe(run.value, abort, file, options).catch(() => undefined);
   if (timeout.aborted) return refused("timeout");
   if (!seen) return refused("inconclusive");
   if (seen === "withheld") return refused(seen);
-  const config = JSON.stringify([command, box.value.imageId, timeoutMs]);
+  const config = JSON.stringify([command, identity, timeoutMs]);
   const runnerDigest = `sha256:${createHash("sha256").update(config).digest("hex")}`;
   return { kind: "observed" as const, ...seen, runnerDigest };
 }

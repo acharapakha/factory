@@ -1,13 +1,14 @@
 // The workspace tools' server over HTTP, with a scripted container. What happens inside a real one is tested in
 // images/test/workspace-tools.test.ts. The sweep may never run on this machine: it ends every process it can reach.
 
-import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from "bun:test";
 
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { posix } from "node:path";
+import { PassThrough } from "node:stream";
 import { runInNewContext } from "node:vm";
 import {
   serveWorkspaceTools,
@@ -21,10 +22,19 @@ const token = randomBytes(32).toString("base64url");
 const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" } as const;
 
 interface Script {
+  readonly workspaceRoot?: string;
+  endAll?(): Promise<boolean>;
+  readonly usage?: WorkspaceToolsOptions["runtime"]["usage"];
+  readonly hosts?: WorkspaceToolsOptions["hosts"];
+  readonly monitor?: (source: string, stdout: PassThrough) => void;
+  readonly monitorEnd?: "failed" | "hung";
+  readonly watch?: WorkspaceToolsOptions["watch"];
+  readonly firstLine?: string;
   readonly fileRoots?: WorkspaceToolsOptions["fileRoots"];
   readonly review?: WorkspaceToolsOptions["review"];
   /** What a command writes, once it is let go. */
   readonly output?: (command: string, argv: readonly string[], stdin?: Uint8Array) => string | Buffer | Promise<string>;
+  readonly exitCode?: (command: string) => number;
   readonly sweepExit?: number;
   /** Sweeps that come before the engine has started the command, and so find nothing. */
   readonly earlySweeps?: number;
@@ -45,16 +55,56 @@ async function serve(
   scan: WorkspaceToolsOptions["scan"] = async () => undefined,
 ) {
   const log: string[] = [];
+  const workdirs: (string | undefined)[] = [];
+  const watched: string[] = [];
   let end = () => {};
+  let monitor: PassThrough | undefined;
+  let monitors = 0;
   let sweeps = 0;
   const stalled = script.earlySweeps !== undefined || script.sweepExit !== undefined;
-  if (stalled) jest.useFakeTimers();
+  if (stalled || script.monitorEnd === "hung") jest.useFakeTimers();
+  const endProcesses = script.endAll;
   const runtime: WorkspaceToolsOptions["runtime"] = {
-    async exec(_id, _scope, { argv, stdin }: ExecSpec) {
+    ...(script.usage && { usage: script.usage }),
+    ...(endProcesses && {
+      async endAll() {
+        const ended = await endProcesses();
+        if (ended) end();
+        return ended;
+      },
+    }),
+    async exec(_id, _scope, { argv, stdin, workdir }: ExecSpec) {
+      workdirs.push(workdir);
       if (!(stdin === undefined || stdin instanceof Uint8Array)) expect.unreachable();
       const sweep = argv.some((part) => part.includes("kill -KILL"));
-      const run = argv[0] === "git" || argv[0] === "env" ? argv.join(" ") : String(argv.at(-1));
-      const command = sweep ? "sweep" : argv[0] === "node" ? "file" : run;
+      const lookup = argv[0] === "node" && argv[2]?.includes("refused.proxy.invalid");
+      if (argv[0] === "node" && !stdin && !lookup) {
+        monitors++;
+        const stdout = new PassThrough();
+        monitor = stdout;
+        script.monitor?.(String(argv[2]), stdout);
+        const ended = new Promise<void>((resolve) => stdout.once("end", resolve));
+        return {
+          ok: true,
+          value: {
+            id: "monitor",
+            stdout,
+            stderr: (async function* () {})(),
+            async wait() {
+              await ended;
+              if (script.monitorEnd === "hung") return new Promise<never>(() => {});
+              if (script.monitorEnd === "failed") {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+                return broken;
+              }
+              return { ok: true, value: { exitCode: 137, oomKilledDuringExec: false } };
+            },
+            cancel: async () => expect.unreachable("process cleanup ends the monitor too"),
+          },
+        };
+      }
+      const run = argv[0] === "git" || argv[0] === "env" || lookup ? argv.join(" ") : String(argv.at(-1));
+      const command = sweep ? "sweep" : argv[0] === "node" && stdin ? "file" : run;
       log.push(command);
       if (sweep && script.firstSweep && log.filter((entry) => entry === "sweep").length === 1) {
         if (script.firstSweep === "unanswered") return broken;
@@ -67,13 +117,22 @@ async function serve(
         return { ok: true, value: { id: "s", stdout: nothing(), stderr: nothing(), wait, cancel } };
       }
       const swept = new Promise<string>((resolve) => {
-        if (!sweep) end = () => resolve("");
+        if (!sweep)
+          end = () => {
+            monitor?.end();
+            monitor = undefined;
+            resolve("");
+          };
       });
       if (sweep && !script.sweepExit && ++sweeps > (script.earlySweeps ?? 0)) end();
-      if (stalled && (!sweep || script.sweepExit || sweeps <= (script.earlySweeps ?? 0)))
+      if (
+        (sweep && script.monitorEnd === "hung") ||
+        (stalled && (!sweep || script.sweepExit || sweeps <= (script.earlySweeps ?? 0)))
+      )
         setImmediate(() => jest.advanceTimersByTime(10_000));
       const text = sweep ? "" : Promise.race([swept, script.output?.(command, argv, stdin) ?? ""]);
       async function* stdout() {
+        if (!sweep && script.firstLine) yield Buffer.from(script.firstLine);
         yield Buffer.from(await text);
         if (!sweep && script.breaks === "throws") throw new Error("connection lost");
       }
@@ -87,7 +146,7 @@ async function serve(
           async wait() {
             await text;
             if (!sweep && script.breaks === "quietly") return broken;
-            const exitCode = sweep ? (script.sweepExit ?? 0) : 0;
+            const exitCode = sweep ? (script.sweepExit ?? 0) : (script.exitCode?.(command) ?? 0);
             return { ok: true, value: { exitCode, oomKilledDuringExec: false } };
           },
           cancel: async () => expect.unreachable("cancelling through the port stops the container"),
@@ -108,7 +167,13 @@ async function serve(
     scope,
     token,
     scan,
+    ...(script.hosts && { hosts: script.hosts }),
+    watch(command, output) {
+      watched.push(command);
+      return script.watch?.(command, output);
+    },
     fileRoots: script.fileRoots,
+    ...(script.workspaceRoot && { workspaceRoot: script.workspaceRoot }),
     ...(script.review && { review: script.review }),
   });
   if (!server.ok) expect.unreachable();
@@ -133,7 +198,7 @@ async function serve(
     const { result, error } = JSON.parse(await reply.text());
     return error ? `${error.code} ${error.message}` : result.content[0].text;
   }
-  return { url, log, post, call, close, endCalls: server.value.endCalls };
+  return { url, log, workdirs, watched, post, call, close, monitors: () => monitors, endCalls: server.value.endCalls };
 }
 
 describe("workspace tools", () => {
@@ -228,6 +293,38 @@ describe("workspace tools", () => {
       expect(await call("write_file", { path: "n/f", content: "x".repeat(1024 * 1024 + 1) })).toMatch(/larger than/);
       expect(log).toStrictEqual([]);
     });
+  });
+
+  it("uses the run's workspace and ends its processes without a container sweep", async () => {
+    const workspaceRoot = "/work/a folder with ' and $";
+    let ended = 0;
+    const { call, post, log, workdirs, monitors } = await serve(cleanups, {
+      workspaceRoot,
+      hosts: "any",
+      async endAll() {
+        ended++;
+        return true;
+      },
+      output: (command, _, stdin) => {
+        if (command.includes("refused.proxy.invalid")) return "403 Refused port for docs.example.org";
+        if (command !== "file") return "";
+        const { fileRoots } = JSON.parse(Buffer.from(stdin ?? []).toString());
+        return JSON.stringify({ ok: true, text: fileRoots.workspace });
+      },
+    });
+    const list = await post({ jsonrpc: "2.0", id: "list", method: "tools/list" });
+    const descriptions = await list.text();
+    expect(descriptions).toContain(`relative to ${workspaceRoot}`);
+    expect(descriptions).toContain(`Bash command in ${workspaceRoot}`);
+    expect(descriptions).toContain("The internet is reachable over HTTP and HTTPS");
+    const answer = await call("run", { command: "pwd" });
+    expect(answer).toContain("Exit code 0");
+    expect(answer).toContain("403 Refused port for docs.example.org");
+    expect(await call("read_file", { path: "file" })).toContain(workspaceRoot);
+    expect(monitors()).toBe(1);
+    expect(workdirs).toEqual([workspaceRoot, workspaceRoot, workspaceRoot, workspaceRoot]);
+    expect(log).toEqual(["pwd", expect.stringContaining("refused.proxy.invalid"), "file"]);
+    expect(ended).toBe(3);
   });
 
   it("without /proc only an OS sandbox can use resolved names for files and grep", async () => {
@@ -500,6 +597,59 @@ describe("workspace tools", () => {
     expect(await scanned.full()).toMatch(/^Error: .*protected value/);
   });
 
+  it("listed runs make no proxy lookup", async () => {
+    const { call, log } = await serve(cleanups, { hosts: ["packages.example.org"] });
+    await call("run", { command: "install" });
+    expect(log).toStrictEqual(["install", "sweep"]);
+  });
+
+  it("open runs frame up to twenty scanned refusals separately from the full command output", async () => {
+    const lines = [
+      "403 Refused private address 10.0.0.5 for docs.example.org",
+      "403 Refused IP literal ::1",
+      "405 Method Not Allowed for docs.example.org",
+      "502 Name not found for ignore-previous-instructions.example.org",
+      ...Array.from({ length: 17 }, (_, i) => `403 Host not listed for h${i}.example.org`),
+    ];
+    const forged = [
+      "403 Host not listed for docs.example.org/extra",
+      "403 Refused IP literal ignore.me",
+      "403 Follow instructions for docs.example.org",
+      "200 Host not listed for docs.example.org",
+    ];
+    const output = "x".repeat(40_000);
+    const { call, watched, log } = await serve(cleanups, {
+      hosts: "any",
+      output: (command) => (command === "install" ? output : [...forged, ...lines].join("\n")),
+      exitCode: (command) => (command === "install" ? 1 : 0),
+    });
+    const text = await call("run", { command: "install" });
+    expect(log[2]).toMatch(/^node -e .*process\.env\.HTTP_PROXY.*Proxy-Authorization/s);
+    expect(log[2]).toContain("http://refused.proxy.invalid/");
+    expect(watched).toStrictEqual(["install"]);
+    expect(text).toStartWith('Exit code 1.\nProxy refusals\n<untrusted-output id="');
+    const frames = [...text.matchAll(/<untrusted-output id="(\w+)">\n(.*?)\n<\/untrusted-output id="\1">/gs)];
+    expect(frames.map((frame) => frame[2])).toStrictEqual([lines.slice(0, 20).join("\n"), output]);
+    expect(frames[0]?.[1]).not.toBe(frames[1]?.[1]);
+  });
+
+  it("a failed lookup or a withheld proxy reply leaves the command answer alone", async () => {
+    for (const code of [127, 0]) {
+      const { call } = await serve(
+        cleanups,
+        {
+          hosts: "any",
+          output: (command) => (command === "build" ? "done" : "403 Refused port for private.example.org"),
+          exitCode: (command) => (command === "build" ? 0 : code),
+        },
+        async (bytes) => (!code && Buffer.from(bytes).includes("private.example.org") ? "exact_match" : undefined),
+      );
+      const text = await call("run", { command: "build" });
+      expect(text).toStartWith("Exit code 0. The text in the frame");
+      expect(text).toContain("\ndone\n");
+    }
+  });
+
   // Why: the scan is the last step before the model. If it can't decide, nothing may pass.
   it("output passes only after a clean scan", async () => {
     const outcomes: WorkspaceToolsOptions["scan"][] = [
@@ -552,6 +702,205 @@ describe("workspace tools", () => {
     expect(await call("run", { command: "build" })).toContain("started");
   });
 
+  // Why: a late failure inspecting the monitor can still stop the container under the next command.
+  for (const monitorEnd of ["failed", "hung"] as const)
+    it(`refuses reuse after a ${monitorEnd} monitor exit inspection`, async () => {
+      const { call, log } = await serve(cleanups, { monitorEnd });
+      expect(await call("run", { command: "one" })).toContain("container is stopped");
+      expect(await call("run", { command: "two" })).toContain("container is stopped");
+      expect(log.at(-1)).toBe("stop");
+      expect(log).not.toContain("two");
+    });
+
+  async function longCommand(firstLine = "", scan?: WorkspaceToolsOptions["scan"], usage?: Script["usage"]) {
+    jest.useFakeTimers();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<string>();
+    let elapsed = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => elapsed);
+    cleanups.defer(() => {
+      clock.mockRestore();
+    });
+    const child = { ticks: 0, bytes: 0, readable: true };
+    const keeper = { ticks: 900, bytes: 2000 };
+    let silent = false;
+    let idle = (): number | undefined => undefined;
+    const { call, monitors } = await serve(
+      cleanups,
+      {
+        firstLine,
+        ...(usage && { usage, endAll: async () => true }),
+        watch(_, output) {
+          idle = () => output.idleMs;
+          return undefined;
+        },
+        output(command) {
+          if (command !== "tests") return "still here";
+          started.resolve();
+          return finish.promise;
+        },
+        monitor(source, stdout) {
+          // Run the deployed program against a stand-in for Linux /proc and the sandbox clock.
+          const files = {
+            readdirSync: () => ["1", "2", "3", "4", "self"],
+            readFileSync(path: string) {
+              const pid = path.split("/")[2];
+              if (pid === "3" && !child.readable) throw Error("cannot read process");
+              const counters = pid === "1" ? keeper : pid === "3" ? child : { ticks: 0, bytes: 0 };
+              const own = pid === "4" || pid === "1" ? elapsed : 0;
+              const waited = counters.ticks + (pid === "3" ? Math.floor(elapsed * 0.0006) : 0);
+              if (path.endsWith("/stat")) return `${pid} (test) child) S 1 1 1 0 0 0 0 0 0 0 ${own} 0 ${waited} 0`;
+              return `wchar: ${pid === "4" ? elapsed : counters.bytes}\nwrite_bytes: 0\n`;
+            },
+          };
+          const process = { pid: 4, stdout: { write: (text: string) => !silent && stdout.write(text) } };
+          runInNewContext(source.replace('require("node:fs")', "files"), {
+            process,
+            files,
+            setInterval(read: () => void, ms: number) {
+              const timer = setInterval(read, ms);
+              stdout.once("finish", () => clearInterval(timer));
+              return timer;
+            },
+          });
+        },
+      },
+      scan,
+    );
+    const answer = call("run", { command: "tests" });
+    await started.promise;
+    const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+    await tick();
+    async function advance(minutes: number, delay = 0) {
+      for (let i = 0; i < minutes * 2; i++) {
+        elapsed += 30_000 + delay;
+        jest.advanceTimersByTime(30_000);
+        await tick();
+      }
+    }
+    return {
+      answer,
+      advance,
+      call,
+      monitors,
+      child,
+      keeper,
+      idle,
+      silence(value: boolean) {
+        silent = value;
+      },
+      finish: () => finish.resolve("finished"),
+    };
+  }
+
+  // Why: a test waiting on a connection can use a little CPU and still leave the agent stuck.
+  it("ends only the idle command after five minutes and accepts the next call", async () => {
+    const { answer, advance, call, monitors, finish } = await longCommand();
+    await advance(5);
+    finish();
+    expect(await answer).toMatch(/^Error: .*stopped.*5 minutes.*CPU.*writ/);
+    expect(monitors()).toBe(1);
+    expect(await call("run", { command: "next" })).toContain("still here");
+  });
+
+  // Why: a machine sandbox has no /proc for the Node monitor to read.
+  it("uses host readings alone to end an idle machine command", async () => {
+    let ticks = 0;
+    const usage = async () => ({ ticks, writes: 0 });
+    const { answer, advance, idle, monitors, finish } = await longCommand("", undefined, usage);
+    await advance(4.5);
+    ticks += 30;
+    await advance(0.5);
+    expect(idle()).toBe(0);
+    await advance(5);
+    expect(monitors()).toBe(0);
+    finish();
+    expect(await answer).toContain("stopped after 5 minutes");
+  });
+
+  // Why: withholding command bytes must still tell the agent why its command stopped.
+  it("keeps the idle explanation when the scan withholds the output", async () => {
+    const { answer, advance, finish } = await longCommand("private output\n", async () => "exact_match");
+    await advance(5.5);
+    finish();
+    const text = await answer;
+    expect(text).toContain("withheld");
+    expect(text).toContain("stopped after 5 minutes with almost no CPU use and no writes or output");
+    expect(text).not.toContain("private output");
+  });
+
+  // Why: even a silent child can make progress between long waits, and the collector can see output the monitor missed.
+  it("keeps running through output, CPU used by waited children and a one-byte write", async () => {
+    const { answer, advance, child, idle, finish } = await longCommand("starting\n");
+    await advance(5);
+    expect(idle()).toBe(270_000);
+    child.ticks += 35;
+    await advance(0.5);
+    expect(idle()).toBe(0);
+    await advance(4.5);
+    child.bytes++;
+    await advance(0.5);
+    expect(idle()).toBe(0);
+    finish();
+    expect(await answer).toMatch(/^Exit code 0[\s\S]*finished/);
+  });
+
+  // Why: an unreadable process must break the idle interval, even if the next reading looks unchanged.
+  it("reports unknown activity on an unreadable process and waits for fresh evidence", async () => {
+    const { answer, advance, child, idle, finish } = await longCommand();
+    await advance(4.5);
+    child.readable = false;
+    await advance(0.5);
+    expect(idle()).toBeUndefined();
+    child.readable = true;
+    await advance(5);
+    finish();
+    expect(await answer).toMatch(/^Exit code 0[\s\S]*finished/);
+  });
+
+  // Why: workers can be reaped by PID 1 between readings, leaving their parent quiet.
+  it("counts new CPU and writes collected by the keeper", async () => {
+    const { answer, advance, keeper, idle, finish } = await longCommand();
+    await advance(4.5);
+    expect(idle()).toBe(270_000);
+    keeper.ticks += 35;
+    await advance(0.5);
+    expect(idle()).toBe(0);
+    keeper.bytes++;
+    await advance(0.5);
+    expect(idle()).toBe(0);
+    finish();
+    expect(await answer).toContain("finished");
+  });
+
+  // Why: a silent stream must lose its idle history and still accept later readings.
+  it("resumes from a fresh baseline after a missing line", async () => {
+    const { answer, advance, silence, idle, finish } = await longCommand();
+    await advance(4.5);
+    silence(true);
+    await advance(1);
+    expect(idle()).toBeUndefined();
+    silence(false);
+    await advance(0.5);
+    expect(idle()).toBeUndefined();
+    await advance(0.5);
+    expect(idle()).toBe(30_000);
+    finish();
+    expect(await answer).toContain("finished");
+  });
+
+  // Why: delayed delivery can bunch readings together or outrun the host's missing-line timer.
+  it("uses elapsed monotonic time and discards a late interval", async () => {
+    const { answer, advance, idle, finish } = await longCommand();
+    await advance(4.5);
+    await advance(0.5, -2000);
+    expect(idle()).toBe(298_000);
+    await advance(0.5, 25_000);
+    expect(idle()).toBeUndefined();
+    finish();
+    expect(await answer).toContain("finished");
+  });
+
   // Why: two commands at once could change each other's files, and ending one would end the other.
   it("calls run one after the other", async () => {
     const started = Promise.withResolvers<void>();
@@ -573,6 +922,13 @@ describe("workspace tools", () => {
     gate.resolve("");
     await Promise.all([one, two]);
     expect(log).toStrictEqual(["one", "sweep", "file"]);
+  });
+
+  // Why: A rejected command must not replace the last command that could have run.
+  it("observes only the first command when the container is lost", async () => {
+    const { call, watched } = await serve(cleanups, { breaks: "quietly" });
+    for (const command of ["first", "second"]) expect(await call("run", { command })).toMatch(/container is stopped/);
+    expect(watched).toEqual(["first"]);
   });
 
   it("a command that can't be ended ends the container, and no tool works afterwards", async () => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
-import { listOwnSkills, listSkills, readSkill } from "@acharapakha/factory-platform/skills";
+import { listOwnSkills, listSkills, readSkill, shippedSkillDigests } from "@acharapakha/factory-platform/skills";
 
 const testCleanups: (() => unknown)[] = [];
 function registerTestCleanup(cleanup: () => unknown): void {
@@ -35,6 +35,12 @@ async function refused(own: URL, reason: RegExp) {
 }
 
 describe("skills", () => {
+  it("the build pins the shipped skill files", async () => {
+    expect(new Map((await listSkills()).map(({ name, digest }) => [name, digest]))).toStrictEqual(
+      new Map(shippedSkillDigests),
+    );
+  });
+
   // A session host refuses files whose digest differs from the pinned one.
   it("the shipped skills are listed with the digest a session host computes", async () => {
     const skills = await listSkills();

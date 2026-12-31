@@ -72,9 +72,7 @@ export async function runLaunch(
     writeReadiness,
     (line) => lines.push(line),
     () => {},
-    () => [],
     {
-      afterUpdate: false,
       managed: false,
       room: { memory: 14 * 2 ** 30, processors: 8 },
       refresh,
@@ -109,8 +107,8 @@ export async function runLaunch(
             ? "Listening on loopback"
             : program.name === "board"
               ? "Board ready: loopback"
-              : program.name === "proxy"
-                ? '{"ready":true}'
+              : /^(machine )?proxy/.test(program.name)
+                ? '{"ready":true,"port":9123}'
                 : program.name.startsWith("runner")
                   ? `Runner ready for ${id} on host ${jobs.hostId}\nAPI confirmed program checks for ${id}: ready`
                   : "Worker ready here";
@@ -144,5 +142,5 @@ export async function runLaunch(
   ).catch((error: unknown) => {
     failure = error;
   });
-  return { calls, text: lines.join("\n"), ready, failure };
+  return { calls, text: lines.join("\n"), ready, failure, added: boot.added };
 }

@@ -28,7 +28,7 @@ interface ViewerChild extends EventEmitter {
   readonly signalCode: NodeJS.Signals | null;
   readonly killed: boolean;
   kill(): boolean;
-  send(binding: { baseUrl: string; token: string; root: string }): boolean;
+  send(binding: { baseUrl: string; token: string; root: string; commands?: true }): boolean;
 }
 
 type SpawnViewer = (command: string, args: string[], options: SpawnOptions) => ViewerChild;
@@ -37,6 +37,7 @@ async function show(
   project: string,
   run: string,
   { baseUrl, token }: { baseUrl: string; token: string },
+  commands: boolean,
   spawn: SpawnViewer = startProcess,
 ): Promise<Outcome> {
   const unavailable = { status: "refused", code: "viewer_unavailable" } as const;
@@ -61,7 +62,7 @@ async function show(
     child.once("message", (message) => {
       reason = message;
     });
-    child.send({ baseUrl, token, root: fs.realpathSync(root.path) });
+    child.send({ baseUrl, token, root: fs.realpathSync(root.path), ...(commands && { commands: true }) });
     const [exit] = await closed;
     if (exit === 0 || (child.killed && child.signalCode === "SIGTERM")) {
       return { status: "ok", text: "View closed.", data: {} };
@@ -96,7 +97,7 @@ export function attachVerb(commands: ReturnType<typeof createCommands>, spawnVie
       if (args.length !== 1 || !run || !ID.test(run)) return { status: "usage", message: "name one run ID" };
       if (!terminal || options.json) return { status: "usage", message: "attach needs a terminal without --json" };
       return commands.read(project, ["GetRunActivity"], (scope, _, binding) =>
-        show(scope.project, run, binding, spawnViewer),
+        show(scope.project, run, binding, scope.operations.includes("GetRunCommand"), spawnViewer),
       );
     },
   };

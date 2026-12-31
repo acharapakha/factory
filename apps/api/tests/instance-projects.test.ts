@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   type ClientPrincipal,
@@ -10,6 +10,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest as digestOf } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { setupHeader } from "@acharapakha/factory-features/projects/api";
 import { instanceProjects } from "../src/bindings/instance-projects.ts";
 import { projectReadiness } from "../src/bindings/readiness.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
@@ -77,6 +78,7 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
   const callers: Record<string, ClientPrincipal> = {
     owner: person,
     chat,
+    agent: { ...chat, origin: "run" },
     program,
     elsewhere,
     "second-chat": { ...chat, principalScopeId: "second-chat" },
@@ -112,6 +114,11 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
     },
     instanceProjects({
       owner: async () => person.actor,
+      data: root,
+      tree: async (_program, args) => {
+        if (!args.includes("refs/heads/trunk")) throw new Error("Wrong branch");
+        return { stdout: `100644 blob ${"a".repeat(40)}\t.devcontainer.json\0` };
+      },
       readiness: { ...readiness, launcherGone: () => gone },
       folder: settings.FACTORY_PROJECT_REQUESTS,
       ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === person.actor.actorId,
@@ -176,11 +183,110 @@ function changes(folder: string) {
 }
 
 describe("instance projects", () => {
+  const base = `projectId: ${first}
+configuration:
+  configId: config
+  repos: [{ repoId: main, codeHostInstanceId: host, externalRepoId: remote, baseRef: trunk }]
+  connectors: []
+  profileImports: []
+`;
+
+  it("proposes a devcontainer while the added project is still linked to its draft", async () => {
+    const { as, folder, publish } = await setup();
+    publish({ open: true }, { names: { [first]: "docs" } });
+    const projects = join(dirname(folder), "projects");
+    mkdirSync(projects, { mode: 0o700 });
+    const draft = join(folder, `${"a".repeat(64)}.draft.yaml`);
+    writeFileSync(draft, base, { mode: 0o600 });
+    linkSync(draft, join(projects, "docs.yaml"));
+    expect((await as("owner").listInstanceProjects()).projects[0]?.proposedDevcontainer).toBe(".devcontainer.json");
+  });
+
+  it("withholds a named project's environment with an unrelated link, even alongside its draft", async () => {
+    const { as, folder, publish } = await setup();
+    publish({ open: true }, { names: { [first]: "docs" } });
+    const projects = join(dirname(folder), "projects");
+    mkdirSync(projects, { mode: 0o700 });
+    const file = join(projects, "docs.yaml");
+    writeFileSync(file, base, { mode: 0o600 });
+    linkSync(file, join(folder, "other"));
+    writeFileSync(join(folder, `${"a".repeat(64)}.draft.yaml`), base, { mode: 0o600 });
+    const list = async () => (await as("owner").listInstanceProjects()).projects[0];
+    expect(await list()).not.toHaveProperty("environment");
+    linkSync(file, join(folder, `${"b".repeat(64)}.draft.yaml`));
+    expect(await list()).not.toHaveProperty("environment");
+  });
+
+  it("shows a readable legacy environment only while project.yaml is the sole project file", async () => {
+    const { as, folder } = await setup();
+    const file = join(dirname(folder), "project.yaml");
+    writeFileSync(file, `${base}environment: { commands: { build: make } }`);
+    chmodSync(file, 0o644);
+    const list = async () => (await as("owner").listInstanceProjects()).projects[0];
+    expect((await list())?.environment).toBe('{"run":"container","commands":{"build":"make"}}');
+    const projects = join(dirname(folder), "projects");
+    mkdirSync(projects, { mode: 0o700 });
+    writeFileSync(join(projects, "docs.yaml"), base.replace(first, second), { mode: 0o600 });
+    expect(await list()).not.toHaveProperty("environment");
+  });
+
+  // Why: Listing a repository may suggest a file, but must never override a choice or disclose private setup text.
+  it("proposes only for an unset environment and shows the owner the checked file value", async () => {
+    const { as, folder } = await setup();
+    const file = join(dirname(folder), "project.yaml");
+    const list = async (who = "owner") => (await as(who).listInstanceProjects()).projects[0];
+    writeFileSync(file, base, { mode: 0o600 });
+    expect(await list()).toMatchObject({ environment: "null", proposedDevcontainer: ".devcontainer.json" });
+    expect(readFileSync(file, "utf8")).toBe(base);
+    writeFileSync(file, `${base}environment: { commands: { build: make } }`);
+    const current = await list();
+    expect(current).not.toHaveProperty("proposedDevcontainer");
+    expect(current?.environment).toBe('{"run":"container","commands":{"build":"make"}}');
+    expect(await list("chat")).not.toHaveProperty("environment");
+  });
+
+  // Why: only a matching, scanned proposal may reach the owner for approval.
+  it("shows a proposed setup only while the project asks for those tools", async () => {
+    const { as, folder } = await setup();
+    const host = join(dirname(folder), first, "host");
+    mkdirSync(host, { recursive: true, mode: 0o700 });
+    const file = join(dirname(folder), "project.yaml");
+    const tools = "Maven";
+    const proposal = join(host, "setup.dockerfile");
+    const proposedInstructions = `${setupHeader({ run: "container", tools })}RUN mvn -v`;
+    writeFileSync(file, `${base}environment: { tools: Maven }`, { mode: 0o600 });
+    writeFileSync(proposal, proposedInstructions, { mode: 0o600 });
+    const list = async () => (await as("owner").listInstanceProjects()).projects[0]?.environment;
+    expect(JSON.parse((await list()) ?? "null")).toEqual({ run: "container", tools, proposedInstructions });
+    writeFileSync(file, `${base}environment: { tools: Java }`);
+    expect(await list()).not.toContain("mvn");
+    writeFileSync(file, `${base}environment: { tools: Maven }`);
+    writeFileSync(proposal, `${proposedInstructions} synthetic-secret`);
+    expect(await list()).not.toContain("synthetic-secret");
+  });
+
+  it("explains a failed scan without disclosing the environment in the list or log", async () => {
+    const { as, folder } = await setup();
+    const file = join(dirname(folder), "project.yaml");
+    writeFileSync(file, `${base}environment: { instructions: synthetic-secret }`, { mode: 0o600 });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const list = await as("owner").listInstanceProjects();
+      expect(list.projects[0]).not.toHaveProperty("environment");
+      expect(JSON.stringify([list, log.mock.calls])).not.toContain("synthetic-secret");
+      expect(log.mock.calls).toEqual([
+        [`Withheld the environment of project ${first} because it did not pass the scan.`],
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   afterEach(() => closeFixtures());
   // Why: whoever may ask can bring the factory to a repository. The answer must also be true after a crash.
   it("the owner and their chat ask for a project, and nobody else can", async () => {
     const { ask, as, files, folder } = await setup();
-    for (const who of ["program", "elsewhere", "stranger", "chat-of-stranger", "unverified"]) {
+    for (const who of ["agent", "program", "elsewhere", "stranger", "chat-of-stranger", "unverified"]) {
       await expect(ask(who), who).rejects.toMatchObject({ problem: { code: "access_denied" } });
       await expect(as(who).listInstanceProjects(), who).rejects.toMatchObject({ problem: { code: "access_denied" } });
     }
@@ -190,14 +296,27 @@ describe("instance projects", () => {
     const requestId = randomUUID();
     const answer = await ask("owner", { requestId });
     expect(files().length, "stored before the answer").toBe(1);
-    expect({ ...answer, since: "" }).toStrictEqual({ requestId, name: "docs", state: "checking", since: "" });
+    expect(answer).toStrictEqual({ requestId, name: "docs", state: "checking", since: answer.since, internet: "open" });
     // The same ID from another login is another request, and the file says who asked.
-    await ask("chat", { requestId, name: "site" });
+    expect((await ask("chat", { requestId, name: "site" })).internet).toBe("listed");
     const stored = files().map((file) => JSON.parse(readFileSync(join(folder, file), "utf8")));
-    expect(stored.map(({ name, principalScopeId }) => [name, principalScopeId]).sort()).toStrictEqual([
-      ["docs", "holder"],
-      ["site", "chat-of-holder"],
+    expect(stored.map(({ name, principalScopeId: by, internet }) => [name, by, internet]).sort()).toStrictEqual([
+      ["docs", "holder", "open"],
+      ["site", "chat-of-holder", "listed"],
     ]);
+  });
+
+  it("an owner retry keeps the first decision, including a request from before the open default", async () => {
+    const { ask, folder } = await setup();
+    for (const internet of [undefined, "listed", "open"]) {
+      const requestId = randomUUID();
+      const identity = { instanceId: "instance-1", principalScopeId: "holder", requestId };
+      const file = join(folder, `${digestOf(identity).slice(7)}.request.json`);
+      const original = JSON.stringify({ ...identity, ...docs, name: "docs", since, internet });
+      writeFileSync(file, original, { mode: 0o600 });
+      expect(await ask("owner", { requestId })).toMatchObject({ since, internet: internet ?? "listed" });
+      expect(readFileSync(file, "utf8")).toBe(original);
+    }
   });
 
   it("only the verified owner can approve project hosts", async () => {
@@ -218,6 +337,8 @@ describe("instance projects", () => {
     expect(owner?.problem).toMatchObject({ missingHosts: allowedHosts });
 
     const approval = await ask("owner", { allowedHosts });
+    expect(approval.internet).toBe("listed");
+    expect((await ask("owner", { allowedHosts: [] })).internet).toBe("listed");
     const stored = files().map((file) => JSON.parse(readFileSync(join(folder, file), "utf8")));
     expect(stored.find(({ requestId }) => requestId === approval.requestId)?.allowedHosts).toStrictEqual(allowedHosts);
     await expect(ask("owner", { requestId: approval.requestId, allowedHosts: [] })).rejects.toMatchObject({
@@ -295,7 +416,7 @@ describe("instance projects", () => {
 
   // Why: a request that nobody takes up must not look accepted.
   it("a closed queue says why and takes nothing", async () => {
-    const { ask, as, files, folder, publish, endLauncher } = await setup();
+    const { ask, as, files, publish, endLauncher } = await setup();
     const closed = async (because: string) => {
       const { acceptsProjects, closedBecause } = await as("chat").listInstanceProjects();
       expect([acceptsProjects, closedBecause]).toStrictEqual([false, because]);
@@ -309,13 +430,6 @@ describe("instance projects", () => {
     publish(undefined);
     await closed("restart_needed");
     publish({ open: true });
-    // An update or backup holds the queue before the launcher has said so. An unreadable hold counts too.
-    const hold = join(folder, "hold.json");
-    for (const text of [JSON.stringify({ kind: "update", since }), JSON.stringify({ kind: "backup", since }), "{"]) {
-      writeFileSync(hold, text, { mode: 0o600 });
-      await closed("maintenance");
-    }
-    rmSync(hold);
     if ((await as("chat").listInstanceProjects()).acceptsProjects !== true) expect.unreachable();
     await endLauncher();
     await closed("launcher_gone");

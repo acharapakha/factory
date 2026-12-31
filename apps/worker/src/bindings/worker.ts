@@ -24,6 +24,7 @@ import { programsMayApprove, reviewMayApprove } from "./critical.ts";
 import type { DatabasePlace } from "./database.ts";
 
 export interface WorkerConfig {
+  readonly held?: boolean;
   readonly temporalAddress: string;
   readonly namespaceMode: SupportedNamespaceMode;
   readonly projectId: ProjectId;
@@ -45,6 +46,7 @@ export interface WorkerConfig {
   readonly reviewApproval: boolean;
   /** Whether the agent that writes a change may split it among helpers. */
   readonly helpers: boolean;
+  readonly environment?: boolean;
   /** The user's own folder, whose instructions are added to the rules of a run. */
   readonly ownRoot?: string;
   /** The folder with logins stored for the user's own connectors. */
@@ -81,6 +83,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
   const port = Number(env.PGPORT?.trim() || 5432);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("PGPORT is not a port");
   return {
+    held: env.FACTORY_HAND_BACK_TRIAL === "1",
     temporalAddress: env.TEMPORAL_ADDRESS?.trim() || "127.0.0.1:7233",
     namespaceMode,
     projectId,
@@ -94,6 +97,7 @@ export function parseWorkerConfig(env: Env): WorkerConfig {
     criticalPaths: criticalPathsIn(env.FACTORY_CRITICAL_PATHS),
     passthrough: programsMayApprove(env, projectId),
     reviewApproval: reviewMayApprove(env, projectId),
+    ...(env.FACTORY_ENVIRONMENT === "on" && { environment: true }),
     helpers: env.FACTORY_HELPERS === "on",
     ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: folder("FACTORY_OWN_ROOT") }),
     ...(env.FACTORY_OWN_SECRETS_ROOT?.trim() && { ownSecretsRoot: folder("FACTORY_OWN_SECRETS_ROOT") }),

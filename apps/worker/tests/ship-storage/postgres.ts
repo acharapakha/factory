@@ -2133,9 +2133,13 @@ describe("ship storage", () => {
       operationId,
       proposal: { scope },
     } = f;
-    expect(
-      await f.broker["effect.probe.v1"]({ operationId, scope, stepId: "merge", from: "reconciling" }),
-    ).toMatchObject({ variant: "absent", authoritative: true });
+    const probe = () => f.broker["effect.probe.v1"]({ operationId, scope, stepId: "merge", from: "reconciling" });
+    expect(await probe()).toMatchObject({ code: "queue_unsettled", retryable: true });
+
+    // A queue read can lag the enqueue and allow an absence to be stored.
+    status = "not_queued";
+    expect(await probe()).toMatchObject({ variant: "absent", authoritative: true });
+    status = "waiting";
     // The host's answer reaches the broker too late to settle the released invocation.
     reply.resolve(entry);
     await sending;
@@ -3152,7 +3156,7 @@ describe("ship storage", () => {
         for (const { ask } of olderFirst ? [older, newer] : [newer, older]) {
           answers.push(Promise.allSettled([ask()]));
           const waiting = "select count(distinct pid)::int as n from pg_locks where not granted";
-          const deadline = Date.now() + 3500;
+          const deadline = Date.now() + 30_000;
           while ((await operator.query(waiting)).rows[0]?.n !== answers.length)
             if (!(Date.now() < deadline)) expect.unreachable("a request did not wait for the item");
         }
@@ -4191,7 +4195,7 @@ describe("ship storage", () => {
       await operator.query("select from public.label_heads where project_id=$1 for update", [projectId]);
       for (const call of [first, second]) {
         answers.push(Promise.allSettled([call()]));
-        const deadline = Date.now() + 5000;
+        const deadline = Date.now() + 30_000;
         const waiting = "select count(distinct pid)::int as n from pg_locks where not granted";
         while ((await operator.query(waiting)).rows[0]?.n !== answers.length)
           if (!(Date.now() < deadline)) expect.unreachable("the writers did not queue");

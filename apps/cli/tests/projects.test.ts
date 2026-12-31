@@ -40,6 +40,7 @@ async function api(
     lose = 0,
     listed = [],
     stored = "checking",
+    internet,
     silent = false,
     repeat,
     down,
@@ -49,6 +50,7 @@ async function api(
     listed?: readonly Partial<Row>[];
     /** The state in the answer to a request. */
     stored?: Row["state"];
+    internet?: "open" | "listed";
     /** After a request the list never answers. */
     silent?: boolean;
     /** The code that refuses every attempt after the lost ones. */
@@ -117,7 +119,7 @@ async function api(
       if (sent.length <= lose) return response.destroy();
       if (request.url === `/v1/projects/${projectId}/changes`) return answer(accepted(body), 202);
       if (repeat) return refuse(repeat);
-      return answer({ requestId: body.requestId, name: "docs", state: stored, since }, 202);
+      return answer({ requestId: body.requestId, name: "docs", state: stored, since, internet }, 202);
     }
     const last = sent.at(-1);
     if (last) polls += 1;
@@ -183,6 +185,61 @@ const add = ["project", "add", asked.repository, "--team", asked.linearTeam];
 describe("projects", () => {
   afterEach(closeCliFixtures);
 
+  // Why: approval must send only the proposal the owner can see, and never guess one.
+  it("requests tools and approves a listed setup", async () => {
+    const ready = { projectId, state: "ready", revision: "4" } as const;
+    const change = ["project", "change", "docs"];
+    const tools = "Java 25, Maven";
+    const first = await api([ready], { listed: [ready] });
+    expect((await first.run(...change, "--tools", tools)).status).toBe(0);
+    expect((await first.run(...change, "--approve-setup", "0000000000000000")).status).toBe(1);
+    expect(first.sent).toMatchObject([{ payload: { environment: JSON.stringify({ tools }) } }]);
+    const note = "# Found mvn. Versions and completeness were not checked. Read the lines before approving.";
+    const proposedInstructions = `${note}\nUSER 10001:10001\nRUN command -v mvn`;
+    const environment = JSON.stringify({ tools, proposedInstructions });
+    const owner = await api([ready], { listed: [{ ...ready, environment }] });
+    const listed = (await owner.run("project", "list")).stdout;
+    expect(listed).toContain(`"${note}"\n  "USER 10001:10001"\n  "RUN command -v mvn"`);
+    const digest = listed.match(/project change docs --approve-setup ([a-f0-9]{16})/)?.[1];
+    if (!digest) expect.unreachable();
+    expect((await owner.run(...change, "--approve-setup", digest)).status).toBe(0);
+    expect(owner.sent).toMatchObject([
+      { payload: { environment: JSON.stringify({ approveSetup: proposedInstructions }) } },
+    ]);
+  });
+
+  it("refuses the listed approval command after the runner replaces the proposal", async () => {
+    const ready = { projectId, state: "ready", revision: "4" } as const;
+    const row = { ...ready, environment: JSON.stringify({ proposedInstructions: "RUN a" }) };
+    const owner = await api([ready], { listed: [row] });
+    const output = (await owner.run("project", "list")).stdout;
+    const command = output.match(/project change docs --approve-setup [a-f0-9]+/)?.[0];
+    if (!command) expect.unreachable();
+    row.environment = JSON.stringify({ proposedInstructions: "RUN b" });
+    expect((await owner.run(...command.split(" "))).status).toBe(1);
+    expect(owner.sent).toHaveLength(0);
+  });
+
+  // Why: The offer on addition must be repeatable from the list and require an explicit owner change.
+  it("offers a copyable devcontainer command and shows the chosen environment", async () => {
+    const path = ".devcontainer/devcontainer.json";
+    const ready = { projectId, state: "ready", revision: "4" } as const;
+    const offer = { ...ready, environment: "null", proposedDevcontainer: path };
+    const command = ["project", "change", "docs", "--devcontainer", path];
+    const added = await api([offer]);
+    expect((await added.run(...add)).stdout).toContain(command.join(" "));
+    expect(added.sent[0]).not.toHaveProperty("environment");
+    const environment = JSON.stringify({ devcontainer: path });
+    const owner = await api([ready], { listed: [offer] });
+    expect((await owner.run("project", "list")).stdout).toContain(command.join(" "));
+    expect((await owner.run(...command)).status).toBe(0);
+    expect(owner.sent).toMatchObject([{ payload: { environment } }]);
+    const configured = await api([ready], { listed: [{ ...ready, environment }] });
+    expect((await configured.run("project", "list")).stdout).toContain(environment);
+    expect((await configured.run("project", "change", "docs", "--remove-environment")).status).toBe(0);
+    expect(configured.sent).toMatchObject([{ payload: { environment: "null" } }]);
+  });
+
   // Why: A lifecycle command must act on the named project at the revision just read.
   it("stop and start use the named project's revision and the owner command", async () => {
     for (const [action, variant] of [
@@ -238,12 +295,14 @@ describe("projects", () => {
   // Why: a chat has to say what became of the user's wish without knowing how the factory works.
   it("a request is followed until the project is ready, by the command and by the tool", async () => {
     const steps = [{}, { state: "setting_up", projectId }, { state: "ready", projectId }] as const;
-    const shell = await api(steps);
+    const shell = await api(steps, { internet: "open" });
     const { status, stdout, stderr } = await shell.run(...add);
     expect(status, stderr).toBe(0);
-    if (stdout !== "docs: The project is ready. Its tickets can be started.\n") expect.unreachable();
+    expect(stdout).toMatch(/^docs: The project is ready\. Its tickets can be started\./);
+    expect(stdout).toContain("any public internet address, so code can be sent out");
+    expect(stdout).toContain('"internet: listed" limits access to named hosts');
 
-    const chat = await api(steps);
+    const chat = await api(steps, { internet: "listed" });
     const { isError, json } = await chat.call("project_add", {
       repository: asked.repository,
       team: "The folder of tickets: Notes",
@@ -253,6 +312,7 @@ describe("projects", () => {
     if (isError !== false) expect.unreachable();
     if (json.settled !== true) expect.unreachable();
     if (json.project.projectId !== projectId) expect.unreachable();
+    expect(json.project.now).not.toContain("any public internet address");
     expect(chat.sent).toMatchObject([
       {
         repository: "octo/docs",
@@ -263,18 +323,48 @@ describe("projects", () => {
     ]);
   });
 
+  it("warns when a retry creates an open project and only when the server confirms open access", async () => {
+    const ready = [{ state: "ready", projectId }] as const;
+    const open = await api(ready, { internet: "open" });
+    const retry = await open.run(...add, "--request-id", EARLIER);
+    expect(retry.stdout).toContain("any public internet address");
+    for (const server of [await api(ready, { internet: "listed" }), await api(ready)]) {
+      const { status, stdout } = await server.run(...add);
+      expect(status).toBe(0);
+      expect(stdout).not.toContain("any public internet address");
+    }
+  });
+
+  it("warns when an open project is down after its file was written", async () => {
+    const problem = { step: "repository_copy", code: "setup_failed" };
+    const { run } = await api([{ state: "down", projectId, problem }], { internet: "open" });
+    const { status, stderr } = await run(...add);
+    expect(status).toBe(1);
+    expect(stderr).toContain("Setup failed");
+    expect(stderr).toContain("any public internet address");
+  });
+
+  it("warns on a retry while an open project waits for the database", async () => {
+    const problem = { step: "checking", code: "database_unavailable" };
+    const { brief } = await api([{ state: "setting_up", projectId, problem }], { internet: "open" });
+    const { status, json } = await brief(EARLIER);
+    expect([status, json.status, json.requestId]).toStrictEqual([3, "pending", EARLIER]);
+    expect(json.message).toContain("database does not answer");
+    expect(json.message).toContain("any public internet address");
+  });
+
   // Why: A refused setup needs a reason the requester can act on.
   it("a refused request fails and says what to change", async () => {
     const matches = [
       { key: "DOC", name: "Docs" },
       { key: "DOCS", name: "Docs" },
     ];
-    const { run, call } = await api([
-      { state: "refused", problem: { step: "checking", code: "team_ambiguous", matches } },
-    ]);
+    const problem = { step: "checking", code: "team_ambiguous", matches };
+    const { run, call } = await api([{ state: "refused", problem }], { internet: "open" });
     const { status, stderr } = await run(...add);
     if (status !== 1) expect.unreachable();
     expect(stderr).toMatch(/Ask again with the key of the right one: DOC \("Docs"\), DOCS \("Docs"\)\./);
+    expect(stderr).not.toContain("any public internet address");
     const refused = await call("project_add", { repository: asked.repository, team: "Docs" });
     if (refused.isError !== true) expect.unreachable();
     if (refused.json.code !== "team_ambiguous") expect.unreachable();
@@ -361,10 +451,11 @@ describe("projects", () => {
   // Why: "done" would send the agent on to a project that isn't there.
   it("a request that isn't settled in time is pending, also when the list doesn't answer", async () => {
     for (const silent of [false, true]) {
-      const { brief, sent, polls } = await api([{ state: "setting_up", projectId }], { silent });
+      const { brief, sent, polls } = await api([{ state: "setting_up", projectId }], { silent, internet: "open" });
       const { status, json } = await brief();
       expect([status, json.status, json.requestId]).toStrictEqual([3, "pending", sent[0]?.requestId]);
       expect(json.message).toMatch(/^The factory has the request\./);
+      expect(json.message).toContain("any public internet address");
       if (!(polls() > 0)) expect.unreachable("the list was asked");
     }
   });

@@ -15,10 +15,12 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import { acceptMissingReason } from "@acharapakha/factory-contracts/words";
 import type { ProjectContext } from "../bindings.ts";
 import * as approvals from "../statements/approvals.ts";
+import { direction, researchResult } from "../statements/assemblies.ts";
 import { ofItem } from "../statements/human-steps.ts";
 import {
   activeTurns,
   endedPublications,
+  outputs,
   pendingShipment,
   releaseStageTurn,
   item as storedItem,
@@ -235,6 +237,31 @@ async function abandonTurn(tx: Tx, { runId, turn, lineage }: Reservation) {
   await tx.query(sql.abandonLeftover, runId, turn.assignmentId, turn.logicalTurnSeq, JSON.stringify(lineage));
 }
 
+// A closed workflow alone says nothing about whether someone still owes an answer.
+async function heldForAnswer(tx: Tx, { itemId, status, inspected }: LostItem, held: Held) {
+  if (status === "paused" || status === "awaiting_type") return true;
+  if (status !== "running") return false;
+  if (held.approvals.some((a) => a.tag === "pending")) return true;
+  const [wait] = await tx.query(sql.heldForOwner, itemId, inspected);
+  if (wait === "expired") await tx.query(sql.markMissing, itemId, "wait_expired");
+  if (wait) return true;
+  const [item] = await tx.query(storedItem, itemId);
+  if (item?.workType !== "research") return false;
+  const visit = item.route.at(-1);
+  if (visit?.stageId === "brief") {
+    const [brief] = await tx.query(researchResult, itemId, null);
+    return !!brief && brief.mediaKind !== "research_direction" && !(await tx.query(direction, itemId)).length;
+  }
+  if (
+    visit?.stageId === "review" &&
+    !(await tx.query(outputs, itemId)).some((o) => o.outputId === "report" && o.traversalId === visit.traversalId)
+  ) {
+    await tx.query(sql.markMissing, itemId, "wait_review");
+    return true;
+  }
+  return false;
+}
+
 async function stopRuns(tx: Tx, { unfinished, fences, abandon }: Held) {
   for (const runId of unfinished) {
     // As a stop does, so a turn that comes late is refused.
@@ -294,6 +321,12 @@ export async function recoverStageTurns(
       const ready = await run(async (tx) => {
         const held = await holdLost(tx, confirmed);
         if (!held || (ended && (await tx.query(pendingShipment, itemId)).length)) return false;
+        if (!ended && !confirmed.execution) {
+          await tx.query(sql.markMissing, itemId, WORKFLOW_MISSING);
+          reportOnce(reports, `Cannot recover ${itemId}: missing execution ID, start or position. Will retry.`);
+          return false;
+        }
+        if (!ended && (await heldForAnswer(tx, confirmed, held))) return false;
         await stopRuns(tx, held);
         if (!ended) return true;
         for (const { scope } of held.approvals)
@@ -303,18 +336,25 @@ export async function recoverStageTurns(
       });
       if (!ready || options.signal.aborted) continue;
       if ((ended || confirmed.inspected.length) && !(await options.clean(confirmed.inspected))) continue;
-      await run(async (tx) => {
+      const restarted = await run(async (tx) => {
         const held = await holdLost(tx, confirmed);
         if (!held || held.unfinished.length || options.signal.aborted) return;
         if (!ended) {
+          if (await heldForAnswer(tx, confirmed, held)) return;
           const id = confirmed.execution;
-          const restartable = id && (await tx.query(sql.restart, itemId, id))[0];
-          await tx.query(sql.markMissing, itemId, restartable ? null : WORKFLOW_MISSING);
-          if (!restartable)
+          const queued = id ? (await tx.query(sql.restart, itemId, id))[0] : undefined;
+          if (queued === undefined) {
+            await tx.query(sql.markMissing, itemId, WORKFLOW_MISSING);
             reportOnce(reports, `Cannot recover ${itemId}: missing execution ID, start or position. Will retry.`);
+          } else if (queued) {
+            await tx.query(sql.markMissing, itemId, "wait_restart");
+            return true;
+          }
         } else if (traversalId && !held.approvals.length && !(await tx.query(pendingShipment, itemId)).length)
           await tx.query(releaseStageTurn, itemId, traversalId);
       });
+      if (restarted)
+        options.report(`Ticket ${itemId} lost its workflow. Queued a restart from its last saved position.`);
     } catch (error) {
       rethrowInterruption(error, options.signal);
       options.report(`Stage turn inspection failed for ${itemId}. Will retry.`);
@@ -377,6 +417,37 @@ export async function recoverStageTurns(
   }
   if (!full) progress.afterRunId = "";
 }
+
+export type Standstill = "answer" | "lost" | "unknown";
+
+/**
+ * Why an open item that its workflow leaves waiting stands still, or null when it may still go on or is held on purpose.
+ * `answer`: an answer is stored and no longer on its way, but the item still waits, so it is sent once more.
+ * `lost`: what it waits for has ended without one. `unknown`: no answer is stored, or the repeat didn't help either.
+ */
+export function settleStandstill(
+  ctx: ProjectContext,
+  itemId: string,
+  waits: sql.ItemWaits,
+): Promise<Standstill | null> {
+  return repository(ctx).run(async (tx) => {
+    const [found] = await tx.query(sql.standing, itemId, JSON.stringify(waits));
+    if (!found) throw new Error("Missing waits");
+    if (found.held || found.sending) return null;
+    if (found.answerId) return (await tx.query(sql.sendAgain, found.answerId))[0] ? "answer" : "unknown";
+    if (waits.runClosed || waits.closedStepIds.length) return "lost";
+    return found.expected || (waits.approvalId && !waits.approved) || waits.stepIds.length ? "unknown" : null;
+  });
+}
+
+/** Stores for the status of each item why it stands still, or that it doesn't. */
+export const noteStandstills = (ctx: ProjectContext, found: ReadonlyMap<string, Standstill | null>) =>
+  repository(ctx).run((tx) =>
+    tx.query(
+      sql.noteStandstills,
+      JSON.stringify(Object.fromEntries([...found].map(([itemId, why]) => [itemId, why && `wait_${why}`]))),
+    ),
+  );
 
 const clear: Labels = { sensitive: false, untrusted: false, sSources: [], uSources: [] };
 

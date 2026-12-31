@@ -1,6 +1,9 @@
+import { constants } from "node:fs";
+import { lstat, open as openFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type ClientPrincipal,
+  formats,
   type NewVersion,
   type OwnerCommand,
   type RunId,
@@ -21,12 +24,22 @@ import type { JsonValue } from "@acharapakha/factory-contracts/digest";
 import {
   AGENT_REPORTS_HEADER,
   type AgentReport,
+  ENVIRONMENT_FAILURE_HEADER,
   notMoving,
   readRoundRetry,
+  resumeTakenOverConversation,
   returnReason,
   roundRetryReason,
   statusSentence,
+  TAKEOVER_ACTORS_HEADER,
+  TAKEOVER_DETAILS_UNAVAILABLE,
+  type TakeoverActor,
+  type TakeoverDetails,
+  TRACKER_STATUS_HEADER,
+  type TrackerStatus,
   WORK_FOLDER_HEADER,
+  WORK_LIST_OPEN_COUNT_HEADER,
+  WORK_LIST_PAGE_SIZE,
 } from "@acharapakha/factory-contracts/words";
 import {
   readChange,
@@ -34,7 +47,11 @@ import {
   type StoredFailedCheck,
   type StoredWait,
 } from "@acharapakha/factory-features/broker/api";
-import { parkedFolders } from "@acharapakha/factory-features/session/activities/host";
+import {
+  environmentFailure,
+  parkedFolders,
+  savedConversationId,
+} from "@acharapakha/factory-features/session/activities/host";
 import { CANCELLED_WORK_MS, readAgentStatus } from "@acharapakha/factory-features/session/api";
 import {
   acceptCommand,
@@ -103,18 +120,22 @@ function tasksOf({ runs }: Work): WorkStatus["tasks"] {
 export function statusOf({ projectId }: ProjectContext, itemId: ItemId, work: Work): WorkStatus {
   const { item, movedAt, intake, traversal } = work;
   // Before its first transition the item is where its start put it, so the start's time counts.
-  const begins = !item && neverBegan(work) === undefined ? intake?.record.sourceEvent.observedAt : undefined;
+  const refused = neverBegan(work);
+  const begins = !item && refused === undefined ? intake?.record.sourceEvent.observedAt : undefined;
   const { lastRunChangeAt } = work;
   const latest = lastRunChangeAt && (!movedAt || lastRunChangeAt > movedAt) ? lastRunChangeAt : movedAt;
-  const lastTransitionAt = item?.takenOverAt ?? latest?.toISOString() ?? begins;
+  const lastTransitionAt = item?.takeoverResolvedAt ?? item?.takenOverAt ?? latest?.toISOString() ?? begins;
   const workTypeId = item?.workType ?? intake?.workType;
   return {
     projectId,
     itemId,
     revision: String(item?.revision ?? 0),
-    status: item?.takenOverAt
-      ? "taken_over"
-      : (item?.status ?? (neverBegan(work) === undefined ? "received" : "failed")),
+    status:
+      item?.takeoverResolution === "done"
+        ? "closed"
+        : item?.takenOverAt && !item.takeoverResolution
+          ? "taken_over"
+          : (item?.status ?? (refused === "environment_refused" ? "cancelled" : refused ? "failed" : "received")),
     ...(workTypeId !== undefined && { workTypeId }),
     ...(lastTransitionAt !== undefined && { lastTransitionAt }),
     ...(traversal?.traversalSeq !== undefined && {
@@ -131,9 +152,13 @@ interface Outside {
   readonly change: ReturnType<typeof readChange> | undefined;
   readonly waitsForSlot: boolean;
   readonly workflowMissing: boolean;
+  /** Why the worker's last look found that the item waits in vain. */
+  readonly standstill?: string | undefined;
   readonly repair: string | undefined;
   /** Why the item went back, as a code, until an approval after it was given. */
   readonly returned: string | undefined;
+  /** The ordinal of the recorded return, which starts a repair round. */
+  readonly repairRound?: number;
   /** The failed check of that return. The code leaves its names out, and only `checkNaming` adds them. */
   readonly failedCheck: StoredFailedCheck | undefined;
 }
@@ -145,16 +170,18 @@ const checkKind = ({ inQueue }: StoredFailedCheck) => (inQueue ? "queue_check" :
 function returnedFor(
   { kind, body: { via, objections }, reason }: LastReturn,
   check: StoredFailedCheck | undefined,
+  repairRound: number | undefined,
 ): string {
-  if (check) return returnReason(checkKind(check));
+  if (check) return returnReason(checkKind(check), [], repairRound);
   switch (kind) {
     case "automatic_return":
-      return returnReason("unnamed_check");
+      return returnReason("unnamed_check", [], repairRound);
     case "review_return":
-      return returnReason("review", Array.isArray(objections) ? objections.filter(validateId) : []);
+      return returnReason("review", Array.isArray(objections) ? objections.filter(validateId) : [], repairRound);
     case "sent_back":
-      return validateId(via) ? returnReason("program", [via]) : returnReason("person");
+      return validateId(via) ? returnReason("program", [via], repairRound) : returnReason("person", [], repairRound);
     case "round":
+      if (reason?.startsWith("secret_detected:")) return `returned:round:${reason}`;
       // What follows the colon can be file or check names from the code host.
       return returnReason("round", reason?.split(":").slice(0, 1));
     case "unknown":
@@ -164,17 +191,25 @@ function returnedFor(
 export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promise<(itemId: ItemId) => Outside> {
   const [effects, waiting] = [await read.itemEffects(itemIds), await read.waitingForSlot(itemIds)];
   const missing = await read.missingWorkflows(itemIds);
+  const still = await read.standstills(itemIds);
   const repairs = await read.repairWaits(itemIds);
   const returns = await read.lastReturns(itemIds);
   return (itemId) => {
     const last = returns.get(itemId);
     const failedCheck = last && readFailedCheck(last.operation, last.body.dispatchAttemptId);
+    const number = last?.body.number;
+    const repairRound =
+      last?.kind !== "unknown" && typeof number === "number" && Number.isSafeInteger(number) && number > 0
+        ? number
+        : undefined;
     return {
       workflowMissing: missing.has(itemId),
+      standstill: still.get(itemId),
       repair: repairs.get(itemId),
       change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
       waitsForSlot: waiting.has(itemId),
-      returned: last && returnedFor(last, failedCheck),
+      returned: last && returnedFor(last, failedCheck, repairRound),
+      ...(repairRound !== undefined && { repairRound }),
       failedCheck,
     };
   };
@@ -186,20 +221,23 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
  */
 function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Parameters<Handler>[5]) {
   const isOwnerLogin = !isChat(caller) && caller.verifiedOwnerChannel && isOwner(context);
-  return async (reason: WorkReason, { returned, failedCheck: check }: Outside): Promise<WorkReason> => {
+  return async (reason: WorkReason, { returned, repairRound, failedCheck: check }: Outside): Promise<WorkReason> => {
     const { endReason } = reason;
+    const held = endReason?.match(/^((?:returned:round:|round_retry:[0-9]+:)?secret_detected:[^:]+):(.+)$/);
+    if (held?.[1] && held[2] && (!isOwnerLogin || !(await clean?.(held[2].replaceAll("~", "/")))))
+      return { ...reason, endReason: held[1] };
     if (!check?.names.length || !returned || !endReason?.endsWith(returned)) return reason;
     if (!(isOwnerLogin || check.isPublic) || !(await clean?.([check.names, check.hostNames]))) return reason;
     return {
       ...reason,
-      endReason: endReason.slice(0, -returned.length) + returnReason(checkKind(check), check.names),
+      endReason: endReason.slice(0, -returned.length) + returnReason(checkKind(check), check.names, repairRound),
     };
   };
 }
 
 function retryReason(reason: string, returned: string | undefined): string {
   // The round ended with this very return, whose code says more.
-  if (reason === "sent_back" && returned) return returned;
+  if ((reason === "sent_back" || reason === "review_objection") && returned) return returned;
   // What follows the colon here are file or check names from the code host.
   const [code = reason, ...names] = reason.split(":");
   return names.length && (code === "base_clash" || code === "ci_failed") ? returnReason("round", [code]) : reason;
@@ -236,11 +274,14 @@ export function progressOf(
   { projectId }: ProjectContext,
   itemId: ItemId,
   { item, runs }: Work,
-  { change, waitsForSlot, workflowMissing, repair }: Outside,
+  { change, waitsForSlot, workflowMissing, standstill, repair }: Outside,
 ): WorkProgress {
   const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
-  const waitsFor = workflowMissing
+  const stuck = workflowMissing
     ? { kind: "workflow_missing" }
+    : standstill && item?.status === "running" && { kind: "standstill", reason: standstill };
+  const waitsFor = stuck
+    ? stuck
     : !item || OVER.includes(item.status)
       ? undefined
       : repair
@@ -294,8 +335,19 @@ export function workNotMoving(context: ProjectContext, now: number) {
   });
 }
 
-const PAGE_SIZE = 25;
-/** The cursor is the page's last item. A start is never deleted and its place never changes, so it stays good. */
+function takeoverActor(item?: Work["item"] | null): TakeoverActor | undefined {
+  if (!item?.takenOverAt) return undefined;
+  return item.takeoverAgent ? { kind: "agent", name: item.takeoverAgent } : { kind: "owner" };
+}
+
+function takeoverSource(work: Work) {
+  return work.item?.takenOverAt && !work.item.takeoverResolution ? work.intake?.record.sourceObject : undefined;
+}
+
+// Both published work-list response schemas cap items at 100.
+const WORK_LIST_MAX_ROWS = 100;
+
+/** The final ended row supplies the cursor, which stays valid as work changes state. */
 const cursorOf = (itemId: string) => Buffer.from(itemId).toString("base64url");
 
 /** One page of the project's items, each as its own reads tell it. */
@@ -305,14 +357,21 @@ async function listOf(
   limit: number,
   includeTicketUrls: boolean,
   named: ReturnType<typeof checkNaming>,
-): Promise<WorkListWithTicketUrls> {
-  const { page, outside } = await readTogether(context, async (read) => {
+) {
+  const { page, outside, sources, openCount, openShown, actors } = await readTogether(context, async (read) => {
     const after = cursor === undefined ? null : Buffer.from(cursor, "base64url").toString();
     // Decoding skips what is no Base64, so only the exact text of a cursor counts.
     if (after !== null && !(cursorOf(after) === cursor && validateItemId(after) && (await read.intake(after))))
       throw new OperationProblem("invalid_request");
-    const found = await read.startedWork(after, limit + 1);
-    const rows = found.slice(0, limit);
+    const openIds = (await read.openIntakes()).map(({ itemId }) => itemId);
+    const openCount = after === null ? openIds.length : 0;
+    // Keep an ended row available for the cursor even when open rows fill the response.
+    const endedLimit = Math.max(1, limit - openCount);
+    const found = await read.startedWork(after, endedLimit + 1, { ids: openIds, include: false });
+    const ended = found.slice(0, endedLimit);
+    const openLimit = Math.min(openCount, WORK_LIST_MAX_ROWS - ended.length);
+    const open = openLimit ? await read.startedWork(null, openLimit, { ids: openIds, include: true }) : [];
+    const rows = [...open, ...ended];
     const outside = await outsideOf(
       read,
       rows.map(({ itemId }) => itemId),
@@ -327,17 +386,25 @@ async function listOf(
         progress: progressOf(context, itemId, work, outside(itemId)),
       };
     });
-    const last = items.at(-1)?.status.itemId;
+    const last = ended.at(-1)?.itemId;
     const page: WorkListWithTicketUrls = {
       projectId: context.projectId,
       items,
-      ...(found.length > limit && last !== undefined && { next: cursorOf(last) }),
+      ...(found.length > endedLimit && last !== undefined && { next: cursorOf(last) }),
     };
-    return { page, outside };
+    return {
+      page,
+      outside,
+      openCount,
+      openShown: open.length,
+      sources: rows.map(({ work }) => takeoverSource(work)),
+      actors: rows.map(({ work }) => takeoverActor(work.item)),
+    };
   });
   const items: WorkListWithTicketUrls["items"][number][] = [];
   for (const row of page.items) items.push({ ...row, reason: await named(row.reason, outside(row.status.itemId)) });
-  return { ...page, items };
+  const openCounts = openShown < openCount ? `${openShown}/${openCount}` : String(openCount);
+  return { body: { ...page, items }, sources, openCounts, actors };
 }
 
 /** The latest review counts after its run completes and the item proceeds or delivers its research report. */
@@ -414,17 +481,93 @@ function shown({
   };
 }
 
-/** Read items, control active work and record an owner's takeover after work ends. */
+async function takeoverFolders(
+  data: string,
+  projectId: string,
+  runs: Awaited<ReturnType<Reads["workRuns"]>>,
+  until: string,
+): Promise<TakeoverDetails["folders"]> {
+  const kept = await parkedFolders(join(data, "projects", projectId, "runs"));
+  const root = join(data, projectId, "host");
+  const folders: TakeoverDetails["folders"][number][] = [];
+  for (const { runId, program, part } of runs) {
+    for (const path of kept.get(runId) ?? []) {
+      if (part === "worked" && (program === "claude" || program === "codex")) {
+        const id = await savedConversationId(root, runId, path);
+        if (id && formats.uuid(id)) {
+          folders.push({
+            path,
+            until,
+            conversation: { program, id },
+            resumeCommand: resumeTakenOverConversation(path, program, id),
+          });
+          continue;
+        }
+      }
+      folders.push({ path, until });
+    }
+  }
+  return folders;
+}
+
+async function keptBranch(folders: TakeoverDetails["folders"]) {
+  const branches = new Set<string>();
+  for (const { path } of folders) {
+    const git = join(path, ".git");
+    if (!(await lstat(git).catch(() => undefined))?.isDirectory()) continue;
+    const head = await openFile(
+      join(git, "HEAD"),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    ).catch(() => undefined);
+    if (!head) continue;
+    try {
+      const stat = await head.stat();
+      if (!stat.isFile() || stat.size > 1024) continue;
+      const bytes = Buffer.alloc(1025);
+      const { bytesRead } = await head.read(bytes);
+      if (bytesRead !== stat.size) continue;
+      const contents = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead));
+      const branch = /^ref: refs\/heads\/([^\s\p{Cc}\p{Cf}]+)\n$/u.exec(contents)?.[1];
+      if (branch) branches.add(branch);
+    } catch {
+      // An unreadable HEAD cannot identify the branch.
+    } finally {
+      await head.close();
+    }
+  }
+  return branches.size === 1 ? ([...branches][0] ?? null) : null;
+}
+
+/** Read items, control active work and record takeover after work ends. */
 export function workBindings(
   db: Repositories,
   servingBuild: string,
   live?: Parameters<typeof readAgentStatus>[2],
   host?: { data: string; ownsInstance: (caller: ClientPrincipal) => Promise<boolean> },
+  takeoverStatus?: (
+    context: ProjectContext,
+  ) => Promise<((instance: string, id: string) => TrackerStatus | undefined) | undefined>,
 ): readonly Binding[] {
+  async function trackerHeader(context: ProjectContext, sources: readonly ReturnType<typeof takeoverSource>[]) {
+    if (!takeoverStatus || !sources.some(Boolean)) return undefined;
+    const readStatus = await takeoverStatus(context).catch(() => undefined);
+    if (!readStatus) return undefined;
+    const rows = sources.map((ref) => {
+      const status = ref && readStatus(ref.connectorInstanceId, ref.sourceObjectId);
+      return status ? [status.state, status.readAt] : null;
+    });
+    return rows.some(Boolean) ? JSON.stringify(rows) : undefined;
+  }
+
   async function publicationWait(progress: WorkProgress) {
-    if (!host || progress.waitsFor?.kind === "workflow_missing") return progress;
+    if (!host || progress.waitsFor?.kind === "workflow_missing" || progress.waitsFor?.kind === "standstill")
+      return progress;
     const plan = await planProgress(host.data, progress.projectId, progress.itemId);
     return plan?.waitsFor ? { ...progress, waitsFor: plan.waitsFor } : progress;
+  }
+
+  function canReadReports(caller: ClientPrincipal, context: ProjectContext) {
+    return isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context));
   }
 
   async function withReports(
@@ -432,12 +575,25 @@ export function workBindings(
     context: ProjectContext,
     body: WorkStatus | WorkListWithTicketUrls,
     clean: Parameters<Handler>[5],
+    trackerStatus?: string,
+    openCounts?: string,
+    actors?: readonly (TakeoverActor | undefined)[],
   ) {
-    if (!live) return body;
+    const headers =
+      trackerStatus || openCounts !== undefined || actors?.some(Boolean)
+        ? {
+            ...(trackerStatus && { [TRACKER_STATUS_HEADER]: trackerStatus }),
+            ...(actors?.some(Boolean) && { [TAKEOVER_ACTORS_HEADER]: JSON.stringify(actors) }),
+            ...(openCounts !== undefined && { [WORK_LIST_OPEN_COUNT_HEADER]: openCounts }),
+            "cache-control": "no-store",
+          }
+        : undefined;
+    if (!live) return headers ? new JsonWithHeaders(body, headers) : body;
     const buffers = live;
-    const scan = isChat(caller) || (caller.verifiedOwnerChannel && isOwner(context)) ? clean : undefined;
+    const scan = canReadReports(caller, context) ? clean : undefined;
     const reports: AgentReport[] = [];
     let bytes = 2;
+    for (const [name, value] of Object.entries(headers ?? {})) bytes += name.length + value.length + 4;
     let changed = false;
 
     async function observe(status: WorkStatus): Promise<WorkStatus> {
@@ -482,8 +638,9 @@ export function workBindings(
       for (const row of body.items) items.push({ ...row, status: await observe(row.status) });
       result = { ...body, items };
     } else result = await observe(body);
-    if (!changed && !reports.length) return body;
+    if (!changed && !reports.length && !headers) return body;
     return new JsonWithHeaders(result, {
+      ...headers,
       ...(reports.length && { [AGENT_REPORTS_HEADER]: JSON.stringify(reports) }),
       "cache-control": "no-store",
     });
@@ -502,12 +659,30 @@ export function workBindings(
         const work = await reads.work(id);
         if (!work) return undefined;
         const outside = (await outsideOf(reads, [id]))(id);
-        return { body: answer(context, id, work, outside), outside };
+        return {
+          body: answer(context, id, work, outside),
+          outside,
+          source: takeoverSource(work),
+          actor: takeoverActor(work.item),
+        };
       });
       if (!found) return undefined;
-      const { body, outside } = found;
-      if ("tasks" in body) return withReports(caller, context, body, clean);
-      if ("endReason" in body) return checkNaming(caller, context, clean)(body, outside);
+      const { body, outside, source, actor } = found;
+      if ("tasks" in body)
+        return withReports(caller, context, body, clean, await trackerHeader(context, [source]), undefined, [actor]);
+      if ("endReason" in body) {
+        if (body.endReason === "environment_refused" && host && canReadReports(caller, context)) {
+          const root = join(host.data, context.projectId, "host");
+          const failure = await environmentFailure(root, id).catch(() => undefined);
+          if (failure && Buffer.byteLength(failure) <= (MAX_REPORTS_BYTES * 3) / 4 && (await clean?.(failure))) {
+            return new JsonWithHeaders(body, {
+              [ENVIRONMENT_FAILURE_HEADER]: Buffer.from(failure).toString("base64"),
+              "cache-control": "no-store",
+            });
+          }
+        }
+        return checkNaming(caller, context, clean)(body, outside);
+      }
       return after ? after(body) : body;
     };
 
@@ -562,11 +737,25 @@ export function workBindings(
       const context = await open(db, caller, projectId);
       if (!context) return undefined;
       const named = checkNaming(caller, context, clean);
-      const body = await listOf(context, input.cursor, input.limit ?? PAGE_SIZE, includeTicketUrls, named);
+      const { body, sources, openCounts, actors } = await listOf(
+        context,
+        input.cursor,
+        input.limit ?? WORK_LIST_PAGE_SIZE,
+        includeTicketUrls,
+        named,
+      );
       const items = await Promise.all(
         body.items.map(async (row) => ({ ...row, progress: await publicationWait(row.progress) })),
       );
-      return withReports(caller, context, { ...body, items }, clean);
+      return withReports(
+        caller,
+        context,
+        { ...body, items },
+        clean,
+        await trackerHeader(context, sources),
+        openCounts,
+        actors,
+      );
     };
 
   return [
@@ -621,26 +810,62 @@ export function workBindings(
     ["CancelWork", control("CancelWork", "cancel")],
     [
       "TakeOverWork",
-      async (caller, input, { projectId, id }, _stepUp, check, clean) => {
-        const context = await openForOwner(db, caller, projectId);
+      async (caller, input, { projectId, id }, _stepUp, check, clean, checkLogin) => {
+        const delegated = caller.origin === "takeover";
+        const context = await (delegated ? open : openForOwner)(db, caller, projectId);
         if (!context || !validateItemId(id) || !(await readWork(context, id))) return undefined;
         const command = readCommand(input);
         if (command.expectedRevision !== undefined || !validateTakeOverWork(command.payload))
           throw new OperationProblem("invalid_request");
         await check?.();
+        const checkGrant = delegated ? checkLogin : undefined;
+        await checkGrant?.();
         const receipt = await storeCommand(
-          takeOverWork(context, commandRequest("TakeOverWork", id, command, {}, servingBuild)),
+          takeOverWork(context, commandRequest("TakeOverWork", id, command, {}, servingBuild), undefined, checkGrant),
         );
-        if (!host || receipt.disposition !== "applied" || !(await host.ownsInstance(caller))) return receipt;
-        const [item, runs] = await readTogether(context, (read) => Promise.all([read.item(id), read.workRuns(id)]));
-        if (item?.status !== "cancelled" || !item.takenOverAt) return receipt;
-        const until = Date.parse(item.takenOverAt) + CANCELLED_WORK_MS;
-        if (until <= Date.now()) return receipt;
-        const kept = await parkedFolders(join(host.data, "projects", context.projectId, "runs"));
-        const paths = runs.flatMap(({ runId }) => kept.get(runId) ?? []);
-        if (!paths.length) return receipt;
-        const header = [new Date(until).toISOString(), ...paths.map(encodeURIComponent)].join(",");
-        if (header.length > MAX_REPORTS_BYTES || !(await clean?.(paths)))
+        if (receipt.disposition !== "applied" || (!delegated && (!host || !(await host.ownsInstance(caller)))))
+          return receipt;
+        const [item, runs, changes] = await readTogether(context, (read) =>
+          Promise.all([read.item(id), read.workRuns(id), delegated ? read.itemEffects([id]) : undefined]),
+        );
+        const actor = takeoverActor(item);
+        if (!item?.takenOverAt || !actor) return receipt;
+        const until = new Date(Date.parse(item.takenOverAt) + CANCELLED_WORK_MS).toISOString();
+        const folders =
+          host && item.status === "cancelled" && Date.parse(until) > Date.now()
+            ? await takeoverFolders(host.data, context.projectId, runs, until)
+            : [];
+        if (delegated) {
+          const change = changes?.has(id) ? readChange(changes.get(id)) : undefined;
+          const pull = change?.pullRequest;
+          const details: TakeoverDetails = {
+            actor,
+            at: item.takenOverAt,
+            branch: change?.branch ?? (await keptBranch(folders)),
+            pullRequest: pull?.variant === "known" ? shown(pull) : { variant: pull?.variant ?? "none" },
+            review:
+              (await reviewOf(
+                context,
+                id,
+                clean,
+                host ? (await planProgress(host.data, context.projectId, id))?.reviewDigest : undefined,
+              )) ?? null,
+            folders,
+          };
+          if (folders.some(({ path }) => /[\p{Cc}\p{Cf}]/u.test(path)) || !(await clean?.(details)))
+            throw new OperationProblem("POLICY_STORE_UNAVAILABLE", TAKEOVER_DETAILS_UNAVAILABLE);
+          await checkGrant?.();
+          return new JsonWithHeaders({ receipt, handoff: details }, { "cache-control": "no-store" });
+        }
+        if (!folders.length) return receipt;
+        const entries = folders.flatMap(({ path, conversation }) =>
+          conversation ? [path, `${conversation.program}:${conversation.id}`] : [path],
+        );
+        const header = [
+          until,
+          ...entries.map((entry) => (entry.startsWith("/") ? encodeURIComponent(entry) : entry)),
+        ].join(",");
+        if (header.length > MAX_REPORTS_BYTES || !(await clean?.(entries)))
           throw new OperationProblem(
             "POLICY_STORE_UNAVAILABLE",
             "Taken over, but the kept folder paths could not be returned.",

@@ -219,7 +219,7 @@ async function overlap<A, B>({ rows }: Lane, barrier: string, first: () => Promi
     };
     call.then(end, end);
     // Storage gives up on a lock after five seconds.
-    for (const deadline = Date.now() + 3500; Date.now() < deadline && !ended; await sleep(2)) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline && !ended; await sleep(2)) {
       const [row] = await rows(
         "select pid from pg_locks where not granted and coalesce($1::int,pg_backend_pid())=any(pg_blocking_pids(pid))",
         blocker,

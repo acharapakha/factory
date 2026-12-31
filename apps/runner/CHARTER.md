@@ -6,6 +6,7 @@ imports:
   [
     connector-artifacts-fs,
     connector-container-docker,
+    connector-machine-seatbelt,
     connector-providers,
     connector-runtime-agy,
     connector-runtime-claude,
@@ -13,6 +14,7 @@ imports:
     connector-workspace-clone,
     contracts,
     feature-messaging,
+    feature-projects,
     feature-session,
     kernel,
     platform-otel,
@@ -41,8 +43,37 @@ Owns host-runner process startup, the check of its environment, and binding host
 - **Environment:** the runner starts only when every variable is on its allowlist: the settings above and what a plain login shell sets. Any other name is refused and named, never its value. Start it with a clean environment (`env -i`). A package-manager script adds variables of its own, so there is no `start` script.
 - **Activities:** each project has its own session host and registers its activities only in that project's namespace. A host that cannot recover is named and left out. The ready line lists only the projects being served. The runner refuses to start when an activity that the contracts place on a host has no answer.
 - **Project settings.** For separate hosts, `FACTORY_PROJECT_HOSTS` is a JSON object with exactly the UUIDs in `FACTORY_PROJECTS`. Each entry supplies `profiles` and `allowedHosts` in place of the shared profile and host variables. It refuses `FACTORY_HELPERS`, which counts for one project. With several projects, hosts in the shared `FACTORY_ALLOWED_HOSTS` are refused. If one project has no available profile, other projects can still register.
+- **Project environment.** The runner reads `FACTORY_ENVIRONMENT` for one project or `environment` in each project host.
+  It uses the projects host entry for validation and proposals.
+  Before admission it builds from the fetched target and keeps a private image pin by item for every session and reproduction.
+  For a failed build it checks the step, last lines and any advice about unlisted hosts before logging or keeping them for the ticket.
+  With `environment.tools` and no matching approval, the first start asks a host model without tools, builds the proposed instructions and refuses admission.
+  The build uses `command -v` for names supplied by the model and for project commands, including absolute paths but skipping checkout-relative paths.
+  The proposal lists the programs found and asks the owner to read the lines before approving because the lookup checks neither versions nor completeness.
+  Each of up to three attempts uses the same isolated build network and scans model inputs and outputs.
+  The private project file `host/setup.dockerfile` holds the successful proposal until approval, replacement or removal.
+  See [setup from a description](../../packages/features/projects/setup.md).
+  See [the admission paths](../../packages/features/session/environment.md).
+- **Machine commands.** Project validation still refuses `environment.run: machine`.
+  For a machine host the runner checks Seatbelt and process cleanup, then reads the local proxy port from the absolute path in `FACTORY_PROXY_PORT_FILE`.
+  It passes the session host a machine sandbox with a filtered tool search path and a private folder under each attempt's scratch folder.
+  Beside the system folders of the connector, commands read only Homebrew under `/opt/homebrew` and `/usr/local` without its `etc` and `var`, and what `environment.readable` names.
+  Homebrew's parts are a fixed list and a part that is a link stays closed.
+  A named path is refused at start when it is missing, holds the home folder, or overlaps the factory's folders or the user's `.ssh`, `.claude`, `.codex`, `.gemini` or `.factory`.
+  The project file can't set `environment.readable` yet; that comes with the other machine settings.
+  The command `PATH` keeps the readable entries of the runner's `PATH`.
+  For each program in another entry a stand-in at the end of `PATH` fails with a sentence that says what to name.
+  A recovery reader requires the parked workspace itself to be a directory and refuses a symbolic link in its place.
+  Test reproduction runs there too: the checkout is read-only, the run writes only its temporary folder and has no way out.
+  Each kind of run has its own switch for the ports of test servers, on for test reproduction and off for writers and recovery readers.
+  A run with the switch says at its start that programs listening on a port from 49152 up can be reached.
+  One command before the test measures the start-up of the sandbox, which is added to the test's time limit, and names the node that both runs must share.
+  The launcher refuses a machine project when a port of the factory, set or published by a running stack, is that high or not fixed.
+  The writer and each recovery reader have separate process markers so a restarted runner can end them before removing their files.
 - **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
   A new sandbox reads its `allowedHosts`, or uses the legacy environment fallback if the field is absent.
+  It reads the optional `npmRegistry` grant for container runs and builds from the same owner file.
+  It publishes only the registry settings and the credential reference to the proxy.
   An unreadable policy fails sandbox preparation with a fixed message.
   Each existing sandbox keeps its own grants.
 - **Skills.** A session gets the files of its skills from `platform-skills`, by name and pinned digest.
@@ -60,7 +91,7 @@ Owns host-runner process startup, the check of its environment, and binding host
   If the adapter version matches the release, its configuration digest must match too.
   With a different shipped adapter version, the host uses the freshly checked configuration for the same model and effort.
   The runner does not poll while idle, so a ticket can be admitted before the host detects a CLI self-update.
-- **Round design.** The host sends scanned split follow-ups to the API through the runner's private loopback connection.
+- **Round design.** The host sends scanned scope decisions and split follow-ups to the API through the runner's private loopback connection.
 - **Look before review.** For each look the session host draws one provider from the project's profiles with a configured program and short-question support.
   If there is no such provider, it skips the look.
   If the question fails, the host reports `lean_look_failed` and review continues.
@@ -70,6 +101,9 @@ Owns host-runner process startup, the check of its environment, and binding host
   The runner applies comparison orders only to that inventory's runner instance.
   A live turn enters ordinary loss recovery, and a closed workflow's host cleanup uses the same workspace preservation as teardown.
 - **Observation.** Each project has a separate worker that sends mapped activity to the API at most four times a second and a heartbeat every two seconds in silence. Only after the host checks the full text so far with both scanners does the worker receive a separate live message for the owner. It keeps up to 200 unsent rows and sends final timing separately. A slow or unreachable API loses observations after one second. The turn never waits for them.
+- The observer also receives the latest workspace command and output lines after both host scans.
+  It sends these replaceable snapshots on the private output channel.
+  The runner keeps no command history.
 - **Tracing.** Tracing is off by default. Set `FACTORY_TELEMETRY=true` at local launch to give the runner `FACTORY_WORKFLOW_BUILD` and `FACTORY_OTLP_TRACES_URL` (the loopback HTTP endpoint of the trace gate). A separate worker sends only turn identities, provider and known model aliases. It uses the pinned scanner and holds the protected values for exact matching. Invalid settings, a failed worker or a full queue disable tracing. Shutdown allows a short flush.
 - **Values no output may contain:** the run's token and its digest, the runner's key and every known provider account address. A sandbox gets no secret, so there is none to read or to look for. The general scanner looks for the rest.
 - When every worker is connected, the process prints `Runner ready for <project IDs> on host <host ID>`. Open work can proceed immediately. The runner reports confirmation separately for each project.

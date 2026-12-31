@@ -52,15 +52,21 @@ export function readRoundRetry({ endReason }: Partial<Reason>) {
 type ReturnKind = "queue_check" | "check" | "unnamed_check" | "review" | "person" | "program" | "round" | "unknown";
 
 /** Why an open item went back travels in the same code. It leaves room for the time of a retry. */
-export function returnReason(kind: ReturnKind, details: readonly string[] = []): string {
+export function returnReason(kind: ReturnKind, details: readonly string[] = [], repairRound?: number): string {
   const kept = [...details];
   while (kept.length > 1 && kept.join(":").length > 80) kept.pop();
-  return ["returned", kind, ...kept].join(":").slice(0, 100);
+  const code = repairRound === undefined ? kind : `repair-${repairRound}-${kind}`;
+  return ["returned", code, ...kept].join(":").slice(0, 100);
+}
+
+function numberedReturn(code: string | undefined) {
+  return /^returned:repair-([1-9]\d{0,15})-([a-z_]+)(?=:|$)/.exec(code ?? "");
 }
 
 /** One sentence, or undefined for a code that says nothing about a return. */
 function returnText(code: string | undefined): string | undefined {
-  const [prefix, kind, ...details] = code?.split(":") ?? [];
+  const [prefix, rawKind, ...details] = code?.split(":") ?? [];
+  const kind = numberedReturn(code)?.[2] ?? rawKind;
   if (prefix !== "returned") return undefined;
   const { returned } = words.status;
   const names = details.join(", ") || returned.noName;
@@ -84,6 +90,7 @@ function returnText(code: string | undefined): string | undefined {
     case "round": {
       // What follows the first sentence speaks of an item that has ended.
       const reason = details.join(":");
+      if (reason.startsWith("secret_detected:")) return reasonText(reason);
       const [first = reason] = reasonText(reason).split(/\.? \(|\. /);
       return fill(returned.round, { reason: first === reason ? reason : `${first} (${reason})` });
     }
@@ -297,13 +304,23 @@ export function notMovingLine({ since, waitingFor }: { since: string; waitingFor
 }
 
 /**
- * What happens now, and what comes next or who has to act, at the given time in milliseconds. While an item that went
- * back goes on, `now` ends with the reason.
+ * What happens now, and what comes next or who has to act, at the given time in milliseconds.
+ * On a return, put the item's stage and reason ahead of the current turn.
  */
 export function statusSentence(facts: Facts, at: number): Sentence {
   const sentence = present(facts, at);
-  const returned = returnText(facts.reason.endReason);
-  return returned ? { ...sentence, now: `${sentence.now} ${returned}` } : sentence;
+  const retry = facts.work.status === "running" ? readRoundRetry(facts.reason) : undefined;
+  const code = retry?.reason ?? facts.reason.endReason;
+  const returned = returnText(code);
+  const number = numberedReturn(code)?.[1];
+  if (!returned && !retry) return sentence;
+  const stage = facts.work.stage?.stageId;
+  const context = [
+    stage && fill(words.status.repairStage, { stage }),
+    number && fill(words.status.repairRound, { number }),
+    !retry && returned,
+  ].filter(Boolean);
+  return { ...sentence, now: [...context, sentence.now].join(" ") };
 }
 
 function present(facts: Facts, at: number): Sentence {
@@ -315,6 +332,14 @@ function present(facts: Facts, at: number): Sentence {
   if (status === "taken_over") return { now: now.takenOver, next: next.takenOver };
   if (progress.waitsFor?.kind === "workflow_missing")
     return { now: reasonText("workflow_missing"), next: next.workflowMissing, action: "workflow_missing" };
+  if (progress.waitsFor?.kind === "standstill" && status !== "stopping") {
+    const { reason } = progress.waitsFor;
+    if (reason === "review") return { now: now.standstillReview, next: next.standstillLost, action: "cancel" };
+    if (reason === "restart") return { now: now.standstillRestart, next: next.standstillAnswer };
+    if (reason === "answer") return { now: now.standstillAnswer, next: next.standstillAnswer };
+    if (reason === "lost") return { now: now.standstillLost, next: next.standstillLost, action: "cancel" };
+    return { now: now.standstillUnknown, next: next.standstillUnknown, action: "cancel" };
+  }
   if (status === "running" && progress.waitsFor?.kind === "plan_publication") {
     const match = progress.waitsFor.reason?.match(/^(\d+):(\d+):(retry|search|repair|confirm_absent):([a-z0-9-]*)$/);
     if (match) {

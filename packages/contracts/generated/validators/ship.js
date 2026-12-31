@@ -12778,7 +12778,10 @@ const schema151 = {
       required: ["variant", "reason"],
       properties: {
         variant: { const: "refused" },
-        reason: { type: "string", enum: ["ineligible", "draining", "update_waiting", "evidence_changed", "unproved"] },
+        reason: {
+          type: "string",
+          enum: ["ineligible", "admission_closed", "draining", "update_waiting", "evidence_changed", "unproved"],
+        },
       },
     },
   ],
@@ -13002,6 +13005,7 @@ function validate63(
             if (
               !(
                 data3 === "ineligible" ||
+                data3 === "admission_closed" ||
                 data3 === "draining" ||
                 data3 === "update_waiting" ||
                 data3 === "evidence_changed" ||

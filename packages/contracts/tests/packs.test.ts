@@ -635,7 +635,7 @@ describe("packs", () => {
         expect(res.out, `${mode} ${name}: ${res.out}`).toMatch(new RegExp(`^packs ${rule} `));
       }
     }
-  }, 30_000);
+  });
 
   // Why: cross-field pack checks permit wider role access, relaxed tainted-CI presets or higher loop caps;
   // pinning the real core pack's roles, presets and incident edges catches drift in committed YAML data.

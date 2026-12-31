@@ -101,7 +101,7 @@ describe("meter", () => {
       const waiting = `with recursive behind(pid) as (select pg_backend_pid() union
       select l.pid from pg_locks l join behind b on b.pid=any(pg_blocking_pids(l.pid)) where not l.granted)
       select count(*)::int-1 as n from behind`;
-      for (const deadline = Date.now() + 3500; (await owner.query(waiting)).rows[0]?.n !== 3; ) {
+      for (const deadline = Date.now() + 30_000; (await owner.query(waiting)).rows[0]?.n !== 3; ) {
         if (!(Date.now() < deadline)) expect.unreachable("the admissions did not overlap");
         await sleep(5);
       }

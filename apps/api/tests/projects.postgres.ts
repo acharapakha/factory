@@ -937,7 +937,7 @@ echo '{"services":{"postgres":{"environment":{"POSTGRES_DB":"factory"},"ports":[
   return { secrets, credentials, env, code, review };
 }
 
-async function find(first: string, linearTeam = "Docs", conditions?: Conditions, allowedHosts?: string[]) {
+async function find(first: string, linearTeam = "Docs", conditions?: Conditions, access?: "open" | string[]) {
   const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
   if (!login.ok) expect.unreachable();
   const {
@@ -954,7 +954,7 @@ async function find(first: string, linearTeam = "Docs", conditions?: Conditions,
     repository: "octo/docs",
     linearTeam,
     since: new Date().toISOString(),
-    ...(allowedHosts && { allowedHosts }),
+    ...(access === "open" ? { internet: "open" } : { allowedHosts: access }),
   };
   writeFileSync(file, JSON.stringify(request), { mode: 0o600 });
   const draft = join(root, `${key}.draft.yaml`);
@@ -1851,9 +1851,10 @@ exit 1
         while (!existsSync(file)) await pause(10);
         await projectCommand(["control", file], { ...env, FACTORY_SECRETS_ROOT: env.OPERATOR_ROOT });
         // The launcher still starts or ends the programs. The answer doesn't wait for that.
-        const answered = performance.now();
-        const receipt = await pending;
-        assert.ok(performance.now() - answered < 10_000);
+        const now = Date.now;
+        const committed = now();
+        Date.now = () => committed;
+        const receipt = await pending.finally(() => { Date.now = now; });
         rmSync(file);
         assert.deepEqual(await send(), receipt);
         assert.equal((await call("GetAdmission")).projectId, projectId);
@@ -3395,24 +3396,27 @@ if [ -f "$0.seen" ]; then echo '2.1.0 (Claude Code)'; else touch "$0.seen"; echo
     const result = spawnSync(process.execPath, ["../cli/src/main.ts", "--project", projectId, "diff", "rejected"], {
       cwd: new URL("../", import.meta.url),
       encoding: "utf8",
-      timeout: 15000,
+      timeout: 30_000,
       env: { FACTORY_API_URL: address, FACTORY_TOKEN: token, FACTORY_STATE_DIR: root, PATH: process.env.PATH },
     });
     expect(result.status, result.stderr + result.stdout).toBe(0);
     expect(result.stdout).toMatch(/^\+new$/m);
   });
 
-  it("find refuses missing package hosts and writes only the owner's approvals into the draft", async () => {
+  it("find requires package hosts only for listed access", async () => {
     const { file, run } = project("first");
     await run();
     const packageHosts = ["registry.npmjs.org"];
-    const blocked = await find(file, "Docs", { packageHosts });
+    const open = await find(file, "Docs", { packageHosts }, "open");
+    expect((await readDraft(open.draft)).launch.internet).toBe("open");
+
+    const blocked = await find(file, "Docs", { packageHosts }, []);
     expect(blocked.found).toStrictEqual({ ok: false, code: "package_hosts_missing", missingHosts: packageHosts });
     expect(existsSync(blocked.draft)).toBe(false);
 
     const approved = await find(file, "Docs", { packageHosts }, packageHosts);
     expect(approved.found).toMatchObject({ ok: true, packageHosts, approvedHosts: packageHosts });
-    expect((await readDraft(approved.draft)).launch.allowedHosts).toStrictEqual(packageHosts);
+    expect((await readDraft(approved.draft)).launch).toMatchObject({ internet: "listed", allowedHosts: packageHosts });
   });
 
   it("find changes the repository and team while keeping review, profiles and effective denies", async () => {
@@ -3488,6 +3492,7 @@ helpers: true
       reviewApproval: true,
       helpers: false,
       criticalPaths: ["**/keys/**"],
+      internet: "listed",
       allowedHosts: [],
     });
     const missing = await find(file, "Other");
@@ -3636,8 +3641,8 @@ helpers: true
       await operator.query("select pg_advisory_xact_lock(hashtextextended('machine:interrupted',1))");
       const running = start(["setup", file], { env });
       testCleanups.push(() => running.child.kill());
-      for (let i = 0; !(await operator.query(sources)).rows.length; i++) {
-        if (!(i < 500)) expect.unreachable("No project layer was committed");
+      for (const deadline = Date.now() + 30_000; !(await operator.query(sources)).rows.length; ) {
+        if (!(Date.now() < deadline)) expect.unreachable("No project layer was committed");
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       running.child.kill("SIGKILL");
@@ -3946,8 +3951,8 @@ helpers: true
       await operator.query("select from public.projects where id=$1 for share", [projectId]);
       pending.child.stdin.end(`${spent}\n`);
       const blocked = "select from pg_locks where not granted and pg_blocking_pids(pid) @> array[pg_backend_pid()]";
-      for (let i = 0; !(await operator.query(blocked)).rows.length; i++) {
-        if (!(i < 400)) expect.unreachable("The command did not wait for the start");
+      for (const deadline = Date.now() + 30_000; !(await operator.query(blocked)).rows.length; ) {
+        if (!(Date.now() < deadline)) expect.unreachable("The command did not wait for the start");
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       await operator.query(

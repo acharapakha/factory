@@ -1,12 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { ApiError, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
+import { setTimeout as pause } from "node:timers/promises";
+import { ApiError, type CallOptions, type StepUpOptions } from "@acharapakha/factory-contracts/sdk";
 import {
   commandLine,
   deliveryLine,
+  failedCheckText,
   missingWorkflowCommand,
   notMoving,
   PROGRAM,
+  quoted,
   readRoundRetry,
+  reasonText,
+  resumeTakenOverConversation,
+  TAKEOVER_DETAILS_UNAVAILABLE,
+  TAKEOVER_GRANT,
+  type TakeoverActor,
+  type TakeoverDetails,
+  type TrackerStatus,
 } from "@acharapakha/factory-contracts/words";
 import { type Approval, approvalCard, mergeOnly } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
@@ -18,10 +28,10 @@ import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
 import { ID } from "./receipt-store.ts";
 import { directionVerb, resultVerb } from "./result.ts";
-import type { Review } from "./review-text.ts";
+import { type Review, reviewLines } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { statusCosts } from "./spend-text.ts";
-import { type Progress, type Reason, type Usage, workText } from "./status-text.ts";
+import { endWord, type Progress, type Reason, type Usage, withTrackerStatus, workText } from "./status-text.ts";
 import { stepsVerb, stepText } from "./steps.ts";
 import { suggestionsVerb } from "./suggestions.ts";
 import { answerVerb, steerVerb, talkVerb } from "./talk.ts";
@@ -412,8 +422,23 @@ function readStatus(
 ): Promise<Outcome> {
   return commands.read(project, ["GetWorkStatus"], async (scope, call) => {
     const { client, operations } = scope;
-    let work = await client.getWorkStatus(id, call);
+    async function readWork() {
+      let observation: TrackerStatus | undefined;
+      let actor: TakeoverActor | undefined;
+      const work = await client.getWorkStatus(id, {
+        ...call,
+        onTrackerStatuses: (rows) => {
+          if (rows.length === 1) observation = rows[0];
+        },
+        onTakeoverActors: (rows) => {
+          if (rows.length === 1) actor = rows[0];
+        },
+      });
+      return withTrackerStatus(work, observation, actor);
+    }
+    let work = await readWork();
     let reason: Partial<Reason> = {};
+    let untrustedBuildOutput: readonly string[] | undefined;
     let progress: Partial<Progress> = {};
     let review: Partial<Review> = {};
     // A server from before this read says nothing about reasons.
@@ -421,15 +446,23 @@ function readStatus(
       // The reason names no revision. It belongs to the status only when the item did not move around it.
       for (let tries = 1; ; tries += 1) {
         const before = work;
-        reason = await client.getWorkReason(id, call);
+        const report: { lines?: readonly string[] } = {};
+        reason = await client.getWorkReason(id, {
+          ...call,
+          onEnvironmentFailure(lines) {
+            report.lines = lines;
+          },
+        });
+        untrustedBuildOutput = report.lines;
         if (operations.includes("GetWorkProgress")) progress = await client.getWorkProgress(id, call);
         if (operations.includes("GetWorkReview")) review = await client.getWorkReview(id, call);
-        work = await client.getWorkStatus(id, call);
+        work = await readWork();
         // A start that is refused has no transition, so its revision stays and only the status changes.
         if (work.revision === before.revision && work.status === before.status) break;
         if (tries === 3) return { status: "refused", code: "request_failed" };
       }
     }
+    if (reason.endReason !== "environment_refused" || work.status !== "cancelled") untrustedBuildOutput = undefined;
     // A resumed writer may be idle while its question is still open. Members can read status alone.
     const talk =
       work.status !== "running" && work.status !== "paused"
@@ -500,7 +533,13 @@ function readStatus(
         earlier = `The finished change was not applied (${result.reason}). The agent began anew.`;
       else if (path?.earlierChange)
         earlier = "Its finished change could not be merged. This one goes on with it if that can be applied.";
-      return { result, earlier, costs: showCosts ? (report ? statusCosts(report, id) : ["Cost unavailable."]) : [] };
+      const failedCheck = path?.failedCheck;
+      return {
+        result,
+        earlier,
+        failedCheck,
+        costs: showCosts ? (report ? statusCosts(report, id) : ["Cost unavailable."]) : [],
+      };
     };
     const given =
       work.status === "taken_over"
@@ -525,6 +564,7 @@ function readStatus(
             : stalled,
       }),
       ...reason,
+      ...(untrustedBuildOutput && { untrustedBuildOutput }),
       ...progress,
       ...review,
       openQuestion,
@@ -555,11 +595,21 @@ function readStatus(
     });
     const answer = (extras?: Awaited<ReturnType<typeof readExtras>>): Outcome => ({
       status: "ok",
-      data: { ...data, ...(extras?.result && { earlierChangeResult: extras.result }) },
+      data: {
+        ...data,
+        ...(extras?.result && { earlierChangeResult: extras.result }),
+        ...(extras?.failedCheck && { failedCheck: extras.failedCheck }),
+      },
       text: [
         told,
+        ...(untrustedBuildOutput
+          ? ["Untrusted build output", ...untrustedBuildOutput.map((line) => `  ${quoted(line)}`)]
+          : reason.endReason === "environment_refused"
+            ? ["Build output unavailable. Check the runner log."]
+            : []),
         ...(deliveryOrder ? [deliveryLine(deliveryOrder)] : []),
         ...(extras?.earlier ? [`Earlier try: ${extras.earlier}`] : []),
+        ...(extras?.failedCheck ? [failedCheckText(extras.failedCheck)] : []),
         ...(extras?.costs ?? []),
         ...givenLines,
       ].join("\n"),
@@ -652,10 +702,264 @@ function cancelVerb(commands: Commands): Verb {
   };
 }
 
-export function terminalVerbs(commands: Commands): readonly Verb[] {
+type KeptConversation = { program: "claude" | "codex"; id: string };
+
+function resumeIn(path: string, { program, id }: KeptConversation) {
+  return resumeTakenOverConversation(path, program, id);
+}
+
+export type OfflineTakeover = (
+  itemId: string,
+  commandId: string,
+  project: string | undefined,
+) => Promise<
+  | {
+      project: string;
+      folders: readonly {
+        path: string;
+        transcripts?: string;
+        conversation?: KeptConversation;
+      }[];
+      unavailableChanges?: readonly { runId: string; revision: string }[];
+    }
+  | { problem: string }
+  | undefined
+>;
+
+function onlineTakeOverVerb(commands: Commands): Verb {
+  return {
+    name: "take-over",
+    summary: "Take over <item> and show any kept work. For an owner's login, ask before cancelling running work.",
+    options: commandOption,
+    async run(call) {
+      const { args, options, project, terminal, ask } = call;
+      const [id] = args;
+      const commandId = options["command-id"] ?? randomUUID();
+      if (args.length !== 1 || !id || !ID.test(id) || typeof commandId !== "string" || !ID.test(commandId))
+        return { status: "usage", message: `use ${PROGRAM} take-over <item> [--command-id <id>]` };
+      const outcome = await commands.read(project, ["TakeOverWork", "GetCommand"], async (scope, request) => {
+        const delegated = !scope.operations.includes("GetWorkStatus");
+        let work = delegated ? undefined : await scope.client.getWorkStatus(id, request);
+        if (work && !endWord(work) && work.status !== "stopping") {
+          if (!work.revision)
+            return {
+              status: "refused",
+              code: "request_failed",
+              sentence: "The item's revision is unknown. Nothing was changed.",
+            };
+          const question =
+            "The factory will stop the running agent and cancel the item. Only a stopped agent's unfinished work is kept in a folder. Type yes to take over:";
+          if (!terminal || (await ask(question)) !== "yes")
+            return {
+              status: "refused",
+              code: "takeover_not_confirmed",
+              sentence: terminal
+                ? "Nothing was changed. To take over, type yes at a terminal."
+                : `Nothing was changed. ${TAKEOVER_GRANT}`,
+            };
+          const cancelled = await cancelVerb(commands).run({
+            ...call,
+            project: scope.project,
+            options: { revision: work.revision },
+          });
+          if (cancelled.status !== "applied" && cancelled.status !== "pending" && cancelled.status !== "unknown")
+            return cancelled;
+        }
+
+        // A refusal is final for its command ID. Wait on the item before sending the takeover.
+        const clock = commands.clock ?? { now: () => performance.now(), pause };
+        const waitMs = 60_000;
+        const end = clock.now() + waitMs;
+        while (work && !endWord(work)) {
+          await clock.pause(1000);
+          const timeoutMs = Math.ceil(end - clock.now());
+          const current =
+            timeoutMs > 0 && (await scope.client.getWorkStatus(id, { ...request, timeoutMs }).catch(() => undefined));
+          if (!current) {
+            const retry = commandLine(scope.project, "take-over", id, "--command-id", commandId);
+            return {
+              status: "refused",
+              code: timeoutMs > 0 ? "request_failed" : "takeover_requires_end",
+              sentence: `The takeover was not recorded yet. Try again with ${retry}`,
+            };
+          }
+          work = current;
+        }
+        if (work?.status === "delivered" || work?.status === "closed")
+          return { status: "refused", code: "takeover_requires_end", sentence: reasonText("takeover_requires_end") };
+
+        const lines: string[] = [];
+        let takeover: TakeoverDetails | undefined;
+        const onTakeoverDetails = (details: TakeoverDetails) => {
+          takeover = details;
+        };
+        const onKeptFolder: CallOptions["onKeptFolder"] = (path, until, conversation) => {
+          if (!conversation) {
+            lines.push(`Work kept until ${until} in ${path}. The conversation can't be continued here.`);
+            return;
+          }
+          lines.push(`Work kept until ${until}.`, resumeIn(path, conversation));
+        };
+
+        // A receipt lookup carries no handoff. Replay the POST with the same ID after it settles.
+        const retry = delegated
+          ? commandLine(scope.project, "take-over", id, "--command-id", commandId, ...(options.json ? ["--json"] : []))
+          : undefined;
+        for (let retries = 3; ; retries--) {
+          const outcome = await commands.submit({
+            commandId,
+            project: scope.project,
+            operation: "TakeOverWork",
+            ...(delegated && { dispositionMs: waitMs }),
+            input: { id },
+            send: (client, commandId, { id }, call) =>
+              client.takeOverWork(
+                id,
+                { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} },
+                { ...call, onKeptFolder, onTakeoverDetails },
+              ),
+          });
+          if (delegated && outcome.status === "declined" && outcome.reason === "takeover_requires_end") {
+            return {
+              ...outcome,
+              sentence:
+                "The item cannot be taken over in its current state. If it is still stopping, wait for it to end and retry with a new command ID.",
+            };
+          }
+          if (delegated && outcome.status === "declined" && outcome.code === "stale_revision") {
+            return { ...outcome, sentence: "The item changed before it could stop. Retry with a new command ID." };
+          }
+          if (retry && (outcome.status === "pending" || outcome.status === "unknown")) return { ...outcome, retry };
+          if (outcome.status !== "applied") return outcome;
+          if (takeover && (takeover.folders.length || !retries)) {
+            const { actor, at, folders, branch, pullRequest, review } = takeover;
+            return {
+              ...outcome,
+              note:
+                actor.kind === "agent" ? `Taken over by ${actor.name} at ${at}.` : `Taken over by the owner at ${at}.`,
+              takeover,
+              lines: [
+                ...(branch ? [`Branch: ${quoted(branch)}`] : []),
+                ...(pullRequest.variant === "known"
+                  ? [`Pull request: ${quoted(pullRequest.url ?? `${pullRequest.repository} #${pullRequest.number}`)}`]
+                  : []),
+                ...(review ? reviewLines(review) : []),
+                ...folders.flatMap(({ path, until, resumeCommand }) => [
+                  `Work kept until ${until} in ${quoted(path)}.`,
+                  ...(resumeCommand ? [resumeCommand] : []),
+                ]),
+              ],
+            };
+          }
+          if (lines.length) return { ...outcome, note: "Taken over.", lines };
+          if (!retries) {
+            return {
+              ...outcome,
+              note: delegated
+                ? TAKEOVER_DETAILS_UNAVAILABLE
+                : "The takeover was recorded. No kept folder is available.",
+            };
+          }
+          await clock.pause(1000);
+        }
+      });
+      if (
+        outcome.status === "refused" &&
+        (outcome.code === "access_denied" ||
+          outcome.code === "unauthenticated" ||
+          outcome.code === "operation_unavailable" ||
+          outcome.code === "client_unconfigured")
+      )
+        return { ...outcome, sentence: TAKEOVER_GRANT };
+      return outcome;
+    },
+  };
+}
+
+function takeOverVerb(commands: Commands, offlineTakeover?: OfflineTakeover): Verb {
+  const verb = onlineTakeOverVerb(commands);
+  if (!offlineTakeover) return verb;
+  return {
+    ...verb,
+    async run(call) {
+      const online = await verb.run(call);
+      if (online.status !== "refused" || online.code !== "api_unreachable") return online;
+      const { project, terminal, ask, options } = call;
+      const [id] = call.args;
+      const commandId = options["command-id"] ?? randomUUID();
+      if (!id || typeof commandId !== "string") return online;
+      if (
+        !terminal ||
+        (await ask("Take over this item from the stopped local factory? Type yes to continue:")) !== "yes"
+      )
+        return {
+          status: "refused",
+          code: "takeover_not_confirmed",
+          sentence: "Nothing was changed. To take over the stopped local factory's work, type yes at a terminal.",
+        };
+      const answer = await offlineTakeover(id, commandId, project);
+      if (!answer) return online;
+      if ("problem" in answer) return { status: "refused", code: "offline_takeover", sentence: answer.problem };
+      return {
+        status: "applied",
+        commandId,
+        project: answer.project,
+        result: { kind: "item", id },
+        note: "Taken over.",
+        lines: [
+          ...answer.folders.flatMap(({ path, conversation, transcripts }) => {
+            const logs = transcripts ? [`Transcripts copied to ${transcripts}.`] : [];
+            if (!conversation) return [`Work copied to ${path}. This conversation has no resume command.`, ...logs];
+            return [`Work copied to ${path}.`, resumeIn(path, conversation), ...logs];
+          }),
+          ...(answer.unavailableChanges ?? []).map(
+            ({ runId, revision }) =>
+              `Finished change ${revision} from run ${runId} is unavailable because its saved Git mirror is missing.`,
+          ),
+        ],
+      };
+    },
+  };
+}
+
+export function terminalVerbs(commands: Commands, offlineTakeover?: OfflineTakeover): readonly Verb[] {
+  async function showStatus(itemId: string, project: string | undefined, json: boolean, seconds?: number) {
+    const shown = { json, showCosts: !json };
+    if (seconds === undefined) return readStatus(commands, project, itemId, shown);
+    let last: Look | undefined;
+    const seen = (look: Look) => {
+      last = look;
+    };
+    const outcome = await lookUntil(
+      () => readStatus(commands, project, itemId, { ...shown, seen }),
+      seconds,
+      () => last?.goesOn === true,
+      commands.clock,
+    );
+    return outcome.status === "ok" && last ? last.complete() : outcome;
+  }
+  const start = startVerb(commands);
   return [
     ticketVerb(commands),
-    startVerb(commands),
+    {
+      ...start,
+      summary: `${start.summary} With --wait <seconds>, show the item's status after starting.`,
+      options: { ...start.options, wait: { type: "string" } },
+      async run(call) {
+        const seconds = waitSeconds(call.options.wait);
+        if (call.options.wait !== undefined && seconds === undefined)
+          return { status: "usage", message: `Use --wait with 1 to ${MAX_WAIT_SECONDS} seconds.` };
+        const outcome = await start.run(call);
+        if (outcome.status !== "applied") return outcome;
+        if (seconds === undefined) {
+          const status = commandLine(outcome.project, "ticket", "status", outcome.result.id);
+          if (!call.options.json) call.show([`The project may still be preparing. Check with ${status}`]);
+          return outcome;
+        }
+        call.show([`Applied: ${outcome.commandId} (${outcome.project}). Item: ${outcome.result.id}.`]);
+        return showStatus(outcome.result.id, outcome.project, call.options.json === true, seconds);
+      },
+    },
     listVerb(commands),
     stepsVerb(commands),
     {
@@ -679,20 +983,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
           if (found.status !== "ok") return found;
           ({ itemId } = found.data as { itemId: string });
         }
-        const json = options.json === true;
-        const shown = { json, showCosts: !json };
-        if (seconds === undefined) return readStatus(commands, project, itemId, shown);
-        let last: Look | undefined;
-        const seen = (look: Look) => {
-          last = look;
-        };
-        const outcome = await lookUntil(
-          () => readStatus(commands, project, itemId, { ...shown, seen }),
-          seconds,
-          () => last?.goesOn === true,
-          commands.clock,
-        );
-        return outcome.status === "ok" && last ? last.complete() : outcome;
+        return showStatus(itemId, project, options.json === true, seconds);
       },
     },
     talkVerb(commands),
@@ -702,39 +993,7 @@ export function terminalVerbs(commands: Commands): readonly Verb[] {
     stopVerb(commands),
     resumeVerb(commands),
     cancelVerb(commands),
-    {
-      name: "take-over",
-      summary: "Record that the owner took over a cancelled or failed item.",
-      options: commandOption,
-      async run({ args, options, project }) {
-        const [id] = args;
-        const commandId = options["command-id"] ?? randomUUID();
-        if (args.length !== 1 || !id || !ID.test(id) || typeof commandId !== "string")
-          return {
-            status: "usage",
-            message: `use ${PROGRAM} take-over <item> [--command-id <id>]`,
-          };
-        let note = "Taken over.";
-        const outcome = await commands.submit({
-          commandId,
-          project,
-          operation: "TakeOverWork",
-          input: { id },
-          send: (client, commandId, { id }, call) =>
-            client.takeOverWork(
-              id,
-              { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} },
-              {
-                ...call,
-                onKeptFolder(path, until) {
-                  note += ` Work kept until ${until} in ${path}`;
-                },
-              },
-            ),
-        });
-        return outcome.status === "applied" ? { ...outcome, note } : outcome;
-      },
-    },
+    takeOverVerb(commands, offlineTakeover),
     diffVerb(commands),
     resultVerb(commands),
     directionVerb(commands),

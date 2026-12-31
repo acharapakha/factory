@@ -14,3 +14,4 @@ properties:
   submissionPhase: { type: string, enum: [before_input, submitted, unknown] }
   reason: { type: string, pattern: "^[a-z][a-z0-9_]{0,63}$" }
   journalId: { $ref: "urn:factory:common:Id:1" }
+  scanDetail: { type: string, pattern: "^[A-Za-z0-9._-]+(:[A-Za-z0-9._~-]+)?$", maxLength: 85 }

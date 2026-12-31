@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:90a4e69da985c28cc142cd2d5f03e28f296287fbfe2e1373a86443203488be0a",
-    "http/v1/openapi.instance.v1.json": "sha256:212c81b0dc7a55287d87b5ffd556ec9c93304e98d4591ddb668c22ec7a1139a1",
-    "compat/v1/openapi.compat.v1.json": "sha256:93d67309d331a93bb36687e00e57e5b0ce8989006ac6b238abff96345dd8a8c4"
+    "http/v1/openapi.instance.v1.json": "sha256:7c4e7469c948510b8615e13e98961ba59a44cc383eafdc7cf14d42376f6acf01",
+    "compat/v1/openapi.compat.v1.json": "sha256:b263fa776702f9761040520860bda16307c7f613914106550c328513aafbd1fe"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:87d31df459e8fe3efecb6984ba77af30b063a79642d9201f7dca4cf7fa7b1cbb",
+          "digest": "sha256:c0d0b94f4a97696a22a0bc5dbeebd24de7ae0887118c153108c48a6d2c56b0c4",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9345,6 +9345,16 @@
                         "matches": { "type": "array", "items": { "$ref": "urn:factory:projects:ProjectTeamMatch:1" } },
                         "missingHosts": { "$ref": "urn:factory:projects:ProjectNetworkHosts:1" }
                       }
+                    },
+                    "environment": {
+                      "description": "The owner's environment as JSON text, null when unset. Absent when unavailable.",
+                      "type": "string"
+                    },
+                    "proposedDevcontainer": {
+                      "description": "A file on the target branch that the owner can select explicitly.",
+                      "type": "string",
+                      "x-factory-open": true,
+                      "x-extensible-enum": [".devcontainer/devcontainer.json", ".devcontainer.json"]
                     }
                   }
                 }
@@ -9450,7 +9460,7 @@
         },
         "urn:factory:projects:RequestProjectResult:1": {
           "name": "RequestProjectResult",
-          "digest": "sha256:4ef79d8c79c22a1288f4a569179753d11f82ce65e384dc825178c584d3c09860",
+          "digest": "sha256:5faeeca3cfe9ba577b513844354d22b09a972ab9d5d6951dd9f087a4152e80e8",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:RequestProjectResult:1",
@@ -9467,7 +9477,8 @@
                 "x-factory-open": true,
                 "x-extensible-enum": ["checking", "setting_up", "starting", "ready", "down", "refused"]
               },
-              "since": { "$ref": "urn:factory:common:Instant:1" }
+              "since": { "$ref": "urn:factory:common:Instant:1" },
+              "internet": { "type": "string", "enum": ["open", "listed"] }
             }
           }
         },

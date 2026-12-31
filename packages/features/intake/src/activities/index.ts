@@ -32,9 +32,12 @@ export interface IntakeOptions {
   readonly files: Pick<ArtifactStore, "put">;
   /**
    * Fetches the project's repository and answers with its head. An access error holds the start.
-   * Other failures leave the same intake open. A prior revision is never returned.
+   * An item ID asks for its environment before admission. A refusal dismisses just this start.
+   * Other fetch failures leave the same intake open. A prior revision is never returned.
    */
-  readonly updateSource: () => Promise<Result<{ readonly repository: string; readonly baseRevision: string }, string>>;
+  readonly updateSource: (
+    itemId?: string,
+  ) => Promise<Result<{ readonly repository: string; readonly baseRevision: string }, string>>;
 }
 
 /** The project's repository could not be brought up to date, so there is no revision to start from. */
@@ -53,8 +56,8 @@ export function intakeActivities({ context, producer, files, updateSource, readF
    * One update at a time. A try that Temporal gave up can still run here when the next one comes, and the next one
    * needs a fetch of its own.
    */
-  function update() {
-    const next = last.then(updateSource);
+  function update(itemId: string) {
+    const next = last.then(() => updateSource(itemId));
     last = next.catch(() => {});
     return next;
   }
@@ -108,14 +111,23 @@ export function intakeActivities({ context, producer, files, updateSource, readF
     const dismiss = async (reason: string) =>
       answer(await recordAdmission(context, intakeId, { variant: "dismissed", reason }));
     if (dismissal !== undefined) return dismiss(dismissal);
-    const source = await update();
+    const source = await update(intake.itemId);
     if (!source.ok) {
+      if (source.error === "environment_refused") return dismiss(source.error);
       if (source.error === "auth_failed" || source.error === "permission_denied")
         return { variant: "held", reasonRef: "repository_read" };
       throw ApplicationFailure.nonRetryable(SOURCE_UPDATE_FAILED, "unroutable");
     }
+    const returned = intake.ticket.returned;
+    if (returned && returned.repository !== source.value.repository) return dismiss("returned_repository_changed");
     await storeObjective(intake);
-    return answer(await recordAdmission(context, intakeId, { variant: "admitted", ...source.value }));
+    return answer(
+      await recordAdmission(context, intakeId, {
+        variant: "admitted",
+        ...source.value,
+        ...(returned && { baseRevision: returned.baseRevision }),
+      }),
+    );
   }
 
   function failure(error: unknown): never {

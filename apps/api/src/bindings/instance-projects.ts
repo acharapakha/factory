@@ -1,7 +1,8 @@
 // The projects of the installation, and the owner's way to ask for one more. The launcher carries a request out.
 import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { branchDevcontainer } from "@acharapakha/factory-connectors/workspace-clone";
 import {
   type ActorRef,
   type ClientPrincipal,
@@ -13,7 +14,19 @@ import {
   validateProjectLifecycleCommand,
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
-import { acceptCommandAfter, declineCommand, readProjectStatus, replayCommand } from "@acharapakha/factory-platform-db";
+import {
+  currentProposal,
+  environmentOfFile,
+  projectEnvironment,
+  repositoryPath,
+} from "@acharapakha/factory-features/projects/api";
+import {
+  acceptCommandAfter,
+  declineCommand,
+  isOwner,
+  readProjectStatus,
+  replayCommand,
+} from "@acharapakha/factory-platform-db";
 import { isChat } from "./chat-login.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
@@ -26,8 +39,9 @@ import {
   type ProjectRequestFound,
   type ProjectRequestProblem,
   type ProjectRequestState,
+  type ProjectSettingsChange,
   privateFolder,
-  readHold,
+  readPrivateText,
   readRequest,
   readState,
   requestKey,
@@ -166,7 +180,31 @@ function foundOf(found: ProjectRequestFound): NonNullable<Row["found"]> {
   };
 }
 
+function replacement(text: string): Pick<ProjectSettingsChange, "environment" | "approveSetup"> {
+  let input: unknown;
+  try {
+    input = JSON.parse(text);
+  } catch {
+    throw new OperationProblem("invalid_request", "Write environment as a mapping.");
+  }
+  if (input === null) return { environment: null };
+  if (
+    input &&
+    typeof input === "object" &&
+    "approveSetup" in input &&
+    Object.keys(input).length === 1 &&
+    typeof input.approveSetup === "string" &&
+    input.approveSetup.trim()
+  )
+    return { approveSetup: input.approveSetup };
+  const environment = projectEnvironment(input);
+  if (!environment || typeof environment === "string") throw new OperationProblem("invalid_request", environment);
+  return { environment };
+}
+
 export function instanceProjects({
+  data,
+  tree,
   owner,
   readiness,
   folder,
@@ -175,6 +213,8 @@ export function instanceProjects({
   db,
   bootId,
 }: {
+  readonly data?: string | undefined;
+  readonly tree?: Parameters<typeof branchDevcontainer>[2];
   readonly db?: Repositories;
   readonly bootId?: string | undefined;
   /** Asked each time, because the first login can come after the start. */
@@ -186,6 +226,9 @@ export function instanceProjects({
   /** The served projects this caller can open. */
   readonly listProjects: (caller: ClientPrincipal) => Promise<readonly ProjectId[]>;
 }): readonly Binding[] {
+  const proposal = (projectId: string) =>
+    data ? readPrivateText(join(data, projectId, "host", "setup.dockerfile"), 10240) : undefined;
+
   /** The owner in person, or a chat of theirs. A chat can't open the installation, so its owner must own it. */
   async function mayAsk(caller: ClientPrincipal) {
     if (!isChat(caller)) return caller.verifiedOwnerChannel && (await ownsInstance(caller));
@@ -197,12 +240,6 @@ export function instanceProjects({
 
   function closedBecause(publication: Publication | undefined): Closed | undefined {
     if (!folder || readiness.launcherGone()) return "launcher_gone";
-    try {
-      // The launcher publishes a hold a moment after the update or backup has written it.
-      if (readHold(join(folder, "hold.json"))) return "maintenance";
-    } catch {
-      return "maintenance";
-    }
     // A launcher that doesn't publish this field carries out no requests.
     const additions = publication?.additions ?? { open: false, because: "restart_needed" };
     return additions.open ? undefined : additions.because;
@@ -257,12 +294,12 @@ export function instanceProjects({
   };
 
   function answer(entry: Entry): RequestProjectResult {
-    const { requestId, name, since } = entry.request;
+    const { requestId, name, since, internet = "listed" } = entry.request;
     const publication = readiness.publication();
     const state = stateOf(entry, publication ?? nothing);
     // Without the launcher's word the project may be running, even if the launcher itself has died.
     if (state === "down" && !publication) throw unavailable();
-    return { requestId, name, state, since: entry.state?.since ?? since };
+    return { requestId, name, state, since: entry.state?.since ?? since, internet };
   }
 
   async function keep(
@@ -270,6 +307,7 @@ export function instanceProjects({
     caller: ClientPrincipal,
     input: RequestProjectInput,
     name: string,
+    internet: "open" | "listed",
     checkLogin: CheckCommand | undefined,
   ) {
     const { requestId, ...details } = input;
@@ -285,7 +323,7 @@ export function instanceProjects({
     if (closedBecause(readiness.publication())) throw unavailable();
     if (entriesIn(folder).filter(unfinished).length >= MAX_UNFINISHED) throw unavailable();
     const since = new Date().toISOString();
-    const { status, request } = await store(folder, { ...identity, ...details, name, since });
+    const { status, request } = await store(folder, { ...identity, ...details, name, since, internet });
     if (status === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
     return answer({ request, state: undefined });
   }
@@ -296,11 +334,13 @@ export function instanceProjects({
     if (!(await mayAsk(caller))) return undefined;
     await check?.();
     if (!validateRequestProjectInput(input)) throw new OperationProblem("invalid_request");
-    if (input.allowedHosts !== undefined && (isChat(caller) || !caller.verifiedOwnerChannel)) return undefined;
+    const mayGrantHosts = caller.verifiedOwnerChannel && !isChat(caller);
+    if (input.allowedHosts !== undefined && !mayGrantHosts) return undefined;
+    const internet = mayGrantHosts && input.allowedHosts === undefined ? "open" : "listed";
     const name = input.name ?? nameOf(input.repository);
     if (!name) throw new OperationProblem("invalid_request");
     if (!folder) throw unavailable();
-    const next = last.then(() => keep(folder, caller, input, name, checkLogin));
+    const next = last.then(() => keep(folder, caller, input, name, internet, checkLogin));
     last = next.catch(() => {});
     return next.catch((error: unknown) => {
       // What the file system says can name a private path.
@@ -309,7 +349,7 @@ export function instanceProjects({
   };
 
   /** What came of a change is in the list. The receipt says only that the launcher will find it, also after a crash. */
-  const ask: Binding[1] = async (caller, input, params, _stepUp, check, _clean, checkLogin) => {
+  const ask: Binding[1] = async (caller, input, params, _stepUp, check, clean, checkLogin) => {
     if (!db || isChat(caller) || !caller.verifiedOwnerChannel || !(await ownsInstance(caller))) return;
     const context = await openForOwner(db, caller, params.projectId);
     const { instanceId } = caller.actor;
@@ -330,6 +370,10 @@ export function instanceProjects({
     if (!expectedRevision || !uuid(commandId) || !validateChangeProjectCommand(payload) || !Object.keys(payload).length)
       throw new OperationProblem("invalid_request");
     await check?.();
+    const { environment: text, ...settings } = payload;
+    const edit = text === undefined ? {} : replacement(text);
+    const environment = edit.environment ?? edit.approveSetup;
+    if (environment && !(await clean?.(environment))) throw new OperationProblem("quarantined");
     const request = commandRequest("ChangeProject", projectId, command, { ...payload }, "api");
     const receipt = () => storeCommand(replayCommand(context, request).then((value) => value ?? null));
     const prior = await receipt();
@@ -349,7 +393,10 @@ export function instanceProjects({
       const decline = (code: "invalid_request" | "stale_revision") =>
         storeCommand(declineCommand(context, request, { code, recovery: { variant: "none" } }));
       const identity = { instanceId, principalScopeId, requestId: commandId };
-      const wanted = { ...identity, change: { projectId, expectedRevision, ...payload } };
+      const wanted = {
+        ...identity,
+        change: { projectId, expectedRevision, ...settings, ...edit },
+      };
       const known = entryAt(folder, requestKey(identity))?.request;
       if (known) {
         // The last attempt ended before its receipt was stored.
@@ -367,6 +414,7 @@ export function instanceProjects({
       // An earlier change that isn't over will leave other settings than the caller has seen.
       const overtaken = waiting.some((entry) => change(entry) && entry.request.change.projectId === projectId);
       if (overtaken || status.revision !== expectedRevision) return decline("stale_revision");
+      if (edit.approveSetup && proposal(projectId) !== edit.approveSetup) return decline("stale_revision");
       const name = publication.names[projectId] ?? `project-${projectId}`;
       const since = new Date().toISOString();
       return accept(async () => {
@@ -433,7 +481,14 @@ export function instanceProjects({
     };
   }
 
-  const list: Binding[1] = async (caller): Promise<InstanceProjects | undefined> => {
+  const list: Binding[1] = async (
+    caller,
+    _input,
+    _params,
+    _step,
+    _check,
+    clean,
+  ): Promise<InstanceProjects | undefined> => {
     if (!(await mayAsk(caller))) return undefined;
     // The launcher publishes a project before its request says so. Read later, a request would be ahead of what runs.
     const entries = folder
@@ -473,13 +528,18 @@ export function instanceProjects({
         if (own || visible.includes(entry.request.change.projectId)) projects.push(changeRow(caller, entry, visible));
       }
     const closed = new Set<Row>();
-    if (db)
-      for (const project of projects) {
-        if (!project.projectId || !current.served.includes(project.projectId)) continue;
-        const { projectId } = project;
+    for (const project of projects) {
+      if (!project.projectId || !current.served.includes(project.projectId)) continue;
+      const { projectId } = project;
+      let owner = !db;
+      if (db) {
         // Setup of a change can close the project at any moment, also between these two.
         const status = await open(db, caller, projectId)
-          .then((context) => context && readProjectStatus(context))
+          .then((context) => {
+            if (!context) return;
+            owner = isOwner(context);
+            return readProjectStatus(context);
+          })
           .catch((error: unknown) => {
             if (!changing(projectId)) throw error;
           });
@@ -498,6 +558,35 @@ export function instanceProjects({
           delete project.since;
         }
       }
+      if (!owner || isChat(caller) || !folder || !visible.includes(projectId) || changing(projectId)) continue;
+      // The launcher keeps the legacy file alongside projects/ and project-requests/.
+      const home = dirname(folder);
+      try {
+        const legacy =
+          project.name === "factory" ? readPrivateText(join(home, "project.yaml"), 65536, "legacy") : undefined;
+        const text = legacy ?? readPrivateText(join(home, "projects", `${project.name}.yaml`), 65536, "named");
+        if (!text) continue;
+        const file = environmentOfFile(text, projectId);
+        if (!file) continue;
+        const { environment, repository } = file;
+        if (environment) {
+          if (await clean?.(environment)) {
+            project.environment = JSON.stringify(environment);
+            const proposedInstructions = environment.tools && currentProposal(environment, proposal(projectId));
+            if (proposedInstructions && (await clean?.(proposedInstructions)))
+              project.environment = JSON.stringify({ ...environment, proposedInstructions });
+          } else console.error(`Withheld the environment of project ${projectId} because it did not pass the scan.`);
+          continue;
+        }
+        project.environment = "null";
+        if (!data || !repository) continue;
+        const path = repositoryPath(data, projectId, repository.repoId);
+        const found = await branchDevcontainer(path, repository.baseRef, tree);
+        if (found) project.proposedDevcontainer = found;
+      } catch {
+        console.error(`Could not read the environment or target branch of project ${projectId}.`);
+      }
+    }
     return {
       acceptsProjects: because === undefined,
       ...(because && { closedBecause: because }),

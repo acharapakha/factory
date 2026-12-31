@@ -40,11 +40,14 @@ Owns per-project Temporal routing, namespace provisioning, scoped project client
 - `buildRoute(target)`: the one route of a work item, run, human step or reconciler. `verifyRoute(route)` derives a stored route again from its project and workflow ID, refuses any difference, and returns its target. All workflows use the `control` queue.
 - `ensureProjectNamespace(connection, projectId, options?)`: idempotently registers `proj-<projectId>` and verifies it is registered.
 - `clientFor(connection, projectId, options?)`: a client that holds only its project's namespace. It copies every input first, then checks and sends that copy. Before every call it checks the route, that the contract is declared for that workflow, and the IDs at the contract's declared places. An Update uses the command's `commandKey` as its Update ID. When no result comes before the deadline (`updateTimeoutMs`) the outcome is `uncertain`, and sending the same command again returns the result without applying it twice.
+- The client's `query` asks the latest open execution, and answers null when none is open.
+  `outboxSink(client).ask` does so for an item.
 - `inspectTemporal(address, requests, options?)` checks each project's namespace, lists every page of running workflows and reads the histories of exact routes across continue-as-new runs. It validates copied routes before connecting. Only a failure naming the requested namespace establishes `missing_namespace`. An `incomplete` project names the failed read and keeps earlier observations, including children found before a missing predecessor. The pass never starts, signals or ends a workflow.
 - `connectProject(address, projectId, clock?)` gives that client a connection of its own and `serveBuild`, which makes new workflows start on this worker's build.
   It also moves running workflows pinned by older workers to automatic upgrades.
   A server that doesn't accept the build within a minute is given up, and the error says what to do.
   The optional clock supplies the deadline signal and retry wait.
+- The local offline operator uses `connectProject` to inspect exact workflow histories and terminate their confirmed execution IDs within that project.
 - `dispatchSink(resolveClient)`: sends only declared contracts whose stored input is valid. An undeclared contract, an unknown intent kind or an invalid input is a `DispatchContractError` before Temporal is contacted.
 - `createWorkers(config)`: control and host workers.
   Refuses `"shared"` mode, duplicate queues, an empty activity list, an activity declared for the other role, and workflow sinks on a host worker.

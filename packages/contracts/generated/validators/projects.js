@@ -907,6 +907,11 @@ const schema35 = {
     model: { $ref: "urn:factory:common:Id:1" },
     effort: { $ref: "urn:factory:common:Id:1" },
     workType: { $ref: "urn:factory:common:Id:1" },
+    environment: {
+      description:
+        "Replace the project environment with a JSON mapping (image, dockerfile or devcontainer plus optional instructions and commands with install, build and test). Send the JSON text null to remove it. Applies after the project restarts.",
+      type: "string",
+    },
   },
 };
 const schema36 = {
@@ -949,7 +954,15 @@ function validate21(
   }
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      if (!(key0 === "linearTeams" || key0 === "model" || key0 === "effort" || key0 === "workType")) {
+      if (
+        !(
+          key0 === "linearTeams" ||
+          key0 === "model" ||
+          key0 === "effort" ||
+          key0 === "workType" ||
+          key0 === "environment"
+        )
+      ) {
         const err0 = {
           instancePath,
           schemaPath: "#/additionalProperties",
@@ -1210,8 +1223,25 @@ function validate21(
         errors++;
       }
     }
+    if (data.environment !== undefined) {
+      if (typeof data.environment !== "string") {
+        const err15 = {
+          instancePath: instancePath + "/environment",
+          schemaPath: "#/properties/environment/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err15];
+        } else {
+          vErrors.push(err15);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err15 = {
+    const err16 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -1219,9 +1249,9 @@ function validate21(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err15];
+      vErrors = [err16];
     } else {
-      vErrors.push(err15);
+      vErrors.push(err16);
     }
     errors++;
   }
@@ -1644,6 +1674,16 @@ const schema45 = {
               missingHosts: { $ref: "urn:factory:projects:ProjectNetworkHosts:1" },
               matches: { type: "array", items: { $ref: "urn:factory:projects:ProjectTeamMatch:1" } },
             },
+          },
+          environment: {
+            description: "The owner's environment as JSON text, null when unset. Absent when unavailable.",
+            type: "string",
+          },
+          proposedDevcontainer: {
+            description: "A file on the target branch that the owner can select explicitly.",
+            type: "string",
+            "x-factory-open": true,
+            "x-extensible-enum": [".devcontainer/devcontainer.json", ".devcontainer.json"],
           },
         },
       },
@@ -3545,8 +3585,42 @@ function validate24(
                 errors++;
               }
             }
+            if (data3.environment !== undefined) {
+              if (typeof data3.environment !== "string") {
+                const err90 = {
+                  instancePath: instancePath + "/projects/" + i0 + "/environment",
+                  schemaPath: "#/properties/projects/items/properties/environment/type",
+                  keyword: "type",
+                  params: { type: "string" },
+                  message: "must be string",
+                };
+                if (vErrors === null) {
+                  vErrors = [err90];
+                } else {
+                  vErrors.push(err90);
+                }
+                errors++;
+              }
+            }
+            if (data3.proposedDevcontainer !== undefined) {
+              if (typeof data3.proposedDevcontainer !== "string") {
+                const err91 = {
+                  instancePath: instancePath + "/projects/" + i0 + "/proposedDevcontainer",
+                  schemaPath: "#/properties/projects/items/properties/proposedDevcontainer/type",
+                  keyword: "type",
+                  params: { type: "string" },
+                  message: "must be string",
+                };
+                if (vErrors === null) {
+                  vErrors = [err91];
+                } else {
+                  vErrors.push(err91);
+                }
+                errors++;
+              }
+            }
           } else {
-            const err90 = {
+            const err92 = {
               instancePath: instancePath + "/projects/" + i0,
               schemaPath: "#/properties/projects/items/type",
               keyword: "type",
@@ -3554,15 +3628,15 @@ function validate24(
               message: "must be object",
             };
             if (vErrors === null) {
-              vErrors = [err90];
+              vErrors = [err92];
             } else {
-              vErrors.push(err90);
+              vErrors.push(err92);
             }
             errors++;
           }
         }
       } else {
-        const err91 = {
+        const err93 = {
           instancePath: instancePath + "/projects",
           schemaPath: "#/properties/projects/type",
           keyword: "type",
@@ -3570,15 +3644,15 @@ function validate24(
           message: "must be array",
         };
         if (vErrors === null) {
-          vErrors = [err91];
+          vErrors = [err93];
         } else {
-          vErrors.push(err91);
+          vErrors.push(err93);
         }
         errors++;
       }
     }
   } else {
-    const err92 = {
+    const err94 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -3586,9 +3660,9 @@ function validate24(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err92];
+      vErrors = [err94];
     } else {
-      vErrors.push(err92);
+      vErrors.push(err94);
     }
     errors++;
   }
@@ -3747,6 +3821,7 @@ const schema72 = {
     "GetResearchResult",
     "GetResult",
     "GetRunActivity",
+    "GetRunCommand",
     "GetRunOutput",
     "GetSettingsChallenge",
     "GetSpend",
@@ -6633,6 +6708,7 @@ const schema93 = {
       "x-extensible-enum": ["checking", "setting_up", "starting", "ready", "down", "refused"],
     },
     since: { $ref: "urn:factory:common:Instant:1" },
+    internet: { type: "string", enum: ["open", "listed"] },
   },
 };
 function validate39(
@@ -6844,8 +6920,41 @@ function validate39(
         errors++;
       }
     }
+    if (data.internet !== undefined) {
+      let data4 = data.internet;
+      if (typeof data4 !== "string") {
+        const err12 = {
+          instancePath: instancePath + "/internet",
+          schemaPath: "#/properties/internet/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err12];
+        } else {
+          vErrors.push(err12);
+        }
+        errors++;
+      }
+      if (!(data4 === "open" || data4 === "listed")) {
+        const err13 = {
+          instancePath: instancePath + "/internet",
+          schemaPath: "#/properties/internet/enum",
+          keyword: "enum",
+          params: { allowedValues: schema93.properties.internet.enum },
+          message: "must be equal to one of the allowed values",
+        };
+        if (vErrors === null) {
+          vErrors = [err13];
+        } else {
+          vErrors.push(err13);
+        }
+        errors++;
+      }
+    }
   } else {
-    const err12 = {
+    const err14 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -6853,9 +6962,9 @@ function validate39(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err12];
+      vErrors = [err14];
     } else {
-      vErrors.push(err12);
+      vErrors.push(err14);
     }
     errors++;
   }
@@ -6863,7 +6972,7 @@ function validate39(
   return errors === 0;
 }
 validate39.evaluated = {
-  props: { requestId: true, name: true, state: true, since: true },
+  props: { requestId: true, name: true, state: true, since: true, internet: true },
   dynamicProps: false,
   dynamicItems: false,
 };

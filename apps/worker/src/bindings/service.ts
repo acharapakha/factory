@@ -10,7 +10,12 @@ import {
   repositoryPath,
   serviceIdentities,
 } from "@acharapakha/factory-features/projects/api";
-import { canAbandonTurn, hostClean, readAccountEmails } from "@acharapakha/factory-features/session/activities/host";
+import {
+  canAbandonTurn,
+  hostClean,
+  readAccountEmails,
+  requestEnvironment,
+} from "@acharapakha/factory-features/session/activities/host";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { openScanner } from "@acharapakha/factory-platform/scan";
@@ -33,6 +38,7 @@ import { chooseCodeHost, loadCodeHosts, type Place, type WorkerHost } from "./co
 import { openDatabase } from "./database.ts";
 import { endedCopies } from "./joining.ts";
 import { runRelay } from "./relay.ts";
+import { waitingTickets } from "./waiting.ts";
 import { controlRegistrations, type WorkerConfig } from "./worker.ts";
 
 export interface Outside {
@@ -86,9 +92,25 @@ async function readSetup(context: ProjectContext, config: WorkerConfig, report: 
   };
 }
 
+export function runControl(
+  { temporalAddress, namespaceMode, projectId, held = false }: WorkerConfig,
+  registrations: Awaited<ReturnType<typeof controlRegistrations>>,
+  publish: () => Promise<void>,
+  work: () => Promise<void>,
+  run = runWorkers,
+  ready: (line: string) => void = (line) => process.stdout.write(`${line}\n`),
+) {
+  return run(temporalAddress, { namespaceMode, registrations, held }, async () => {
+    // Publishing requires a poll and also moves open workflows to this build.
+    if (!held) await publish();
+    ready(`Worker ready for ${projectId}`);
+    if (!held) await work();
+  });
+}
+
 /** Serves one project until a shutdown signal, or until something it can't work without is gone. */
 export async function serve(config: WorkerConfig, report: (line: string) => void, outside?: Outside) {
-  const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress, namespaceMode } = config;
+  const { projectId, dataRoot, instanceId, hostId, image, buildId, temporalAddress } = config;
   const { criticalPaths, passthrough, reviewApproval, helpers, ownRoot } = config;
   const actor = serviceIdentities(instanceId).worker;
   const gone = Promise.withResolvers<never>();
@@ -135,14 +157,27 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       accountEmails: () => readAccountEmails(config.accountFile),
       report,
       host,
-      async updateSource() {
+      async updateSource(itemId?: string) {
         const path = repositoryPath(dataRoot, projectId, repoId);
         // The mirror checks read access itself. Reopen the login even after a successful check.
         const source = openHost();
         const copied = await source
           .mirrorRepository({ repo: place.repo, branch: baseRef, path })
           .finally(() => source.dispose?.());
-        if (copied.ok) return ok({ repository: repoId, baseRevision: copied.value.revision });
+        if (copied.ok) {
+          const target = { repository: repoId, baseRevision: copied.value.revision };
+          // Only intake supplies an item. A later round or join may fetch a different target.
+          if (!itemId || !config.environment) return ok(target);
+          const root = join(dataRoot, projectId, "host");
+          const ready = await requestEnvironment(root, { itemId, ...target }).catch(() => undefined);
+          if (ready) return ok(target);
+          report(
+            ready === false
+              ? `Item ${itemId} could not start. Check the runner log for the project environment and start again.`
+              : `Item ${itemId} could not start. The runner couldn't be asked for the project environment.`,
+          );
+          return err("environment_refused");
+        }
         const { kind } = copied.error;
         // GitHub may answer again. Everything else needs a person.
         if (kind === "unavailable" || kind === "rate_limited") {
@@ -157,9 +192,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     const registrations = await controlRegistrations(config, context, activities, calledActivities);
     const { client, serveBuild, close: disconnect } = await connectProject(temporalAddress, projectId);
     closing.push(disconnect);
-    await runWorkers(temporalAddress, { namespaceMode, registrations }, async () => {
-      await serveBuild(buildId, stop.signal);
-      process.stdout.write(`Worker ready for ${projectId}\n`);
+    const publish = () => serveBuild(buildId, stop.signal);
+    await runControl(config, registrations, publish, async () => {
       const root = join(dataRoot, projectId, "host");
       const canAbandon = canAbandonTurn.bind(null, root);
       const progress = { reported: new Set<string>() };
@@ -178,7 +212,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       closing.push(() => relay.catch(() => {}));
       const sink = outboxSink(client);
       const { signal } = stop;
-      const agents = reconcileAgents(context, root, sink.inspect, signal, report);
+      const lookAtWaiting = waitingTickets(context, sink, signal, report);
+      const agents = reconcileAgents(context, root, sink.inspect, lookAtWaiting, signal, report);
       closing.push(() => agents);
       const probes = {
         context: brokerContext,

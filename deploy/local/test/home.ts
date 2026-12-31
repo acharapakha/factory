@@ -20,7 +20,6 @@ import { checkLauncher, type MaintenanceSystem, maintenanceCommand } from "../ma
 import { recoveryReport, storageChecks } from "../recovery.ts";
 import { runStack } from "../stack.ts";
 import type { Program, SupervisorSystem } from "../supervisor.ts";
-import { updateCommand } from "../update.ts";
 import { compose as composeFixture } from "./compose.ts";
 
 export const repository = realpathSync(join(import.meta.dirname, "../../.."));
@@ -100,7 +99,10 @@ const defaultConfig = stackConfig();
 export function recoveryHome(
   config = defaultConfig,
   standInFor?: typeof registerPrograms,
-  startOverrides: Pick<StartSystem, "repository" | "firstProject" | "refreshModels" | "tickets"> = {},
+  startOverrides: Pick<
+    StartSystem,
+    "repository" | "firstProject" | "refreshModels" | "tickets" | "startUpdate" | "execve" | "progress" | "ipc"
+  > = {},
 ) {
   const user = home();
   const at = places(join(user, ".factory"));
@@ -176,6 +178,7 @@ export function recoveryHome(
     const folder = join(at.home, "projects");
     if (n !== 1 && !existsSync(folder)) mkdirSync(folder, { mode: 0o700 });
     const text = readFileSync(join(repository, "deploy/local/project.example.yaml"), "utf8")
+      .replace(/^internet: open\n/m, "") // Existing projects inherit the legacy host list.
       .replace(/^# (provider|profileId|model|effort): /gm, "$1: ")
       .replace("<uuid>", id(n))
       .replace(/<a model[^>]*>/, "claude-test")
@@ -831,7 +834,7 @@ export function recoveryHome(
     let status: number;
     try {
       // The launcher announces itself before its asynchronous additions setup publishes readiness.
-      if ((program === "maintenance" && args[0] === "backup") || program === "update") await openingAdditions;
+      if (program === "maintenance" && args[0] === "backup") await openingAdditions;
       if (program === "check") {
         status = await checkCommand(
           args,
@@ -850,10 +853,7 @@ export function recoveryHome(
       } else if (program === "factory") return runCommand(args, undefined, settings);
       else if (program === "incident") status = await incidentCommand(args, settings, system);
       else if (program === "maintenance") status = await maintenanceCommand(args, settings, system);
-      else if (program === "update") {
-        await updateCommand(args, settings, { ...system, run: inventory });
-        status = 0;
-      } else throw new Error(`Unknown local command: ${program}`);
+      else throw new Error(`Unknown local command: ${program}`);
     } catch (error) {
       status = 1;
       output.error(error instanceof Error ? error.message : String(error));

@@ -55,7 +55,7 @@ A dispatch gives `resolve` the text its operation was approved with, to keep it.
 A failed queue group keeps its own tested commit and checks beside the approved head.
 The `publicVisibility` of the proof is true only if the merge read of that attempt said that the repository is public.
 A merge that runs out of attempts ends with `ci_dispatch_exhausted` and gives no such proof.
-`readChange(body)` from `./api` gives a reader the operation's pull request, its merge commit and what its last answer waits for.
+`readChange(body)` from `./api` gives a reader the operation's branch, pull request, merge commit and what its last answer waits for.
 It reads the broker's own calls and probes, never the title or text of the change.
 A denial for failed checks names them while the item is returning the change to the writer.
 `readFailedCheck` names the checks that denied one attempt of the merge and says whether the merge queue tested them.
@@ -185,9 +185,10 @@ to confirm that the pull request merged exactly the approved head into the appro
 If the queue itself takes the change out for `failed_checks`, the checks of the commit that it tested (`groupHeadSha`) are read and
 stored with the attempt. The merge is denied at once with those checks, and `readFailedMerge` gives them, so the change goes back to
 its writer. Without a tested commit or a failed check on it the merge is refused. `merge_conflict` leads to a join.
-The broker removes a waiting entry when it denies or holds the merge. The sweep of ended items removes it when the item
-ended first, for example after a cancel or the end of the wait. After a withdrawal the ship stage asks once more, so that
-the broker denies it.
+The broker removes a waiting entry when it denies or holds the merge.
+After the stored deadline, round settlement removes the entry and closes the shipment, or proves a merge that already happened.
+The sweep of ended items removes the entry when the item ended first, for example after a cancel.
+After a withdrawal the ship stage asks once more, so that the broker denies it.
 A first step whose approval was taken back before is denied with `approval_withdrawn`. Nothing was reserved, so the operation can be approved again.
 An approval whose giver no longer counts doesn't end the item, because the change is still good. That happens to a program's
 approval when the owner turned programs off, named another critical path or said something since. Before anything was

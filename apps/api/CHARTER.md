@@ -68,6 +68,17 @@ When publication asks for confirmation, an operator on the factory host who has 
 The data folder is the API's `FACTORY_DATA_ROOT`.
 The confirmation applies to the current creation attempt and the publisher searches again before using it.
 
+After three review objections the live round design can settle the ticket's scope.
+The API scans the decision and saves its text after the ticket's configured tracker renders the comment and before it posts it.
+When the tracker cannot publish a scope comment, the writer and reviewers continue with the ticket's existing scope.
+If publication is interrupted, the next turn retries the saved text and the tracker looks for the same marker and body before posting.
+The API records confirmation separately after the tracker confirms the comment.
+The comment explains how a ticket editor can add a Factory scope override at the end of the ticket description.
+The API checks the current description through the same team-scoped tracker before supplying a saved decision to a turn.
+A valid override replaces the saved text for that turn after the same scan, including when a publication claim has an uncertain receipt.
+The runner stops the affected turn if it cannot read or validate current scope.
+The existing owner return and decision paths keep their precedence.
+
 When a live round design splits an item, the runner requests follow-up tickets through the private live-turn endpoint.
 The API uses the parent ticket's configured tracker and team and creates the follow-ups in backlog with a reference to the parent.
 It keeps the round's plan digest and gives each follow-up a fixed marker.
@@ -87,7 +98,6 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
 
 - `GetAdmission` shows members the mode, limit, revision, drain setting and every open item ID, including starts awaiting delivery.
   Only the owner can use `DrainAdmission` to close new starts or reopen them.
-  The update script must drain each served project separately.
   A drain refuses new starts in that project with `admission_draining` and leaves existing work and the policy alone.
   A repeated command returns its original receipt.
   The operation refuses `expectedRevision` because the change is unconditional.
@@ -114,7 +124,9 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   A repeat of the command answers from storage.
   While the tracker gives no answer (a limit, a timeout, an outage), nothing is stored and the caller can repeat the command.
   Until something supplies a project's setup, each start is declined with `project_not_set_up`.
-- `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents. Chat logins cannot read them.
+- `GetWorkPath` gives a verified owner the item's stage visits, their queue and release times and the untrusted steps reported by its agents.
+  It also gives the scanned output of a failed factory check on the last finished commit of an agent, which `status` shows.
+  Chat logins cannot read them.
 - `GetWorkStatus` answers what is stored and says `unknown` for the rest.
   Unless the owner has taken over, `lastTransitionAt` gives the latest recorded change of the item or any of its runs, or the start while there is none.
   A run whose turn reservation has ended is shown as idle until the next phase is recorded.
@@ -122,17 +134,39 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   `GetWorkReason` gives the end reason or the current wait, including delayed starts and held ticket storage.
   `GetWorkProgress` has the pull request, its merge commit and whether the item waits for a run slot, the checks, the code host or an approval that no longer counts (`approval`), or (`resume`) for a person who lets its stopped run go on.
   Missing workflow history found by the sweep or a declined cancel at this revision takes precedence in `waitsFor` as `workflow_missing`.
+  A wait that the worker found to be in vain comes next, as `standstill` with the reason `answer`, `restart`, `review`, `lost` or `unknown`.
   It reads the stored delivery, broker and slot records and asks the code host nothing.
   `GetWorkReview` has what the last review of the change answered, or that it runs or is over without a valid answer.
   A review is over once the item has left its stage, also when its run broke.
   Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one.
   At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
-- A verified owner can use `TakeOverWork` on a cancelled or failed item once any shipment has settled.
+- For a start refused with `environment_refused`, `GetWorkReason` can include a `Factory-Environment-Failure` header only for the verified owner and the owner's chats.
+  The API checks the private build report again before sending its bounded untrusted text and forbids caching the response.
+  Missing or withheld reports leave the reason intact.
+- A verified owner or an external agent with a takeover login can use `TakeOverWork` once any shipment has settled.
+  An agent can also take over active work, which uses the item's cancellation workflow and leaves the receipt accepted until the cancellation finishes.
+  Poll `GetCommand` with that command ID, then replay `TakeOverWork` with the same ID to read the handoff.
+  If the workflow is missing, the owner must check the item before it can be handed over.
+  A takeover login reaches the installation owner's projects and may only discover capabilities, submit takeovers and read its own command receipts.
+  Other automated callers are refused before the command is read.
+  An applied answer for an agent is a private JSON body with `receipt` and `handoff` fields.
+  The scanned `handoff` has `folders` with resume commands when available, `branch`, `pullRequest`, `review`, `actor` and `at`.
+  Status and list include `Factory-Takeover-Actors` in row order, with a single row for status and null for a row without an actor.
+  For an instance owner each applied answer, including a repeat, lists the cancelled item's available kept folders.
+  Only the folder matching a writer's saved workspace can include its Claude or Codex conversation ID.
   Status and list then give `taken_over` with the first takeover time in `lastTransitionAt`.
+  The `Factory-Tracker-Status` response header carries an array in response row order, with one row for a single status.
+  An observed state is a pair of state and read time.
+  A null entry or an absent header gives no observation.
+  The existing tracker reads for `GetTicketQueue` and automatic starts request observations by the taken-over tickets' source IDs.
+  Work status and list make no tracker requests themselves.
+  Observations expire after ten minutes, or after a batched lookup cycle plus one minute to allow for read time.
+  A failed queue read clears them.
   The reason and waits disappear, and timing keeps the original end.
 - `GetWorkReason` and each `ListWork` row report a scheduled round retry in the existing open reason code, with the time and the reason the last round ended.
 - For an open item that went back, they report the return in the same code: the failed checks and whether the merge queue ran them, the reviewer's kinds of objection, a person or program, or why the round began again.
-  It stays until an approval asked for after the return has been given.
+  Numbered returns carry their stored ordinal as the repair round.
+  The return stays until an approval asked for after it has been given.
   A return without a recorded reason is reported as unknown.
   A round's reason leaves out file and check names.
   A failed check is named only after its names passed the scan, and in a repository that isn't known to be public only for the owner's own login.
@@ -144,7 +178,14 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   The API scans each note again before release and forbids caching a response carrying notes.
   Missing or withheld notes leave the answer intact.
   Chats still have no access to the messages in `GetRunOutput`.
-- `ListWork` pages through the items that tickets started, the newest start first, with the same three answers for each. All rows of a page come from one moment. The place of an item never changes. An item of an earlier version has no title. A cursor that the project does not know is refused as `invalid_request`.
+- `ListWork` gives the status, reason and progress for each item.
+  The first page begins with items open for admission, and ended items follow in pages, newest start first within each group.
+  `Factory-Work-List-Open-Count` counts the leading open rows and is zero on later pages.
+  The first page can exceed the requested page size, up to 100 rows, to show open items and leave room for an ended row.
+  When open rows are omitted, the header appends a slash and the total open count.
+  All rows of a page come from one moment.
+  A cursor still identifies a start by its item ID and a cursor that the project does not know is refused as `invalid_request`.
+  An item of an earlier version has no title.
 - `ListWorkWithTicketUrls` gives the same page with each ticket's address, when supplied at intake.
   The address is read from the stored intake for active and ended items.
   The separate operation preserves compatibility with published `ListWork` clients, whose closed ticket schema rejects an extra field.
@@ -164,6 +205,11 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   Never cache this answer.
   The action accepts an item and optionally a run and editor, checks the run belongs to the item, and returns the editor and a warning or one refusal without a host path.
 - `GetRunActivity` is available with the runner address for projects in `FACTORY_PROJECTS`. Each request needs the owner's own login and a current owner grant. It returns the stored run phase and only the current turn's observations. The answer must never be cached.
+- `GetRunCommand` gives only the verified owner the latest observed workspace command of the current turn.
+  The API checks the answer again and forbids caching.
+  A protected value hides both command and lines for the rest of that command.
+  A missing snapshot means no command has been observed.
+  The text is untrusted and gives no control over the run.
 - `GetRunOutput` is available alongside `GetRunActivity` for the verified owner alone. Chats and programs with delegated logins cannot read it. It returns only the live turn's scanned agent text, held in memory. The API scans the whole answer again and forbids caching. Treat each message as an untrusted statement and escape controls when displaying it as plain text.
 - `GetSpend` gives the owner the item's agent time in seconds (how long its runs held a slot), its turns, and its tokens as the program reported them: `new_input_tokens`, `cached_input_tokens` and `output_tokens`. `turns_without_tokens` counts the turns that the tokens leave out: one still at work, one that failed, or one whose numbers never arrived. Input counts every call of a turn, so the same conversation counts again each time it is sent. No cost is recorded, so the answer is always incomplete. Only `own` is answered. **Limits:** the time is measured with the worker's clock, so a clock that is ahead of the database's shows too little while a run holds its slot. The time of a run whose workflow was lost runs on until the item is cancelled. After that it ends at the run's last recorded change, which can be too early. A run that ended before its first session was assembled belongs to no item yet, so its time is missing.
 - `GetWorkTiming` gives the owner how long an item took and how that time divides, as `session` calculates it from the stored rows. Who `GetSpend` refuses is refused here too, and so is a chat.
@@ -216,7 +262,12 @@ For an owner login, `--channel` accepts `api` (the default), `web`, `macos` or `
 
 `login create chats --chats` makes the login for the chats of the owner. It needs the owner's own login in `FACTORY_TOKEN`. With anything else in `FACTORY_TOKEN`, also a login that has ended, every command that creates or revokes a login or enrolls an authenticator is refused. Without `FACTORY_TOKEN` the other commands work, so the owner whose own login has ended unsets it first. This stops a program that uses its token by mistake. It is no barrier against one that can write the login folder itself.
 
+With the owner's login in `FACTORY_TOKEN`, use `login create <agent> --takeover` to issue the agent's login and `login revoke <agent> --takeover` to withdraw it.
+Use the credential as the HTTP bearer or as `FACTORY_TOKEN` or `FACTORY_TOKEN_FILE` for `factory take-over <item> --json`.
+The grant expires after the same 30 days as a device login.
+
 `login list` returns JSON with device names, expiry in epoch milliseconds, revocation status and either the owner's `channel` or the intermediary's name in `via`. A login for chats also has `chats`.
+A takeover login has `takeover`.
 
 The first creation initializes the store. A presented credential gets `login_unavailable` when the service cannot check the store within one second, including when the root or file is missing or unsafe. If the file goes missing after setup, restore it before issuing more logins.
 
@@ -242,11 +293,15 @@ Accepting a `factory` retro suggestion that carries `own` requires installation 
 
 `ChangeProject` asks for other settings of a project that is served, for its owner in person only. It takes the command's ID, stores the request for the launcher, and only then does the receipt count. So a refused command leaves no request, and a repeat after a crash finds the request and gets the one receipt. `accepted` says only that the request was taken in. An old revision, or an earlier change that isn't over, is declined as `stale_revision`. What came of the change is in the list, where `requestId` is the command's ID. While its setup closes the project, the one who asked still sees the row. A refused change is a row of its own, and names the open ticket only to a login that can open the project. `changeOf` marks every row whose state comes from a change. A chat that can open the project sees that one is under way, but not who asked, what for, or a refusal.
 
+For the owner in person, the JSON in `ListInstanceProjects`'s `environment` can include `proposedInstructions` from the runner after a scan and a match against the project file.
+The owner can send `{"tools":"Java 25, Maven"}` in the `ChangeProject` environment string or send `{"approveSetup":"…"}` with the exact proposal.
+The API checks that text against the private proposal and the queued edit checks the current project file.
+
 The API creates no project. It checks the request, scans it for secrets and stores it in the private folder `FACTORY_PROJECT_REQUESTS`, an absolute path. The launcher carries it out. The answer comes after the request is on disk.
 
 - A repeat with the same `requestId` and content gives the current state, also while requests are closed, but not to a login withdrawn meanwhile. Other content gives `IDEMPOTENCY_CONFLICT`. Two callers never share a `requestId`.
 - `POLICY_STORE_UNAVAILABLE` means that nothing was stored: requests are closed, ten are unfinished, or the folder can't be used. A repeat of a finished request gets it, too, while the readiness file can't be read, because the project may be running. The list names the reason if requests are closed.
-- Requests are closed with `launcher_gone` without the folder, without a supervisor or once the parent process has ended; with `maintenance` while `hold.json` lies in the folder or the launcher says so; and with `restart_needed` if the launcher says so or doesn't publish `additions`.
+- Requests are closed with `launcher_gone` without the folder, without a supervisor or once the parent process has ended; with `maintenance` while the launcher says so; and with `restart_needed` if the launcher says so or doesn't publish `additions`.
 
 The list names a served project only to a caller who can open it, also when it came from their own request. A chat sees its own requests. The owner sees those of every chat, but a `requestId` only of their own. Each request shows the repository and team that were asked for. A stored state that the contract doesn't allow counts as unreadable, because clients refuse the whole list for one bad row. The state of a served project comes from the readiness file and only the progress of an addition from its request. A request whose state file can't be read is `checking`, without details, and so is one whose project ID a newer request holds. If the folder can't be used, the list answers `POLICY_STORE_UNAVAILABLE`.
 
@@ -317,6 +372,18 @@ Incident confirmation always requires a terminal and a readable file for every p
 If any of those projects requires a code, so does the incident.
 
 The launcher calls `archiveCommand` in the process holding its exclusive start lock after checking that no earlier programs remain. A repeat with the same project and command ID recovers the receipt without spending another code.
+
+Under that same lock, `offlineTakeover` checks the owner's terminal login and project grant, copies saved Git workspaces and scanned transcripts to a private directory outside the runner's cleanup root, and records the existing takeover receipt.
+Before recording the takeover, it also restores the exact commits from sealed writer mirrors into independent checkouts in that directory.
+An unreadable journal or unrestorable sealed change stops the takeover.
+The local operator's `returnWork` checks the same terminal login and project grant, copies the selected folder's Git tree into a private snapshot and records the return only after the snapshot is available.
+The launcher supplies the Git command runner to `returnWork`.
+Before copying, the operator verifies that the folder and the project's current target share the takeover round's base.
+A manual completion uses the same project grant and needs no workspace.
+For a cancelled or failed item, a missing mirror is reported as an unavailable revision and any remaining saved work can still be taken over.
+For an open item, it verifies the related Temporal executions before ending them and uses the existing lost-item cancellation transaction.
+It refuses an open shared step or missing workflow history.
+The handoff identifies saved paths, matching native conversation IDs and any unavailable revisions.
 
 ### Project setup
 
@@ -426,11 +493,15 @@ Project addition asks the listed trackers that expose `find`, including Linear, 
 A tracker can require an explicit qualifier, as the folder of tickets does, and report an unreadable source before a draft is written.
 An exact match can supply settings even when another tracker needs a login or gives no answer.
 A request can name installed providers for the draft's automatic models.
-Discovery reads the root Node package registry requirements and refuses additions with missing hosts before setup.
-Only a verified owner channel can submit a request that specifies network hosts.
-The list names the hosts that an addition allowed in `found.approvedHosts`; `found.allowedHosts` stays empty for older clients.
-The owner can see which required hosts were missing.
 The launcher checks those IDs against the installed model catalogue before discovery.
+Only the verified owner outside a chat can specify `allowedHosts` or get `internet: open` by omitting the list.
+`RequestProject` stores the decision at acceptance and returns it on every reply.
+Chats, requests with an explicit list and older requests without a stored decision use `internet: listed`.
+Discovery skips package checks for open access.
+For listed access it checks the root Node package registry requirements and refuses additions with missing hosts before setup.
+For listed access, `found.approvedHosts` records the supplied list or an empty list if none was supplied.
+`found.allowedHosts` stays empty for older clients.
+The owner can see which required hosts were missing.
 For a live addition it asks project setup to initialize automatic admission at first activation.
 An ambiguous search reports qualified choices only when matches come from multiple trackers.
 Each qualified choice uses a full name or key that resolves to its team on that tracker.

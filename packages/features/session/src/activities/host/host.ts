@@ -20,7 +20,7 @@ import { agentFiles, type HostAgent, type HostContainer } from "./agent-comparis
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
 import { attemptPath, type Resources, recover, retryCleanup } from "./cleanup.ts";
-import { execute, interrupted, interruption, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
+import { execute, interrupted, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
 import { failed, failure, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { freshStarts } from "./fresh-start.ts";
@@ -30,7 +30,7 @@ import { liveOutput } from "./live-output.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { observations } from "./observer.ts";
 import { type Checks, type Prepared, prepare } from "./prepare.ts";
-import { hash, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
+import { hash, interruption, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
 import { forgetConversation } from "./unfinished.ts";
 import { attemptUsage, recoverUsage } from "./used.ts";
@@ -72,6 +72,9 @@ export async function createSessionHost(options: SessionHostOptions) {
   const observe = host.observer && observations(host.observer);
   const fresh = freshStarts(host);
   const runs = new Map<string, Run>();
+  /** Why the push refused the last commits of a run, for its next attempt. A restart loses it, like the note of a stall. */
+  const refusals = new Map<string, string>();
+  let stopping = false;
   const occupied = new Set<Run>();
   const reproductions = queue();
   /** A reproduction takes a place like a session. It has no run, and it ends by itself. */
@@ -102,7 +105,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     requireHost(/^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$/.test(host.hostId), "invalid_host_id");
     await privateParent(root);
     requireHost(Number.isSafeInteger(maxSessions) && maxSessions > 0, "invalid_session_limit");
-    await recover(host);
+    if (!host.held) await recover(host);
   } catch {
     throw failure("host_recovery_failed");
   }
@@ -259,17 +262,17 @@ export async function createSessionHost(options: SessionHostOptions) {
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
       const live = liveOutput(p.output, host.fragmentedText?.(p.receipt.provider));
-      const decision = p.designPending ? await roundDesign(host, p, request, text.objective, signal) : undefined;
+      const decision = await roundDesign(host, p, request, text.objective, signal);
       p.designPending = false;
       interrupted(signal);
-      // A resumed conversation already holds the decision. A new one gets it with the preparation's note.
-      p.note = [p.note, decision].filter(Boolean).join("\n\n") || undefined;
+      const extended = [text.objective, decision, refusals.get(fence.runId)].filter(Boolean).join("\n\n");
+      const withDecision = { ...text, objective: extended };
       const objective = hash(text.objective);
       if (p.restart?.objective === objective) {
         requireHost(await usageClosed, "usage_checkpoint_close_failed");
         interrupted(signal);
       }
-      const first = await execute(host, p, request, text, objective, signal, usage, observe, live, () => {
+      const first = await execute(host, p, request, withDecision, objective, signal, usage, observe, live, () => {
         unsent = true;
       });
       // A call can outlive the program that made it, and what its output shows decides about the turn.
@@ -308,12 +311,14 @@ export async function createSessionHost(options: SessionHostOptions) {
         result,
         sealed: files,
         final,
-      } = await finish(host, p, request, record.journalId, first, text.objective, extra, again, signal);
+        preserveWork,
+      } = await finish(p.resources.host, p, request, record.journalId, first, text.objective, extra, again, signal);
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
-      if (final && p.resources.plan.work)
+      if (final && !preserveWork && p.resources.plan.work)
         await p.resources.saveWork({ ...p.resources.plan.work, finalJournal: record.journalId });
       await record.write(result.variant, { result, ...resumable(p) }, files);
+      refusals.delete(fence.runId);
       p.resources.trace(() => endTrace?.(false));
       endTrace = undefined;
       end.resolve();
@@ -328,19 +333,31 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (owned && p) await p.tools.endCalls();
       if (p && error instanceof RuntimeLoss) reportCause(host.report, p.check.provider, undefined, error.message);
       let loss = lossOf(error, started && !unsent);
+      if (loss.reason === "protected_path" && error instanceof Refusal && typeof error.cause === "string") {
+        refusals.set(request.fence.runId, error.cause);
+        // A cancelled run may never return for it.
+        const oldest = refusals.keys().next().value;
+        if (refusals.size > 8 && oldest !== undefined) refusals.delete(oldest);
+      }
       const stall = loss.reason === "progress_silent" || loss.reason === "progress_loop" ? loss.reason : undefined;
       if (owned && p) {
         p.check.sessions?.refs.delete(p.receipt.sessionId);
-        if (stall || loss.reason === "conversation_too_long" || p.exposed.aborted)
+        if (stall || loss.reason === "conversation_too_long" || p.exposed.aborted || p.resources.plan.work?.unread)
           await p.resources.step("conversation_remove_failed", () => forgetConversation(host, request.fence.runId));
       }
       const earlier =
-        owned && p && stall && !stop.aborted && !p.exposed.aborted
+        owned && p && stall && !stop.aborted && !p.exposed.aborted && !p.resources.plan.work?.unread
           ? await fresh.captureWork(p, stall, stop)
           : undefined;
       // The owner or deadline can still interrupt while the program closes, a tool finishes or work is captured.
-      if (stall && stop.aborted) loss = lossOf(interruption(stop), started);
-      const stopped = loss.reason === "stopped";
+      const cancel = stop.reason;
+      const shutdown = cancel instanceof CancelledFailure && cancel.message === "WORKER_SHUTDOWN";
+      if (stall && stop.aborted && !shutdown) loss = lossOf(interruption(stop), started);
+      // Acknowledge shutdown even when the journal must keep the stall that preceded it.
+      const stopped = loss.reason === "stopped" || (stall !== undefined && shutdown);
+      // The SDK also cancels a late activity whose heartbeat expired. Only an explicit stop is free.
+      if (stopped && cancel instanceof CancelledFailure && !shutdown && cancel.message !== "CANCELLED")
+        loss = lossOf(new Refusal(cancel.message === "TIMED_OUT" ? "deadline" : "turn_lost"), started);
       // Whatever else went wrong would let the run try again. After a stop, only the journal tells this.
       if (owned && p?.exposed.aborted) loss = lossOf(p.exposed.reason, started);
       let recorded = false;
@@ -355,10 +372,9 @@ export async function createSessionHost(options: SessionHostOptions) {
       end.resolve();
       const carried = recorded && earlier && loss.reason === earlier.reason && !stop.aborted ? earlier : undefined;
       if (carried) fresh.keep(request.fence.runId, carried);
-      if (owned && p?.exposed.aborted) await p.resources.saveWork(undefined);
       // Cleanup already in progress leaves its pending resources for teardown.
       const errors = owned && run.active ? await cleanup(run, run.active.resources) : [];
-      if (stopped) {
+      if (stopped && p) {
         const cancelled = new CancelledFailure("stopped");
         cancelled.stack = "stopped";
         throw cancelled;
@@ -407,7 +423,7 @@ export async function createSessionHost(options: SessionHostOptions) {
             test.traversalId !== traversalId
           )
             return { resultDigest, outcome: { variant: "refused", reason: "invalid_test" } } as const;
-          const runner = await host.reproduction.open((await host.repository(repository)).path);
+          const runner = await host.reproduction.open((await host.repository(repository)).path, itemId);
           const bytes = Buffer.from(test.body.source);
           const { kind: variant, ...details } = await runner.red(
             test.sourceRevision,
@@ -433,7 +449,14 @@ export async function createSessionHost(options: SessionHostOptions) {
         return check.probe(request);
       }),
     ),
-    implementActivity("session.provision.v1", (request) => inRun(request.runId, (run) => provision(run, request))),
+    implementActivity("session.provision.v1", async (request) => {
+      const result = await inRun(request.runId, (run) => provision(run, request));
+      // The draining worker cannot hand out a session. Let Temporal retry on the next worker.
+      const reason = asyncLocalStorage.getStore()?.cancellationSignal.reason;
+      if (reason instanceof CancelledFailure && reason.message === "WORKER_SHUTDOWN") throw reason;
+      if (stopping) throw failure("WorkerShutdown");
+      return result;
+    }),
     implementActivity("session.runTurn.v1", async (request) => {
       const record = journal(root, request);
       const usage = attemptUsage(host, request, record.journalId, send);
@@ -570,9 +593,11 @@ export async function createSessionHost(options: SessionHostOptions) {
   const files = agentFiles(root);
   async function observeAgents(report: (line: string) => void, signal: AbortSignal) {
     const observedAt = Date.now();
-    const found = await host.containers.listManaged({ projectId: host.projectId, kind: "sandbox" });
-    if (!found.ok) throw new Error("Sandbox inventory unavailable");
-    const containers = found.value.containers.flatMap(({ id, labels, kind, projectId }) => {
+    const found = host.machine
+      ? undefined
+      : await host.containers.listManaged({ projectId: host.projectId, kind: "sandbox" });
+    if (found && !found.ok) throw new Error("Sandbox inventory unavailable");
+    const containers = (found?.value.containers ?? []).flatMap(({ id, labels, kind, projectId }) => {
       const runId = labels["factory.run_id"];
       const assignmentId = labels["factory.assignment_id"];
       return kind === "sandbox" && projectId === host.projectId && runId && assignmentId
@@ -590,7 +615,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           assignmentId: resource.plan.receipt.assignmentId,
           generation: resource.plan.receipt.generation,
           working: !!run.active && !!run.executing,
-          ...(containerId !== undefined && { containerId }),
+          ...(!resource.plan.machine && containerId !== undefined && { containerId }),
           ...(program && { process: program }),
         },
       ];
@@ -632,7 +657,9 @@ export async function createSessionHost(options: SessionHostOptions) {
             const { reason } = action;
             const gone =
               reason === "container gone"
-                ? resource.containerId === agent.containerId && !containers.some((box) => box.id === agent.containerId)
+                ? !resource.plan.machine &&
+                  resource.containerId === agent.containerId &&
+                  !containers.some((box) => box.id === agent.containerId)
                 : program?.alive === false &&
                   program.pid === agent.process?.pid &&
                   program.startedAt === agent.process?.startedAt;
@@ -649,6 +676,15 @@ export async function createSessionHost(options: SessionHostOptions) {
 
   return {
     activities,
+    async stopping() {
+      stopping = true;
+      // Recovery can find this even if the turn never starts or the runner dies before its final write.
+      await Promise.all(
+        Array.from(runs.values(), async ({ active }) => {
+          if (active) await replace(attemptPath(root, active.receipt), "stopped");
+        }),
+      );
+    },
     observeAgents,
     retryUsage,
     needsProbe: (profileId: string) => !!profiles.get(profileId)?.probe,

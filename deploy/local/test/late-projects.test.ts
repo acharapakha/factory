@@ -15,7 +15,8 @@ import {
 import { dirname, join } from "node:path";
 import type { ProjectSettingsChange } from "../../../apps/api/src/bindings/project-requests.ts";
 import { ApiError } from "../../../packages/contracts/src/sdk.ts";
-import { writePrivate } from "../factory.ts";
+import { type Places, writePrivate } from "../factory.ts";
+import { onlyMaintenance } from "../maintenance.ts";
 import { additionProblem } from "../recovery.ts";
 import { id, PROJECT } from "./home.ts";
 
@@ -24,6 +25,12 @@ import { assertRunning, cleanLaunchers, factory, advance as pause, type Readines
 const running = (started: readonly string[]) => {
   for (const line of started) assertRunning(Number(line.split(" ")[2]));
 };
+
+/** What a backup does while it runs. */
+function holdAdditions(at: Places, since: string) {
+  writePrivate(join(at.home, "additions.json"), JSON.stringify({ kind: "backup", since }));
+  return onlyMaintenance(at);
+}
 
 describe("projects that are asked for later", () => {
   afterEach(cleanLaunchers);
@@ -59,7 +66,7 @@ describe("projects that are asked for later", () => {
 
   // Why: the projects share the API, the proxy and the launcher. A stop may cost only the project that it names.
   it("another project's programs stay up while the first one is stopped and started", async () => {
-    const { at, launch, readiness, lines, ask, control, put, putJson, snapshot } = await factory();
+    const { launch, readiness, lines, ask, control, put, putJson, snapshot } = await factory();
     const up = await launch();
     const { projectId } = await (await ask()).to("ready", up.text);
     const [first, other] = [lines("started").slice(0, 2), lines("started").slice(2)];
@@ -82,12 +89,9 @@ describe("projects that are asked for later", () => {
       state: "complete",
       projects: inventory.map((p) => (p.projectId === PROJECT ? { ...p, lifecycle: "suspended" } : p)),
     });
-    const since = new Date().toISOString();
-    writePrivate(join(at.home, "project-requests/hold.json"), JSON.stringify({ kind: "update", since, projects: [] }));
     const resumed = await launch("resume");
     expect(readiness().served.toSorted(), resumed.text()).toStrictEqual([PROJECT, projectId].toSorted());
     expect(readiness().ready, resumed.text()).toStrictEqual([projectId]);
-    expect(resumed.text()).toMatch(/The update is not finished/);
     expect(resumed.text()).not.toMatch(/Not running/);
     await resumed.stop();
   });
@@ -281,11 +285,10 @@ describe("projects that are asked for later", () => {
     expect(waiting.read()).toBe(undefined);
     // It has no queue, and maintenance still waits for an answer to its own hold.
     const since = new Date().toISOString();
-    const hold = join(at.home, "project-requests/hold.json");
-    writePrivate(hold, JSON.stringify({ kind: "update", since, projects: [PROJECT] }));
+    const command = holdAdditions(at, since);
     const held = JSON.stringify({ open: false, because: "maintenance", busy: false, holdSince: since });
     await until(() => JSON.stringify(readiness().additions) === held, resumed.text);
-    rmSync(hold);
+    command.close();
     await until(() => readiness().additions.open === false && !("holdSince" in readiness().additions), resumed.text);
     expect(readiness().additions).toStrictEqual({ open: false, because: "restart_needed" });
     await resumed.stop();
@@ -372,23 +375,22 @@ describe("projects that are asked for later", () => {
     await up.stop();
   });
 
-  // Why: an update or a backup looks at a set of projects and must not get another one meanwhile.
+  // Why: a backup looks at a set of projects and must not get another one meanwhile.
   it("a held queue says so and takes nothing until the hold is gone", async () => {
     const { at, readiness, launch, client, ask, leave } = await factory();
     const up = await launch();
     const since = new Date().toISOString();
-    const hold = join(at.home, "project-requests/hold.json");
-    writePrivate(hold, JSON.stringify({ kind: "update", since, projects: [PROJECT] }));
+    const command = holdAdditions(at, since);
+    const held = JSON.stringify({ open: false, because: "maintenance", busy: false, holdSince: since });
+    await until(() => JSON.stringify(readiness().additions) === held, up.text);
     await expect(ask()).rejects.toThrow(
       expect.toSatisfy((e) => e instanceof ApiError && e.problem.code === "POLICY_STORE_UNAVAILABLE"),
     );
     const request = await leave();
-    const held = JSON.stringify({ open: false, because: "maintenance", busy: false, holdSince: since });
-    await until(() => JSON.stringify(readiness().additions) === held, up.text);
     await pause(700);
     expect(request.read()).toBe(undefined);
     if ((await client.listInstanceProjects()).closedBecause !== "maintenance") expect.unreachable();
-    rmSync(hold);
+    command.close();
     await request.to("ready", up.text);
     await up.stop();
   });
@@ -661,7 +663,7 @@ describe("projects that are asked for later", () => {
       if (later.length !== 2) expect.unreachable();
       for (const line of later) expect(() => running([line])).toThrow(expect.objectContaining({ code: "ESRCH" }));
       await up.stop();
-    }, 30_000);
+    });
 
   // Why: the next start publishes readiness before its runners have checks. The request still says ready only after them.
   it("a project whose checks stay silent after a crash is down, and its programs are gone", async () => {
@@ -681,7 +683,7 @@ describe("projects that are asked for later", () => {
     if (its.length !== 2) expect.unreachable();
     for (const line of its) expect(() => running([line])).toThrow(expect.objectContaining({ code: "ESRCH" }));
     await next.stop();
-  }, 30_000);
+  });
 
   // Why: the programs come from the checkout. Those of another build may not join the ones that run.
   for (const during of ["setup", "record"])

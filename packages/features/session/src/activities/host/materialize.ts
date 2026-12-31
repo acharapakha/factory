@@ -3,13 +3,17 @@ import { dirname, isAbsolute, join } from "node:path";
 import type { LaunchContent } from "@acharapakha/factory-contracts";
 import { skillDigest } from "@acharapakha/factory-contracts/digest";
 import { SAFE_ID } from "@acharapakha/factory-ports/container-runtime";
-import type { SessionHostOptions } from "./bindings.ts";
+import type { NpmRegistry, SandboxHosts, SessionHostOptions } from "./bindings.ts";
 import { mirror, objectId } from "./git.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { requireHost } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
+import { defaultSkills } from "./workspace-tools/tools.ts";
 
-export async function localSource(host: SessionHostOptions, { workspace, review, research }: LaunchContent) {
+export async function localSource(
+  host: SessionHostOptions,
+  { workspace, review, research }: LaunchContent,
+): Promise<{ repository?: { path: string; baseRevision: string }; hosts: SandboxHosts; npmRegistry?: NpmRegistry }> {
   if (!workspace) return { hosts: [] };
   // Change reviews use the sealed mirror or a checked join. Plan reviews use the original revision.
   if (
@@ -24,25 +28,32 @@ export async function localSource(host: SessionHostOptions, { workspace, review,
       : mirrorPath(host.root, review.journalId);
     return { repository: { path, baseRevision: workspace.baseRevision }, hosts: [] };
   }
-  const { path, hosts } = await host.repository(workspace.repository);
+  const { path, hosts, npmRegistry } = await host.repository(workspace.repository);
   requireHost(isAbsolute(path) && !path.startsWith("//"), "local_repository_required");
   const { baseRevision } = workspace;
   if (review) return { repository: { path, baseRevision }, hosts: [] };
   const start = workspace.continueFrom ?? workspace.start;
   // The repository never had the earlier commit. The mirror of the turn that made it has it with all before it.
+  const returned = !workspace.continueFrom && workspace.start?.adoptable === false;
   const repository = start
-    ? { path: mirrorPath(host.root, start.journalId), baseRevision: start.headRevision }
+    ? {
+        path: returned
+          ? mirrorPath(join(host.root, "returned"), start.journalId.replace(/^journal-/, "returned-"))
+          : mirrorPath(host.root, start.journalId),
+        baseRevision: start.headRevision,
+      }
     : { path, baseRevision };
-  return { repository, hosts: research ? [] : hosts };
+  return { repository, hosts: research ? [] : hosts, ...(!research && npmRegistry && { npmRegistry }) };
 }
 
 export const LAST_PUSHED_REF = "refs/factory/last-pushed";
 
 /** Import a trusted copy without running Git in the source or moving the writer's HEAD. */
-export async function keepPushed(
+async function keepCommit(
   root: string,
   workspace: string,
-  { headRevision, mirror: name, suggest }: NonNullable<NonNullable<LaunchContent["workspace"]>["pushed"]>,
+  { headRevision, mirror: name }: { headRevision: string; mirror: string },
+  ref: string,
   runGit: ReturnType<SessionHostOptions["output"]>["runGit"],
 ) {
   const path =
@@ -51,12 +62,51 @@ export async function keepPushed(
       : join(dirname(root), "joined", name);
   const git = mirror(join(workspace, ".git"), headRevision.length, runGit);
   await git.take(path, headRevision, 4 * 1024 ** 3);
-  await git.updateRef(LAST_PUSHED_REF, headRevision);
-  if (suggest)
+  await git.updateRef(ref, headRevision);
+}
+
+type Workspace = NonNullable<LaunchContent["workspace"]>;
+
+export async function keepPushed(
+  root: string,
+  workspace: string,
+  pushed: NonNullable<Workspace["pushed"]>,
+  runGit: ReturnType<SessionHostOptions["output"]>["runGit"],
+) {
+  await keepCommit(root, workspace, pushed, LAST_PUSHED_REF, runGit);
+  if (pushed.suggest)
     return `The carried change has fewer files than the last commit pushed to this ticket's open pull request. Inspect \`git show ${LAST_PUSHED_REF}\` for missing work and recover only the changes the ticket still needs.`;
 }
 
-export async function stageSkills(host: SessionHostOptions, root: string, skills: LaunchContent["skills"]) {
+export const FINISHED_REF = "refs/factory/finished";
+
+/** Brings the finished change into this clone and returns the commit it began with. */
+export async function keepFinished(
+  root: string,
+  workspace: string,
+  finished: NonNullable<NonNullable<Workspace["earlier"]>["merge"]>,
+  runGit: ReturnType<SessionHostOptions["output"]>["runGit"],
+) {
+  await keepCommit(root, workspace, finished, FINISHED_REF, runGit);
+  return finished.baseRevision;
+}
+
+function fourQuestions(bytes: Uint8Array) {
+  const heading = "## Four questions";
+  const text = Buffer.from(bytes)
+    .toString("utf8")
+    .replaceAll("\r\n", "\n")
+    .split(/(?=^## )/m)
+    .find((part) => part.startsWith(`${heading}\n`))
+    ?.trimEnd();
+  requireHost(text && text !== heading, "least_change_missing_four_questions");
+  return text;
+}
+
+/** `root` is the folder on this machine. Without a container the agent reads the skills there, else at the mount. */
+export async function stageSkills(host: SessionHostOptions, root: string, { skills, review }: LaunchContent) {
+  const rules: string[] = [];
+  const folders: string[] = [];
   for (const { skillId, digest } of skills) {
     requireHost(SAFE_ID.test(skillId), "invalid_skill");
     const folder = join(root, skillId);
@@ -76,12 +126,20 @@ export async function stageSkills(host: SessionHostOptions, root: string, skills
       await chmod(target, mode);
     }
     requireHost(skillDigest(files) === digest, "skill_mismatch");
+    if (review && skillId === "least-change") {
+      const file = files.find(({ path }) => path === "SKILL.md");
+      requireHost(file, "least_change_missing_skill_md");
+      rules.push(fourQuestions(file.bytes));
+    } else {
+      folders.push(host.machine ? folder : `${defaultSkills}/${skillId}`);
+    }
   }
+  return { rules, folders };
 }
 
 async function git(box: Sandbox, argv: string[]) {
   const result = await commandRunner(box).run(
-    { argv, workdir: "/workspace", limitMs: 15000, keep: { head: 128, tail: 0 } },
+    { argv, limitMs: 15000, keep: { head: 128, tail: 0 } },
     AbortSignal.timeout(20000),
   );
   requireHost(result.kind === "exited" && result.exitCode === 0 && !result.output.dropped, "workspace_git_failed");

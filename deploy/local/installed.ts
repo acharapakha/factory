@@ -7,7 +7,7 @@ import { factoryRegistry } from "../../apps/cli/src/verbs.ts";
 import { readInstalledRelease } from "./build.ts";
 
 const launcherHelp: readonly (readonly [string, string])[] = [
-  ["up", "Start the factory on this machine and stop it on Ctrl-C: factory up [--after-update] [--newest-board]."],
+  ["up", "Start the factory on this machine and stop it on Ctrl-C: factory up [--newest-board]."],
   ["resume", "Start the last stopped local installation again: factory resume [--maintenance]."],
   ["recovery", "Check local programs and stack consistency: factory recovery."],
   ["secrets", "Create the private folder for local passwords and keys: factory secrets."],
@@ -16,6 +16,10 @@ const launcherHelp: readonly (readonly [string, string])[] = [
   [
     "project",
     "Inspect or maintain stored projects locally: factory project inventory | idle | abandon <project UUID> | archive <project UUID> [--command-id <id>] [--yes <digest>] | recheck <project UUID> <operation> [accept|by-hand <commit>] | settings explain|history <project UUID> <key> | settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] | settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].",
+  ],
+  [
+    "return-work",
+    "Return a taken-over item or record a manual completion: factory return-work <item> <absolute-folder>|--done [project].",
   ],
   [
     "own",
@@ -66,7 +70,9 @@ export function invocation(args: readonly string[], entry = import.meta.filename
   const help =
     args.length === 0 || (args.length === 1 && (command === "help" || command === "--help" || command === "-h"));
   const version = args.length === 1 && command === "--version";
-  const program = command !== undefined && launcherCommands.includes(command) ? join(local, "factory.ts") : terminal;
+  const projectCli = command === "project" && (args[1] === "list" || args[1] === "change");
+  const program =
+    !projectCli && command !== undefined && launcherCommands.includes(command) ? join(local, "factory.ts") : terminal;
   return { root, help, version, program, args: [...args] };
 }
 

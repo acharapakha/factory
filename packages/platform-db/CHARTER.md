@@ -82,6 +82,8 @@ Inside `src/repositories/`, bind an area's operations once with `recordActivityW
 
 - `openStore({ host, port, database, password, max, ready })` opens a pool for `factory_app`. `ready` is the service's admission gate, checked after a connection is borrowed and again before the callback runs. `close()` ends the pool.
   - `resolveScope(principal, ref)` takes the authenticated `ActorRef` and a project ID, or `_instance` for the reserved project. It returns a `ProjectContext` or `not_found`, the same answer for a missing project and a forbidden one. A delegated actor (`onBehalfOf` or `via`) gets `not_found`.
+  - A takeover login uses the same sponsor check as a chat and can open only that owner's projects.
+    Storage permits it to record a takeover with a live login check and records its own actor in the receipt.
   - With a third argument, `sponsor`, the login of a program (`client`, origin `connector`, with `via`) that acts on behalf of that person opens a project that this person owns, never `_instance`, as a member and not as an owner. What it stores names the program. The caller decides which operations and which project pass a sponsor. The login of a chat (origin `chat`) opens a project the same way. It also reads the human step and the conversation that are addressed to that person. Storage refuses its remarks, reports, directions, admission changes and every write on an approval.
   - `withProjectTx(context, fn)` checks the caller's access again and holds it until the end, so revocation and archive wait. Only the store that issued a context accepts it, and only while the grant or binding is unchanged. An archived project is read-only.
   - `withMachineTx(fn)` runs with an empty scope, so every project table looks empty.
@@ -162,15 +164,32 @@ The machine definitions live in `machines/` and their generated tables live in `
   An owner who accepts missing history with the exact cancel reason below can do so before or after the recorded end.
   Open workflows still block release.
   For an open item, including one without a turn, the sweep checks closure and host cleanup and queues one recovery per closed execution from the stored start and position.
-  If a research item's workflow closes, the factory leaves the item open with a `workflow_missing` warning without restarting the workflow, and a person can cancel the item.
+  Research starts again in the same way, and the recovery says when its approved plan was being published.
+  It also says when the owner's choice from the brief of the current visit is stored.
+  While a written brief waits for that choice, research stays open without a restart, because a new run would replace what the owner reads.
+  A review interrupted before publication keeps its finished report and shows `review` in status.
+  A queued recovery shows `restart` until the sweep finds the workflow open.
   Missing history blocks recovery until a later sweep can confirm closure.
   A merged item keeps its merge and needs no ticket place while it waits for the target branch or its repair.
+- `settleStandstill(context, itemId, waits)` says why an open item whose workflow still waits stands still.
+  It answers null for a pending approval, a human step without a report or an open question, for a run that is stopped, suspended or waits for permission, and until 30 seconds after the newest answer was delivered.
+  When an answer is stored and no longer on its way, it queues that delivery once more under a key of its own and answers `answer`.
+  A repeat is never repeated: when the item still waits after it, the answer is `unknown`.
+  Otherwise it answers `lost` when the awaited runs or a step at the desk have closed without one, or `unknown` when storage can't tell.
+- `noteStandstills(context, found)` keeps these answers as a code on the item's delivered start, or clears them, and never overwrites `workflow_missing`.
+  `readTogether` offers them as `standstills(itemIds)`.
 
-- `takeOverWork` records a verified owner's first takeover of a failed or cancelled item with the command key and time.
+- `takeOverWork` records the first verified owner or delegated agent takeover of a failed or cancelled item with the command key and time.
+  On an active item a valid delegated takeover queues whole-item cancellation at the observed revision in the same transaction that accepts its receipt.
+  The cancellation's terminal transition records the takeover and settles that receipt together.
   It refuses takeover while a shipment is unsettled.
-  It leaves the item state and transition time intact.
+  An already ended item keeps its state and transition time.
+  The stopped local installation may supply a verified lost-item cancellation plan and close the checked executions before the transaction commits the cancellation and takeover together.
   A takeover prevents both manual and automatic starts of the ticket.
   Tracker reconciliation replaces a pending return to Todo and checks a write already sent.
+- `resolveTakenOverWork` records that owner's return or manual completion once under the start lock.
+  A return reserves a normal work place and queues a new attempt of the same ticket with a pinned copy of the owner's change and fresh task IDs in the receipt transaction.
+  A manual completion keeps the takeover's history, closes the item in status reads and lets the regular tracker reconciliation observe the owner's completion.
 
 - The same sweep passes verified opening operations of failed or cancelled items to the probe callback after their shipments settle.
   It excludes items with a merge that may have applied or a recorded takeover.
@@ -215,7 +234,11 @@ The machine definitions live in `machines/` and their generated tables live in `
   A refusal creates no command receipt or intake.
 - `readAdmission(context)` reads `mode`, `maxOpen`, `revision`, `draining` and every open item (`activeItemIds`, oldest first, including deliveries and merged items that wait without a place) on one snapshot. The defaults are manual, one, revision zero and open. Inactive projects always report draining. Starts waiting for the relay, paused items, items stopping and delivered items under observation still count. An empty list alone cannot certify shutdown.
 - `changeAdmission(context, request, resultingRef)` takes the same lock as a start. A verified owner can change `{ mode, maxOpen }` with `SetAdmission` or `{ draining }` with `DrainAdmission`. Each leaves the other fields alone. A change to `maxOpen` takes the label lock after the start lock to order it with grants. A change advances the revision. The resulting reference carries that revision in the stored command receipt. Lowering the limit leaves existing work alone.
-- `readRepairSource` checks the accepted revision, original admission and project policy. `submitRepair` repeats the checks under the start lock. A repair uses the original item as its synthetic source object and can exceed the open limit. It queues with returns for the next agent.
+- `readRepairSource` checks the accepted revision, original admission and project policy.
+  Manual admission and an inactive project temporarily block a repair.
+  `submitRepair` repeats the checks under the start lock.
+  A repair uses the original item as its synthetic source object and can exceed the open limit.
+  It queues with returns for the next agent.
 - `readOpenIntake(context)` gives the intake of the project's oldest open item, if there is one.
 - `isOwner(context)` tells an owner of the project from a member. `readsAsOwner(context)` is also true for a chat of the owner. Only a read may ask it. `listProjects(client)` of `openRepositories` gives the projects the client has a grant on, without the reserved one. With the second argument, `sponsor`, a login issued on behalf of that person gets the projects that person owns. A connector gets none.
 - A pending start keeps the ticket open and shows as received until the first transition.
@@ -389,13 +412,22 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
 
 - `fenceAttempt(ctx, request, runs)` creates just the fence and first attempt. Only the current attempt can write. Stop, revocation and successor bumps clear the current attempt and revoke its token. A prior ID in the reply is for correlation. An ended run gets no new attempt, and its tokens end in the transaction that ends it. `readRunState(ctx, runId)` returns the full machine state, the fence with its last bump reason and the reserved turn with its fence.
 - `recordRunTransition(ctx, request, decide, rules, fact)` finds a stored receipt by the request alone. For a new request it locks the state and calls `decide(state, reservedTurn)`, which returns the machine's `{ event }`. An event the machine refuses, or none, is allowed when the request names equal states. The fact is then kept and the state stays. A run can stop or be cancelled before its first attempt. The projection lives on the fence because provisioning can start before assembly.
-- `recordAssembly(ctx, request, decision)` binds the run to the traversal, assignment and provider. A new assembly requires a running item on that traversal. It refuses a release that was revoked meanwhile, under the label lock. Supply a refusal or the original `{ assembly, content, snapshotId }` from the session builder. Native adoption stores a separate receipt. `readLaunchBinding(ctx, fence)` returns the live attempt's `{ receipt, assembly, content, request }`. A resumed assembly names the current attempt there, and the receipt keeps the stored digest. `readLaunchContent(ctx, receipt)` rechecks the exact receipt.
+- `recordAssembly(ctx, request, decision)` binds the run to the traversal, assignment and provider.
+  A new assembly requires a running item on that traversal.
+  It refuses a release that was revoked meanwhile, under the label lock.
+  Supply a refusal or the original `{ assembly, content, snapshotId }` from the session builder.
+  Native adoption stores a separate receipt.
+  `readLaunchBinding(ctx, fence)` returns the live attempt's `{ receipt, assembly, content, request }`.
+  A resumed assembly names the current attempt there, and the receipt keeps the stored digest.
+  `readLaunchContent(ctx, receipt)` rechecks the exact receipt.
+  A writer's new assembly raises the labels of the other runs of its assignment, because it can go on from their files.
 - `bindRunToken(ctx, request, expiresAt)` uses the authenticated hash and expiry. `lookupRunToken(hash)` of the opened repositories finds the binding before a project is known. Then resolve its project and call `checkRunTokenBinding(ctx, request)`, which answers `bound`, `unbound` or `attempt_superseded` and changes nothing. The two lookup roles call `auth.lookup_run_token(bytea)`. The global routing table holds only the hash, identifiers, generation, assembly digest and times. Neither role can read it directly.
 - `readRunAdmission(ctx, request)` locks the fence for share, rejects an invalid token before waiting on policy, then reads the live token and project denials in one statement before returning the assembly and denials.
 - `recordTurnAdmission(ctx, request, decide)` takes a transaction advisory lock on the project and item before checking the live fence and unsealed reservation. It gives control the pinned model, the cap from the requested settings snapshot and earlier usage of this item. It records the decision once per invocation. A retry under that reservation must name the same snapshot.
 - `readAgentRecords(ctx, present)` lists open runs and ended runs that still hold a reservation or slot or appear in the runner inventory.
   After the worker confirms workflow closure and host cleanup, `releaseLostAgent` checks the generation and revision under the run fence.
-  It records the end and releases the token, capacity and any reserved turns, including sealed ones.
+  It leaves a stopped run, one awaiting approval or one with an open owner question alone.
+  Otherwise it records the end and releases the token, capacity and any reserved turns, including sealed ones.
 - `readPresentation(ctx, { logicalTurn, fence })` gives what the live attempt was given to run in its turn: batch, objective, content digest and the staged requests that earlier turns left.
 - `readRunSettings(ctx, fence)` gives a live attempt's item and the resolved settings its session was built with.
 - `recordTranscript(ctx, receipt, id, artifactId, retainedUntil)` records the scanned artifact. `readChangeSummary(ctx, itemId, headRevision)` uses the scoped view.
@@ -466,7 +498,11 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
 
 - `readRunEvidence(ctx, fence, select, check?)` gives the feature everything stored for the run's own item. It raises the run's labels to those `select` returns and answers after the commit.
 - `recordRunEvidence(ctx, fence, input, servingBuild, derive, check)` appends an agent's record to its open turn. The key comes from the turn and the call. A repeat gets the stored answer and other content gets `conflict`.
-- `recordCheckpoint(ctx, turn, fence, step, check)` appends scanned agent text only to `agent_checkpoints` under the live reservation. The fortieth entry ends recording for that run. `readWorkPath(ctx, itemId)` gives only a verified owner the ordered stage visits and their untrusted steps. A missing stage name or time is null.
+- `recordCheckpoint(ctx, turn, fence, step, check)` appends scanned agent text only to `agent_checkpoints` under the live reservation.
+  The fortieth entry ends recording for that run.
+  `readWorkPath(ctx, itemId)` gives only a verified owner the ordered stage visits and their untrusted steps.
+  A missing stage name or time is null.
+  It also gives the output of a failed `pnpm run check:changed` stored with the last finished commit of an agent, and of no other command.
 - `recordItemText(ctx, identity, text)` registers the ticket text (`ticket_objective`) or the reason a stage was sent back (`stage_finding`, with the assignment as `provenance.sourceObjectId`). The text must carry the `untrusted` label. Put its bytes in the project's file store first.
 - `readTurnSources`, `recordTurnObjective` and `presentObjective` serve the messaging feature. The last one raises the run's labels in the transaction that names the content digest. `withheld` says whether labels keep content from a turn: anything sensitive does, unless every sensitive source belongs to a recorded check or review finding that sent this item’s change back.
 - `countUnreadMail(ctx, fence, check)` counts the mail of the run's assignment that no turn was shown.
