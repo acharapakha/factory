@@ -93,6 +93,8 @@ function step(step: Fields): readonly Frame[] {
     case "error_message":
       return [{ kind: "retry" }];
     case "user_input":
+    // When agy resumes an interrupted conversation, this step carries no text.
+    case "system_message":
       return [];
     case "checkpoint":
       return [{ kind: "shortened" }];

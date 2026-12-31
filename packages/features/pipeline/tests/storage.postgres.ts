@@ -9,6 +9,7 @@ import {
   validateProjectId,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, digestBytes } from "@acharapakha/factory-contracts/digest";
+import { secondReviewer } from "@acharapakha/factory-domain/work";
 import {
   acceptCommand,
   bindBatch,
@@ -559,12 +560,14 @@ describe("storage", () => {
       "workflow_failed",
       itemId,
       `task-${name}-1`,
+      secondReviewer(`task-${name}-1`),
     ])
       expect(await why({ causeRef }), causeRef).toBe("run_cancelled");
     const absent = "0".repeat(64);
     for (const causeRef of [`item-${absent}`, `task-${absent}-1`, `${itemId}x`, "successor"])
       expect(await why({ causeRef }, early), causeRef).toBe(undefined);
     expect(await why({ causeRef: itemId }, other)).toBe(undefined);
+    expect(await why({ causeRef: secondReviewer(`task-${name}-1`) }, other)).toBe(undefined);
     expect(await why({})).toBe(undefined);
   });
 

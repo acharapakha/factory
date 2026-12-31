@@ -12,7 +12,7 @@ import {
  */
 const ITEM_REASONS: readonly string[] = ["stage_time_over", "helper_time_over", "unfinishable", "workflow_failed"];
 /** An item and its tasks share this part of their names. */
-const ITEM_OR_TASK = /^(?:((?:item|repair)-[0-9a-f]{64})|task-([0-9a-f]{64})-\d+)$/;
+const ITEM_OR_TASK = /^(?:((?:item|repair)-[0-9a-f]{64})|task-([0-9a-f]{64})-\d+(?:-design)?)$/;
 
 const runNamedBy = (payload: unknown) =>
   payload && typeof payload === "object" && "runId" in payload ? payload.runId : undefined;
