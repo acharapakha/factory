@@ -1191,7 +1191,8 @@ describe("unfinished writer work", () => {
     const target = anotherRun("another-run");
     const next = writer(first.root, target);
     next.engine.unreadable = failure === "capture";
-    next.engine.rejectPatch = next.engine.rejectTree = failure === "restore";
+    next.engine.rejectPatch = failure === "restore";
+    next.engine.rejectTree = failure === "restore" ? "restore failed" : "";
     const nextHost = await next.open();
     await nextHost.ready();
     expect(readFileSync(next.file, "utf8")).toBe("base");
