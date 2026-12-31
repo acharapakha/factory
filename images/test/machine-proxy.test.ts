@@ -3,7 +3,7 @@
 import { afterEach, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -47,7 +47,10 @@ async function start(server: number) {
     join(settings, "settings.json"),
     JSON.stringify({ version: 1, runs: [{ tokenSha256, proxyAddress: "127.0.0.1", hosts: "any" }] }),
   );
-  const program = machineProxy(root, settings, {});
+  const runner = mkdtempSync(join(tmpdir(), "machine-runner-"));
+  cleanup.push(() => rmSync(runner, { recursive: true, force: true }));
+  const portFile = join(runner, "port");
+  const program = machineProxy(root, settings, {}, portFile);
   const [, ...args] = program.command;
   const stop = new AbortController();
   const ready = Promise.withResolvers<void>();
@@ -77,7 +80,7 @@ async function start(server: number) {
   };
   cleanup.push(() => end().catch(() => {}));
   await Promise.race([ready.promise, over]);
-  return { pid, port, settings, end };
+  return { pid, port, portFile, settings, end };
 }
 
 const ask = async (port: number, url: string) => {
@@ -105,6 +108,8 @@ it("lets a run out to an allowed address, refuses private ones and leaves nothin
   const [one, two] = await Promise.all([start(there), start(there)]);
   expect(one.port).toBeGreaterThan(0);
   expect(one.port).not.toBe(two.port);
+  // The runner reads the port from here.
+  expect(readFileSync(one.portFile, "utf8")).toBe(String(one.port));
   expect(await ask(one.port, "http://allowed.example.org/")).toStrictEqual([200, "the outside"]);
   for (const host of ["lan.example.org", "factory.example.org", "metadata.example.org"] as const)
     expect(await ask(one.port, `http://${host}/`)).toStrictEqual([
