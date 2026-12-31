@@ -32,8 +32,10 @@ import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import {
   admitCapacitySlot,
+  confirmLost,
   fenceAttempt,
   hasOpenItems,
+  noteStandstills,
   type RelayTargets,
   readAdmission,
   readItemIntake,
@@ -51,16 +53,18 @@ import {
   relayOnce,
   reserveTurn,
   revokeRuntimeRelease,
+  takeOverWork,
   takeStageTurn,
 } from "@acharapakha/factory-platform-db";
 import { clean, closeLiveProjects, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { intakeBindings } from "../src/bindings/intake.ts";
+import { keepOfflineWork } from "../src/bindings/offline-takeover.ts";
 import { spendBindings } from "../src/bindings/spend.ts";
 import { ticketsBeforeRestart } from "../src/bindings/work.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
-import { closeFixtures, fixtureCleanups } from "./fixtures/folder.ts";
+import { closeFixtures, fixtureCleanups, privateRoot } from "./fixtures/folder.ts";
 import { callHandlers } from "./fixtures/handlers.ts";
 import { baseUrl as memoryUrl, serveSdk } from "./fixtures/http.ts";
 import { clientAuth, itemSource } from "./fixtures/items-service.ts";
@@ -620,15 +624,183 @@ describe("items", () => {
 
   afterEach(() => closeFixtures());
 
+  it("keeps an offline takeover after the service restarts and releases the ticket's place", async () => {
+    const project = await lostItem();
+    const { id, context, db, projectId, asOwner, intakeId } = project;
+    await recordAdmission(context, intakeId, { variant: "admitted", repository: "repo", baseRevision: "base" });
+    const { runId } = await startRun(project, "offline", { item: id.slice("item-".length) });
+    await asOwner(
+      "insert into public.stage_turns values ($1,$2,'traversal-offline','agent',1,false,true,now(),'claim',now(),null)",
+      [projectId, id],
+    );
+    await closeFixtures(); // Stop the API before the owner takes over.
+    const scope = await db.resolveScope(principal(`owner-${projectId}`), projectId);
+    if (!scope.ok) expect.unreachable();
+    const home = privateRoot();
+    const data = join(home, "data");
+    const workspace = join(data, "projects", projectId, "runs", runId, "workspace");
+    await mkdir(join(workspace, ".git"), { recursive: true });
+    await writeFile(join(workspace, "uncommitted"), "unfinished work");
+    await mkdir(join(data, projectId, "host"), { recursive: true });
+    const runs = await readTogether(scope.value, (read) => read.workRuns(id));
+    const {
+      folders: [kept],
+    } = await keepOfflineWork(home, data, projectId, id, runs);
+    const signal = AbortSignal.timeout(10_000);
+    const inspect = async () => ({ state: "closed" as const, runs: [runId] });
+    const ending = await confirmLost(scope.value, id, false, inspect, {
+      signal,
+      canAbandon: undefined,
+      reports: undefined,
+    });
+    const commandId = "offline-takeover";
+    if (!kept || typeof ending === "string" || !validateCommandId(commandId)) expect.unreachable();
+    let closed = false;
+    const receipt = await takeOverWork(
+      scope.value,
+      {
+        commandId,
+        operationName: "TakeOverWork",
+        target: id,
+        preconditions: {},
+        payload: {},
+        originalSchemaId: "urn:factory:work:TakeOverWork:1",
+        causation: { variant: "root", correlationId: commandId },
+        servingBuild: "test",
+      },
+      {
+        item: ending,
+        close: async () => {
+          closed = true;
+        },
+      },
+    );
+    expect(closed).toBe(true);
+    expect(receipt.disposition).toBe("applied");
+
+    const restarted = await setup({}, project);
+    await recoverStageTurns(context, {
+      inspect,
+      signal,
+      clean: async () => true,
+      probe: async () => {},
+      report: (line) => expect.unreachable(line),
+    });
+    expect((await restarted.owner.getWorkStatus(id)).status).toBe("taken_over");
+    expect((await readRunState(context, runId))?.state.tag).toBe("cancelled");
+    expect(await hasOpenItems(context)).toBe(false);
+    expect((await restarted.start("again")).decline?.recovery).toEqual({
+      variant: "ref",
+      recoveryRef: "ticket_taken_over",
+    });
+    await rm(workspace, { recursive: true });
+    expect(await readFile(join(kept.path, "uncommitted"), "utf8")).toBe("unfinished work");
+  });
+
+  it("takes over running work through its cancellation and replays the handoff", async () => {
+    const { projectId, context, actor, owner, member, client, start, asOwner } = await setup({ scan: true });
+    const id = (await start("first")).resultingRef?.id;
+    const commandId = "take-active";
+    if (!validateItemId(id) || !validateCommandId(commandId)) expect.unreachable();
+    expect((await relayOnce(context, accepting, undefined, "dispatch"))?.state).toBe("delivered");
+    await asOwner(
+      `insert into public.items_projection values ($1,$2,'task','running',0,'{"variant":"stable"}','manifest','[]',1,'origin',null)`,
+      [projectId, id],
+    );
+    const agent = client("takeover");
+    const command = { commandId, schemaId: "urn:factory:work:TakeOverWork:1" as const, payload: {} };
+    await expect(member.takeOverWork(id, command)).rejects.toMatchObject(problem("access_denied"));
+    expect(await relayOnce(context, accepting, undefined, "dispatch")).toBeNull();
+
+    const started = await agent.takeOverWork(id, command);
+    expect(started.disposition).toBe("accepted");
+    expect(await agent.takeOverWork(id, command)).toEqual(started);
+    expect((await owner.getWorkStatus(id)).status).toBe("running");
+
+    let key: string | undefined;
+    expect(
+      (
+        await relayOnce(
+          context,
+          {
+            ...accepting,
+            dispatch: async ({ dedupeKey, payload }) => {
+              expect(payload).toMatchObject({
+                variant: "cancel",
+                commandKey: dedupeKey,
+                itemId: id,
+                expectedRevision: "1",
+              });
+              key = dedupeKey;
+              return { variant: "applied", operationRef: dedupeKey };
+            },
+          },
+          undefined,
+          "dispatch",
+        )
+      )?.state,
+    ).toBe("delivered");
+    expect(await agent.getCommand(commandId)).toEqual(started);
+    const commandKey = key;
+    if (!commandKey) expect.unreachable("The cancellation must have a delivery key");
+    const move = (fromState: "running" | "stopping", toState: "stopping" | "cancelled", effectSeq: number) => {
+      const eventId = `takeover-${toState}`;
+      const causation = { variant: "command" as const, correlationId: commandId, commandId };
+      return recordItemTransition(
+        context,
+        {
+          projectId,
+          itemId: id,
+          workflowId: `wi/${id}`,
+          effectSeq,
+          fromState,
+          toState,
+          commandKey,
+        },
+        {},
+        {
+          eventId,
+          contexts: [{ kind: "item", id }],
+          labels: clean,
+          servingBuild: "test",
+          causation,
+          provenance: {
+            provenanceId: eventId,
+            sourceKind: "factory_control",
+            producer: actor,
+            parentRefs: [],
+            observedAt: now,
+            labels: clean,
+          },
+        },
+      );
+    };
+    await move("running", "stopping", 1);
+    expect((await owner.getWorkStatus(id)).status).toBe("stopping");
+    await move("stopping", "cancelled", 2);
+
+    const receipt = await agent.getCommand(commandId);
+    expect(receipt.disposition).toBe("applied");
+    const handoffs: unknown[] = [];
+    expect(await agent.takeOverWork(id, command, { onTakeoverDetails: (handoff) => handoffs.push(handoff) })).toEqual(
+      receipt,
+    );
+    const status = await owner.getWorkStatus(id);
+    expect(status.status).toBe("taken_over");
+    expect(handoffs).toMatchObject([{ actor: { kind: "agent", name: "outside-agent" }, at: status.lastTransitionAt }]);
+  });
+
   for (const end of ["cancelled", "failed"]) {
-    it(`only the verified owner can take over a ${end} item and keep its publication`, async () => {
-      const { projectId, context, owner, member, stranger, unverified, client, start, asOwner } = await setup();
+    it(`an authorized caller can take over a ${end} item and keep its publication`, async () => {
+      const { projectId, context, owner, member, stranger, unverified, client, start, asOwner } = await setup({
+        scan: true,
+      });
       const ref = (await start("first")).resultingRef;
       const id = ref?.id;
       if (!validateItemId(id) || !ref?.provenanceRef) expect.unreachable();
-      const take = (who: typeof owner, commandId: string) => {
+      const take = (who: typeof owner, commandId: string, call?: Parameters<typeof owner.takeOverWork>[2]) => {
         if (!validateCommandId(commandId)) expect.unreachable();
-        return who.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} });
+        return who.takeOverWork(id, { commandId, schemaId: "urn:factory:work:TakeOverWork:1", payload: {} }, call);
       };
       expect((await take(owner, "early")).decline?.recovery).toEqual({
         variant: "ref",
@@ -696,12 +868,22 @@ describe("items", () => {
           [id],
         );
       }
-      const receipt = await take(owner, "take");
+      const caller = end === "cancelled" ? client("takeover") : owner;
+      const details: unknown[] = [];
+      const actors: unknown[] = [];
+      const receipt = await take(caller, "take", { onTakeoverDetails: (detail) => details.push(detail) });
       expect(receipt.disposition).toBe("applied");
-      const status = await member.getWorkStatus(id);
+      const status = await member.getWorkStatus(id, { onTakeoverActors: (rows) => actors.push(...rows) });
+      if (end === "cancelled") {
+        expect(receipt.actor).toMatchObject({ kind: "client", via: "outside-agent" });
+        expect(details).toMatchObject([
+          { actor: { kind: "agent", name: "outside-agent" }, at: status.lastTransitionAt },
+        ]);
+        expect(actors).toEqual([{ kind: "agent", name: "outside-agent" }]);
+      } else expect(actors).toEqual([{ kind: "owner" }]);
       expect(status.status).toBe("taken_over");
       expect(status.lastTransitionAt).toBeDefined();
-      expect(await take(owner, "take")).toEqual(receipt);
+      expect(await take(caller, "take")).toEqual(receipt);
       expect((await take(owner, "repeat")).disposition).toBe("applied");
       expect(await owner.getWorkStatus(id)).toEqual(status);
       expect(await owner.getWorkReason(id)).toEqual({ projectId, itemId: id });
@@ -1305,6 +1487,49 @@ describe("items", () => {
         };
       }),
     );
+  });
+
+  // Why: a person must see which test failed, and only as long as the last finished commit fails.
+  it("the work path gives the failed check of the last finished commit", async () => {
+    const { owner, ...project } = await setup({ scan: true });
+    const { projectId, asOwner } = project;
+    const command = "pnpm run check:changed";
+    const output = "(fail) store > keeps order [5000.10ms]";
+    const { itemId, runId } = await startRun(project, "checked");
+    const finish = async (head: string, exitCode: number) => {
+      const summary = {
+        repository: "repo",
+        baseRevision: "b".repeat(40),
+        headRevision: head,
+        truncated: false,
+        files: [],
+        diffRef: "diff",
+        diffDigest: digest("diff"),
+        commitCount: 1,
+        labels: clean,
+        checks: [
+          { command: "bun test ticket.test.ts", end: { variant: "exited", exitCode: 1 }, output: "Not the factory's" },
+          { command, end: { variant: "exited", exitCode }, ...(exitCode && { output }) },
+        ],
+      };
+      await asOwner("insert into public.change_summaries values ($1,$2,$3,$4,$5)", [
+        projectId,
+        itemId,
+        head,
+        Buffer.alloc(32),
+        JSON.stringify(summary),
+      ]);
+      await asOwner("update public.runs set head_revision=$3 where project_id=$1 and run_id=$2", [
+        projectId,
+        runId,
+        head,
+      ]);
+    };
+    expect((await owner.getWorkPath(itemId)).failedCheck).toBeUndefined();
+    await finish("a".repeat(40), 1);
+    expect((await owner.getWorkPath(itemId)).failedCheck).toStrictEqual({ command, output });
+    await finish("c".repeat(40), 0);
+    expect((await owner.getWorkPath(itemId)).failedCheck).toBeUndefined();
   });
 
   // A claim can come long after stage entry. Readers need its own time and must never see the claim ID.
@@ -2022,7 +2247,7 @@ describe("items", () => {
   });
 
   // Why: this list is the only way to find an item without its ID. It must miss none, and show nobody else's.
-  it("the list pages through every started item, newest first, and only for its own project", async () => {
+  it("the list shows every open item before paging the ended items of its own project", async () => {
     const service = await setup();
     const { start, owner, member, stranger, projectId, asOwner } = service;
     expect(await owner.listWork()).toStrictEqual({ projectId, items: [] });
@@ -2039,14 +2264,17 @@ describe("items", () => {
     }
     // A second start of a ticket at work is stored, but it is no item of its own.
     if ((await start("again", "EX-5")).resultingRef?.kind !== "running_item") expect.unreachable();
-    // Starts of one moment keep their places, too.
-    await asOwner("update public.intakes set received_at=$2 where project_id=$1 and item_id<>$3", [
-      projectId,
-      now,
-      ids[0],
-    ]);
+    // The open ticket is older than both ended tickets, which have the same timestamp.
+    await asOwner(
+      "update public.intakes set received_at=case when item_id=$3 then $2::timestamptz else $2::timestamptz + interval '1 minute' end where project_id=$1",
+      [projectId, now, ids[0]],
+    );
 
-    const { items, next } = await member.listWork();
+    let openCount = 0;
+    const { items, next } = await member.listWork({}, { onWorkListOpenCount: (count) => (openCount = count) });
+    expect(items.slice(0, openCount).map(({ status }) => status.itemId)).toEqual(
+      (await member.getAdmission()).activeItemIds,
+    );
     if (next !== undefined) expect.unreachable();
     expect<unknown>([items[0]?.status.itemId, items.length]).toStrictEqual([ids[0], 3]);
     expect<unknown>(new Set(items.map(({ status }) => status.itemId))).toStrictEqual(new Set(ids));
@@ -2509,6 +2737,9 @@ describe("items", () => {
     if ((await owner.listWork()).items[0]?.progress.waitsFor?.kind !== "workflow_missing") expect.unreachable();
     // A sign of life invalidates the offer to end this revision.
     await startRun(project, "back", { item: id.slice("item-".length) });
+    // The queued restart is said until the next look finds nothing that stands still.
+    expect((await owner.getWorkProgress(id)).waitsFor).toMatchObject({ kind: "standstill", reason: "restart" });
+    await noteStandstills(context, new Map([[id, null]]));
     if ((await owner.getWorkProgress(id)).waitsFor !== undefined) expect.unreachable();
     await cancel("original");
     if ((await relay(server(original)))?.state !== "pending") expect.unreachable();

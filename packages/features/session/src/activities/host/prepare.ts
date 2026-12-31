@@ -68,12 +68,12 @@ export async function prepare(
   requireHost(content, "launch_content_mismatch");
   const { model, effort, sandboxImageDigest, skills, workspace, review, research } = content;
   const { machine } = host;
+  /** Reviews and research only read the checkout. */
+  const reads = !!(review || research);
   if (machine) {
-    requireHost(!review, "machine_review_unsupported");
-    requireHost(!research, "machine_research_unsupported");
     requireHost(workspace, "machine_workspace_required");
     requireHost(!binding.environment, "machine_environment_unsupported");
-    requireHost(content.writer, "machine_writer_required");
+    requireHost(content.writer || reads, "machine_writer_required");
   }
   requireHost(!workspace?.continueFrom || (content.writer && !review), "launch_content_mismatch");
   requireHost(!content.delegation || (content.writer && workspace && !review && !research), "launch_content_mismatch");
@@ -97,10 +97,13 @@ export async function prepare(
   }
   const { containers, image, root } = host;
   requireHost((await read(attemptPath(root, receipt))) === undefined, "turn_lost");
-  const source = await localSource(host, content);
-  const proxyToken = source.hosts.length ? randomBytes(32).toString("hex") : undefined;
+  const found = await localSource(host, content);
+  // A reader on this machine has no network. Its tools only read, so it gets no proxy.
+  const source = machine && reads ? { ...found, hosts: [], npmRegistry: undefined } : found;
+  const proxyToken = source.hosts.length || source.npmRegistry ? randomBytes(32).toString("hex") : undefined;
   requireHost(!proxyToken || host.proxy, "proxy_missing");
   let proxyPort: number | undefined;
+  requireHost(!machine || !source.npmRegistry, "machine_npm_registry_unsupported");
   if (machine && proxyToken) {
     proxyPort = host.proxy && "port" in host.proxy ? host.proxy.port : undefined;
     requireHost(
@@ -111,11 +114,11 @@ export async function prepare(
   const resources = new Resources(host, {
     receipt,
     image,
-    workspace: !workspace ? "none" : review || research ? "read_only_clone" : "isolated_clone",
+    ...(machine && { machine: { workspace: null } }),
+    workspace: !workspace ? "none" : reads ? "read_only_clone" : "isolated_clone",
     ...(proxyToken && { proxyHash: hash(proxyToken).slice(7) }),
   });
   const { scope, operationId } = resources;
-  let endMachine: (() => Promise<void>) | undefined;
   try {
     if (proxyToken) resources.protect(proxyToken);
     await resources.save();
@@ -182,6 +185,7 @@ export async function prepare(
       saved && saved.binding === conversationKey && check.sessions && check.runtime.restore ? saved : undefined;
     let replacementReason: Replacement | undefined =
       saved && !restart ? (!check.runtime.restore || !check.sessions ? "unsupported" : "binding_changed") : undefined;
+    if (resources.plan.machine) resources.plan.machine.workspace = folders.workspace;
     await resources.folders("made");
     requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
     const sink = host.output(structuredClone(receipt));
@@ -244,7 +248,7 @@ export async function prepare(
     }
     const skillPrompt = await stageSkills(host, folders.skills, content);
     const { network } = resources;
-    const env = proxyToken ? await attach(host, network, source.hosts, proxyToken) : {};
+    const env = proxyToken ? await attach(host, network, source.hosts, proxyToken, source.npmRegistry) : {};
     let box: Sandbox;
     if (machine) {
       requireHost(folders.workspace, "mount_mismatch");
@@ -252,10 +256,11 @@ export async function prepare(
         workspace: folders.workspace,
         skills: folders.skills,
         scratch: resources.scratch,
+        // Opens a reader: the checkout can't be written and there is no network.
+        ...(reads && { kept: folders.workspace }),
         env,
         ...(proxyPort !== undefined && { proxyPort }),
       });
-      endMachine = async () => requireHost(await runtime.endAll(), "machine_stop_failed");
       box = { runtime, containerId, scope, workspaceRoot: folders.workspace };
     } else {
       requireHost(network, "network_unavailable");
@@ -312,6 +317,8 @@ export async function prepare(
       projectId,
       activeValues: () => values(true),
     };
+    if (writer && workspace?.start?.adoptable === false && !workspace.continueFrom && !restart)
+      await fresh.checkReturnedChange({ box, output }, workspace.baseRevision);
     const oversizedReason = "The earlier workspace changes exceeded the handoff size limit.";
     const unusableReason = "The inherited workspace could not be safely read or restored.";
     let kept: Awaited<ReturnType<typeof fresh.recoverWork>>;
@@ -331,9 +338,13 @@ export async function prepare(
         if (keptPath) {
           const base = name ? name.slice(-revision.length) : revision;
           try {
-            kept = await fresh.recoverWork(resources, revision, keptPath, base, { box, output });
+            kept = await fresh.recoverWork(resources, revision, keptPath, base, {
+              box,
+              output,
+              skills: folders.skills,
+            });
           } catch (error) {
-            if (!inherited) throw error;
+            if (!inherited || (error instanceof Refusal && error.message === "machine_stop_failed")) throw error;
             // What another run left must not keep every later run from starting.
             requireHost(await resetWorkspace(box, revision), "unfinished_work_unusable");
             unusableNote = await archiveNotice("unusable", unusableReason, keptPath);
@@ -397,6 +408,7 @@ export async function prepare(
         token,
         watch: commands.watch,
         hosts: source.hosts,
+        npmDownloads: !!source.npmRegistry,
         ...(research && { research: true }),
         ...(review &&
           workspace && {
@@ -470,7 +482,7 @@ export async function prepare(
       directory,
       content,
       skillPrompt,
-      projectBrief: binding.environment?.brief,
+      projectBrief: binding.environment?.brief ?? binding.brief,
       factoryTools: binding.factoryTools,
       folders,
       output,
@@ -501,7 +513,6 @@ export async function prepare(
       },
     };
   } catch (error) {
-    if (endMachine) await resources.step("machine_stop_failed", endMachine);
     await cleanup(resources);
     throw error;
   }

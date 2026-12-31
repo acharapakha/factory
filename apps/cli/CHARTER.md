@@ -92,7 +92,7 @@ On a refused environment build, status quotes the untrusted build output and inc
 - `factory ticket <ticket>` shows a ticket as a start would use it, with the digest for `start --seen`.
 - `factory list`, `factory status` and `factory waiting` mark open tickets with no active agent and no stored move for 30 minutes, with the time and the visible wait.
 - `factory list`, `factory status` and `factory waiting` say when a ticket waits in vain and why.
-  When the wait is over or can't be judged, `status` gives the command that cancels the item.
+  When the wait is over or can't be judged, `status` and `waiting` give the command that cancels the item at the revision shown.
 - `factory list`, `factory status` and `factory waiting` show the next try time and reason as soon as a round retry is scheduled.
   `factory resume <item>` can start that try immediately.
   A scheduled retry also ends the polling of `status --wait` and `waiting --wait`.
@@ -108,14 +108,21 @@ On a refused environment build, status quotes the untrusted build output and inc
   It takes no `--json`.
   The CLI sends the client binding and whether the project offers `GetRunCommand` over private IPC.
   The viewer draws the activity and command, and the registry prints the outcome.
-- `factory take-over <item>` records that the owner took over a cancelled or failed item.
-  Before cancelling open work at the revision it read, it asks for a typed yes at a terminal.
+- `factory take-over <item>` records who took over a cancelled or failed item.
+  An agent with a takeover login can use the command without a terminal, and its `--json` answer includes the handoff.
+  A takeover login can take over running work through the same command, which first ends the item.
+  Before cancelling open work at the revision it read, the owner path asks for a typed yes at a terminal.
   If cancellation is applied, pending or already underway (`stopping`), it waits up to a minute for the item to end without cancelling again.
   If it cannot confirm the end, it says the takeover was not recorded and prints the command to repeat.
-  Only after the item ends does it send the takeover, repeating the same command ID up to three times if the folder has yet to arrive.
+  For an owner it sends the takeover after the item ends, and for an agent it waits up to a minute for the takeover receipt to settle.
+  It repeats the same command ID to retrieve the handoff after receipt polling or while waiting for the folder.
+  If the agent's receipt is still pending, text and JSON give the exact takeover command to repeat to retrieve the handoff.
   It shows each kept folder and how long it stays, with a command to continue the writer's conversation only in its matching folder.
-  Status and list show when the owner took over and the reported tracker state with its read time, or that it is unknown.
+  Status and list show who took over and when, and the reported tracker state with its read time, or that it is unknown.
   The queue marks a taken-over last try as “Taken over”.
+  If the local API is unreachable, the same command asks for a typed yes and calls the local launcher with the owner's terminal login.
+  The launcher checks the stopped installation and returns the locations of private copies of saved work and the available resume commands.
+  For cancelled or failed work, the CLI also shows which finished changes have no saved mirror.
 - `factory queue` shows the tickets to do in the tracker, by priority and then by age: which are ready, and what the others wait for. It says how old the answer is and whether the list is cut. A cancelled ticket still holds up the others, and the text says that somebody should look. `--refresh` asks the tracker now, at most once a minute for everybody. It starts nothing and doesn't say what is started next.
 - The queue gives one reason beside each ticket whose labels prevent an automatic start.
 - A ticket whose earlier try has ended is listed under “Cannot start automatically” with how that try ended and the command that starts it.
@@ -137,7 +144,12 @@ On a refused environment build, status quotes the untrusted build output and inc
   A recent conversation recovery report gives the decision and its reason.
   The same notes appear in `now` in the list JSON and the MCP answers.
   They change no action or wait.
-- `factory list [--after <cursor>]` tells each open item in the words of `status`, without its time, its tokens and the approvals already given (`--json` adds `now` and `next` to each), under the key and the quoted title of its ticket. Ended ones follow in a line each. When there are older items, the last line names the command that shows them.
+- `factory list [--after <cursor>]` tells each open item in the words of `status`, without its time, its tokens and the approvals already given, under the key and the quoted title of its ticket.
+  The first page shows the open items and gives the total when they exceed the default page size.
+  At the response limit it also says how many open items are omitted.
+  Ended ones follow in a line each.
+  When there are older ended items, the last line names the command that shows them.
+  JSON adds `now` and `next` to each row and gives `openCount` and any `openOmitted` count when the service supplies them.
 - `factory approve <approval>` and `factory reject <approval> "<reason>"` print the text of a change first and what would be done last, right above the digest. Long text is cut and says so; `--full` prints all of it. An approval then asks for a code or for a typed yes, whichever the server wants. With `--digest <digest>` it asks only while the request has that digest, and is refused otherwise; the board's command names it. Without a terminal `approve --yes <digest>` answers yes for exactly the change with that digest. Where a code is needed it is refused. With `--unless-critical` it also refuses a change that is critical or where nobody can say so, also when the answer is not the mark that the approval's evidence names, and asks the server for nothing more. With `--json` the card comes with `critical`: its `state` and `hits`. After the decision they say what happens now and how to follow it.
 - `factory diff <approval>` prints the exact change the approval is bound to, before anything is pushed. It names the commit, the digest of the change and the digest of the card, and first compares the bytes with the digest that the card names for them. Control, direction and unseen characters and bytes that are no UTF-8 are written out, in lines that start with `!` and double their own backslashes. Every other line is printed as it is. A binary file is named and its content is not shown. A change that can't be read or doesn't match is refused, and no part of it is shown. The last lines say that the change ends there. `--json` gives the bytes in Base64. The card of `approve` and `reject` and the `status` of an item with an open approval name this command when the server offers the read.
 - `factory answer <item> <question> [<number>]` shows an agent's question with its numbered options and sends the chosen one. Without a number it asks at a terminal and only shows the question on a pipe. An answer approves nothing. `waiting` and `talk` print the command for each open question.

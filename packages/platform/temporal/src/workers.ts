@@ -169,7 +169,29 @@ export interface ManagedWorker {
   shutdown(): void;
 }
 
+// Temporal needs a permit before it polls. A trial never grants one, even for eager tasks.
+// Running the SDK normally keeps its startup checks, signal handling and connection cleanup.
+const heldSlots = {
+  type: "custom" as const,
+  reserveSlot(_: unknown, signal: AbortSignal) {
+    return new Promise<never>((_, reject) => {
+      signal.throwIfAborted();
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  },
+  tryReserveSlot: () => null,
+  markSlotUsed() {},
+  releaseSlot() {},
+};
+const heldTuner = {
+  workflowTaskSlotSupplier: heldSlots,
+  activityTaskSlotSupplier: heldSlots,
+  localActivityTaskSlotSupplier: heldSlots,
+  nexusTaskSlotSupplier: heldSlots,
+};
+
 export interface WorkerCreateParams {
+  readonly tuner?: WorkerOptions["tuner"];
   readonly connection?: NativeConnection | undefined;
   readonly namespace: string;
   readonly taskQueue: string;
@@ -185,6 +207,7 @@ export type WorkerFactory = (params: WorkerCreateParams) => Promise<ManagedWorke
 const defaultWorkerFactory: WorkerFactory = async (params) => {
   const options: WorkerOptions = {
     ...(params.connection !== undefined ? { connection: params.connection } : {}),
+    ...(params.tuner && { tuner: params.tuner }),
     namespace: params.namespace,
     taskQueue: params.taskQueue,
     ...(params.workflowBundle !== undefined ? { workflowBundle: params.workflowBundle } : {}),
@@ -206,6 +229,7 @@ const defaultWorkerFactory: WorkerFactory = async (params) => {
 };
 
 export interface CreateWorkersConfig {
+  readonly held?: boolean;
   readonly connection?: NativeConnection | undefined;
   readonly namespaceMode?: string | undefined;
   readonly registrations: readonly WorkerRegistration[];
@@ -333,7 +357,9 @@ export async function createWorkers(config: CreateWorkersConfig): Promise<Worker
   const workers: ManagedWorker[] = [];
   try {
     for (const { role: _role, projectId: _projectId, ...params } of plans) {
-      workers.push(await factory({ connection: config.connection, ...params }));
+      workers.push(
+        await factory({ connection: config.connection, ...params, ...(config.held && { tuner: heldTuner }) }),
+      );
     }
   } catch (error) {
     // A created worker holds the connection until it has run and stopped.
@@ -364,7 +390,7 @@ export async function bundleWorkflows(workflowsPath: string): Promise<WorkflowBu
  * The life of a worker process: check the registrations, connect, run until a shutdown signal or
  * the first failure, then close the connection. The SDK stops the
  * workers on SIGINT and SIGTERM, also when the signal comes before they run. `onReady` is called once, when every
- * worker is connected and starts to take work. It may go on working beside them: when its promise rejects, the workers
+ * worker is connected. Held workers never poll. It may go on working beside them: when its promise rejects, the workers
  * stop and that error is the reason. As with `createWorkers`, a worker may still run after a failure, so the caller ends
  * the process.
  */

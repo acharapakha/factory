@@ -21,6 +21,7 @@ describe("entries", () => {
     });
     expect(Object.keys(root)).toStrictEqual([
       "DUPLICATE_START",
+      "MACHINE_TICKET_OPEN",
       "OPEN_ITEM",
       "ProvisionError",
       "REPAIR_SOURCE",
@@ -45,6 +46,7 @@ describe("entries", () => {
       "changeAdmission",
       "checkRunTokenBinding",
       "commitTurn",
+      "confirmLost",
       "countUnreadMail",
       "declineCommand",
       "effectTransaction",
@@ -165,6 +167,7 @@ describe("entries", () => {
       "replayCommand",
       "reserveTurn",
       "resolveOwnerWait",
+      "resolveTakenOverWork",
       "reviewDigest",
       "revokeRuntimeRelease",
       "scanMailbox",

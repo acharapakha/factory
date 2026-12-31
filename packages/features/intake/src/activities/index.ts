@@ -118,8 +118,16 @@ export function intakeActivities({ context, producer, files, updateSource, readF
         return { variant: "held", reasonRef: "repository_read" };
       throw ApplicationFailure.nonRetryable(SOURCE_UPDATE_FAILED, "unroutable");
     }
+    const returned = intake.ticket.returned;
+    if (returned && returned.repository !== source.value.repository) return dismiss("returned_repository_changed");
     await storeObjective(intake);
-    return answer(await recordAdmission(context, intakeId, { variant: "admitted", ...source.value }));
+    return answer(
+      await recordAdmission(context, intakeId, {
+        variant: "admitted",
+        ...source.value,
+        ...(returned && { baseRevision: returned.baseRevision }),
+      }),
+    );
   }
 
   function failure(error: unknown): never {

@@ -10,6 +10,7 @@ import {
   readRoundRetry,
   span,
   statusSentence,
+  type TakeoverActor,
   type TrackerStatus,
   usageLines,
   type Work,
@@ -21,10 +22,23 @@ import { type Timing, timingLines } from "./timing-text.ts";
 
 export type { Progress, Reason, Work };
 
-type WorkWithTracker = Work & { trackerStatus?: TrackerStatus | { state: "unknown" } };
+type WorkWithTracker = Work & {
+  trackerStatus?: TrackerStatus | { state: "unknown" };
+  takeoverActor?: TakeoverActor;
+};
 
-export function withTrackerStatus<T extends Work>(work: T, trackerStatus?: TrackerStatus): T & WorkWithTracker {
-  return work.status === "taken_over" ? { ...work, trackerStatus: trackerStatus ?? { state: "unknown" } } : work;
+export function withTrackerStatus<T extends Work>(
+  work: T,
+  trackerStatus?: TrackerStatus,
+  takeoverActor?: TakeoverActor,
+): T & WorkWithTracker {
+  return work.status === "taken_over"
+    ? { ...work, trackerStatus: trackerStatus ?? { state: "unknown" }, ...(takeoverActor && { takeoverActor }) }
+    : work;
+}
+
+export function takeoverBy(actor?: TakeoverActor): string {
+  return actor ? ` by ${actor.kind === "agent" ? actor.name : "the owner"}` : "";
 }
 export type Usage = Awaited<ReturnType<Client["getSpend"]>>;
 /** An approval that an item waits for, and since when. */
@@ -147,6 +161,23 @@ export function summary(facts: Parameters<typeof statusSentence>[0], clock: numb
   return { ...sentence, next: `${sentence.next} ${missing} were not checked.` };
 }
 
+/** The command that cancels the item at the revision shown, or undefined when a cancel isn't offered. */
+export function cancelCommand(
+  { work, reason, progress }: Pick<Facts, "work" | "reason" | "progress">,
+  action: string | undefined,
+  project: string | undefined,
+): string | undefined {
+  return action !== "workflow_missing" &&
+    endWord(work) === undefined &&
+    !(work.status === "received" && reason.endReason) &&
+    work.status !== "stopping" &&
+    !isMerged(progress) &&
+    !readRoundRetry(reason)?.reason.startsWith("main_") &&
+    work.revision !== undefined
+    ? commandLine(project, "cancel", work.itemId, "--revision", work.revision)
+    : undefined;
+}
+
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts, clock = Date.now()): string {
   const { work, progress, review } = facts;
@@ -170,16 +201,7 @@ export function workText(facts: Facts, clock = Date.now()): string {
       : (action === "resume" && work.status !== "paused") || action === "end"
         ? "End the item now"
         : undefined;
-  const cancel =
-    !missing &&
-    !end &&
-    !(work.status === "received" && facts.reason.endReason) &&
-    work.status !== "stopping" &&
-    !isMerged(progress) &&
-    !readRoundRetry(facts.reason)?.reason.startsWith("main_") &&
-    work.revision !== undefined
-      ? commandLine(facts.project, "cancel", work.itemId, "--revision", work.revision)
-      : undefined;
+  const cancel = cancelCommand(facts, action, facts.project);
   // Since when an approval waits is said with it. A pause and a new end of a wait are changes, too, so no step is named.
   const at = !end && facts.approvals?.length ? undefined : work.lastTransitionAt;
   const tracker = trackerLine(work);
@@ -211,7 +233,7 @@ export function workText(facts: Facts, clock = Date.now()): string {
     ...(at === undefined
       ? []
       : [
-          `${work.status === "taken_over" ? "Taken over" : end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`,
+          `${work.status === "taken_over" ? `Taken over${takeoverBy(work.takeoverActor)}` : end ? "Ended" : "Last change"}: ${minute(at)}, ${age(at, clock)} ago`,
         ]),
     ...(facts.usage ? usageLines(facts.usage) : []),
     ...(facts.timing ? timingLines(facts.timing) : []),

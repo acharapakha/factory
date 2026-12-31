@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { readLocal } from "../factory.ts";
 import { cleanHomes, id, PROJECT, recoveryHome } from "./home.ts";
 import { runLaunch } from "./launch-machine.ts";
@@ -61,6 +63,15 @@ describe("launch", () => {
       const names = start.calls.map(({ name }) => name);
       expect(proxies(start)).toStrictEqual([`machine proxy ${id(2)}`]);
       expect(names.at(names.indexOf(`machine proxy ${id(2)}`) + 1)).toBe(`runner ${id(2)}`);
+      const portFile = (project: string) =>
+        start.calls.find((p) => p.name === `runner ${project}`)?.env.FACTORY_PROXY_PORT_FILE;
+      expect(portFile(PROJECT)).toBeUndefined();
+      const home = (project: string) => start.calls.find((p) => p.name === `runner ${project}`)?.env.FACTORY_HOME;
+      expect([home(PROJECT), home(id(2))]).toStrictEqual([undefined, fixture.at.home]);
+      const file = portFile(id(2));
+      if (!file) expect.unreachable();
+      expect(dirname(file)).not.toBe(fixture.at.proxy);
+      expect(readFileSync(file, "utf8").trim()).toBe("9123");
       expect(String(asked.mock.lastCall?.[0])).toBe("http://127.0.0.1:9123/");
       // A project that is added later gets its own, too.
       const later = local.map((p) => start.added.pair(p, 1).map(({ name }) => name.split(" ").slice(0, -1).join(" ")));
@@ -69,6 +80,11 @@ describe("launch", () => {
         ["worker", "machine proxy", "runner"],
       ]);
     }
+
+    const high = await runLaunch({ ...fixture, env: { ...fixture.env, FACTORY_PORT: "50000" } }, local, {
+      installed: states,
+    });
+    expect(String(high.failure)).toContain("ports below 49152, not 50000");
 
     answer({});
     const silent = await runLaunch(fixture, local.slice(1), { installed: states });

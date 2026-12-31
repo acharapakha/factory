@@ -371,15 +371,20 @@ export class ItemRun {
   ): Promise<void> {
     const { state } = this;
     const history = state.roundHistory;
+    const scopeRound =
+      returned &&
+      history?.ends.at(-1)?.reason === "review_objection" &&
+      history.ends.filter(({ reason }) => reason === "review_objection").length >= 3;
     // An end that didn't count leaves the count of an earlier one, which the writer has thought about already.
     const thinking =
-      history &&
-      history.count % 3 === 0 &&
-      (state.enteringRound || returned) &&
-      (!state.round || countsAsTry(state.round.reason));
+      scopeRound ||
+      (history &&
+        history.count % 3 === 0 &&
+        (state.enteringRound || returned) &&
+        (!state.round || countsAsTry(state.round.reason)));
     await this.#record(state.item, {
       causation: { variant: "root", correlationId: state.correlationId },
-      enteredStage: thinking ? { ...enteredStage, roundHistory: history } : enteredStage,
+      enteredStage: history && thinking ? { ...enteredStage, roundHistory: history } : enteredStage,
       ...(state.enteringRound && state.round && { reasonRef: state.round.reason }),
     });
     state.roundStartedAt ??= Date.now();
@@ -674,7 +679,7 @@ export class ItemRun {
       return;
     }
     if (own && !this.#mayFail()) {
-      for (const reason of [...SPEND, ...STALLED]) if (endedBy(error, reason)) return this.#endsWith(reason);
+      for (const reason of [...SPEND, ...STUCK]) if (endedBy(error, reason)) return this.#endsWith(reason);
       // The run cannot switch, or the item has used its last replacement.
       if (outcome?.variant === "superseded") {
         this.#endsWith("run_needs_another_provider");
@@ -1072,7 +1077,8 @@ const SHOWN = "protected_value_shown";
 const MISFITS = ["unknown_frame", "program_mismatch"] as const;
 /** A run that the owner stopped got no new session. */
 const NOT_RESUMED = ["provision_failed", "auth_isolation_unsupported"] as const;
-const STALLED = ["progress_silent", "progress_loop"] as const;
+/** What several fresh starts of the same run did not change. */
+const STUCK = ["progress_silent", "progress_loop", "protected_path"] as const;
 const SPEND = ["spend_limit", "spend_unknown"] as const;
 
 /**
@@ -1085,7 +1091,7 @@ function saysSafe(returned: RunOutcome | null, error: unknown, helper = false): 
   return [
     ...(helper ? ["out_of_scope"] : []),
     ...MISFITS,
-    ...STALLED,
+    ...STUCK,
     ...NOT_RESUMED,
     ...SPEND,
     "quota_retries_exhausted",

@@ -29,6 +29,11 @@ import {
 } from "./session.ts";
 import { runnerTracing } from "./tracing.ts";
 
+function factoryHome(folder: string) {
+  if (!isAbsolute(folder)) throw new Error("FACTORY_HOME must be an absolute path.");
+  return folder;
+}
+
 /** The only variables a runner may be started with: its own settings and what a plain login shell sets. */
 const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_ACCOUNT_FILE",
@@ -40,7 +45,9 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_DATA_ROOT",
   "FACTORY_DOCKER_SOCKET",
   "FACTORY_ENVIRONMENT",
+  "FACTORY_HAND_BACK_TRIAL",
   "FACTORY_HELPERS",
+  "FACTORY_HOME",
   "FACTORY_HOST_ID",
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
@@ -51,6 +58,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_PROJECT_FILE",
   "FACTORY_PROJECTS",
   "FACTORY_PROXY_ID_FILE",
+  "FACTORY_PROXY_PORT_FILE",
   "FACTORY_PROXY_SETTINGS",
   "FACTORY_RUNNER_KEY_FILE",
   "FACTORY_RUNNER_URL",
@@ -81,6 +89,7 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
 ]);
 
 export interface RunnerShellConfig {
+  readonly held?: boolean;
   readonly hostId: string;
   readonly temporalAddress: string;
   readonly namespaceMode: SupportedNamespaceMode;
@@ -97,6 +106,8 @@ export interface HostSettings {
   readonly traces?: { build: string; url: string };
   readonly helpers: boolean;
   readonly environment?: ProjectEnvironment;
+  /** The factory's folder, which commands on this machine never read. */
+  readonly factoryHome?: string;
   /** The user's own folder, with the own skills of a run. */
   readonly ownRoot?: string;
   readonly profiles: SettingsValues["user.model_profiles.{id}"];
@@ -112,6 +123,7 @@ export interface HostSettings {
   readonly proxy?: {
     readonly hosts: readonly string[];
     readonly idFile: string;
+    readonly portFile?: string;
     readonly settingsFile: string;
     readonly projectFile?: string;
   };
@@ -189,6 +201,9 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   const environment = projectEnvironment(raw);
   if (typeof environment === "string") throw new Error(environment);
   const hosts = allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "");
+  const portFile = env.FACTORY_PROXY_PORT_FILE === undefined ? undefined : path("FACTORY_PROXY_PORT_FILE");
+  const proxy =
+    hosts.length > 0 || portFile || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS || env.FACTORY_PROJECT_FILE;
   const build = env.FACTORY_WORKFLOW_BUILD;
   const url = env.FACTORY_OTLP_TRACES_URL;
   const port = url && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/v1\/traces$/.exec(url)?.[1];
@@ -203,6 +218,8 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     scanner: path("FACTORY_SCANNER"),
     ...(build && url && port && Number(port) <= 65535 && { traces: { build, url } }),
     ...(environment && { environment }),
+    // Not trimmed: a space at the end belongs to the folder's name, and without it the folder would stay open.
+    ...(env.FACTORY_HOME !== undefined && { factoryHome: factoryHome(env.FACTORY_HOME) }),
     helpers: env.FACTORY_HELPERS === "on",
     ...(env.FACTORY_OWN_ROOT?.trim() && { ownRoot: path("FACTORY_OWN_ROOT") }),
     profiles,
@@ -212,10 +229,11 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     toolsUrl: setting("FACTORY_MCP_URL"),
     live: { url: setting("FACTORY_RUNNER_URL"), keyFile: path("FACTORY_RUNNER_KEY_FILE") },
     accountFile: path("FACTORY_ACCOUNT_FILE"),
-    ...((hosts.length > 0 || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS || env.FACTORY_PROJECT_FILE) && {
+    ...(proxy && {
       proxy: {
         hosts,
         idFile: path("FACTORY_PROXY_ID_FILE"),
+        ...(portFile && { portFile }),
         settingsFile: path("FACTORY_PROXY_SETTINGS"),
         ...(env.FACTORY_PROJECT_FILE && { projectFile: path("FACTORY_PROJECT_FILE") }),
       },
@@ -316,7 +334,7 @@ export function parseRunnerConfig(env: Readonly<Record<string, string | undefine
   for (const projectId of projectIds) {
     projectNamespace(projectId);
   }
-  return { hostId, temporalAddress, namespaceMode, projectIds };
+  return { hostId, temporalAddress, namespaceMode, projectIds, held: env.FACTORY_HAND_BACK_TRIAL === "1" };
 }
 
 const isActivity = (name: string): name is ActivityName => Object.hasOwn(declared, name);
@@ -349,7 +367,18 @@ async function hostRegistrations(
     settings,
     report,
     (host, id) =>
-      openSessionHost(host, id, config.hostId, report, checks, lifetime, tracing, dependencies.session, ownProviders),
+      openSessionHost(
+        host,
+        id,
+        config.hostId,
+        report,
+        checks,
+        lifetime,
+        tracing,
+        dependencies.session,
+        ownProviders,
+        config.held,
+      ),
     undefined,
     dependencies.wait,
   );
@@ -411,16 +440,25 @@ export async function runRunner(
 ) {
   await using lifetime = new AsyncDisposableStack();
   const checks = await checkReports(settings.live, config.projectIds, report);
-  const { stop, connected } = reporting(checks);
+  const { stop: withdraw, connected } = reporting(checks);
+  const hosts: (() => Promise<void>)[] = [];
+  let recorded: Promise<unknown> | undefined;
+  const stop = () => {
+    void withdraw();
+    recorded ??= Promise.allSettled(hosts.map((notify) => notify()));
+  };
   try {
-    const registrations = await hostRegistrations(config, settings, report, checks, lifetime, dependencies);
+    const registrations = await hostRegistrations(config, settings, report, checks, lifetime, {
+      ...dependencies,
+      session: { ...dependencies.session, onStop: (notify) => hosts.push(notify) },
+    });
     const served = registrations.map(({ projectId }) => projectId);
     // The SDK starts draining on the signal. Withdraw now, even while open work is finishing.
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     await (dependencies.workers ?? runWorkers)(
       config.temporalAddress,
-      { namespaceMode: config.namespaceMode, registrations },
+      { namespaceMode: config.namespaceMode, registrations, held: config.held ?? false },
       () => {
         connected(served, () => ready(`Runner ready for ${served.join(", ")} on host ${config.hostId}`));
       },
@@ -428,7 +466,7 @@ export async function runRunner(
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
-    await stop();
+    await Promise.all([withdraw(), recorded]);
   }
 }
 

@@ -12,7 +12,7 @@ import {
  */
 const ITEM_REASONS: readonly string[] = ["stage_time_over", "helper_time_over", "unfinishable", "workflow_failed"];
 /** An item and its tasks share this part of their names. */
-const ITEM_OR_TASK = /^(?:((?:item|repair)-[0-9a-f]{64})|task-([0-9a-f]{64})-\d+)$/;
+const ITEM_OR_TASK = /^(?:((?:item|repair)-[0-9a-f]{64})|task-([0-9a-f]{64})-\d+(?:-design)?)$/;
 
 const runNamedBy = (payload: unknown) =>
   payload && typeof payload === "object" && "runId" in payload ? payload.runId : undefined;
@@ -37,7 +37,7 @@ export async function readInterruption(
     const { operationName } = command.receipt;
     if (operationName === "StopWork") return { type: "stop_authorized" };
     if (operationName === "ResumeWork") return { type: "resume_explicit" };
-    return operationName === "CancelWork" ? { type: "run_cancelled" } : undefined;
+    return operationName === "CancelWork" || operationName === "TakeOverWork" ? { type: "run_cancelled" } : undefined;
   }
   if (causeRef === undefined) return undefined;
   if (ITEM_REASONS.includes(causeRef)) return { type: "run_cancelled" };

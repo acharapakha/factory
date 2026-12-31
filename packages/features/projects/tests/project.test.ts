@@ -236,6 +236,7 @@ describe("project", () => {
       "approvalCode: false # a plain yes",
       'criticalPaths: ["infra/**"]',
       "allowedHosts: [registry.npmjs.org]",
+      "npmRegistry: { url: https://packages.example.org/npm/, credential: team-read, privateNetwork: true }",
       "passthrough: false",
       "reviewApproval: false",
       "helpers: true",
@@ -576,6 +577,11 @@ it("validates the environment only as a launch switch", () => {
   expect(parsed.value.launch.environment).toStrictEqual({ ...choice, run: "container" });
   expect(parsed.value.project).toStrictEqual(parseProject(file));
   expect(read({ run: "machine" })).toMatchObject({ error: { message: "running on this machine isn't built yet" } });
+  const readable = ["~/.sdkman/candidates/java", "/opt/toolchains"];
+  expect(read({ readable })).toMatchObject({ value: { launch: { environment: { readable } } } });
+  expect(read({ readable: ["tools"] })).toMatchObject({
+    error: { message: expect.stringContaining("as a list of paths") },
+  });
   for (const invalid of [{ ...choice, image: "other" }, { commands: { test: true } }, { typo: true }])
     expect(read(invalid).ok).toBe(false);
 });

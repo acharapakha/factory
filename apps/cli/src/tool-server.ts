@@ -64,7 +64,9 @@ function queue({ answer, lastTries, ...rest }: Json): Json {
   };
 }
 
-const items = ({ items, next }: Json): Json => ({
+const items = ({ items, next, openCount, openOmitted }: Json): Json => ({
+  ...(openCount !== undefined && { openCount }),
+  ...(openOmitted !== undefined && { openOmitted }),
   items: rows(items).map((row) => ({
     ...pick(row.ticket as Json, "key", "title"),
     ...pick(row.status as Json, "itemId", "status", "lastTransitionAt"),

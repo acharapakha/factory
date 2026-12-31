@@ -99,7 +99,7 @@ async function buildImage(
   });
   const token = randomBytes(32).toString("hex");
   cleanup.defer(() => publish(host, hash(token).slice(7)));
-  const proxy = await attach(host, net, source.hosts, token);
+  const proxy = await attach(host, net, source.hosts, token, source.npmRegistry);
   const url = proxy.HTTPS_PROXY.replace("@", ":@");
   const env = { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: proxy.NO_PROXY };
   // Await before disposing the network, proxy grant and checkout.
@@ -107,7 +107,7 @@ async function buildImage(
 }
 
 const address = (root: string) => join(root, "environment.socket");
-// One bounded line per private connection. Only a completed pin can let admission continue.
+// One bounded line per private connection. Admission continues only on an answer that says ready.
 async function line(socket: Socket) {
   let text = "";
   for await (const chunk of socket.iterator({ destroyOnReturn: false })) {
@@ -133,8 +133,11 @@ export async function requestEnvironment(root: string, request: Target) {
   }
 }
 
-/** Only the local control worker can ask for a build. It never supplies a path, proxy grant or image. */
-export async function serveEnvironments(host: SessionHostOptions, brief: string | false, build?: Build) {
+/**
+ * Only the local control worker can ask for a build. It never supplies a path, proxy grant or image.
+ * With `"no-image"`, for work that runs in no image, a new item is answered without a pin.
+ */
+export async function serveEnvironments(host: SessionHostOptions, brief: string | false, build?: Build | "no-image") {
   const { root } = host;
   await privateParent(root);
   // A full project path can exceed the platform's Unix socket path limit.
@@ -163,6 +166,8 @@ export async function serveEnvironments(host: SessionHostOptions, brief: string 
       const pin = await ticketEnvironment(root, itemId);
       if (pin) {
         requireHost(pin.repository === repository && pin.baseRevision === baseRevision, "environment_target_changed");
+        phase = transition(phase, "reuse");
+      } else if (build === "no-image") {
         phase = transition(phase, "reuse");
       } else {
         phase = transition(phase, "build");

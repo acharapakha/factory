@@ -33,6 +33,7 @@ export type Outcome =
       /** Said instead of naming the result: what happens now, or that the command came to something else than asked. */
       readonly note?: string;
       readonly lines?: readonly string[];
+      readonly takeover?: import("@acharapakha/factory-contracts/words").TakeoverDetails;
     }
   | {
       readonly status: "declined";
@@ -40,6 +41,7 @@ export type Outcome =
       readonly commandId: string;
       /** The exact reason, as a code. */
       readonly reason?: string | undefined;
+      readonly sentence?: string;
       readonly recoveryCommand?: string;
     }
   | {
@@ -55,7 +57,7 @@ export type Outcome =
       readonly origin?: string;
     }
   | { readonly status: "usage"; readonly message: string }
-  | { readonly status: "pending"; readonly commandId: string }
+  | { readonly status: "pending"; readonly commandId: string; readonly retry?: string }
   /** A request for a project. It is no command, so only its own ID finds it again. */
   | {
       readonly status: "project_request";
@@ -299,19 +301,21 @@ export function emptyRegistry(env: NodeJS.ProcessEnv = process.env): Registry {
             writeLine(
               io.out,
               json
-                ? JSON.stringify({ status, commandId, project, result: { kind, id } })
+                ? JSON.stringify({ status, commandId, project, result: { kind, id }, takeover: outcome.takeover })
                 : `Applied: ${commandId} (${project}). ${note ?? `Result: ${kind} ${id}.`}`,
             );
             if (!json && outcome.lines) for (const line of outcome.lines) writeLine(io.out, line);
             break;
           }
           case "pending": {
-            const { status, commandId } = outcome;
+            const { status, commandId, retry } = outcome;
             writeLine(
               io.out,
               json
-                ? JSON.stringify({ status, commandId })
-                : `Pending: ${commandId}. The factory has the command and is not done with it yet. See what came of it with: ${commandLine(undefined, "command", commandId)}`,
+                ? JSON.stringify({ status, commandId, retry })
+                : retry
+                  ? `Pending: ${commandId}. Run this again to get the handoff: ${retry}`
+                  : `Pending: ${commandId}. The factory has the command and is not done with it yet. See what came of it with: ${commandLine(undefined, "command", commandId)}`,
             );
             break;
           }
@@ -354,7 +358,7 @@ export function emptyRegistry(env: NodeJS.ProcessEnv = process.env): Registry {
             const recoveryCommand = status === "declined" ? outcome.recoveryCommand : undefined;
             const origin = status === "refused" ? outcome.origin : undefined;
             const refusal = origin === undefined ? refusalMessage(code, env) : unreachableMessage(origin);
-            const own = status === "refused" ? outcome.sentence : undefined;
+            const own = outcome.sentence;
             const message =
               own ??
               (status === "refused" && outcome.ticketPreview

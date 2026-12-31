@@ -11,6 +11,7 @@ import {
   OPEN_INTERNET_NOTICE,
   PROGRAM,
   projectClosed,
+  TAKEOVER_DETAILS_UNAVAILABLE,
 } from "@acharapakha/factory-contracts/words";
 import type { Outcome, Verb } from "./index.ts";
 import { InputCancelled, NoTerminal } from "./input-errors.ts";
@@ -293,7 +294,6 @@ export function createCommands(
   }: Options = {},
 ) {
   const request = { timeoutMs: requestMs };
-  const wait = { timeoutMs: dispositionMs };
   // Counts the commands about to be sent, so that a read can tell whether one went out during it.
   let sends = 0;
 
@@ -701,11 +701,12 @@ export function createCommands(
       readonly operation: string;
       /** Its receipt never says more than that it was taken in, so there is nothing to wait for. */
       readonly takenIn?: true;
+      readonly dispositionMs?: number;
       /** Include the route target, preconditions and payload. The credential binding is separate. */
       readonly input: Input;
       send(client: Client, id: Receipt["commandId"], input: Input, call: CallOptions): Promise<Receipt>;
     }): Promise<Outcome> {
-      const { commandId, operation } = command;
+      const { commandId, operation, dispositionMs: timeoutMs = dispositionMs } = command;
       if (!ID.test(commandId)) return { status: "usage", message: "name a command ID" };
       if (!OPERATION.test(operation)) throw new Error("Invalid operation");
       const input = structuredClone(command.input);
@@ -739,7 +740,7 @@ export function createCommands(
           const receipt = await command.send(submission, commandId as Receipt["commandId"], input, request);
           return command.takenIn
             ? receiptOutcome(receipt, intent)
-            : await resolveReceipt(client, receipt, intent, wait);
+            : await resolveReceipt(client, receipt, intent, { timeoutMs });
         } catch (error) {
           if (
             operation === "ChangeProject" &&
@@ -752,6 +753,14 @@ export function createCommands(
             const { title } = error.problem;
             if (title.startsWith('Own work type "'))
               return { status: "refused", code: error.problem.code, commandId, sentence: title };
+          }
+          if (
+            operation === "TakeOverWork" &&
+            error instanceof ApiError &&
+            error.problem.code === "POLICY_STORE_UNAVAILABLE" &&
+            error.problem.title === TAKEOVER_DETAILS_UNAVAILABLE
+          ) {
+            return { status: "refused", code: error.problem.code, commandId, sentence: error.problem.title };
           }
           if (
             operation === "AnswerSuggestion" &&

@@ -69,6 +69,7 @@ export {
   DUPLICATE_START,
   type Intake,
   type IntakeTicket,
+  MACHINE_TICKET_OPEN,
   OPEN_ITEM,
   REPAIR_SOURCE,
   RETRO_SOURCE,
@@ -78,11 +79,11 @@ export {
   readOpenIntake,
   readRepairSource,
   recordAdmission,
+  resolveTakenOverWork,
   START_NOT_DELIVERED,
   SUGGESTION_SOURCE,
   submitIntake,
   submitRepair,
-  takeOverWork,
   WORK_TYPE_MISMATCH,
   WORK_TYPE_RELEASE_MISMATCH,
 } from "./repositories/intakes.ts";
@@ -99,7 +100,13 @@ export {
   submitDirection,
   takeStageTurn,
 } from "./repositories/items.ts";
-export { noteStandstills, recoverStageTurns, type Standstill, settleStandstill } from "./repositories/lost-items.ts";
+export {
+  confirmLost,
+  noteStandstills,
+  recoverStageTurns,
+  type Standstill,
+  settleStandstill,
+} from "./repositories/lost-items.ts";
 export { readMailbox, readPresentation, redirectDelivery, scanMailbox } from "./repositories/mailbox.ts";
 export { type MeterRequest, recordTurnAdmission } from "./repositories/meter.ts";
 export {
@@ -205,6 +212,7 @@ export {
 } from "./repositories/settings.ts";
 export { keepShipRecord } from "./repositories/ship.ts";
 export { stepUpStore } from "./repositories/step-up.ts";
+export { takeOverWork } from "./repositories/takeovers.ts";
 export { readConversation, resolveOwnerWait } from "./repositories/talk.ts";
 export { type ChatSession, type ChatTurn, readTicketReturns, ticketChatStore } from "./repositories/ticket-chat.ts";
 export {

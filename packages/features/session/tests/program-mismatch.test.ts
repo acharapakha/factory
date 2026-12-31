@@ -57,6 +57,7 @@ describe("program mismatch", () => {
   for (const [reason, message] of [
     ["progress_silent", /no activity/],
     ["progress_loop", /same failing call/],
+    ["protected_path", /rule for protected files/],
   ] as const)
     it(`${reason} exhausts the configured recoveries and ends the run with its own reason`, async () => {
       const f = fixture();
@@ -92,6 +93,9 @@ describe("program mismatch", () => {
       await expect(lab.run(f)).rejects.toSatisfy(endedWith(reason, message, true));
       if (new Set(f.executions.map((e) => e.fence.attemptId)).size !== 3) expect.unreachable();
       if (f.executions.length !== 3) expect.unreachable();
+      expect(f.warnings.filter(([line]) => line === "A turn was lost")).toMatchObject(
+        f.executions.map(({ logicalTurn }) => ["A turn was lost", { runId: f.start.runId, logicalTurn, reason }]),
+      );
       if (f.transitions.at(-1)?.toState !== "failed") expect.unreachable();
     });
 });

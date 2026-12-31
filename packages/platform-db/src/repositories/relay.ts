@@ -11,7 +11,7 @@ import { acceptMissingReason } from "@acharapakha/factory-contracts/words";
 import type { ProjectContext } from "../bindings.ts";
 import { type OutboxDispatchEventType, outboxDispatchStep } from "../machines/outbox_dispatch.generated.ts";
 import { outboxWakeStep } from "../machines/outbox_wake.generated.ts";
-import { settledStepSignal } from "../statements/delivery.ts";
+import { receiptByKey, settledStepSignal } from "../statements/delivery.ts";
 import * as sql from "../statements/relay.ts";
 import { TransactionError, type Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
@@ -113,6 +113,7 @@ async function deliver(
   // The owner cancels the whole item, and nobody is left to do it.
   const cancelled = validateOwnerCommand(payload) && payload.variant === "cancel" && !payload.runId;
   if (result === "target_not_found" && receiptKey && update && cancelled) {
+    if (isTakeover(intent)) return WORKFLOW_MISSING;
     const { expectedRevision, itemId } = payload;
     const { preconditions } = intent;
     // The owner's reason stays in the outbox. Only this exact decision about this item allows missing history.
@@ -137,6 +138,17 @@ async function deliver(
   }
   if ((update || receiptKey) && (result === "delivered" || result === "duplicate")) return "uncertain";
   return result;
+}
+
+function isTakeover(intent: Claim["intent"]): boolean {
+  if (intent.kind !== "dispatch" || intent.contract !== "urn:factory:pipeline:OwnerCommand:1") return false;
+  const { preconditions } = intent;
+  return (
+    !!preconditions &&
+    typeof preconditions === "object" &&
+    "takeover" in preconditions &&
+    preconditions.takeover === true
+  );
 }
 
 async function settle(
@@ -268,6 +280,10 @@ export async function relayOnce(
   };
   const complete = (answer: Result | Lost) =>
     run(async (tx) => {
+      const takeover = receiptKey !== null && isTakeover(intent);
+      const receipt = takeover ? (await tx.query(receiptByKey, receiptKey))[0] : undefined;
+      // The workflow may have committed the takeover before the relay recovered its reply.
+      if (receipt?.disposition === "applied") answer = { variant: "applied", operationRef: receiptKey ?? id };
       const lost = typeof answer === "object" && answer.variant === "lost" ? answer.item : undefined;
       // The receipt, the delivery and the end of the item are one commit.
       const held = lost && (await holdLost(tx, lost));
@@ -301,8 +317,10 @@ export async function relayOnce(
         state === "delivered",
       );
       if (!saved) return { ...end, won: false };
-      if (receiptKey && state !== "pending") {
+      if (receiptKey && state !== "pending" && receipt?.disposition !== "declined") {
         if (typeof result === "object") {
+          // A delegated takeover settles when the cancellation finishes, after the runs are kept.
+          if (result.variant === "applied" && takeover) return { ...end, won: true };
           const receipt = await settle(tx, receiptKey, result, ctx.projectId, id);
           if (lost && held) {
             const end = targets.decideItemEnd({ ownerCancelled: true });

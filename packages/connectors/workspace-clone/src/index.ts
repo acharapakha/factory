@@ -65,14 +65,17 @@ async function privateFolder(path: string, run: Execute) {
   await run("setfacl", ["-m", acl, path], { env, timeout });
 }
 
-async function clone(
-  run: Execute,
+/** Fill a fresh, private folder from an authorized local repository at an exact commit. */
+export async function cloneAtRevision(
   target: string,
   { path, baseRevision: revision }: WorkspaceRepository,
   signal?: AbortSignal,
+  execute: Execute = run,
 ): Promise<WorkspaceResult<void>> {
+  if (!isAbsolute(target) || !isAbsolute(path) || path.includes("\0") || !REVISION.test(revision))
+    return fail({ kind: "clone_failed" });
   const git = (...args: string[]) =>
-    run("git", [...settings, "-C", target, ...args], { env, timeout, signal, maxBuffer: 256 * 1024 * 1024 });
+    execute("git", [...settings, "-C", target, ...args], { env, timeout, signal, maxBuffer: 256 * 1024 * 1024 });
   const format = revision.length === 64 ? "sha256" : "sha1";
   try {
     await git("init", "--quiet", "--template=", "--initial-branch=work", `--object-format=${format}`);
@@ -162,7 +165,7 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions, execute: Exe
         for (const path of [folders.home, folders.skills]) await privateFolder(path, execute);
         if (!repository) return { ok: true, value: { ...folders, workspace: null } };
         await privateFolder(folders.workspace, execute);
-        const cloned = await clone(execute, folders.workspace, repository, signal);
+        const cloned = await cloneAtRevision(folders.workspace, repository, signal, execute);
         if (cloned.ok) return { ok: true, value: folders };
         failed = cloned;
       } catch (error) {

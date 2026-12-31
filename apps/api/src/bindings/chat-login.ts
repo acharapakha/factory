@@ -42,9 +42,14 @@ const ALLOWED: ReadonlySet<string> = new Set([
 
 export const isChat = (caller: ActorRef | ClientPrincipal): boolean => "origin" in caller && caller.origin === "chat";
 
+const TAKEOVER_OPERATIONS = new Set(["GetCapabilities", "GetProjectCapabilities", "GetCommand", "TakeOverWork"]);
+
 /** Every request passes here once. A login of another kind is judged by the operation itself. */
-export const mayCall = (caller: ClientPrincipal, operationId: string): boolean =>
-  !isChat(caller) || ALLOWED.has(operationId);
+export function mayCall(caller: ClientPrincipal, operationId: string): boolean {
+  if (caller.origin === "takeover") return TAKEOVER_OPERATIONS.has(operationId);
+  if (operationId === "TakeOverWork") return caller.verifiedOwnerChannel;
+  return !isChat(caller) || ALLOWED.has(operationId);
+}
 
 type Database = Pick<ReturnType<typeof openRepositories>, "listProjects" | "resolveScope">;
 
@@ -55,7 +60,12 @@ type Database = Pick<ReturnType<typeof openRepositories>, "listProjects" | "reso
 export function chatReach(db: Database, owner: () => Promise<ActorRef | undefined>): Database {
   return {
     resolveScope: async (caller, ref, sponsor) =>
-      db.resolveScope(caller, ref, isChat(caller) ? await owner() : sponsor),
-    listProjects: async (caller) => db.listProjects(caller, isChat(caller) ? await owner() : undefined),
+      db.resolveScope(
+        caller,
+        ref,
+        isChat(caller) || ("origin" in caller && caller.origin === "takeover") ? await owner() : sponsor,
+      ),
+    listProjects: async (caller) =>
+      db.listProjects(caller, isChat(caller) || caller.origin === "takeover" ? await owner() : undefined),
   };
 }

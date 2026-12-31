@@ -24,6 +24,7 @@ const scope = { kind: "sandbox", projectId: "p", runId: "r", assignmentId: "a" }
 interface Script {
   readonly workspaceRoot?: string;
   endAll?(): Promise<boolean>;
+  readonly usage?: WorkspaceToolsOptions["runtime"]["usage"];
   readonly hosts?: WorkspaceToolsOptions["hosts"];
   readonly monitor?: (source: string, stdout: PassThrough) => void;
   readonly monitorEnd?: "failed" | "hung";
@@ -64,6 +65,7 @@ async function serve(
   if (stalled || script.monitorEnd === "hung") jest.useFakeTimers();
   const endProcesses = script.endAll;
   const runtime: WorkspaceToolsOptions["runtime"] = {
+    ...(script.usage && { usage: script.usage }),
     ...(endProcesses && {
       async endAll() {
         const ended = await endProcesses();
@@ -710,7 +712,7 @@ describe("workspace tools", () => {
       expect(log).not.toContain("two");
     });
 
-  async function longCommand(firstLine = "", scan?: WorkspaceToolsOptions["scan"]) {
+  async function longCommand(firstLine = "", scan?: WorkspaceToolsOptions["scan"], usage?: Script["usage"]) {
     jest.useFakeTimers();
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<string>();
@@ -727,6 +729,7 @@ describe("workspace tools", () => {
       cleanups,
       {
         firstLine,
+        ...(usage && { usage, endAll: async () => true }),
         watch(_, output) {
           idle = () => output.idleMs;
           return undefined;
@@ -798,6 +801,21 @@ describe("workspace tools", () => {
     expect(await answer).toMatch(/^Error: .*stopped.*5 minutes.*CPU.*writ/);
     expect(monitors()).toBe(1);
     expect(await call("run", { command: "next" })).toContain("still here");
+  });
+
+  // Why: a machine sandbox has no /proc for the Node monitor to read.
+  it("uses host readings alone to end an idle machine command", async () => {
+    let ticks = 0;
+    const usage = async () => ({ ticks, writes: 0 });
+    const { answer, advance, idle, monitors, finish } = await longCommand("", undefined, usage);
+    await advance(4.5);
+    ticks += 30;
+    await advance(0.5);
+    expect(idle()).toBe(0);
+    await advance(5);
+    expect(monitors()).toBe(0);
+    finish();
+    expect(await answer).toContain("stopped after 5 minutes");
   });
 
   // Why: withholding command bytes must still tell the agent why its command stopped.

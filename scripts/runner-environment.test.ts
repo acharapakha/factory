@@ -3,7 +3,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { projectImages } from "../apps/runner/src/bindings/environment.ts";
 import { err, ok } from "../packages/contracts/kernel/src/index.ts";
-import { environmentFailure, requestEnvironment } from "../packages/features/session/src/activities/host/index.ts";
+import {
+  environmentFailure,
+  requestEnvironment,
+  ticketEnvironment,
+} from "../packages/features/session/src/activities/host/index.ts";
 import { email, fixtureHost, hash } from "../packages/features/session/tests/host-fixture.ts";
 
 // Why: neither a build nor a commands-only start may use unchecked project text.
@@ -52,6 +56,39 @@ it("checks each project once and refuses every start without quoting unsafe text
       expect(log).toEqual(["Take the secret out of the environment block of the project file and restart the runner."]);
     }
   }
+});
+
+// Why: preparation on the owner's computer refuses a pinned image, so a pin would stop every ticket.
+it("starts a ticket of a project on this computer without a pinned image", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { root, options, receipt, pins, launch } = fixtureHost(undefined, undefined, undefined, cleanup);
+  const image = `sandbox-base@${hash("base")}`;
+  const target = { itemId: "work", repository: "repo", baseRevision: "a".repeat(40) };
+  const images = projectImages(
+    { image, dockerSocket: "/unused", environment: { run: "machine", commands: { test: "make test" } } },
+    root,
+    {
+      readLaunch: async () => ({
+        ...pins,
+        itemId: target.itemId,
+        receipt,
+        content: launch,
+        profileId: "profile",
+        factoryTools: [],
+      }),
+    },
+    () => expect.unreachable("no image to build or approve"),
+    () => expect.unreachable("nothing to report"),
+  );
+  await images.serve({ ...options, image }, { scan: async () => ok([]) }, "runner-key", cleanup);
+  expect(await requestEnvironment(root, target)).toBe(true);
+  expect(await ticketEnvironment(root, target.itemId)).toBeUndefined();
+  // A pin from before the project moved to this computer is not used either.
+  writeFileSync(join(root, `environment-${hash(target.itemId).slice(7)}.json`), "{}");
+  const launched = await images.readLaunch(receipt);
+  expect(launched.environment).toBeUndefined();
+  // Its agents are told the project's commands all the same.
+  expect(launched.brief).toBe("The project file gives these commands.\ntest: make test");
 });
 
 // Why: adding an environment must leave open tickets on the base image, without the new project's commands.

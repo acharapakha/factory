@@ -67,10 +67,14 @@ configuration:
   profileImports: []
 
 # With open, sandboxes and environment builds can send code to any public internet address over HTTP or HTTPS.
-# To limit access to named hosts, change open to listed and set allowedHosts below. An empty list blocks all access.
+# To limit access to named hosts, change open to listed and set allowedHosts below. An empty list blocks general internet access.
 # Files without an internet key still use listed.
 internet: open
 # allowedHosts: [registry.npmjs.org]
+# npmRegistry:
+#   url: https://packages.example.org/repository/npm/
+#   credential: team-read
+#   privateNetwork: true
 
 settings:
   project.parallelism.max_sessions: 1
@@ -85,6 +89,7 @@ settings:
 # Optional. Each ticket uses the target commit at admission. Choose at most one
 # image, dockerfile or devcontainer. File paths are relative to the repository.
 # Instructions add Dockerfile lines. Commands are advice for the agents.
+# readable names tools for work on this machine, which isn't built yet. Only you write it, never an agent.
 # environment:
 #   run: container
 #   dockerfile: Dockerfile

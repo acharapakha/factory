@@ -16,4 +16,5 @@ oneOf:
     required: [variant, reason]
     properties:
       variant: { const: refused }
-      reason: { type: string, enum: [ineligible, draining, update_waiting, evidence_changed, unproved] }
+      reason:
+        { type: string, enum: [ineligible, admission_closed, draining, update_waiting, evidence_changed, unproved] }

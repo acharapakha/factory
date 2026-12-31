@@ -81,6 +81,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   snapshot.effectiveScope.projectId = start.projectId;
   snapshot.effectiveScope.machineId = "host";
   const intervals: RunInterval[] = [];
+  const warnings: unknown[][] = [];
   const transitions: wire.RunTransitionRequest[] = [];
   const releases: wire.SlotRelease[] = [];
   const admissions: wire.TurnMeterRequest[] = [];
@@ -300,6 +301,7 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
     fakes,
     hooks,
     intervals,
+    warnings,
     transitions,
     admissions,
     executions,
@@ -310,8 +312,16 @@ export function fixture(runId: string = crypto.randomUUID(), project: string = p
   };
 }
 
-function timingSink(intervals: RunInterval[]) {
+function sinks(intervals: RunInterval[], warnings: unknown[][]) {
   return {
+    // The SDK's own sink for `log`.
+    __temporal_logger: {
+      warn: {
+        fn(_info: unknown, ...line: unknown[]) {
+          warnings.push(structuredClone(line));
+        },
+      },
+    },
     timing: {
       run: {
         fn(_info: unknown, interval: RunInterval) {
@@ -324,19 +334,26 @@ function timingSink(intervals: RunInterval[]) {
 
 export class Lab {
   env!: MemoryTemporal;
-  async open() {
-    const path = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
-    this.env = new MemoryTemporal(await workflowBundle(path, [path]), activityNames);
+  private path = fileURLToPath(new URL("./test-workflows.ts", import.meta.url));
+  async open(legacy = false) {
+    const previous = fileURLToPath(new URL("./pre-stop-patch.ts", import.meta.url));
+    const bundle = await workflowBundle(this.path, [this.path], legacy ? ["./stop-patch.ts", previous] : undefined);
+    this.env = new MemoryTemporal(bundle, activityNames);
+  }
+  async replayWithCurrent(workflowId: string, runId: string) {
+    await this.env.replayWithBundle(workflowId, runId, await workflowBundle(this.path, [this.path]), activityNames);
   }
   handle(f: ReturnType<typeof fixture>) {
     return this.env.client.workflow.getHandle(`run/${f.start.runId}`);
   }
   stopHost!: () => void;
+  startHost!: () => void;
   async run(
     f: {
       start: wire.RunStart;
       fakes: Partial<AllActivities>;
       intervals?: RunInterval[];
+      warnings?: unknown[][];
       hooks?: { dataConverter?: WorkerOptions["dataConverter"] };
       legacyChoice?: boolean;
       restartAt?: Promise<void>;
@@ -357,10 +374,14 @@ export class Lab {
     const control = this.env.worker({
       activities: fakes("control"),
       taskQueue: CONTROL_QUEUE,
-      sinks: timingSink(f.intervals ?? []),
+      sinks: sinks(f.intervals ?? [], f.warnings ?? []),
       ...(f.hooks?.dataConverter && { dataConverter: f.hooks.dataConverter }),
     });
-    const host = this.env.worker({ activities: fakes("host"), taskQueue: hostQueue("host") });
+    const startHost = () => this.env.worker({ activities: fakes("host"), taskQueue: hostQueue("host") });
+    let host = startHost();
+    this.startHost = () => {
+      host = startHost();
+    };
     const workflowId = `run/${f.start.runId}`;
     this.stopHost = () => host.shutdown();
     const poll = pollHost ? this.env.worker({ activities: fakes("host"), taskQueue: hostQueue(pollHost) }) : undefined;
@@ -397,9 +418,9 @@ export class Lab {
 export const lab = new Lab();
 
 /** Isolate runs that continue as new. */
-export async function ownLab() {
+export async function ownLab(legacy = false) {
   const own = new Lab();
-  await own.open();
+  await own.open(legacy);
   cleanups.defer(() => own.env.teardown());
   return own;
 }

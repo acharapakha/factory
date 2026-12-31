@@ -561,6 +561,7 @@ describe("process", () => {
     const name = "mcp_factory_record_evidence";
     const lines = [
       init,
+      step(0, "system_message", "DONE"),
       step(1, "checkpoint", "DONE"),
       tool(2, name, "ACTIVE"),
       tool(2, name, "ACTIVE"),

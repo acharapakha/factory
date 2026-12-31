@@ -50,6 +50,8 @@ export type ProgramPins = Pick<Pins, "cliVersion" | "cliDigest" | "adapterVersio
 export interface LaunchBinding extends ProgramPins {
   /** A host-private pin looked up with the item in the authenticated assembly. */
   environment?: Pick<SessionHostOptions, "image" | "containers"> & { brief: string };
+  /** The project's commands for work that runs in no image, and so has no `environment`. */
+  brief?: string;
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
@@ -61,7 +63,10 @@ export interface TurnFacts {
   waiting?: boolean;
 }
 export type SandboxHosts = readonly string[] | "any";
+export type NpmRegistry = { readonly url: string; readonly credential: string; readonly privateNetwork: boolean };
 export interface SessionHostOptions {
+  /** Check profiles without recovering previous attempts or their usage. */
+  readonly held?: boolean;
   pause?: (ms: number) => Promise<void>;
   /** Resident sessions, including preparation and cleanup. Defaults to one. */
   maxSessions?: number;
@@ -97,17 +102,24 @@ export interface SessionHostOptions {
   >;
   image: string;
   /**
-   * One OS sandbox per run. Enforce workspace limits even when paths change, let commands read but never change
-   * skills, and keep scratch private.
+   * Enforce workspace limits even when paths change, keep scratch private and give each sandbox a private TMPDIR.
+   * Commands in both the writer and the reader may read the skills folder but never change it.
    */
   machine?: {
     open(options: {
       workspace: string;
       skills: string;
       scratch: string;
+      /** Opens a reader with read-only access to workspace and kept, writes only in its own TMPDIR and no network. */
+      kept?: string;
       env: Readonly<Record<string, string>>;
       proxyPort?: number;
     }): Promise<{ runtime: Required<Sandbox["runtime"]>; containerId: string }>;
+    /**
+     * Find and end the writer's and any reader's processes by scratch path alone, even after restart.
+     * Return true only when none remain, including when none ever started.
+     */
+    end(scratch: string): Promise<boolean>;
   };
   workspace: Workspace;
   /** Dedicated to this host. Install observeTurns in the worker before sending it turns. */
@@ -122,7 +134,7 @@ export interface SessionHostOptions {
     ): (failed: boolean) => void;
   };
   proxy?: { settingsFile: string } & ({ containerId: string } | { port: number });
-  repository(id: string): Promise<{ path: string; hosts: SandboxHosts }>;
+  repository(id: string): Promise<{ path: string; hosts: SandboxHosts; npmRegistry?: NpmRegistry }>;
   skill(id: string, digest: string): Promise<readonly { path: string; bytes: Uint8Array; executable: boolean }[]>;
   readLaunch(receipt: AssemblyReceipt): Promise<LaunchBinding>;
   readTurn(execution: TurnExecution): Promise<{ execution: TurnExecution; content: unknown }>;
@@ -163,6 +175,7 @@ export interface SessionHostOptions {
     signal: AbortSignal,
   ): Promise<string | undefined>;
   split?: HostQuestions["split"];
+  roundScope?: HostQuestions["roundScope"];
   /** Keeps a checked review or research result in the project's file store. The journal covers its digest. */
   keepArtifact(bytes: Uint8Array): Promise<void>;
   /** A live notice for the owner, separate from advice about the program. */

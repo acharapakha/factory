@@ -7,6 +7,8 @@ export interface ProjectEnvironment {
   readonly devcontainer?: string;
   readonly tools?: string;
   readonly instructions?: string;
+  /** What commands on this machine may read besides the fixed list. Only the owner writes it, in the file. */
+  readonly readable?: readonly string[];
   readonly commands?: { readonly install?: string; readonly build?: string; readonly test?: string };
 }
 
@@ -24,11 +26,15 @@ function strings<K extends string>(value: unknown, keys: K[]): value is Partial<
   );
 }
 
+const namesPath = (path: unknown): path is string => typeof path === "string" && /^(\/|~\/)[^\0\r\n]*$/.test(path);
+
 /** Shared by setup and the runner. Errors never echo owner text. */
 export function projectEnvironment(value: unknown): ProjectEnvironment | string | undefined {
   if (value === undefined) return;
   if (!mapping(value)) return "Write environment as a mapping.";
-  const { run = "container", commands, ...choice } = value;
+  const { run = "container", commands, readable, ...choice } = value;
+  if (readable !== undefined && !(Array.isArray(readable) && readable.every(namesPath)))
+    return "Give environment.readable as a list of paths, each absolute or starting with ~/.";
   if (run === "machine") return "running on this machine isn't built yet";
   if (run !== "container") return "Set environment.run to container.";
   if (!strings(choice, ["image", "dockerfile", "devcontainer", "tools", "instructions"]))
@@ -37,7 +43,7 @@ export function projectEnvironment(value: unknown): ProjectEnvironment | string 
     return "Choose at most one image, dockerfile or devcontainer.";
   if (commands !== undefined && !strings(commands, ["install", "build", "test"]))
     return "Give environment.commands only install, build and test as nonempty strings.";
-  return { run, ...choice, ...(commands && { commands }) };
+  return { run, ...choice, ...(readable && { readable }), ...(commands && { commands }) };
 }
 
 // The setup comment separates the owner's instructions from the replaceable lines.

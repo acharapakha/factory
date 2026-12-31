@@ -12,6 +12,20 @@ export const takeovers: Expansion = {
   },
 };
 
+export const takeoverResolution: Expansion = {
+  tables: {
+    takeover_resolutions: scoped(
+      "platform",
+      { item_id: id, resolution: id, command_key: "uuid", resolved_at: "instant" },
+      ["item_id"],
+      {
+        references: { item_takeovers: item },
+        foreignKeys: [{ table: "command_receipts", columns: key("command_key"), target: key("command_key") }],
+      },
+    ),
+  },
+};
+
 export const items: Expansion = {
   tables: {
     items_projection: scoped(

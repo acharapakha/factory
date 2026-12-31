@@ -94,6 +94,12 @@ function assertInstalledHelp(text: string): void {
 }
 
 describe("installed", () => {
+  it.each(["/owner/folder", "--done"])("dispatches a work return with %s to the launcher", async (source) => {
+    const { run } = installation();
+    const args = ["return-work", "item", source, "project"];
+    expect((await run(...args)).response).toMatchObject({ program: "launcher", args });
+  });
+
   it("the installed link keeps the caller's folder, arguments, streams and exit code", async () => {
     const { cwd, run } = installation();
     const args = ["up", "two words", "", "--literal=$(false)"];

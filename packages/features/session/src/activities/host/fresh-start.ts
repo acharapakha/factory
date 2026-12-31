@@ -7,7 +7,7 @@ import type { Resources } from "./cleanup.ts";
 import { FINISHED_REF } from "./materialize.ts";
 import type { OutputHost } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
-import { requireHost } from "./private.ts";
+import { interruption, Refusal, requireHost } from "./private.ts";
 import { scan, withhold } from "./scan.ts";
 import { reportWork } from "./unfinished.ts";
 import { type CommandEnd, commandRunner, type Sandbox, workspaceRoot } from "./workspace-tools/container.ts";
@@ -34,6 +34,7 @@ export async function workspaceChanges(box: Sandbox, signal: AbortSignal) {
     },
     signal,
   );
+  if (end.kind === "cancelled") throw interruption(signal);
   requireHost(
     end.kind === "exited" && end.exitCode === 0 && !end.outOfMemory && !end.output.dropped,
     "carried_work_unreadable",
@@ -55,13 +56,13 @@ export async function changedWorkspacePaths(box: Sandbox, signal: AbortSignal) {
 
 // Start with the tracked files at HEAD, then include edits, deletions and new files without touching the real index.
 const capture = String.raw`exec 2>/dev/null
-dir=$(mktemp -d /tmp/index.XXXXXXXX)
+dir=$(mktemp -d /tmp/index.XXXXXXXX) || dir=$(mktemp -d "${"$"}{TMPDIR:?}/index.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 export GIT_INDEX_FILE="$dir/index" GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
 workspace_git() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 if [ "${"$"}{2:-}" = kept ]; then
   mkdir "$dir/objects"
-  export GIT_DIR="$3/.git" GIT_WORK_TREE=/kept GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+  export GIT_DIR="$3/.git" GIT_WORK_TREE="$4" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
   export GIT_OBJECT_DIRECTORY="$dir/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$3/.git/objects"
   workspace_git read-tree "$1"
 else
@@ -70,10 +71,10 @@ fi
 workspace_git add -A
 # A kept index may hold an added file whose staged contents differ from the working copy.
 # The handoff sends one tree. Leave the original intact when that tree would lose a staged version.
-if [ "${"$"}{2:-}" = kept ] && [ -f /kept/.git/index ]; then
-  GIT_INDEX_FILE=/kept/.git/index workspace_git diff --cached --no-renames --name-only --diff-filter=A -z "$1" -- > "$dir/added"
+if [ "${"$"}{2:-}" = kept ] && [ -f "$4/.git/index" ]; then
+  GIT_INDEX_FILE="$4/.git/index" workspace_git diff --cached --no-renames --name-only --diff-filter=A -z "$1" -- > "$dir/added"
   while IFS= read -r -d '' path; do
-    staged=$(GIT_INDEX_FILE=/kept/.git/index workspace_git --literal-pathspecs ls-files --stage -- "$path")
+    staged=$(GIT_INDEX_FILE="$4/.git/index" workspace_git --literal-pathspecs ls-files --stage -- "$path")
     captured=$(workspace_git --literal-pathspecs ls-files --stage -- "$path")
     [ "$staged" = "$captured" ] || exit 1
   done < "$dir/added"
@@ -81,14 +82,15 @@ fi
 # Even a text diff can contain NULs when a path has the diff attribute. Send its size first.
 workspace_git diff --cached --binary --no-color --no-ext-diff --no-textconv --no-renames "$1" -- |
   head -c ${maxBytes + 1} > "$dir/patch" ||
-  test "$(wc -c < "$dir/patch")" -gt ${maxBytes}
-size=$(wc -c < "$dir/patch")
+  test "$(wc -c < "$dir/patch" | tr -d ' ')" -gt ${maxBytes}
+size=$(wc -c < "$dir/patch" | tr -d ' ')
 [ "$size" -le ${maxBytes} ] || exit ${tooLargeExit}
 if [ "${"$"}{2:-}" = kept ] && [ "$size" -gt 0 ]; then
   tree=$(workspace_git write-tree)
   workspace_git rev-list --objects --no-object-names "$tree" "^$1^{tree}" |
     workspace_git pack-objects --stdout > "$dir/pack"
-  printf '%s %s %s\n' "$size" "$(wc -c < "$dir/pack")" "$tree"
+  packed=$(wc -c < "$dir/pack" | tr -d ' ')
+  printf '%s %s %s\n' "$size" "$packed" "$tree"
   cat "$dir/pack"
 else
   printf '%s\n' "$size"
@@ -113,7 +115,7 @@ git unpack-objects -q
 git update-index -q --refresh
 git read-tree -m -u HEAD "$2"
 git read-tree --aggressive -m -u "$1" "$2" HEAD
-dir=$(mktemp -d)
+dir=$(mktemp -d "${"$"}{TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 # Start the expected tree with the paths read-tree merged.
 git ls-files --stage -z |
@@ -151,7 +153,7 @@ git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A
 actual=$(git write-tree)
 test "$expected" = "$actual" || exit 82`;
 
-const verifyPatch = `dir=$(mktemp -d)
+const verifyPatch = `dir=$(mktemp -d "\${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 export GIT_INDEX_FILE="$dir/index"
 git read-tree HEAD
@@ -217,10 +219,35 @@ function recoveryFailure(end: CommandEnd | undefined) {
   return reason === "another reason" && end?.kind === "exited" ? `Git exited with code ${end.exitCode}` : reason;
 }
 
+// Git interpolates unquoted paths (even ones containing newlines) and sometimes file contents.
+// Keep only known diagnostic text. Never copy the argument between it and the system error.
+function gitDiagnostic(output: Buffer) {
+  const line = /^(fatal|error): [^\r\n]+/m.exec(output.toString())?.[0];
+  if (!line) return;
+  const entry = /^(error: Entry) .+ (not uptodate|would be overwritten by merge)\. Cannot merge\.$/.exec(line);
+  if (entry) return `${entry[1]} <path> ${entry[2]}. Cannot merge.`;
+  const path =
+    /^(?:fatal|error): (?:unable to|cannot|could not|failed to) (?:create(?: file)?|open|unlink(?: old)?|stat|write(?! new index file)|read) /i.exec(
+      line,
+    );
+  if (path) {
+    const cause =
+      /: (?:File exists|Permission denied|Operation not permitted|No such file or directory|Device or resource busy|No space left on device|Read-only file system|Input\/output error)\.?$/.exec(
+        line,
+      );
+    return `${path[0]}<path>${cause?.[0] ?? ""}`;
+  }
+  return /^(?:fatal|error): (?:bad (?:tree )?object|not a tree object|not a valid object name|failed to unpack tree object|invalid object|index file corrupt|unable to write new index file|unpack-objects failed|pack signature mismatch|early EOF|not a git repository|detected dubious ownership in repository|unable to checkout working tree)\b/i.exec(
+    line,
+  )?.[0];
+}
+
 function treeFailure(end: CommandEnd | undefined) {
   if (end?.kind === "exited" && !end.outOfMemory) {
     if (end.exitCode === 81) return "an unmerged path could not be represented as a text conflict";
     if (end.exitCode === 82) return "a new capture would omit or change restored files";
+    const diagnostic = gitDiagnostic(end.output.head);
+    if (diagnostic) return diagnostic;
   }
   return recoveryFailure(end);
 }
@@ -262,11 +289,11 @@ export function freshStarts(host: SessionHostOptions) {
     revision: string,
     signal: AbortSignal,
     found: (ends: Promise<unknown>) => void,
-    kept = false,
+    kept?: string,
   ): Promise<
     { variant: "too_large" } | { variant: "captured"; patch: Uint8Array; tree?: string; pack?: Uint8Array } | undefined
   > {
-    const source = kept ? ["kept", workspaceRoot(p.box)] : [];
+    const source = kept ? ["kept", workspaceRoot(p.box), kept] : [];
     const result = await commandRunner(p.box).run(
       {
         argv: ["bash", "-eo", "pipefail", "-c", capture, "bash", revision, ...source],
@@ -309,6 +336,17 @@ export function freshStarts(host: SessionHostOptions) {
       patch: Buffer.from(body.subarray(0, size)),
       ...(kept && tree && { tree, pack: Buffer.from(bytes.subarray(header + 1, header + 1 + packed)) }),
     };
+  }
+
+  async function checkReturnedChange(p: Capture, base: string) {
+    const checked = await collect(p, base, AbortSignal.timeout(limitMs), (ends) => void ends.catch(() => {}));
+    if (checked?.variant === "captured" && checked.patch.length) return;
+    reportWork(
+      host,
+      "returned_change_unusable",
+      "The returned change could not be verified. Check the original folder before trying again.",
+    );
+    requireHost(false, "returned_change_unusable");
   }
 
   async function captureWork(p: Prepared, reason: Earlier["reason"], stop: AbortSignal) {
@@ -362,18 +400,55 @@ export function freshStarts(host: SessionHostOptions) {
     return reason;
   }
 
-  async function recoverWork(resources: Resources, revision: string, path: string, base: string, p: Capture) {
+  async function recoverWork(
+    resources: Resources,
+    revision: string,
+    path: string,
+    base: string,
+    p: Capture & { skills?: string },
+  ) {
     const { assignmentId } = resources.plan.receipt;
     const note = (code: string, line: string) => reportWork(host, code, `Assignment ${assignmentId}: ${line}`);
     const { containers } = host;
     const network = resources.network;
-    requireHost(network, "unfinished_work_unusable");
     const { operationId, scope } = resources.workBox;
     const signal = AbortSignal.timeout(limitMs);
     const timedOut = Promise.withResolvers<undefined>();
     using _timeout = addAbortListener(signal, () => timedOut.resolve(undefined));
-    const member = `${basename(dirname(path))}/${basename(path)}`;
+    const readKept = (box: Sandbox, kept: string) => {
+      const output = { ...p.output, quarantine: async () => {} };
+      return collect({ box, output }, base, signal, (ends) => void ends.catch(() => {}), kept);
+    };
     const readPatch = async () => {
+      if (host.machine) {
+        const workspace = workspaceRoot(p.box);
+        requireHost(p.skills, "mount_mismatch");
+        const opening = host.machine.open({
+          workspace,
+          skills: p.skills,
+          scratch: resources.scratch,
+          kept: path,
+          env: {},
+        });
+        const read = opening.then(({ runtime, containerId }) => {
+          if (signal.aborted) return;
+          return readKept({ runtime, containerId, scope, workspaceRoot: workspace }, path);
+        });
+        const patch = await Promise.race([read, timedOut.promise]).catch(() => undefined);
+        // commandRunner confirms endAll before returning output. An exec that throws or hangs can miss that sweep.
+        if (patch && !signal.aborted) return patch;
+        const cleanup = opening.then(
+          ({ runtime }) => runtime.endAll(),
+          () => true, // A rejected open left no reader.
+        );
+        const overdue = Promise.withResolvers<boolean>();
+        using _stop = addAbortListener(AbortSignal.timeout(limitMs), () => overdue.resolve(false));
+        const ended = await Promise.race([cleanup, overdue.promise]).catch(() => false);
+        requireHost(ended === true, "machine_stop_failed");
+        return;
+      }
+      requireHost(network, "unfinished_work_unusable");
+      const member = `${basename(dirname(path))}/${basename(path)}`;
       const made = await containers
         .createSandbox({
           ...resources.base,
@@ -395,14 +470,7 @@ export function freshStarts(host: SessionHostOptions) {
       const { id } = made.value;
       const read = async () => {
         if (!(await containers.start(id, scope)).ok || signal.aborted) return;
-        const output = { ...p.output, quarantine: async () => {} };
-        return collect(
-          { box: { runtime: containers, containerId: id, scope }, output },
-          base,
-          signal,
-          (ends) => void ends.catch(() => {}),
-          true,
-        );
+        return readKept({ runtime: containers, containerId: id, scope }, "/kept");
       };
       try {
         if (signal.aborted) return;
@@ -412,7 +480,10 @@ export function freshStarts(host: SessionHostOptions) {
         await containers.remove(id, scope, { force: true }).catch(() => {});
       }
     };
-    const work = await readPatch().catch(() => undefined);
+    const work = await readPatch().catch((error) => {
+      if (error instanceof Refusal && error.message === "machine_stop_failed") throw error;
+      return undefined;
+    });
     if (!work)
       note(
         "unfinished_work_unusable",
@@ -526,5 +597,5 @@ export function freshStarts(host: SessionHostOptions) {
   }
   const restored = (box: Sandbox) => `Its work is in ${workspaceRoot(box)} as uncommitted changes.`;
   const goAhead = "Check the work, go on from there and take a different step.";
-  return { captureWork, keep, take, goOn, recoverWork };
+  return { captureWork, keep, take, goOn, recoverWork, checkReturnedChange };
 }

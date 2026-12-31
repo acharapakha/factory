@@ -26,6 +26,10 @@ Shell settings from `deploy/local/.env.example` still override the stack default
 
 For board downloads, the launcher keeps `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, plus `NODE_USE_ENV_PROXY`, `NODE_EXTRA_CA_CERTS` and `NODE_USE_SYSTEM_CA`. The worker and runner receive none of these variables.
 
+Project files still refuse `environment.run: machine`.
+For a machine project the launcher checks its loopback proxy before writing the system-assigned port to `~/.factory/runner/proxy-<project-id>.port`.
+Only that project's runner receives the path in `FACTORY_PROXY_PORT_FILE`.
+
 ## 1. Sign in
 
 You need Node 26, pnpm, Docker with Compose (on a Mac: OrbStack), `gh`, and at least one program that does the work: Claude Code, Codex or Antigravity. Tickets come from Linear, if Claude Code has a plugin that brings Linear's server, or from a folder of Markdown files.
@@ -284,11 +288,11 @@ The factory checks at startup and every five minutes. Installed releases cannot 
 
 Only the installation owner can choose. Leave the factory running in its terminal.
 
-- `new-version now` begins the update with tickets open. Running agents are interrupted twice within a minute or two. Open tickets go on after the restart.
+- `new-version now` begins the update with tickets open. The first stop interrupts running agents. Open tickets go on after the restart.
 - `new-version once-idle` pauses new starts across projects. The board names up to ten tickets the factory is waiting for. Tickets waiting for a person or in a stopped project stay open without delaying the update. When the last ticket it waits for ends, the factory updates and resumes the queue.
 - `new-version cancel` withdraws the choice. You can also switch to `now` while waiting. Once the update begins, the choice is fixed.
 
-The choice survives a stop or crash. The factory uses the command below for the chosen commit, tries a full start, then stops that start and restarts in the original terminal. It skips the later report on individual tickets.
+The choice survives a stop or crash. The factory uses the command below for the chosen commit, tries a full start, then stops that start and restarts in the original terminal. The trial checks that workers and runners start but does not prove that they take up work. The API runs during the trial, so it can still update ticket states in the tracker and publish the tickets of an approved plan. It skips the later report on individual tickets.
 Run `new-version` to see the result and the reason for a failure. A refusal leaves the factory running. If the new version fails to start, the same rules for going back apply as below.
 The update clears its own pause and choice even when the previous version runs again. A project you closed to new starts stays closed.
 
@@ -370,6 +374,18 @@ export FACTORY_API_URL=http://127.0.0.1:8090
 export FACTORY_TOKEN="$(FACTORY_TOKEN= FACTORY_LOGIN_ROOT="$HOME/.factory/logins" node apps/api/src/main.ts login create terminal)"
 node apps/cli/src/main.ts --project <projectId> start <ticket>
 ```
+
+Run `node apps/cli/src/main.ts --project <projectId> take-over <item>` to continue a ticket in your own terminal. With the local factory stopped, confirm with `yes`. The command uses the recorded installation and starts only PostgreSQL and Temporal temporarily if the local stack is down. It shows where it copied the saved Git workspace, including uncommitted changes, any available transcripts, and a resume command when the provider supports it.
+
+With the local factory running, the project owner can return work with `factory return-work <item> <absolute-folder> [projectId]`.
+Choose the kept Git folder that contains the work to finish.
+If the folder and target now share a newer base, use a copy of the change on the takeover base or finish it manually.
+The command copies its Git change, including tracked edits and unignored new files, and reports the ID to use with `status`.
+Resolve differences between staged and working versions before retrying a refused return.
+The factory carries the copy into implementation, review and delivery under the project's usual gates.
+The original folder stays available for continued manual work.
+If you already merged the change, use `factory return-work <item> --done [projectId]` to record completion.
+The factory applies the project's usual tracker write settings.
 
 `status <item>` says what happens now and since when, then what comes next and whether somebody has to act. It also shows the agents' time and tokens. Input counts every call of a turn, so the same conversation counts again each time it is sent, mostly as cached input. What Claude uses to shorten a long conversation is missing. At the end it says whether the ticket was delivered, failed (and why) or cancelled. `diff <approval>` prints the exact change before anything is pushed. `approve <approval>` shows what would be done and asks for your yes, or for your code if you want one. Every merge needs a recorded approval. A script answers with `approve <approval> --yes <digest>`: the digest stands in the last line of the card, and a code can't be given this way. For an agent that answers for you, add `--unless-critical`: see "Critical changes". After the approval the change is shipped: it is merged when the checks are green. Once all checks finish, the factory waits if the same checks failed on the target branch. Otherwise it runs failed GitHub Actions jobs once more on the approved commit. If every failed check passes and the rest are green, the original approval still counts. If the rerun fails or cannot start, the failure goes back to the writer. A corrected commit needs your approval. The whole wait ends after two hours. A merge that is already being sent then can still land up to two minutes later, and `status` says so. `stop <item>` ends what the agent does now, and the item then waits for you. `resume <item>` lets it go on: the agent starts its step again from the beginning, without the files and commits from before the stop. If it had finished the step, its result counts. Resume only while the runner runs, because a step that finds none fails after a minute. `reject <approval> "<reason>"` ends the work without a merge. For another attempt, change the ticket and start it again. Put `node apps/cli/src/main.ts --project <projectId>` before each of these.
 
@@ -571,11 +587,44 @@ Create and configure the login as described in [Let an agent use the factory](#l
 
 An earlier version of the factory can't read any login once this one exists, and revoking it isn't enough, because its entry stays in the file. To keep a way back, run `cp -p "$HOME/.factory/logins/logins" "$HOME/.factory/logins/.before-chats"` before you make it, and put that copy back over `logins` with the factory stopped before you start the earlier version: logins made or renewed since then are gone, and those revoked since then work again, so revoke them once more.
 
+## Download npm packages from an authenticated registry
+
+Add a single npm registry to the owner project file under the factory home.
+
+```yaml
+npmRegistry:
+  url: https://packages.example.org/repository/npm/
+  credential: team-read
+  privateNetwork: true
+```
+
+Use a lowercase DNS name with HTTPS on port 443 and a slash after any registry path.
+Set `privateNetwork: true` for a registry on a routed private IPv4 network reachable from Docker, or `false` for a public registry.
+Use a certificate trusted by the proxy container.
+Choose a credential name of up to 64 letters, digits, hyphens or underscores, starting with a letter or digit.
+
+Keep the factory home owner-only (mode 0700).
+Create `proxy/npm-credentials` inside it with mode 0755, and put the registry's read-only Bearer token in a regular file named `team-read` there.
+Use mode 0644 on that file so the dedicated proxy user can read it inside the mount.
+Keep only the token on the line, without a `Bearer` prefix, using 8 to 4096 characters.
+Replace it by rename to rotate it for subsequent downloads.
+The proxy keeps the token out of the sandbox, environment builds and settings files.
+
+Inside a container run or an environment build, use `npm install --registry=http://npm.proxy.invalid/ --no-audit`.
+A project can also set this URL for a scope in its repository's `.npmrc`, for example `@team:registry=http://npm.proxy.invalid/`.
+Use the same registry setting when creating a lockfile that will be installed in the container.
+For an existing lockfile with absolute URLs to the upstream registry, regenerate it using the proxy URL.
+The npm server must serve both metadata and archive downloads from the configured HTTPS URL prefix.
+If it redirects downloads to another endpoint or advertises archives elsewhere, configure the registry to serve them directly.
+The proxy accepts packuments up to 4 MiB and queues up to 64 npm requests behind eight active downloads.
+If the queue fills, reduce npm's `maxsockets` and retry.
+Use a container environment for this setting.
+
 ## Good to know
 
 - **Keep an account's address out of everything the factory publishes.** You don't have to: the factory works without it. If you want it, write one line for each account, at most 16, into `~/.factory/runner/account` with mode 0600, like `claude: you@example.com` or `codex: other@example.com`, with plain addresses of at least eight characters. Then restart. Every output is checked for these addresses, ignoring letter case. A line in another form is left out.
 - New project files and the example use `internet: open` by default. Sandboxes and environment builds ignore `allowedHosts` in this mode and can reach the public internet over HTTP and HTTPS. This computer, the local network and cloud metadata addresses stay out of reach.
-- Set `internet: listed` to allow only HTTPS to hosts in `allowedHosts`. Files without an `internet` key still use this mode. If the list is absent, only `project.yaml` inherits the comma-separated `FACTORY_ALLOWED_HOSTS`. For no network, use `internet: listed` with `allowedHosts: []`. Edits apply to new sandboxes. Existing sandboxes keep their grants.
+- Set `internet: listed` to allow only HTTPS to hosts in `allowedHosts`. Files without an `internet` key still use this mode. If the list is absent, only `project.yaml` inherits the comma-separated `FACTORY_ALLOWED_HOSTS`. For no network, use `internet: listed` with `allowedHosts: []` and omit `npmRegistry`. Edits apply to new sandboxes. Existing sandboxes keep their grants.
 - A stack that already ran before the start keeps running after it.
 - `FACTORY_PORT` is the first of the four ports that the factory uses (default `8090`). Choose it before the first start and keep it: open tickets stay with it, and so does the address of the API.
 - Each project runs with one repository, a worker and a runner. If either process fails, its partner stops. Other projects keep running.

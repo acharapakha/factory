@@ -82,6 +82,7 @@ const REASONS = {
   ci_only_skipped: "waits",
   host_unreadable: "waits",
   in_merge_queue: "waits",
+  merge_queue_unconfirmed: "waits",
   // Stages and routes.
   runtime_revoked: "waits",
   no_change_summary: "goes_back",
@@ -90,6 +91,7 @@ const REASONS = {
   spend_unknown: "waits",
   progress_silent: "goes_back",
   progress_loop: "goes_back",
+  protected_path: "goes_back",
   protected_value_shown: "goes_back",
   secret_detected: "goes_back",
   brief_withheld: "goes_back",
@@ -133,6 +135,7 @@ const REASONS = {
   ship_refused: "goes_back",
   not_ready: "goes_back",
   local_fix: "goes_back",
+  review_objection: "goes_back",
   systemic_redesign: "goes_back",
   rejected: "said_no",
   sent_back: "goes_back",

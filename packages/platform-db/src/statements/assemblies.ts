@@ -467,6 +467,18 @@ export const summary = declare<[string, string], C.ChangeSummary>(
     return r.body;
   },
 );
+/** The checks of the last finished commit of an agent. A joined commit has no run and no checks of its own. */
+export const lastChecks = declare<[string], C.ChangeSummary["checks"]>(
+  "callback",
+  `select s.body from public.runs r
+ join public.visible_change_summaries s using(project_id,item_id,head_revision)
+ where r.item_id=$1
+ order by public.run_began_at(r.run_id) desc nulls last, r.run_id desc limit 1`,
+  ({ body }) => {
+    if (!C.validateChangeSummary(body)) throw new Error("Invalid saved summary");
+    return body.checks;
+  },
+);
 
 // A return can replace the route and a later turn can replace a run's head. Keep every summary,
 // and keep starts and results even when their summary is missing.
@@ -496,7 +508,8 @@ export const itemChangeLabels = declare<[string], { head: string; labels: C.Labe
 );
 
 // A return replaces the route. The writer's launch keeps the actual starting commit, even after another return.
-// UNION visits a head only once. A named start without its summary must fail the read.
+// UNION visits a head only once. An owner return uses the intake recorded by its resolution for the snapshot's labels.
+// A start without either source must fail the read.
 export const earlierLabels = declare<[item: string, head: string], C.Labels>(
   "callback",
   `with recursive changes(project_id,item_id,head) as (
@@ -509,8 +522,13 @@ export const earlierLabels = declare<[item: string, head: string], C.Labels>(
    join public.visible_launch_content v using(project_id,session_id)
    where r.head_revision=c.head and v.launch_content->'workspace'->'start' is not null
  )
- select s.body->'labels' as labels from changes c
+ select case when s.head_revision is not null then s.body->'labels'
+   else i.ticket#>'{objective,labels}' end as labels
+ from changes c
  left join public.visible_change_summaries s on (s.project_id,s.item_id,s.head_revision)=(c.project_id,c.item_id,c.head)
+ left join public.takeover_resolutions t on t.project_id=c.project_id and t.resolution=c.item_id
+ left join public.intakes i on (i.project_id,i.item_id,i.intake_id)=(t.project_id,c.item_id,'intake-'||t.command_key)
+   and i.ticket#>>'{returned,headRevision}'=c.head
  where c.head<>$2`,
   ({ labels }) => {
     if (!C.validateLabels(labels) || C.checkRules(labels).length) throw new Error("Invalid earlier change labels");

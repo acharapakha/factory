@@ -12,7 +12,6 @@ import {
   validateContract,
   validateId,
   validateItemId,
-  validateTakeOverWork,
   validateWorkTicketUrl,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
@@ -20,11 +19,12 @@ import type { Result } from "@acharapakha/factory-contracts/kernel";
 import type { ProjectContext } from "../bindings.ts";
 import { installedPool } from "../statements/capacity.ts";
 import * as sql from "../statements/intakes.ts";
-import { pendingShipment } from "../statements/items.ts";
+import { item, pendingShipment } from "../statements/items.ts";
 import { projectActive } from "../statements/project-active.ts";
 import { readSetup } from "../statements/projects.ts";
 import type { QuotaAccount } from "../statements/quota.ts";
 import { release as storedRelease } from "../statements/releases.ts";
+import { itemLabels } from "../statements/run-evidence.ts";
 import { clock } from "../statements/step-up.ts";
 import type { Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
@@ -44,6 +44,7 @@ const ended = ["failed", "closed", "cancelled"];
 export const DUPLICATE_START = "duplicate_start";
 /** No place is free. The oldest holder's ID follows after a colon unless every place is reserved. */
 export const OPEN_ITEM = "open_item";
+export const MACHINE_TICKET_OPEN = "machine_ticket_open";
 /** The project got another file after the caller read its setup. */
 export const PROJECT_CHANGED = "project_changed";
 /** The start could not be handed to the item's workflow. */
@@ -70,7 +71,7 @@ interface Start {
   readonly [field: string]: unknown;
 }
 
-function itemRef(projectId: string, kind: "item" | "running_item", itemId: string, provenanceRef: string): Ref {
+export function itemRef(projectId: string, kind: "item" | "running_item", itemId: string, provenanceRef: string): Ref {
   const labels: Labels = { untrusted: false, sensitive: false, uSources: [], sSources: [] };
   const ref = {
     projectId,
@@ -84,31 +85,6 @@ function itemRef(projectId: string, kind: "item" | "running_item", itemId: strin
   return ref;
 }
 const isRef = (value: object): value is Ref => validateContract("urn:factory:common:Ref:1", value).ok;
-
-/** The first command keeps its time, including when a repeat uses a fresh command ID. */
-export function takeOverWork(ctx: ProjectContext, request: CommandRequest) {
-  const { owner, ownerChannel } = repository(ctx);
-  if (!owner || !ownerChannel) invalid("Verified owner required");
-  const { target, payload, operationName } = request;
-  if (operationName !== "TakeOverWork" || !validateItemId(target) || !validateTakeOverWork(payload))
-    invalid("Invalid takeover");
-  return disposeCommand(ctx, request, async (tx, key) => {
-    await tx.query(sql.lockStarts, ctx.projectId);
-    if (!(await tx.query(sql.lockEndedItem, target))[0])
-      return {
-        variant: "declined",
-        decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_requires_end" } },
-      };
-    if ((await tx.query(pendingShipment, target)).length)
-      return {
-        variant: "declined",
-        decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "takeover_pending_shipment" } },
-      };
-    await tx.query(sql.takeOver, ctx.projectId, target, key);
-    await tx.query(sql.supersedeTrackerUpdates, target, "pending", "unstarted");
-    return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
-  });
-}
 
 /** Whether an item can't do anything any more, so that a new one may start. */
 export const over = (item: ReturnType<typeof sql.openTries.decode> | { status: ItemState }) =>
@@ -199,12 +175,20 @@ async function agentPlaces(tx: Tx, active: Active, maxOpen: number) {
   return Math.max(0, limit - occupied);
 }
 
-/** A hint before asking the tracker. Each start checks again under the project and label locks. */
-export async function automaticPlaces(tx: Tx, updateWaiting: () => boolean) {
+/** A hint before asking the tracker. Zero machine places means an open ticket, so the queue can identify who is waiting. */
+export async function automaticPlaces(
+  tx: Tx,
+  updateWaiting: () => boolean,
+): Promise<number | { readonly machinePlaces: 0 | 1 }> {
   if (updateWaiting()) return 0;
   const { mode, draining, maxOpen } = await policy(tx);
   if (mode !== "auto" || draining || !(await tx.query(projectActive))[0]) return 0;
-  const { working, count } = await takenPlaces(tx, await activeTries(tx.query));
+  const active = await activeTries(tx.query);
+  if ((await tx.query(readSetup))[0]?.setup.run === "machine") {
+    if (active.length) return { machinePlaces: 0 };
+    return (await agentPlaces(tx, active, 1)) ? { machinePlaces: 1 } : 0;
+  }
+  const { working, count } = await takenPlaces(tx, active);
   return count >= maxOpen ? 0 : Math.min(maxOpen - count, await agentPlaces(tx, working, maxOpen));
 }
 
@@ -212,6 +196,7 @@ export async function automaticPlaces(tx: Tx, updateWaiting: () => boolean) {
 export function readAdmission(ctx: ProjectContext) {
   return repository(ctx).snapshot(async (tx) => ({
     ...(await policy(tx)),
+    ...((await tx.query(readSetup))[0]?.setup.run === "machine" && { maxOpen: 1 }),
     ...(!(await tx.query(projectActive))[0] && { draining: true }),
     activeItemIds: (await activeTries(tx.query)).map(({ itemId }) => itemId),
   }));
@@ -369,8 +354,8 @@ function startIntake(
       if (outage > now) return refused("provider_unavailable");
     }
     // Reading the ticket takes a while. The setup can't change any more now, because this holds the project's row.
-    if (setupDigest !== undefined && (await tx.query(readSetup))[0]?.digest !== setupDigest)
-      return refused(PROJECT_CHANGED);
+    const [setup] = await tx.query(readSetup);
+    if (setupDigest !== undefined && setup?.digest !== setupDigest) return refused(PROJECT_CHANGED);
     if (releaseId !== undefined) {
       const release = await runtimeReleaseOf(tx);
       if (!release || release.revoked) return refused(WORK_TYPE_RELEASE_MISMATCH);
@@ -389,6 +374,10 @@ function startIntake(
       (connectorInstanceId !== SUGGESTION_SOURCE || running || !(await canRetry(tx, sourceObjectId, last)))
     )
       return { variant: "refused", reason: "earlier_try", itemId: last.itemId, intakeId: last.record.intakeId };
+    // A ticket still owns the machine while waiting for delivery or cleanup.
+    const machine = setup?.setup.run === "machine";
+    const [holder] = active;
+    if (machine && !running && holder) return refused(auto ? MACHINE_TICKET_OPEN : `${OPEN_ITEM}:${holder.itemId}`);
     const { working, count } = await takenPlaces(tx, active);
     if (auto) {
       if (
@@ -400,7 +389,7 @@ function startIntake(
         return refused("blocker_open");
       if (auto.blockerIds.length && (await tx.query(sql.unconfirmedBlocker, connectorInstanceId, auto.blockerIds))[0])
         return refused("blocker_unknown");
-      if (!(await agentPlaces(tx, working, maxOpen))) return refused("agent_busy");
+      if (!(await agentPlaces(tx, working, machine ? 1 : maxOpen))) return refused("agent_busy");
     }
     if (running && last.workType !== workType) return refused(`${WORK_TYPE_MISMATCH}:${last.itemId}`);
     if (!running) {
@@ -442,7 +431,7 @@ async function saveStart(
   itemId: string,
   tryNumber: number,
   start?: Start,
-): Promise<Decision> {
+): Promise<Extract<Decision, { variant: "applied" }>> {
   const running = !start;
   const intakeId = `intake-${key}`;
   const receivedAt = new Date().toISOString();
@@ -500,6 +489,106 @@ async function saveStart(
   };
 }
 
+/** Resolve an owner's takeover and, for a returned change, enqueue the continuation in one transaction. */
+export function resolveTakenOverWork(ctx: ProjectContext, request: CommandRequest) {
+  const { owner, ownerChannel } = repository(ctx);
+  if (!owner || !ownerChannel) invalid("Verified owner required");
+  const { target, payload, operationName } = request;
+  if (operationName !== "ReturnWork" || !validateItemId(target)) invalid("Invalid return");
+  const change = payload === "done" ? undefined : payload;
+  if (change !== undefined && !sql.isReturnedChange(change)) invalid("Invalid returned change");
+  const refused = (reason: string) => ({
+    variant: "declined" as const,
+    decline: { code: "invalid_request" as const, recovery: { variant: "ref" as const, recoveryRef: reason } },
+  });
+
+  return disposeCommand(ctx, request, async (tx, key) => {
+    await tx.query(sql.lockStarts, ctx.projectId);
+    if (!(await tx.query(sql.unresolvedTakeover, target))[0]) return refused("return_requires_takeover");
+    if ((await tx.query(pendingShipment, target)).length) return refused("takeover_pending_shipment");
+    const original = await intakeOf(tx, target);
+    if (!original) return refused("return_missing_intake");
+    const { connectorInstanceId, sourceObjectId } = original.record.sourceObject;
+    const [last] = await tx.query(sql.latestTry, connectorInstanceId, sourceObjectId);
+    if (last?.itemId !== target) return refused("return_requires_latest");
+    if (!change) {
+      await tx.query(sql.resolveTakeover, ctx.projectId, target, "done", key);
+      return { variant: "applied", resultingRef: itemRef(ctx.projectId, "item", target, key) };
+    }
+    const { maxOpen, draining } = await policy(tx);
+    if (draining || repository(ctx).updateWaiting() || !(await tx.query(projectActive))[0])
+      return refused("return_project_unavailable");
+    const active = await activeTries(tx.query);
+    if ((await takenPlaces(tx, active)).count >= maxOpen) return refused("return_no_place");
+    if ((await tx.query(sql.trackerStartConflict, connectorInstanceId, sourceObjectId, Number.MAX_SAFE_INTEGER)).length)
+      return refused("tracker_write_unsettled");
+    const [start] = await tx.query(sql.originalStart, original.record.intakeId, target, false);
+    const [stored] = await tx.query(item, target);
+    const base = stored?.route.findLast((step) => step.round)?.round?.baseRevision ?? original.baseRevision;
+    if (
+      start?.kind !== "start" ||
+      start.itemId !== target ||
+      start.projectId !== ctx.projectId ||
+      start.recovery ||
+      original.workType === "research" ||
+      change.repository !== original.repository ||
+      change.baseRevision !== base
+    )
+      return refused("return_missing_start");
+    const tryNumber = (last.tryNumber ?? 0) + 1;
+    const suffix = digest([ctx.projectId, connectorInstanceId, sourceObjectId, tryNumber]).slice(7);
+    const itemId = `item-${suffix}`;
+    const stagePlans = returnedPlans(start.stagePlans, suffix);
+    if (!stagePlans) return refused("return_missing_start");
+
+    if (
+      original.ticket.objective.labels.sensitive ||
+      (await tx.query(itemLabels, target)).some(({ sensitive }) => sensitive)
+    )
+      return refused("return_sensitive");
+    const { automaticRevision: _automatic, ...ticket } = original.ticket;
+    const [tracked] = ticket.tracker ? await tx.query(sql.trackerFacts, target) : [];
+    const result = await saveStart(
+      tx,
+      ctx.projectId,
+      key,
+      {
+        connectorInstanceId,
+        sourceObjectId,
+        workType: original.workType,
+        ticket: {
+          ...ticket,
+          ...(ticket.tracker && tracked && { tracker: { ...ticket.tracker, stateId: tracked.expectedStateId } }),
+          returned: change,
+        },
+      },
+      itemId,
+      tryNumber,
+      { ...start, itemId, correlationId: `corr-${suffix}`, stagePlans, waiters: [] },
+    );
+    await tx.query(sql.resolveTakeover, ctx.projectId, target, itemId, key);
+    return result;
+  });
+}
+
+/** Standard ticket starts have independent tasks. Refuse an older plan with dependencies. */
+function returnedPlans(plans: unknown, key: string) {
+  if (!plans || typeof plans !== "object" || Array.isArray(plans)) return;
+  const result: Record<string, unknown> = {};
+  let sequence = 0;
+  let ships = false;
+  for (const [stage, plan] of Object.entries(plans)) {
+    if (!plan || typeof plan !== "object" || !Array.isArray(plan.tasks)) return;
+    if (plan.tasks.some((task: unknown) => !task || typeof task !== "object" || "dependsOn" in task)) return;
+    ships ||= Array.isArray(plan.gates) && plan.gates.includes("ship_gate");
+    result[stage] = {
+      ...plan,
+      tasks: plan.tasks.map((task: object) => ({ ...task, taskId: `task-${key}-${sequence++}` })),
+    };
+  }
+  return ships ? result : undefined;
+}
+
 export const RETRO_SOURCE = "factory-retro";
 export const SUGGESTION_SOURCE = "factory-suggestion";
 
@@ -525,7 +614,7 @@ async function repairSource(tx: Tx, input: MainVerificationRequest): Promise<Rep
   const [prior] = await tx.query(sql.latestTry, REPAIR_SOURCE, itemId);
   if (prior && validateItemId(prior.itemId)) return { variant: "started", repairItemId: prior.itemId };
   const { mode, draining } = await policy(tx);
-  if (mode !== "auto" || !(await tx.query(projectActive))[0]) return refused;
+  if (mode !== "auto" || !(await tx.query(projectActive))[0]) return { variant: "refused", reason: "admission_closed" };
   if (draining) return { variant: "refused", reason: "draining" };
   const [start] = await tx.query(sql.originalStart, original.record.intakeId, itemId, true);
   if (start?.kind !== "start" || start.itemId !== itemId || start.projectId !== input.projectId) return refused;

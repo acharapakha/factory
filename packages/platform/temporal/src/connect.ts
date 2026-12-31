@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { ProjectId } from "@acharapakha/factory-contracts";
 import { Connection, isGrpcServiceError, isRetryableError } from "@temporalio/client";
-import { clientFor } from "./client.ts";
+import { scopedClient } from "./client.ts";
 import { DEPLOYMENT_NAME } from "./deployment.ts";
 
 /** How long the server may take to learn of a worker that has just connected, and to answer. */
@@ -22,7 +22,7 @@ const buildClock: BuildClock = {
 /** A connection of its own for the client of one project. */
 export async function connectProject(address: string, projectId: ProjectId, clock: BuildClock = buildClock) {
   const connection = await Connection.connect({ address, connectTimeout: "10s" });
-  const client = clientFor(connection, projectId);
+  const client = scopedClient(connection, projectId, {});
   // The SDK's own retry can't be stopped: it goes on after a limit and fails when the connection is closed.
   const once = await Connection.connect({ address, connectTimeout: "10s", interceptors: [] }).catch(async (error) => {
     await connection.close();

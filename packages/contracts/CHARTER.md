@@ -108,7 +108,13 @@ A draft launch workspace can also mark when another writing stage follows or whe
 - On `getWorkReason` the SDK passes bounded lines of untrusted build output to the optional `onEnvironmentFailure` callback.
   It ignores a missing or malformed `Factory-Environment-Failure` header.
 - On an applied `takeOverWork` the SDK passes each path and expiry in `Factory-Work-Folder` to `onKeptFolder`.
+  An agent's applied takeover carries `receipt` and `handoff` in the JSON body.
+  The client returns the receipt and passes the validated handoff to `onTakeoverDetails`.
+  Status and work lists report the first takeover actor in response row order through `onTakeoverActors`.
   It includes the conversation only when the next entry names `claude` or `codex` and a UUID.
+- On work list reads the SDK passes the checked `Factory-Work-List-Open-Count` header to the optional `onWorkListOpenCount` callback.
+  It gives the number of leading open rows and the total open for admission.
+  Older servers omit the header.
 - On list and status reads the SDK passes the checked `Factory-Tracker-Status` header to the optional `onTrackerStatuses` callback.
   The entries follow response row order and give the tracker state and read time for taken-over work.
   A missing header or entry means the tracker state is unknown.

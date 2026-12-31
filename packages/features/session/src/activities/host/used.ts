@@ -8,7 +8,7 @@ import { isUsage, type TurnUsed } from "../../questions.ts";
 import type { SessionHostOptions, Values } from "./bindings.ts";
 import { privateParent, Refusal, read, replace } from "./private.ts";
 
-type UsageHost = Pick<SessionHostOptions, "root" | "hostId" | "used" | "report">;
+type UsageHost = Pick<SessionHostOptions, "root" | "hostId" | "used" | "report" | "held">;
 interface Source {
   readonly profileId: string;
   readonly checkpoint: string;
@@ -143,6 +143,7 @@ async function recoverRecord(host: UsageHost, file: string, reread?: Reread): Pr
 
 /** Start with old checkpoints. Only finished streams can add files to this pass. */
 export async function recoverUsage(host: UsageHost, reread: Reread) {
+  if (host.held) return { retry: async () => {}, send: async () => false, closed: Promise.resolve(false) };
   const usage = join(host.root, "usage");
   const parent = join(usage, "pending");
   const folder = pending(host);

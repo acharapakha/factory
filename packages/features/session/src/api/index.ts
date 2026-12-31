@@ -25,7 +25,13 @@ import type { Execution } from "../samples.ts";
 import { type activityBuffer, isCurrent } from "./activity.ts";
 import type { outputBuffer } from "./output.ts";
 
-export { checkedProfile, type HostQuestions, profileCheck, type StoredPolicy } from "../questions.ts";
+export {
+  checkedProfile,
+  type HostQuestions,
+  isRoundScopeDecision,
+  profileCheck,
+  type StoredPolicy,
+} from "../questions.ts";
 export { activityBuffer, readRunActivity } from "./activity.ts";
 export { outputBuffer, readAgentStatus, readRunCommand, readRunOutput } from "./output.ts";
 export {
@@ -61,6 +67,7 @@ export interface HostStoreOptions {
     question: Parameters<NonNullable<HostQuestions["split"]>>[0],
   ) => Promise<boolean[]>;
   readonly checked?: HostQuestions["checked"];
+  readonly roundScope?: (context: ProjectContext, itemId: string, decision?: string) => Promise<string | null>;
 }
 
 /**
@@ -73,6 +80,7 @@ export function hostStore({
   projectId: served,
   checked,
   split,
+  roundScope,
   activity,
   output,
   observations = db,
@@ -123,6 +131,18 @@ export function hostStore({
       async checked(question) {
         await scopeOf(question.projectId);
         return checked(question);
+      },
+    }),
+    ...(roundScope && {
+      async roundScope({ execution: { logicalTurn, fence }, decision }) {
+        const context = await scopeOf(logicalTurn.projectId);
+        await readPresentation(context, { logicalTurn, fence });
+        const { itemId } = await readRunSettings(context, fence);
+        if (decision !== undefined) {
+          const labels = await readRunEvidence(context, fence, ({ labels }) => ({ value: labels, labels }));
+          if (labels.sensitive) return null;
+        }
+        return roundScope(context, itemId, decision);
       },
     }),
     ...(split && {
@@ -261,7 +281,9 @@ export async function serveHostQuestions(
     const late = Promise.withResolvers<never>();
     const timer = setTimeout(
       () => late.reject(new Error("The store did not answer in time")),
-      target.question === "split" && limits === LIMITS ? SPLIT_ANSWER_MS : limits.answer,
+      (target.question === "split" || target.question === "roundScope") && limits === LIMITS
+        ? SPLIT_ANSWER_MS
+        : limits.answer,
     );
     try {
       // JSON has no `undefined`, so a turn without a batch is sent as `null`. A lost answer can't be mistaken for it.

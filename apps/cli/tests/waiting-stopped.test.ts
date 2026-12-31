@@ -98,22 +98,28 @@ describe("waiting stopped", () => {
   });
 
   // Why: without this a ticket whose wait is over looks as if it were at work, and only the worker's log knows.
-  it("a wait that is over is shown with its reason, and status gives the command that ends it", async () => {
+  it("a wait that is over is shown with its reason and the command that ends it at this revision", async () => {
     const waitsFor = { kind: "standstill", reason: "lost" };
     const lost = await factory([{ itemId: "item-1", status: "running", waitsFor }]);
-    const { stdout } = await lost.run("waiting");
+    const { revision } = workPage([PAUSED]).items[0]?.status ?? {};
+    const cancel = `node apps/cli/src/main.ts --project proj-1 cancel item-1 --revision ${revision}`;
+    const { stdout } = await lost.run("--project", "proj-1", "waiting");
     expect(stdout).toContain(
-      entry(
+      `${entry(
         "somebody has to cancel the item and start the ticket again.",
         "The work stands still. What it waited for has ended without an answer.",
-      ),
+        "node apps/cli/src/main.ts --project proj-1 status item-1",
+      )}  Request cancellation: ${cancel}\n`,
     );
+    expect(JSON.parse((await lost.run("--project", "proj-1", "waiting", "--json")).stdout).stopped).toMatchObject([
+      { itemId: "item-1", cancel },
+    ]);
     const answered = await factory([
       { itemId: "item-1", status: "running", waitsFor: { kind: "standstill", reason: "answer" } },
     ]);
     const { retries, stopped } = JSON.parse((await answered.run("waiting", "--json")).stdout);
     expect(stopped).toStrictEqual([]);
-    expect(retries).toMatchObject([{ itemId: "item-1", now: expect.stringContaining("has sent the answer again") }]);
+    expect(retries).toMatchObject([{ itemId: "item-1", now: expect.stringContaining("queued the missing answer") }]);
   });
 
   it("a check the factory runs again needs no owner", async () => {

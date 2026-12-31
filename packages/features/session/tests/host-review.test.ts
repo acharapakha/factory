@@ -40,6 +40,93 @@ function reviewing(...last: string[]) {
 describe("host review", () => {
   afterEach(closeHostFixtures);
 
+  it.each(["rare", "danger", "override"])("carries the current scope decision into review for %s", async (variant) => {
+    const danger = variant === "danger";
+    const objection = danger
+      ? "Replacing a draft loses the previous version."
+      : "Support a second crash during cleanup.";
+    const decision = [
+      "## Required",
+      "Save the draft with the existing storage.",
+      "## Objections to address",
+      danger ? objection : "None.",
+      "## Outside scope",
+      danger ? "None." : `${objection} A single failure already stops with a clear error.`,
+    ].join("\n");
+    let stored: string | null = null;
+    const scope = async ({ decision }: { decision?: string }) => {
+      stored ??= decision ?? null;
+      return stored;
+    };
+    const f = fixtureHost();
+    f.launch.writer = true;
+    f.launch.workspace = { repository: "repo", baseRevision: head };
+    f.state.head = head;
+    f.launch.roundHistory = {
+      count: 4,
+      ends: [{ reason: "local_fix" }, ...Array.from({ length: 3 }, () => ({ reason: "review_objection" }))],
+    };
+    f.launch.objections = {
+      text: objection,
+      labels: { untrusted: true, sensitive: false, uSources: ["review"], sSources: [] },
+    };
+    f.options.roundScope = scope;
+    f.options.ask = async ({ rules, text }) => {
+      if (!rules.includes("why the work keeps returning")) return '{"extra":false}';
+      expect(rules).toContain("weaker protection");
+      expect(text).toContain(objection);
+      return decision;
+    };
+    const writer = await f.open();
+    await writer.ready();
+    await writer.run(execution);
+    await writer.end();
+    expect(f.inputs[0]?.objective.text).toContain(decision);
+
+    const edited = decision
+      .replace("Objections to address\nNone.", `Objections to address\n${objection}`)
+      .replace(`${objection} A single failure already stops with a clear error.`, "None.");
+    if (variant === "override") stored = edited;
+    const current = variant === "override" ? edited : decision;
+    const blocked = {
+      ...approve,
+      answer: "ask_owner",
+      reasons: [{ code: "risky_behaviour", text: objection, paths: ["draft.ts"] }],
+    };
+    for (const focus of ["correctness", "design"] as const) {
+      const r = reviewing();
+      r.launch.review = { ...review, focus };
+      r.options.roundScope = scope;
+      r.state.turn = async function* (input) {
+        expect(input.objective.text).toContain(current);
+        if (variant === "override") expect(input.objective.text).not.toContain(decision);
+        expect(input.objective.text).toContain("Do not raise a scoped-out objection again");
+        expect(input.objective.text).toContain("A later owner decision takes precedence");
+        expect(input.objective.text).toContain("weaker protection");
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: r.pins.cliVersion };
+        yield { type: "assistant.text", text: JSON.stringify(variant === "rare" ? approve : blocked) };
+        yield { type: "turn.completed", stopReason: "end" };
+      };
+      const reviewer = await r.open();
+      await reviewer.ready();
+      expect((await reviewer.run(execution)).variant).toBe("completed");
+      expect(r.kept.map((text) => JSON.parse(text))).toEqual([variant === "rare" ? approve : blocked]);
+      await reviewer.end();
+    }
+  });
+
+  it("does not start review when the current ticket scope is unavailable", async () => {
+    const r = reviewing();
+    r.options.roundScope = async () => {
+      throw new Error("unavailable");
+    };
+    const reviewer = await r.open();
+    await reviewer.ready();
+    await expect(reviewer.run(execution)).rejects.toThrow("turn_lost");
+    expect(r.inputs).toHaveLength(0);
+    await reviewer.end();
+  });
+
   it("a reviewer gets only the four questions from least-change in place of the folder", async () => {
     const questions = "## Four questions\nTrace the input.";
     const guidance = "## When you review a change\nName the harm.";

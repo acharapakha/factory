@@ -153,7 +153,8 @@ with fixed kinds and carry no turn content or decision evidence.
 
 - `./workflows` exports `WorkItemWorkflow`, its input, result and query types, and `decisions` for tests.
 - `./activities` exports `pipelineActivities({ context, producer, servingBuild, lastChange?, refresh?, isAccepted?, writes?, workTypes?, joinLabels? })` for one project's control worker.
-- `waitsOf(snapshot)` of `./activities` names what an open item waits for from outside its workflow, or null when it is held on purpose or waits only for itself. `ITEM_STATE` is the query that gives the snapshot.
+- `waitsOf(snapshot)` of `./activities` names the approval, human steps, runs and research direction that a running item waits for, or null when there are none or it is held on purpose.
+  `ITEM_STATE` is the query that gives the snapshot.
 - `stageChange` checks the stored final run, commit and journal for assessment and shipping.
   A published delegation requires a final, even after refusal.
   For an accepted delegation it returns the review stage required by `delegationReviewStage` or refuses the change.
@@ -190,6 +191,7 @@ with fixed kinds and carry no turn content or decision evidence.
     Without that function, or without the acceptance, it goes to a person.
 - Update `pipeline.ownerCommand.v1` accepts pause, resume, stop, cancel and request_migration.
   Stop, cancel and resume may name one run.
+  A delegated takeover delivers a whole-item cancellation under its own command key, which can authorize interrupting the item's runs.
   A resume of a run that the owner has not stopped is refused, and so is one for an item that is being cancelled.
   An item resume during a scheduled round retry records the command and releases the timer.
   A stop or resume of one run raises the item's revision before the run hears of it, so a resume decided before the stop and a cancel decided before the resume are stale.
@@ -215,7 +217,8 @@ with fixed kinds and carry no turn content or decision evidence.
   Red checks can trigger repair or a retry with a warning.
   Green checks or an explicit absence of checks at least ten minutes after verification began let delivery proceed.
   A new repeated failure can start one independent repair through intake.
-  If intake gives no answer or reports `unproved` or `draining`, the workflow repeats the same request every minute within the original two hours.
+  If intake gives no answer or temporarily refuses the repair, for example because automatic admission is off, the workflow repeats the same request every minute within the original two hours.
+  When that wait ends, the next verification round can still start a repair unless intake started one or ruled it out permanently.
   The item polls for proof every minute for the first hour, every fifteen minutes for the rest of the first day and hourly for the next six days.
   Cancellation ends that wait immediately and leaves the repair running.
 - **The pull request comes first.** At every pass `gate.planPublication.v1` is asked before the merge is planned.
@@ -245,9 +248,12 @@ with fixed kinds and carry no turn content or decision evidence.
   The rerun starts no writer or review round and keeps the original CI deadline.
   Any step can wait for a host that cannot be read.
   The proposal and the gate are asked again in the same way.
-  That limit is checked before every dispatch, also after a pause and after a call that never left.
+  The merge deadline is stored before the first dispatch, so recovery can use it even if the answer is lost.
+  The limit is checked before every dispatch, also after a pause and after a call that never left.
   The broker reads the same deadline from the stored item because a request can wait in the queue.
   Past the deadline the round ends with the broker's reason, such as `ci_never_started`, `ci_check_missing:<name>`, `ci_base_failed`, `ci_failed:<names>` or `host_unreadable`, or else with `ci_wait_exhausted`.
+  An expired merge queue wait asks the broker to settle the entry, even while the item is paused.
+  A proved merge goes on to acceptance, and an unconfirmed outcome says to check the pull request.
   A void or a cancel ends the wait at once, a void also while the item is paused.
 - **A killed worker is noticed within 30 seconds in a join**, because the owner may wait for it. The ship gate sends a heartbeat every ten seconds, so no step of a join may hold up the worker for long.
 - A target move can join the change with the new target before the first send.
@@ -325,6 +331,7 @@ with fixed kinds and carry no turn content or decision evidence.
   One that failed with `unknown_frame` ends the round with `unknown_frame:<line>`, which names the line of the agent's program that the factory doesn't know.
   Any other mismatch with that program ends the round with `program_mismatch:<detail>`.
   A run that runs out of fresh starts after a stall reports `progress_silent` or `progress_loop`.
+  One whose commits still break the rule for protected files after its last fresh start ends the round with `protected_path`.
 - **A task with a role binding can change providers.** Only a normal `failover_decided` return from its current running child allows a replacement. The task releases its leases and waits in `waiting_quota` with that run's ID. The next start goes through `ready` and names the predecessor, with the same assignment, runtime, traversal and deadline. It spends no return or join and changes no approval.
 - **A round gets at most ten automatic replacements** across all tasks and passes, including after continue-as-new.
   Each waiting task reserves one until it starts or is cancelled.
@@ -376,6 +383,7 @@ with fixed kinds and carry no turn content or decision evidence.
   The owner can resume or cancel during the wait.
   A restart after a pass and a routed return to a writing stage both count, and the workflow carries the total, retained ends and recorded durations into its next run.
   Every third counted return supplies the history to the incoming writer.
+  The third and subsequent automatic returns for review objections also supply the history, so a failed scope decision can be tried again.
   `reasons.ts` sorts every end into `goes_back`, `waits`, `fails` and `said_no`.
   An end that waits, and a clash or another move of the target branch, says nothing about the change and isn't counted.
   All of them still start the next round in the same way, with the wait described above.
@@ -391,9 +399,10 @@ with fixed kinds and carry no turn content or decision evidence.
   Histories before `same-item-rounds` replay the old terminal path.
 - After confirmed workflow closure and cleanup, a replacement execution reconciles the stored position before resuming the same item.
   It retains the revision, traversal, activity sequence, merge and cancellation.
+  Earlier recoveries without a new output count as rounds, so the third one supplies the history for the design turn.
   Recovered research begins its rounds at `investigate` once its brief counts, and goes on publishing a plan that was already approved.
   A choice that was stored but not applied is applied to the brief it was made from, without a second brief.
-  While a written brief waits for the owner's choice, research stays open with a `workflow_missing` warning, and a person can cancel it.
+  While a written brief waits for the owner's choice, research stays open without a restart, and a person can cancel it.
   Missing history leaves the item waiting for the next inspection.
 - A cancel that leaves a ship operation behind has that as its reason.
 - **What the owner should see is recorded when it changes:** the stage the item enters, and until when it waits for CI.

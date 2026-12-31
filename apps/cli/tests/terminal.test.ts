@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { span } from "@acharapakha/factory-contracts/words";
 import { main } from "../src/bindings/start.ts";
-import { closeCliFixtures, factoryEnvironment } from "./cli-fixture.ts";
+import { createRegistry, environmentBinding } from "../src/index.ts";
+import { closeCliFixtures, factoryEnvironment, runRegistry } from "./cli-fixture.ts";
 import { terminalServer } from "./scenario.ts";
 import { setup } from "./terminal-fixture.ts";
 
@@ -66,6 +67,36 @@ describe("terminal", () => {
     expect(queue.lastTries[0].ended).toBe("Taken over");
   });
 
+  it("uses the offline operator only after an unreachable API and typed consent", async () => {
+    const env = await factoryEnvironment("http://127.0.0.1:8090");
+    const refused = new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) });
+    const fetch = spyOn(globalThis, "fetch").mockRejectedValue(refused);
+    try {
+      const handled: string[] = [];
+      const terminal = createRegistry(env, {
+        binding: () => environmentBinding(env),
+        async offlineTakeover(item, command, project) {
+          handled.push(item, command, project ?? "");
+          return {
+            project: "proj-1",
+            folders: [{ path: "/kept" }],
+            unavailableChanges: [{ runId: "run_finished", revision: "c".repeat(40) }],
+          };
+        },
+      });
+      const args = ["--project", "proj-1", "take-over", "item-1", "--command-id", "test"];
+      expect((await runRegistry(terminal, args, ["no"])).status).toBe(1);
+      expect(handled).toEqual([]);
+      const result = await runRegistry(terminal, args, ["yes"]);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("Work copied to /kept.");
+      expect(result.stdout).toContain(`Finished change ${"c".repeat(40)} from run run_finished is unavailable`);
+      expect(handled).toEqual(["item-1", "test", "proj-1"]);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   // Why: A pasted command must treat the folder as one literal word and use only a known program and UUID.
   it("take-over gives a safe command only for the folder with a usable conversation", async () => {
     const { run } = await setup("cancelled");
@@ -78,6 +109,52 @@ describe("terminal", () => {
     );
     for (const path of ["/b", "/c"]) expect(stdout).toContain(`${path}. The conversation can't be continued here.`);
     expect(stdout).not.toMatch(/other|codex|echo/);
+  });
+
+  it("takes over without a terminal using a scoped login and prints the handoff as JSON", async () => {
+    const { run, observed } = await setup("delegated-takeover");
+    const result = await run("take-over", "item-1", "--json");
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "applied",
+      takeover: {
+        actor: { kind: "agent", name: "outside-agent" },
+        branch: "work/branch",
+        pullRequest: { number: 42 },
+        review: { review: { variant: "answered", summary: "Review ".repeat(200) } },
+        folders: [{ path: "/kept", resumeCommand: expect.stringContaining("cd '/kept' && codex resume ") }],
+      },
+    });
+    const printed = JSON.parse(result.stdout).takeover.review.review;
+    expect(printed.reasons).toHaveLength(3);
+    expect(printed.lookedAt).toHaveLength(25);
+    expect(Buffer.byteLength(JSON.stringify(printed))).toBeGreaterThan(10_752);
+    const { writes, takeovers, requests } = await observed();
+    expect(writes.map(({ operationName }) => operationName)).toEqual(["TakeOverWork", "TakeOverWork"]);
+    expect(new Set(takeovers).size).toBe(1);
+    expect(requests.some((url) => url.includes("/commands/"))).toBe(true);
+  });
+
+  it.each([true, false])("gives a same-ID handoff retry after losing the receipt lookup (json=%s)", async (json) => {
+    const { run, observed } = await setup("delegated-takeover-lost-poll");
+    const flags = json ? ["--json"] : [];
+    const result = await run("take-over", "item-1", ...flags);
+    expect(result.status, result.stderr).toBe(3);
+    const [commandId] = (await observed()).takeovers;
+    if (!commandId) throw new Error("Missing takeover command ID");
+    const retry = `--project proj-1 take-over item-1 --command-id ${commandId}`;
+    if (json)
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        status: "pending",
+        commandId,
+        retry: expect.stringContaining(`${retry} --json`),
+      });
+    else expect(result.stdout).toContain(retry);
+
+    const replay = await run("--project", "proj-1", "take-over", "item-1", "--command-id", commandId, "--json");
+    expect(replay.status, replay.stderr).toBe(0);
+    expect(JSON.parse(replay.stdout).takeover.folders[0].path).toBe("/kept");
+    expect((await observed()).takeovers).toEqual([commandId, commandId]);
   });
 
   // Why: A pipe or a mistyped answer must never stop an agent.
@@ -402,6 +479,22 @@ describe("terminal", () => {
       expect(JSON.parse(json.stdout).earlierChangeResult).toStrictEqual(outcome);
     });
   }
+
+  // Why: a person must see which test holds a ticket up without searching the output.
+  it("status names the failed test and its time limit", async () => {
+    const { run } = await setup("failed-check");
+    const plain = await run("status", "item-1");
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(plain.stdout).toContain(
+      [
+        "The factory's check failed on the agent's last finished commit: \"pnpm run check:changed\"",
+        '  "(fail) store > keeps order [5000.10ms]"',
+        '  "  ^ this test timed out after 5000ms."',
+      ].join("\n"),
+    );
+    const json = await run("status", "item-1", "--json");
+    expect(JSON.parse(json.stdout).failedCheck.output).toContain("store > keeps order");
+  });
 
   // Why: the owner pays with time and tokens. New and cached input together mislead, and so does a sum with a turn missing.
   it("status says what the item used and which turns are not in it", async () => {

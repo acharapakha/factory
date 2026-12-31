@@ -65,7 +65,8 @@ A stored answer is sent to its workflow once more.
 The workflow applies an answer once, however often it comes.
 A ticket that waits for a person, an access or quota is left out.
 This look ends nothing: for a wait that is over, status offers the owner the cancel.
-**Limits:** waits on the workflow's own timers, a report that never reached the desk and the withdrawal of a given approval are not looked at.
+A pending report can wake the desk, and a withdrawal can wake a delivery under that approval.
+The look leaves workflow timers and external writes to their existing owners.
 
 The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
 It supplies the finished writer commit separately for the comparison between rounds.
