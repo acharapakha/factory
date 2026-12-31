@@ -338,6 +338,17 @@ export function freshStarts(host: SessionHostOptions) {
     };
   }
 
+  async function checkReturnedChange(p: Capture, base: string) {
+    const checked = await collect(p, base, AbortSignal.timeout(limitMs), (ends) => void ends.catch(() => {}));
+    if (checked?.variant === "captured" && checked.patch.length) return;
+    reportWork(
+      host,
+      "returned_change_unusable",
+      "The returned change could not be verified. Check the original folder before trying again.",
+    );
+    requireHost(false, "returned_change_unusable");
+  }
+
   async function captureWork(p: Prepared, reason: Earlier["reason"], stop: AbortSignal) {
     const { projectId, assignmentId } = p.receipt;
     const revision = p.revision;
@@ -586,5 +597,5 @@ export function freshStarts(host: SessionHostOptions) {
   }
   const restored = (box: Sandbox) => `Its work is in ${workspaceRoot(box)} as uncommitted changes.`;
   const goAhead = "Check the work, go on from there and take a different step.";
-  return { captureWork, keep, take, goOn, recoverWork };
+  return { captureWork, keep, take, goOn, recoverWork, checkReturnedChange };
 }

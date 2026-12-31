@@ -37,6 +37,8 @@ export interface Traversal {
 export interface Item {
   status: ItemState;
   takenOverAt?: string;
+  takeoverResolution?: string;
+  takeoverResolvedAt?: string;
   depth: number;
   workType: string | null;
   cohort: Cohort;
@@ -90,6 +92,8 @@ export const factTimes = declare<[readonly string[]], { factRef: string; at: Dat
 );
 const itemColumns = `status,depth,work_type,cohort,manifest_id,route,revision,fact_ref,end_reason,ci_wait_until,item_id,
  (select t.taken_at from public.item_takeovers t where (t.project_id,t.item_id)=(i.project_id,i.item_id)) taken_at,
+ (select t.resolved_at from public.takeover_resolutions t where (t.project_id,t.item_id)=(i.project_id,i.item_id)) takeover_resolved_at,
+ (select t.resolution from public.takeover_resolutions t where (t.project_id,t.item_id)=(i.project_id,i.item_id)) takeover_resolution,
  array(select jsonb_build_object('edgeId',edge_id,'count',taken,'cap',cap,'revision',e.revision)
  from public.edge_counter_projection e where e.project_id=i.project_id and e.item_id=i.item_id order by edge_id) edges,
  array(select jsonb_build_object('projectId',project_id,'sourceItemId',from_item,'targetItemId',to_item,'kind',kind,'evidenceRef',cause)
@@ -141,6 +145,8 @@ function decodeItem(row: Readonly<Record<string, unknown>>): Item {
     manifestId,
     route,
     ...(row.taken_at && { takenOverAt: row.taken_at.toISOString() }),
+    ...(typeof row.takeover_resolution === "string" && { takeoverResolution: row.takeover_resolution }),
+    ...(row.takeover_resolved_at instanceof Date && { takeoverResolvedAt: row.takeover_resolved_at.toISOString() }),
     revision: counter(row.revision),
     factRef,
     edges,

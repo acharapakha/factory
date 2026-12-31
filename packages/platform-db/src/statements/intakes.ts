@@ -25,6 +25,13 @@ export interface IntakeTicket {
   readonly identifier: string;
   /** Only a start made automatically records the admission policy that allowed it. */
   readonly automaticRevision?: number;
+  /** A local owner's exact returned change. Private to intake and workspace preparation. */
+  readonly returned?: {
+    readonly repository: string;
+    readonly baseRevision: string;
+    readonly headRevision: string;
+    readonly journalId: string;
+  };
   readonly objective: { readonly text: string; readonly labels: Labels };
   /** Under the objective's labels. Absent for a start from before titles were kept. */
   readonly title?: string;
@@ -43,6 +50,27 @@ export interface Intake {
   readonly baseRevision: string | null;
 }
 
+export function isReturnedChange(v: unknown): v is NonNullable<IntakeTicket["returned"]> {
+  if (
+    !v ||
+    typeof v !== "object" ||
+    !("repository" in v && "baseRevision" in v && "headRevision" in v && "journalId" in v)
+  )
+    return false;
+  const { repository, baseRevision, headRevision, journalId } = v;
+  const revision = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+  return (
+    validateId(repository) &&
+    typeof baseRevision === "string" &&
+    revision.test(baseRevision) &&
+    typeof headRevision === "string" &&
+    revision.test(headRevision) &&
+    headRevision.length === baseRevision.length &&
+    typeof journalId === "string" &&
+    /^returned-[a-f0-9]{64}$/.test(journalId)
+  );
+}
+
 function isTicket(v: unknown): v is IntakeTicket {
   if (!v || typeof v !== "object" || !("identifier" in v) || !("objective" in v)) return false;
   const { identifier, objective } = v;
@@ -51,6 +79,7 @@ function isTicket(v: unknown): v is IntakeTicket {
     (typeof v.automaticRevision !== "number" || !Number.isSafeInteger(v.automaticRevision) || v.automaticRevision < 1)
   )
     return false;
+  if ("returned" in v && !isReturnedChange(v.returned)) return false;
   if ("tracker" in v) {
     const { tracker } = v;
     if (
@@ -100,13 +129,25 @@ function decode(row: Readonly<Record<string, unknown>>): Intake {
 
 export const lockEndedItem = declare<[string], boolean>(
   "callback",
-  "select from public.items_projection where item_id=$1 and status in ('cancelled','failed') for update",
+  `select from public.items_projection i where item_id=$1 and status in ('cancelled','failed')
+    and not exists(select from public.takeover_resolutions r where r.item_id=i.item_id) for update`,
   () => true,
 );
 export const takeOver = declare<[string, string, string], void>(
   "callback",
   `insert into public.item_takeovers (project_id,item_id,command_key,taken_at)
     values ($1,$2,$3,clock_timestamp()) on conflict do nothing`,
+  () => {},
+);
+
+export const unresolvedTakeover = declare<[string], boolean>(
+  "callback",
+  "select from public.item_takeovers t left join public.takeover_resolutions r using(project_id,item_id) where t.item_id=$1 and r.resolution is null",
+  () => true,
+);
+export const resolveTakeover = declare<[string, string, string, string], void>(
+  "callback",
+  "insert into public.takeover_resolutions(project_id,item_id,resolution,command_key,resolved_at) values ($1,$2,$3,$4,clock_timestamp())",
   () => {},
 );
 
@@ -176,10 +217,12 @@ function decodeTry(row: Readonly<Record<string, unknown>>): LatestTry {
     throw new Error("Invalid stored intake");
   return { ...decode(row), status, endReason, undelivered, delayed: row.delayed === true };
 }
-const owned = "i.item_id in (select item_id from public.item_takeovers)";
+const owned = `i.item_id in (select item_id from public.item_takeovers
+  left join public.takeover_resolutions using(project_id,item_id) where resolution is null or resolution='done')`;
 export const heldTickets = declare<[string], Intake>(
   "callback",
-  `select ${columns} from public.intakes i where connector_id=$1 and ${owned}`,
+  `select ${columns} from public.intakes i where connector_id=$1 and ${owned}
+    and not exists(select from public.takeover_resolutions r where r.item_id=i.item_id and r.resolution='done')`,
   decode,
 );
 export const latestTry = declare<[string, string], LatestTry & { takenOver: boolean }>(
@@ -415,6 +458,7 @@ interface TrackerFacts {
   source: Pick<TrackerUpdate, "itemId" | "connectorInstanceId" | "issueId" | "teamId">;
   status: ItemState | null;
   takenOver: boolean;
+  ownerCompleted: boolean;
   accepted: boolean;
   /** Delivered work whose start has no stage that ships, such as a plan or a report. It never has a merge. */
   deliveredReport: boolean;
@@ -442,6 +486,7 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
   select i.intake_id,i.item_id,i.connector_id,i.source_object_id,i.ticket#>>'{tracker,teamId}' team_id,
     coalesce(c.target_state_id,i.ticket#>>'{tracker,stateId}') expected,c.desired previous,p.status,
     (${owned}) taken_over,
+    exists(select from public.takeover_resolutions r where r.item_id=i.item_id and r.resolution='done') owner_completed,
     u.desired,u.expected_state_id,u.target_state_id,u.state,u.reason,u.claims,
     proof.revision,proof.assessment,
     p.status in ('delivered','closed') and exists(select from public.outbox o
@@ -469,6 +514,7 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
       select from public.intakes newer where newer.connector_id=i.connector_id
         and newer.source_object_id=i.source_object_id and newer.try_number>i.try_number
         and newer.record->>'disposition'<>'dismissed' and not ${undelivered("newer")})
+    and not exists(select from public.takeover_resolutions r where r.item_id=i.item_id and r.resolution<>'done')
     and c.desired is distinct from 'completed'
     and (c.desired is distinct from 'unstarted' or proof.revision is not null or ${owned})
   order by i.received_at,i.intake_id`,
@@ -505,6 +551,7 @@ export const trackerFacts = declare<[string | null], TrackerFacts>(
       source,
       status,
       takenOver: row.taken_over === true,
+      ownerCompleted: row.owner_completed === true,
       accepted,
       deliveredReport: row.delivered_report === true,
       unsettledMerge,

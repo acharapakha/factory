@@ -202,12 +202,16 @@ function rulesFor(
               "Your delegation request was refused; the delegate tool is not available. Finish the ticket alone, or end your turn without adding a commit to adopt your earlier commit unchanged if it is complete.",
             ]
           : []),
-    ...(workspace?.start || workspace?.continueFrom
+    ...(workspace?.start?.adoptable === false && !workspace.continueFrom
       ? [
-          `The workspace already holds ${delegation || writingStage ? "earlier work on" : "your earlier change to"} this ticket: everything after commit ${workspace.baseRevision}. Read it with git diff ${workspace.baseRevision} HEAD. Keep what is good, and commit what you change on top of it${workspace.start?.adoptable ? ", or leave HEAD unchanged when no further edit is needed" : ""}.`,
-          "What the owner wrote about it is for you alone. Don't quote it or speak of it in a commit message, a file or a branch name. Describe the change itself.",
+          `The workspace holds the owner's returned change. Inspect it with git diff ${workspace.baseRevision} HEAD. Replace the snapshot with a commit that describes the whole change. If the files are already complete, use git commit --amend to write the commit message.`,
         ]
-      : []),
+      : workspace?.start || workspace?.continueFrom
+        ? [
+            `The workspace already holds ${delegation || writingStage ? "earlier work on" : "your earlier change to"} this ticket: everything after commit ${workspace.baseRevision}. Read it with git diff ${workspace.baseRevision} HEAD. Keep what is good, and commit what you change on top of it${workspace.start?.adoptable ? ", or leave HEAD unchanged when no further edit is needed" : ""}.`,
+            "What the owner wrote about it is for you alone. Don't quote it or speak of it in a commit message, a file or a branch name. Describe the change itself.",
+          ]
+        : []),
     ...(workspace && role.writeAccess === "task_branch"
       ? [
           delegation?.variant === "helper" || workspace.start?.adoptable

@@ -449,7 +449,8 @@ The read-only researcher can also return a triage finding or a single test for t
   With `workspace.start` the clone begins at the commit of an earlier turn, taken from that turn's mirror, and the agent is told so.
   The change still counts from the base commit, and a turn that adds nothing to that start made none.
   When `workspace.nextWriter` is set, the repository check still records its result on the summary without prompting the first writer to repair a failure.
-  When `workspace.start.adoptable` is set, a clean checkout left at the starting commit checks that commit, reports no missing commit when it passes, and records a failure observation on the completed turn when uncommitted edits remain or the check fails.
+  When `workspace.start.adoptable` is explicitly false, the host verifies the owner's returned snapshot before showing it to the writer, who replaces the snapshot with the finished commit.
+  When `workspace.start.adoptable` is true, a clean checkout left at the starting commit checks that commit, reports no missing commit when it passes, and records a failure observation on the completed turn when uncommitted edits remain or the check fails.
   The first stage of a new round receives its reason at the beginning of its rules.
   On every third return to work, `rulesWithRoundHistory` from `./activities` asks the writer to diagnose the latest round ends and pick one next step before editing.
   Helpers receive their assigned work without these instructions.

@@ -18,6 +18,10 @@ const launcherHelp: readonly (readonly [string, string])[] = [
     "Inspect or maintain stored projects locally: factory project inventory | idle | abandon <project UUID> | archive <project UUID> [--command-id <id>] [--yes <digest>] | recheck <project UUID> <operation> [accept|by-hand <commit>] | settings explain|history <project UUID> <key> | settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] | settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].",
   ],
   [
+    "return-work",
+    "Return a taken-over item or record a manual completion: factory return-work <item> <absolute-folder>|--done [project].",
+  ],
+  [
     "own",
     "Accept or store a secret for your own connector or tool: factory own accept <connector> | accept tool <name> | secret <connector> <name>.",
   ],

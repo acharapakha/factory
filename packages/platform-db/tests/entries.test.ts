@@ -165,6 +165,7 @@ describe("entries", () => {
       "replayCommand",
       "reserveTurn",
       "resolveOwnerWait",
+      "resolveTakenOverWork",
       "reviewDigest",
       "revokeRuntimeRelease",
       "scanMailbox",

@@ -172,6 +172,9 @@ The machine definitions live in `machines/` and their generated tables live in `
   The stopped local installation may supply a verified lost-item cancellation plan and close the checked executions before the transaction commits the cancellation and takeover together.
   A takeover prevents both manual and automatic starts of the ticket.
   Tracker reconciliation replaces a pending return to Todo and checks a write already sent.
+- `resolveTakenOverWork` records that owner's return or manual completion once under the start lock.
+  A return reserves a normal work place and queues a new attempt of the same ticket with a pinned copy of the owner's change and fresh task IDs in the receipt transaction.
+  A manual completion keeps the takeover's history, closes the item in status reads and lets the regular tracker reconciliation observe the owner's completion.
 
 - The same sweep passes verified opening operations of failed or cancelled items to the probe callback after their shipments settle.
   It excludes items with a merge that may have applied or a recorded takeover.

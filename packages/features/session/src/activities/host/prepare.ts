@@ -313,6 +313,8 @@ export async function prepare(
       projectId,
       activeValues: () => values(true),
     };
+    if (writer && workspace?.start?.adoptable === false && !workspace.continueFrom && !restart)
+      await fresh.checkReturnedChange({ box, output }, workspace.baseRevision);
     const oversizedReason = "The earlier workspace changes exceeded the handoff size limit.";
     const unusableReason = "The inherited workspace could not be safely read or restored.";
     let kept: Awaited<ReturnType<typeof fresh.recoverWork>>;
