@@ -75,6 +75,10 @@ export interface WorkSourceConnector {
   readonly id: string;
   readonly title: string;
   find?(query: string, login: TrackerLogin): Promise<TrackerFindResult | undefined>;
+  /** Read names for the requested IDs using the given workspace and login. Omit unreadable teams. */
+  readTeams?(
+    input: { readonly connectorInstanceId: string; readonly allowedTeamIds: readonly string[] } & TrackerLogin,
+  ): Promise<readonly { readonly id: string; readonly name: string }[] | undefined>;
   open(
     input: {
       readonly connectorInstanceId: string;

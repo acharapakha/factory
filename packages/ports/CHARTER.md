@@ -137,6 +137,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
     Its `id` matches the folder name and the project's `connector` setting.
     Its `title` names the tracker and `open({ connectorInstanceId, allowedTeamIds, secret })` returns the work source.
     The optional `find(query, { secret })` returns the team and its settings, suggested matches or a lookup refusal before a project has an allowlist.
+    The optional `readTeams({ connectorInstanceId, allowedTeamIds, secret })` reads names by ID in that workspace and omits unreadable teams.
     The async `secret(name)` reads a login stored for that connector.
   - `capabilities()` declares webhook, polling, client-supplied ID, per-revision authorship, blocking-relation and milestone support.
     The optional `effectDeclarations()` declares the five write effect classes.

@@ -16,6 +16,7 @@ import { open } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
+  type ChangeProjectCommand,
   type ClientPrincipal,
   type Digest,
   formats,
@@ -49,6 +50,7 @@ export type ProjectSettingsChange = {
   /** What the caller had seen. The same command against another revision is another command. */
   expectedRevision?: string;
   linearTeams?: readonly string[];
+  teams?: Readonly<NonNullable<ChangeProjectCommand["teams"]>>;
   environment?: ProjectEnvironment | null;
   approveSetup?: string;
   model?: string;
@@ -223,6 +225,7 @@ function isSettingsChange(value: unknown): value is ProjectSettingsChange {
         "approveSetup",
         "environment",
         "linearTeams",
+        "teams",
         "model",
         "effort",
         "modelSelection",
@@ -234,7 +237,8 @@ function isSettingsChange(value: unknown): value is ProjectSettingsChange {
   )
     return false;
   const {
-    linearTeams: teams,
+    linearTeams: names,
+    teams,
     projectId: _,
     expectedRevision,
     environment,
@@ -255,14 +259,16 @@ function isSettingsChange(value: unknown): value is ProjectSettingsChange {
     (expectedRevision === undefined || validateId(expectedRevision)) &&
     (modelSelection === undefined ||
       (validateChangeProjectCommand({ modelSelection }) && ids.model === undefined && ids.effort === undefined)) &&
+    (teams === undefined || validateChangeProjectCommand({ teams })) &&
     (teams !== undefined ||
+      names !== undefined ||
       approveSetup !== undefined ||
       environment !== undefined ||
       modelSelection !== undefined ||
       Object.keys(ids).length > 0) &&
     Object.values(ids).every((id) => validateId(id)) &&
     (!("linearTeams" in value) ||
-      (Array.isArray(teams) && teams.length > 0 && teams.every(teamName) && new Set(teams).size === teams.length))
+      (Array.isArray(names) && names.length > 0 && names.every(teamName) && new Set(names).size === names.length))
   );
 }
 

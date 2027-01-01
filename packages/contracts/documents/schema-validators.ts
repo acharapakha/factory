@@ -2632,6 +2632,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "taskId",
   "tasks",
   "team",
+  "teams",
   "teardown",
   "temporal.namespace_mode",
   "terminationOutcomes",

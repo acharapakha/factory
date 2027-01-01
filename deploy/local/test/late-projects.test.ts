@@ -1013,17 +1013,26 @@ describe("a change of a project's settings", () => {
   });
 
   it("reads changed teams after restart and shows a later file edit separately", async () => {
-    const { at, launch, projectFile, change, client, chatClient } = await factory({ settingsReadback: true });
+    const { at, launch, projectFile, change, client, chatClient, put, remove } = await factory({
+      settingsReadback: true,
+    });
     projectFile(2);
     const up = await launch();
     const settings = async () =>
       (await client.listInstanceProjects()).projects.find(({ projectId }) => projectId === id(2))?.settings;
     const original = await settings();
     expect(original?.allowedTeamIds).toStrictEqual({ current: { value: ["team2"], source: "file" } });
-    const requested = await change({ linearTeams: ["newTeam"], workType: "ticket_with_review" });
+    const documentation = { id: "team2", name: "Documentation" };
+    expect(original?.teams?.current).toEqual([documentation]);
+    const requested = await change({
+      teams: original?.teams?.current ?? [],
+      linearTeams: ["Operations"],
+      workType: "ticket_with_review",
+    });
     await requested.to("ready", up.text);
     const installed = {
-      allowedTeamIds: { current: { value: ["newTeam"], source: "change" } },
+      allowedTeamIds: { current: { value: ["team2", "newTeam"], source: "change" } },
+      teams: { current: [documentation, { id: "newTeam", name: "Operations" }] },
       workType: { current: { value: "ticket_with_review", source: "change" } },
     };
     expect(await settings()).toStrictEqual(installed);
@@ -1037,9 +1046,19 @@ describe("a change of a project's settings", () => {
       .replace("workType: ticket_with_review", "workType: ticket_without_validation");
     writeFileSync(file, edited);
     expect(await settings()).toStrictEqual({
-      allowedTeamIds: { ...installed.allowedTeamIds, next: ["laterTeam"] },
+      allowedTeamIds: { ...installed.allowedTeamIds, next: ["team2", "laterTeam"] },
+      teams: { ...installed.teams, next: [documentation, { id: "laterTeam", name: "Website" }] },
       workType: { ...installed.workType, next: "ticket_without_validation" },
     });
+    put("tracker-down", "");
+    const unavailable = await settings();
+    expect(unavailable?.allowedTeamIds).toEqual({ ...installed.allowedTeamIds, next: ["team2", "laterTeam"] });
+    expect(unavailable?.teams).toEqual({
+      current: [{ id: "team2" }, { id: "newTeam" }],
+      next: [{ id: "team2" }, { id: "laterTeam" }],
+      notice: expect.stringContaining("shown by ID"),
+    });
+    remove("tracker-down");
     const chat = await (await chatClient()).listInstanceProjects();
     const chatRow = chat.projects.find(({ projectId }) => projectId === id(2));
     expect(chatRow).toBeDefined();

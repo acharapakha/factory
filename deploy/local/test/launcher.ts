@@ -24,6 +24,7 @@ import {
   store,
 } from "../../../apps/api/src/bindings/project-requests.ts";
 import { type Publication, projectReadiness } from "../../../apps/api/src/bindings/readiness.ts";
+import type { TrackerEntry } from "../../../apps/api/src/bindings/trackers.ts";
 import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
 import { err, ok } from "../../../packages/contracts/kernel/src/index.ts";
@@ -204,6 +205,30 @@ export async function factory({ settingsReadback = false, machinePool = false } 
   putJson("rows", [{ projectId: PROJECT, lifecycle: "active", claims: claims(1), digest }]);
   const rows = (): Row[] => home.read("rows");
   const storeRow = (row: Row) => putJson("rows", [...rows().filter((old) => old.projectId !== row.projectId), row]);
+  const tracker: TrackerEntry = {
+    id: "connector-linear",
+    title: "Linear",
+    connect: () => () => undefined,
+    async find(query) {
+      if (has("tracker-down")) throw new Error("Tracker unavailable");
+      const teams = [
+        { id: "team2", key: "DOC", name: "Documentation" },
+        { id: "newTeam", key: "OPS", name: "Operations" },
+        { id: "laterTeam", key: "WEB", name: "Website" },
+      ];
+      const team = teams.find(({ id, name }) => id === query || name === query);
+      if (!team) return { ok: false, code: "team_not_found", matches: [] };
+      return {
+        ok: true,
+        team,
+        settings: {
+          connector: "connector-linear",
+          connectorInstanceId: "linear:agent:org:address",
+          allowedTeamIds: [team.id],
+        },
+      };
+    },
+  };
   const db = settingsReadback
     ? openRepositoriesFor({
         async close() {},
@@ -325,6 +350,7 @@ export async function factory({ settingsReadback = false, machinePool = false } 
           checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } },
         },
         instanceProjects({
+          ...(settingsReadback && { trackers: [tracker] }),
           ...(machinePool && {
             modelChoices: readProjectModelChoices(
               settings,
@@ -423,8 +449,11 @@ export async function factory({ settingsReadback = false, machinePool = false } 
         if (change.modelSelection !== undefined && settings) {
           const discovery = modelDiscovery(settings, async () => offeredModels);
           await editProject(program.command.slice(4), settings, (file) => readFile(file, "utf8"), {}, discovery);
-        } else if (change.linearTeams && !settingsReadback)
-          beside("found.json", JSON.stringify({ ok: false, code: "team_not_found" }));
+        } else if (settingsReadback && (change.teams || change.linearTeams)) {
+          await editProject(program.command.slice(4), settings, (file) => readFile(file, "utf8"), {
+            trackers: [tracker],
+          });
+        } else if (change.linearTeams) beside("found.json", JSON.stringify({ ok: false, code: "team_not_found" }));
         else {
           const earlier = readFileSync(request.replace("request.json", "earlier.yaml"), "utf8");
           const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await fixturePacks());
@@ -432,7 +461,6 @@ export async function factory({ settingsReadback = false, machinePool = false } 
             earlier,
             {
               ...(change.effort && { effort: change.effort }),
-              ...(change.linearTeams && { teamIds: change.linearTeams }),
               ...(change.workType && { workType: change.workType }),
             },
             program.command.slice(5),

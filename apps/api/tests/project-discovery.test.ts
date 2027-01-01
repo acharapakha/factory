@@ -21,6 +21,7 @@ import { changeTeamLookup, editProject } from "../src/bindings/project-edit.ts";
 import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
 import { modelDiscovery, readProjectModelChoices } from "../src/bindings/project-models.ts";
 import { type ProjectSettingsChange, requestKey, requestPaths } from "../src/bindings/project-requests.ts";
+import { describeProjectTeams } from "../src/bindings/project-ticket-settings.ts";
 import type { TrackerEntry } from "../src/bindings/trackers.ts";
 
 type Match = Extract<TrackerFindResult, { ok: true }>;
@@ -42,6 +43,74 @@ const entry = (match: Match, title: string, find: TrackerEntry["find"]): Tracker
   title,
   connect: () => () => undefined,
   ...(find && { find }),
+});
+
+it("round-trips listed teams and adds another by name", async () => {
+  const folder = await mkdtemp(join(await realpath(tmpdir()), "factory-team-settings-"));
+  try {
+    const logins = deviceLogins(folder, fileSecretStore);
+    const token = (await logins.create("desk"))();
+    const login = await logins.clientAuth(token).authenticate();
+    if (!login.ok) expect.unreachable();
+    const env = { FACTORY_TOKEN: token, FACTORY_LOGIN_ROOT: folder };
+    const projectId = crypto.randomUUID();
+    const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+    const source = newProjectFile(
+      {
+        projectId,
+        codeHost: {
+          connector: "connector-github",
+          connectorInstanceId: "github:gh:github.com:octo",
+          externalRepoId: "octo:docs",
+          baseRef: "main",
+        },
+        tracker: own.settings,
+      },
+      defaults,
+    );
+    const extra = { id: "project-2", key: "OPS", name: "Operations" };
+    const tracker = entry(own, "Vikunja", async (query) => {
+      const team = [own.team, extra].find(({ id, name }) => id === query || name === query);
+      return team ? { ok: true, team, settings: { ...own.settings, allowedTeamIds: [team.id] } } : miss;
+    });
+    const describe = (ids: readonly string[], entries: readonly TrackerEntry[] = [tracker]) =>
+      describeProjectTeams(entries, own.settings, ids, async () => true);
+    const current = await describe(own.settings.allowedTeamIds);
+    expect(current).toEqual([{ id: own.team.id, name: own.team.name }]);
+    const identity = {
+      instanceId: login.value.actor.instanceId,
+      principalScopeId: login.value.principalScopeId,
+      requestId: crypto.randomUUID(),
+    };
+    const paths = requestPaths(folder, requestKey(identity));
+    await writeFile(
+      paths.request,
+      JSON.stringify({
+        ...identity,
+        name: "docs",
+        since: new Date().toISOString(),
+        change: { projectId, teams: current, linearTeams: [extra.name] },
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(paths.earlier, source, { mode: 0o600 });
+    await editProject([paths.request], env, (path) => readFile(path, "utf8"), { trackers: [tracker] });
+    const edited = parseProjectFileWithLaunch(await readFile(paths.draft, "utf8"), defaults);
+    if (!edited.ok) expect.unreachable();
+    expect(await describe(edited.value.project.allowedTeamIds)).toEqual([
+      ...current,
+      { id: extra.id, name: extra.name },
+    ]);
+    expect(
+      await describe(edited.value.project.allowedTeamIds, [
+        entry(own, "Vikunja", async () => {
+          throw new Error("Tracker unavailable");
+        }),
+      ]),
+    ).toEqual([{ id: own.team.id }, { id: extra.id }]);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });
 
 it("writes every offered model and effort and leaves no draft for an unlisted pair", async () => {

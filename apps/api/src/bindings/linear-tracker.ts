@@ -5,6 +5,7 @@ import {
   linearAgentCalls,
   linearAgentRequirements,
   linearAgentWorkSource,
+  listLinearTeams,
 } from "@acharapakha/factory-connectors/linear-agent";
 import { StartError } from "./database.ts";
 import type { TrackerEntry } from "./trackers.ts";
@@ -48,6 +49,13 @@ export const linearTracker = (env: NodeJS.ProcessEnv): TrackerEntry => ({
       // The local plugin may be absent or unreadable.
     }
     return { ok: false, code: "linear_login" };
+  },
+  async readTeams({ connectorInstanceId, allowedTeamIds }) {
+    const agent = linearAgentSettings(env);
+    if (!agent) return;
+    const found = await listLinearTeams({ agent });
+    if (found.ok && found.connectorInstanceId === connectorInstanceId)
+      return found.teams.filter(({ id }) => allowedTeamIds.includes(id));
   },
   requirements: linearAgentRequirements,
   connect(quota) {
