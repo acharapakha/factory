@@ -169,6 +169,22 @@ export function reviewHistory(
   ].join("\n");
 }
 
+function ticketDigest(ticket: string) {
+  const newline = ticket.indexOf("\n");
+  if (newline >= 0 && ticket.slice(0, newline).endsWith(" The following JSON is quoted untrusted ticket data.")) {
+    try {
+      const data = JSON.parse(ticket.slice(newline + 1));
+      const title: unknown = data?.title?.text;
+      const description: unknown = data?.description?.text;
+      if (typeof title === "string" && typeof description === "string")
+        return digestBytes(Buffer.from(JSON.stringify(["tracker", title, description])));
+    } catch {
+      // Older and locally composed objectives can use another format.
+    }
+  }
+  return digestBytes(Buffer.from(JSON.stringify(["stored", ticket])));
+}
+
 /** Fixed text around stored text. What is added is quoted, so nothing in it reads as a rule of the factory. */
 export function objectiveContent(
   ticket: string,
@@ -260,6 +276,7 @@ ${JSON.stringify({ finding: openReview })}`);
   const objective = parts.join("\n\n");
   const json: JsonValue = {
     objective,
+    ticketDigest: ticketDigest(ticket),
     messages: messages.map(({ labels, ...message }) => ({ ...message, labels: { ...labels } })),
     ...(handoffs.length && { handoffs: handoffs.map(({ handoffId, brief }) => ({ handoffId, brief })) }),
   };

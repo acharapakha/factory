@@ -16,7 +16,12 @@ export const CONVERSATION_REPORTS = {
   refused: "A new agent took over because the program refused the previous conversation",
   work_unread:
     "A new agent started from the last finished change because the previous agent's output could not be read in full. The previous files are kept for the owner",
-  objective_changed: "A new agent took over because the objective changed",
+  objective_changed: "A new agent took over because the ticket changed",
+  permissions_changed: "A new agent took over because its permissions changed",
+  account_changed: "A new agent took over because its account changed",
+  tools_changed: "A new agent took over because its tools changed",
+  program_changed: "A new agent took over because the program or its settings changed",
+  setup_changed: "A new agent took over because the assignment setup changed",
   binding_changed: "A new agent took over because the task, permissions or program changed",
   workspace_missing: "A new agent took over because the previous workspace could not be restored",
   unsupported: "A new agent took over because this connector cannot restore a conversation",

@@ -18,9 +18,9 @@ import type { liveOutput } from "./live-output.ts";
 import type { observations } from "./observer.ts";
 import { handleOutput } from "./output.ts";
 import type { Prepared } from "./prepare.ts";
-import { interruption, Refusal, requireHost } from "./private.ts";
+import { hash, interruption, Refusal, requireHost } from "./private.ts";
 import { watchProgress } from "./progress.ts";
-import { forgetConversation, reportWork, saveConversation } from "./unfinished.ts";
+import { forgetConversation, reportWork, sameTicket, saveConversation } from "./unfinished.ts";
 import type { attemptUsage } from "./used.ts";
 import { workspaceRoot } from "./workspace-tools/container.ts";
 import { WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
@@ -140,7 +140,12 @@ export async function execute(
   p.restart = undefined;
   p.replacementReason = undefined;
   const known = sessions?.refs.get(receipt.sessionId);
-  let restored = restart?.objective === objective || restart?.yieldedForRemark ? restart : undefined;
+  let restored = sameTicket(restart, objective, text.ticketDigest) ? restart : undefined;
+  // A started event can precede delivery to the model. Keep the prior digests until a restored turn finishes.
+  let pendingUpdate = restored;
+  const promptChanged = restored && restored.ref.promptDigest !== hash(spec.prompt) ? true : undefined;
+  const objectionsChanged = restored?.objections !== undefined && restored.objections !== p.objections;
+  const assignmentChanged = restored && (restored.objective !== objective || objectionsChanged);
   let resuming = !!(restored || known);
   let possiblySeen = request.possiblySeen || !!restart;
   let note = "";
@@ -156,6 +161,7 @@ export async function execute(
   const replacement = async (reason: Replacement) => {
     resuming = false;
     restored = undefined;
+    pendingUpdate = undefined;
     possiblySeen = true;
     sessions?.refs.delete(receipt.sessionId);
     await forgetConversation(host, receipt.runId);
@@ -169,7 +175,7 @@ export async function execute(
     interrupted(signal);
     p.programStart = randomUUID();
     try {
-      if (restored && runtime.restore) return await runtime.restore(restored.ref, spec);
+      if (restored && runtime.restore) return await runtime.restore(restored.ref, spec, promptChanged);
       if (resuming && known) return await runtime.resume(known, spec);
       return await runtime.start(spec);
     } catch (error) {
@@ -193,7 +199,17 @@ export async function execute(
       possiblySeen,
       objective: {
         ref: request.objectiveRef,
-        text: [text.objective, restored ? undefined : preparationNote, context].filter(Boolean).join("\n\n"),
+        text: [
+          restored &&
+            promptChanged &&
+            `The factory updated the rules for this run. Follow these current rules:\n${spec.prompt}`,
+          text.objective,
+          (!restored || objectionsChanged) && preparationNote,
+          restored && assignmentChanged && "The assignment has been updated. Use the current assignment above.",
+          context,
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
       },
       messages: text.messages.map(({ deliveryId, body, labels }) => ({ id: deliveryId, body, labels })),
       ...(request.abandonedStagedRequests && { abandoned: request.abandonedStagedRequests }),
@@ -207,9 +223,12 @@ export async function execute(
       await saveConversation(host, receipt.runId, {
         generation: receipt.generation,
         binding: p.conversationKey,
-        objective,
+        bindingParts: p.bindingParts,
+        objective: pendingUpdate?.objective ?? objective,
+        ticketDigest: text.ticketDigest ?? pendingUpdate?.ticketDigest,
+        objections: pendingUpdate ? pendingUpdate.objections : p.objections,
         ...(yieldedForRemark && { yieldedForRemark }),
-        ref,
+        ref: pendingUpdate ? { ...ref, promptDigest: pendingUpdate.ref.promptDigest } : ref,
         ...(p.directory && { directory: p.directory }),
       }).catch(() => {
         reportWork(host, "conversation_checkpoint_failed", "The conversation could not be saved");
@@ -443,6 +462,10 @@ export async function execute(
     }
     requireHost(gate.ok && end, "output_withheld");
     requireHost(!yieldedForRemark || whole, "output_withheld");
+    if (pendingUpdate && end.type === "turn.completed" && whole) {
+      pendingUpdate = undefined;
+      await checkpoint();
+    }
     if (checkRemarks && end.type === "turn.completed" && whole) {
       await checking;
       await pollRemarks(true);

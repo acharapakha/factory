@@ -19,7 +19,9 @@ import type { checks } from "./probe.ts";
 import { attach } from "./proxy.ts";
 import { scan, withhold } from "./scan.ts";
 import {
+  changedBinding,
   conversationBinding,
+  conversationParts,
   directoryIdentity,
   inheritWork,
   parkWork,
@@ -32,7 +34,7 @@ import {
   workMember,
 } from "./unfinished.ts";
 import type { Sandbox } from "./workspace-tools/container.ts";
-import { serveWorkspaceTools } from "./workspace-tools/index.ts";
+import { serveWorkspaceTools, WORKSPACE_TOOL_NAMES } from "./workspace-tools/index.ts";
 
 export type Checks = ReturnType<typeof checks>;
 export type Prepared = Awaited<ReturnType<typeof prepare>>;
@@ -215,10 +217,21 @@ export async function prepare(
     };
     const conversationKey = conversationBinding(host, binding, check.providerAccountRef);
     const saved = await readConversation(host, receipt);
-    let restart =
-      saved && saved.binding === conversationKey && check.sessions && check.runtime.restore ? saved : undefined;
-    let replacementReason: Replacement | undefined =
-      saved && !restart ? (!check.runtime.restore || !check.sessions ? "unsupported" : "binding_changed") : undefined;
+    const bindingParts = conversationParts(
+      host,
+      binding,
+      check.providerAccountRef,
+      content,
+      source,
+      WORKSPACE_TOOL_NAMES,
+    );
+    const objections = hash(JSON.stringify([content.objections?.text, workspace?.earlier?.objection]));
+    let replacementReason: Replacement | undefined = saved
+      ? !check.runtime.restore || !check.sessions
+        ? "unsupported"
+        : changedBinding(saved, conversationKey, bindingParts)
+      : undefined;
+    let restart = replacementReason ? undefined : saved;
     if (resources.plan.machine) resources.plan.machine.workspace = folders.workspace;
     await resources.folders("made");
     requireHost(!!folders.workspace === !!workspace, "mount_mismatch");
@@ -557,6 +570,8 @@ export async function prepare(
       restart,
       replacementReason,
       conversationKey,
+      bindingParts,
+      objections,
       directory,
       content,
       skillPrompt,

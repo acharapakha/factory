@@ -2622,6 +2622,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "thread",
   "threads",
   "ticket",
+  "ticketDigest",
   "ticketIdentifier",
   "ticketRef",
   "tickets",

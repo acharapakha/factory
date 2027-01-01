@@ -564,7 +564,13 @@ describe("session", () => {
       expect(next[0]).toMatchObject({ type: "session.started", nativeSessionId: ref.nativeSessionId });
       expect(next).toContainEqual(expect.objectContaining({ type: "usage", inputTokens: 5, outputTokens: 3 }));
       expect(next.at(-1)).toMatchObject({ type: "turn.completed" });
-      await expect(reopened.restore(ref, { ...fake.spec, prompt: "New rules" })).rejects.toMatchObject(
+      const updated = { ...fake.spec, prompt: "New rules" };
+      await expect(reopened.restore(ref, updated)).rejects.toMatchObject(refusal("session_changed"));
+      expect((await read(await reopened.restore(ref, updated, true)))[0]).toMatchObject({
+        type: "session.started",
+        nativeSessionId: ref.nativeSessionId,
+      });
+      await expect(reopened.restore({ ...ref, cliVersion: "1.0.0" }, updated, true)).rejects.toMatchObject(
         refusal("session_changed"),
       );
     });

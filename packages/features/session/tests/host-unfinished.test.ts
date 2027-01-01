@@ -334,7 +334,9 @@ describe("unfinished writer work", () => {
     "program exit",
     "conversation too long",
     "refused",
-    "changed",
+    "changed rules and assignment",
+    "changed rules with an older checkpoint",
+    "changed permissions",
     "changed objective",
     "missing files",
     "failed preparation",
@@ -342,6 +344,9 @@ describe("unfinished writer work", () => {
   ] as const) {
     it(`recovers a checkpointed conversation after ${scenario}`, async () => {
       const first = writer();
+      const ticketDigest = hash("original ticket");
+      const originalText = { ...text, ticketDigest };
+      first.options.readTurn = async (input) => ({ execution: input, content: originalText });
       const objections = {
         text: '{"finding":"Check the startup path."}',
         labels: { untrusted: true, sensitive: false, sSources: [], uSources: ["review"] },
@@ -376,8 +381,9 @@ describe("unfinished writer work", () => {
               f.steps.push("start fresh");
               return runtime.start(spec);
             },
-            restore: async (ref, spec) => {
+            restore: async (ref, spec, updatePrompt) => {
               expect(ref.nativeSessionId).toBe("native");
+              expect(updatePrompt).toBe(ref.promptDigest !== hash(spec.prompt) ? true : undefined);
               f.steps.push("restore");
               if (scenario === "refused")
                 return {
@@ -397,7 +403,7 @@ describe("unfinished writer work", () => {
       supportRestore(first);
       const host = await first.open();
       const original = await host.ready();
-      const running = host.run(execution);
+      const running = host.run({ ...execution, turnContentDigest: hash(canonicalJson(originalText)) });
       await entered.promise;
       if (scenario === "program exit") await expect(running).rejects.toMatchObject({ type: "turn_lost" });
       else if (scenario === "conversation too long") await expect(running).rejects.toMatchObject({ type: "turn_lost" });
@@ -418,8 +424,27 @@ describe("unfinished writer work", () => {
           if (output?.state === "report") status.publish({ logicalTurn, fence, ...output });
         },
       });
-      if (scenario === "changed") next.launch.rules = "New rules for the task.";
-      const objective = scenario === "changed objective" ? { ...text, objective: "A different task." } : text;
+      const changed = scenario === "changed rules and assignment";
+      const older = scenario === "changed rules with an older checkpoint";
+      if (changed) {
+        next.launch.rules = "New rules for the task.";
+        next.launch.objections = { ...objections, text: '{"finding":"Check the restart path."}' };
+      }
+      if (older) {
+        const file = readdirSync(first.root).find((name) => name.startsWith("conversation-")) ?? expect.unreachable();
+        const path = join(first.root, file);
+        const { bindingParts, ticketDigest, objections, ...legacy } = JSON.parse(readFileSync(path, "utf8"));
+        writeFileSync(
+          path,
+          JSON.stringify({ ...legacy, ref: { ...legacy.ref, promptDigest: hash("older host rules") } }),
+        );
+      }
+      if (scenario === "changed permissions") next.receipt.authorityCeilingRef = "different-ceiling";
+      const objective = changed
+        ? { ...originalText, objective: `${originalText.objective}\n\nThe owner added a remark.` }
+        : scenario === "changed objective"
+          ? { ...originalText, ticketDigest: hash("different ticket"), objective: "A different task." }
+          : originalText;
       next.options.readTurn = async (input) => ({ execution: input, content: objective });
       const second = await next.open();
       if (scenario === "failed preparation") {
@@ -451,9 +476,10 @@ describe("unfinished writer work", () => {
         check.mockRestore();
       }
       expect((await second.ready()).tokenHash).not.toBe(original.tokenHash);
-      const continued = ["crash", "stop", "program exit", "failed preparation", "unreadable workspace"].includes(
-        scenario,
-      );
+      const continued =
+        changed ||
+        older ||
+        ["crash", "stop", "program exit", "failed preparation", "unreadable workspace"].includes(scenario);
       if (scenario !== "missing files") {
         expect(readFileSync(next.file, "utf8")).toBe("committed");
         expect(readFileSync(next.extra, "utf8")).toBe("uncommitted");
@@ -474,8 +500,15 @@ describe("unfinished writer work", () => {
         continued ? "Continue the same task from your saved conversation" : "A new agent took over because",
       );
       expect(next.inputs[0]?.objective.text.includes(objections.text)).toBe(!continued);
-      expect(next.inputs[0]?.objective.text.includes(earlier.objection)).toBe(!continued);
+      expect(next.inputs[0]?.objective.text.includes(earlier.objection)).toBe(!continued || changed);
       expect(status.report(retry)?.line).toContain(continued ? "continued its conversation" : "A new agent took over");
+      if (changed) {
+        expect(next.inputs[0]?.objective.text).toContain("New rules for the task.");
+        expect(next.inputs[0]?.objective.text).toContain("The owner added a remark.");
+        expect(next.inputs[0]?.objective.text).toContain("Check the restart path.");
+      }
+      if (older) expect(next.inputs[0]?.objective.text).toContain("The factory updated the rules");
+      if (scenario === "changed permissions") expect(status.report(retry)?.line).toContain("permissions changed");
       if (scenario === "refused") {
         expect(next.steps.indexOf("close refusal")).toBeGreaterThan(next.steps.indexOf("restore"));
         expect(next.steps.indexOf("close refusal")).toBeLessThan(next.steps.indexOf("start fresh"));

@@ -34,7 +34,7 @@ import { observations } from "./observer.ts";
 import { type Checks, type PreparationStep, type Prepared, prepare } from "./prepare.ts";
 import { hash, interruption, privateParent, Refusal, read, replace, requireHost } from "./private.ts";
 import { checks } from "./probe.ts";
-import { forgetConversation } from "./unfinished.ts";
+import { forgetConversation, sameTicket } from "./unfinished.ts";
 import { attemptUsage, recoverUsage } from "./used.ts";
 
 /** What a turn may take when no activity limits it. */
@@ -306,7 +306,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       p.designPending = false;
       interrupted(signal);
       const objective = hash(text.objective);
-      if (p.restart?.objective === objective || p.restart?.yieldedForRemark) {
+      if (sameTicket(p.restart, objective, text.ticketDigest)) {
         requireHost(await usageClosed, "usage_checkpoint_close_failed");
         interrupted(signal);
       }

@@ -280,8 +280,8 @@ export interface HostRuntime<V extends HostRuntimeValues = HostRuntimeValues> ex
   pins(signal?: AbortSignal): Promise<Pins>;
   /** Required when capabilities().resume is true. */
   sessionRef?(id: string): V["sessionRef"];
-  /** Reopens a reference checkpointed by the trusted runner under the current spec. */
-  restore?(ref: V["sessionRef"], spec: SessionSpec<V>): Promise<SessionHandle<V>>;
+  /** The trusted runner may authorize an updated prompt after checking the rest of the session binding. */
+  restore?(ref: V["sessionRef"], spec: SessionSpec<V>, updatePrompt?: true): Promise<SessionHandle<V>>;
 }
 
 /** The runner waits for the binding, then the returned function checks and releases the token. */
