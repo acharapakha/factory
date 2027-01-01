@@ -1020,10 +1020,14 @@ describe("a change of a project's settings", () => {
     const up = await launch();
     const settings = async () =>
       (await client.listInstanceProjects()).projects.find(({ projectId }) => projectId === id(2))?.settings;
+    const missingNotice = "Some team names could not be read. Those teams are shown by ID.";
+    const firstRead = await settings();
+    expect(firstRead?.allowedTeamIds).toStrictEqual({ current: { value: ["team2"], source: "file" } });
+    expect(firstRead?.teams).toStrictEqual({ current: [{ id: "team2" }], notice: missingNotice });
+    await pause(20);
     const original = await settings();
-    expect(original?.allowedTeamIds).toStrictEqual({ current: { value: ["team2"], source: "file" } });
     const documentation = { id: "team2", name: "Documentation" };
-    expect(original?.teams?.current).toEqual([documentation]);
+    expect(original?.teams).toStrictEqual({ current: [documentation] });
     const requested = await change({
       teams: original?.teams?.current ?? [],
       linearTeams: ["Operations"],
@@ -1035,30 +1039,35 @@ describe("a change of a project's settings", () => {
       teams: { current: [documentation, { id: "newTeam", name: "Operations" }] },
       workType: { current: { value: "ticket_with_review", source: "change" } },
     };
+    expect((await settings())?.teams).toStrictEqual({
+      current: [documentation, { id: "newTeam" }],
+      notice: missingNotice,
+    });
+    await pause(20);
     expect(await settings()).toStrictEqual(installed);
     await up.stop();
 
     const next = await launch();
+    put("tracker-down", "");
     expect(await settings()).toStrictEqual(installed);
+    remove("tracker-down");
     const file = join(at.home, "projects/repo2.yaml");
     const edited = readFileSync(file, "utf8")
       .replace("newTeam", "laterTeam")
       .replace("workType: ticket_with_review", "workType: ticket_without_validation");
     writeFileSync(file, edited);
-    expect(await settings()).toStrictEqual({
+    expect((await settings())?.teams).toStrictEqual({
+      ...installed.teams,
+      next: [documentation, { id: "laterTeam" }],
+      notice: missingNotice,
+    });
+    await pause(20);
+    const withEdit = {
       allowedTeamIds: { ...installed.allowedTeamIds, next: ["team2", "laterTeam"] },
       teams: { ...installed.teams, next: [documentation, { id: "laterTeam", name: "Website" }] },
       workType: { ...installed.workType, next: "ticket_without_validation" },
-    });
-    put("tracker-down", "");
-    const unavailable = await settings();
-    expect(unavailable?.allowedTeamIds).toEqual({ ...installed.allowedTeamIds, next: ["team2", "laterTeam"] });
-    expect(unavailable?.teams).toEqual({
-      current: [{ id: "team2" }, { id: "newTeam" }],
-      next: [{ id: "team2" }, { id: "laterTeam" }],
-      notice: expect.stringContaining("shown by ID"),
-    });
-    remove("tracker-down");
+    };
+    expect(await settings()).toStrictEqual(withEdit);
     const chat = await (await chatClient()).listInstanceProjects();
     const chatRow = chat.projects.find(({ projectId }) => projectId === id(2));
     expect(chatRow).toBeDefined();

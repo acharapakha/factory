@@ -334,12 +334,12 @@ export async function projectSource(
     };
   };
   return Object.assign(source, {
+    teamSignal: teamReads.signal,
     teamReader(projectId: string, entry: TrackerEntry): TrackerEntry["readTeams"] {
       if (stopping) return async () => undefined;
       // Trackers with their own name reader do not need a ticket reader or its quota.
       if (entry.readTeams || entry.id !== "connector-linear") return entry.readTeams;
-      const read = connect(projectId, entry).open.readTeams;
-      return read && ((tracker, signal) => read(tracker, AbortSignal.any([signal, teamReads.signal])));
+      return connect(projectId, entry).open.readTeams;
     },
     async takeoverStatus(context: ProjectContext) {
       const current = readers.get(context.projectId)?.current;

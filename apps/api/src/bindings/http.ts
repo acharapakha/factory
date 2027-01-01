@@ -28,7 +28,7 @@ export type Handler = (
   params: Readonly<Record<string, string>>,
   stepUp?: StepUp,
   check?: CheckCommand,
-  cleanResult?: (value: unknown) => Promise<boolean>,
+  cleanResult?: (value: unknown, background?: boolean) => Promise<boolean>,
   checkLogin?: CheckCommand,
 ) => unknown;
 export type Binding = readonly [operationId: string, handler: Handler];
@@ -348,8 +348,8 @@ export function httpHandler(
       const result = await scan({ params, command: input.value });
       if (result !== "clean") throw new OperationProblem(result);
     };
-    const cleanResult = async (value: unknown) => {
-      const result = await scan(value, route.operationId === "AskTicket");
+    const cleanResult = async (value: unknown, background = false) => {
+      const result = await scan(value, background || route.operationId === "AskTicket");
       if (route.operationId === "GetRunCommand" && result !== "clean" && result !== "quarantined")
         throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
       if (route.operationId === "SubmitDirection" && result !== "clean" && result !== "quarantined")

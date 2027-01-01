@@ -556,8 +556,10 @@ An own tracker's team is displayed with its tracker title and its full name, or 
 The owner's own login sees the installed and pending teams as team IDs with readable names.
 Names come from the corresponding tracker instance, and an unavailable name leaves the ID and a notice.
 For Linear, projects share one workspace lookup per plugin login through the ticket quota queue.
-The API keeps the names in memory for five minutes and waits thirty seconds before retrying a failed lookup.
-The project list gives the lookup up to twenty-four seconds and cancels it at the deadline or at shutdown.
+The project list returns known team names immediately, including stale names, and schedules a shared background lookup for missing names or names at least an hour old.
+The API waits thirty seconds before retrying a failed lookup and retains the last known names.
+It scans names before saving them in private files under `FACTORY_DATA_ROOT/team-names` and again before returning them to the caller.
+Background lookups have a deadline of twenty-four seconds for every tracker, and shutdown cancels reads that accept cancellation.
 A change reads the project's file first and asks only its existing tracker to resolve supplied names or keys.
 Supplied IDs go directly into the draft and the new setup checks the tracker with that allowlist.
 A team must belong to the project's existing tracker instance.

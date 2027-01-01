@@ -350,7 +350,11 @@ export async function factory({ settingsReadback = false, machinePool = false } 
           checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } },
         },
         instanceProjects({
-          ...(settingsReadback && { trackers: [tracker] }),
+          ...(settingsReadback && {
+            trackers: [tracker],
+            data: settings.FACTORY_DATA_ROOT,
+            teamSignal: handle.stop.signal,
+          }),
           ...(machinePool && {
             modelChoices: readProjectModelChoices(
               settings,
