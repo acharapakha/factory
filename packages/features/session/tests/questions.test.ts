@@ -495,7 +495,10 @@ describe("questions", () => {
     expect(await live.handoffs({ execution, handoffIds: ["one"] })).toStrictEqual([]);
     for (const [name, body] of [
       ["keepQuestion", { execution, question: { ...question, result: "great" } }],
-      ["keepQuestion", { execution, question: { ...question, question: { name: "round_design", outcome: "raw error" } } }],
+      [
+        "keepQuestion",
+        { execution, question: { ...question, question: { name: "round_design", outcome: "raw error" } } },
+      ],
       ["keepQuestion", { execution, question, running: false }],
       ["handoffs", { execution, handoffIds: [""] }],
     ] as const)

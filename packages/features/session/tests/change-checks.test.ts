@@ -1681,9 +1681,7 @@ describe("repository change checks", () => {
       const answered = name === "says no";
       const outcome = answered ? "no" : said instanceof Error ? "unexpected" : said ? "invalid_answer" : "no_answer";
       expect(w.f.errors).toContain(`short_question_${answered ? "answered" : "unanswered"} lean_look ${outcome}`);
-      expect(kept).toMatchObject([
-        { result: answered ? "done" : "failed", question: { name: "lean_look", outcome } },
-      ]);
+      expect(kept).toMatchObject([{ result: answered ? "done" : "failed", question: { name: "lean_look", outcome } }]);
     });
 
   it("records a failed check on the first of two writers without asking for a retry or look", async () => {

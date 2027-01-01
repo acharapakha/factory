@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { Digest, HandoffResult, HandoffWork, ShortQuestionOutcome, TurnExecution, TurnHandoffs } from "@acharapakha/factory-contracts";
+import type {
+  Digest,
+  HandoffResult,
+  HandoffWork,
+  ShortQuestionOutcome,
+  TurnExecution,
+  TurnHandoffs,
+} from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { changeSize } from "@acharapakha/factory-domain/work";
 import type { QuestionFailure } from "@acharapakha/factory-ports/worker-runtime";
