@@ -14,6 +14,7 @@ import {
 } from "@acharapakha/factory-ports/worker-runtime";
 import type { SessionHostOptions, Values } from "./bindings.ts";
 import { leftBehind } from "./cleanup.ts";
+import { roundText } from "./completed-round.ts";
 import { earlierQuote } from "./fresh-start.ts";
 import type { liveOutput } from "./live-output.ts";
 import type { observations } from "./observer.ts";
@@ -41,7 +42,7 @@ export function interrupted(signal: AbortSignal) {
   if (signal.aborted) throw interruption(signal);
 }
 
-export type Replacement = Exclude<keyof typeof CONVERSATION_REPORTS, "resumed">;
+export type Replacement = Exclude<keyof typeof CONVERSATION_REPORTS, "resumed" | "round_resumed">;
 
 const refusedResume = new Set([
   "session_unknown",
@@ -49,6 +50,7 @@ const refusedResume = new Set([
   "session_mismatch",
   "session_id_invalid",
   "resume_unsupported",
+  "conversation_too_long",
 ]);
 
 export async function execute(
@@ -65,6 +67,9 @@ export async function execute(
   /** Told once it is certain that the turn ended without sending anything. */
   unsent: () => void,
 ) {
+  const earlierInputs = p.completedConversation?.roundInputs;
+  // A second invocation may change the provider history even if finalization keeps the first result.
+  p.completedConversation = undefined;
   const { receipt, content, skillPrompt, tools, resources, output } = p;
   const { runtime, sessions, profile, providerAccountRef } = p.check;
   const readsOnly = content.review || content.research;
@@ -141,7 +146,14 @@ export async function execute(
   p.restart = undefined;
   p.replacementReason = undefined;
   const known = sessions?.refs.get(receipt.sessionId);
-  let restored = sameTicket(restart, objective, text.ticketDigest) ? restart : undefined;
+  let restored =
+    runtime.restore &&
+    sessions &&
+    (!restart?.roundInputs || text.ticketDigest) &&
+    sameTicket(restart, objective, text.ticketDigest)
+      ? restart
+      : undefined;
+  let previousInputs = restored?.roundInputs;
   // A started event can precede delivery to the model. Keep the prior digests until a restored turn finishes.
   let pendingUpdate = restored;
   const skillsDigest = content.skills.length ? digest(content.skills) : undefined;
@@ -157,7 +169,7 @@ export async function execute(
     observation?.output({ state: "report", line, at: new Date().toISOString() });
     reportWork(
       host,
-      decision === "resumed" ? "conversation_resumed" : "conversation_replaced",
+      decision === "resumed" || decision === "round_resumed" ? "conversation_resumed" : "conversation_replaced",
       `Run ${receipt.runId}. ${line}.`,
     );
   }
@@ -165,6 +177,8 @@ export async function execute(
     resuming = false;
     restored = undefined;
     pendingUpdate = undefined;
+    previousInputs = undefined;
+    p.completedConversation = undefined;
     possiblySeen = true;
     sessions?.refs.delete(receipt.sessionId);
     await forgetConversation(host, receipt.runId);
@@ -172,7 +186,8 @@ export async function execute(
     note = `${CONVERSATION_REPORTS[reason]}. ${files}Check any saved work and continue from there.`;
     report(reason);
   };
-  if (replacementReason || (restart && !restored)) await replacement(replacementReason ?? "objective_changed");
+  if (replacementReason || (restart && !restored))
+    await replacement(replacementReason ?? (runtime.restore && sessions ? "objective_changed" : "unsupported"));
   else if (!resuming && request.possiblySeen) await replacement(runtime.restore ? "missing" : "unsupported");
   async function open(): Promise<SessionHandle<Values>> {
     interrupted(signal);
@@ -184,7 +199,7 @@ export async function execute(
     } catch (error) {
       if (!(error instanceof RuntimeFault)) throw new Refusal("start_failed");
       if (resuming && refusedResume.has(error.reason) && !error.requiresHostCheck && !resources.plan.work?.unread) {
-        await replacement("refused");
+        await replacement(error.reason === "conversation_too_long" ? "too_long" : "refused");
         return open();
       }
       await resources.programFailed(error);
@@ -192,10 +207,22 @@ export async function execute(
     }
   }
   let handle = await open();
+  function update() {
+    const note = (!restored || objectionsChanged || previousInputs) && preparationNote;
+    return roundText(
+      [text.objective, note].filter(Boolean).join("\n\n"),
+      previousInputs ?? earlierInputs ?? [],
+      text.messages.map(({ deliveryId }) => deliveryId),
+    );
+  }
+  let delivered: ReturnType<typeof update> | undefined;
   function input(): TurnInput<Values> {
-    const context = restored
-      ? "The factory was interrupted. Continue the same task from your saved conversation and workspace."
-      : note;
+    delivered = p.rounds ? update() : undefined;
+    const context = previousInputs
+      ? "Continue your work on this ticket in the current workspace. Use the new information below and your earlier conversation."
+      : restored
+        ? "The factory was interrupted. Continue the same task from your saved conversation and workspace."
+        : note;
     return {
       sequence: request.logicalTurn.logicalTurnSeq,
       batch: request.batchId,
@@ -211,15 +238,20 @@ export async function execute(
             skillsChanged &&
             skillPrompt.folders.length > 0 &&
             `Reread the SKILL.md in each of these folders: ${skillPrompt.folders.join(", ")}.`,
-          text.objective,
-          (!restored || objectionsChanged) && preparationNote,
-          restored && assignmentChanged && "The assignment has been updated. Use the current assignment above.",
+          previousInputs ? delivered?.text : text.objective,
+          !previousInputs && (!restored || objectionsChanged) && preparationNote,
+          restored &&
+            !previousInputs &&
+            assignmentChanged &&
+            "The assignment has been updated. Use the current assignment above.",
           context,
         ]
           .filter(Boolean)
           .join("\n\n"),
       },
-      messages: text.messages.map(({ deliveryId, body, labels }) => ({ id: deliveryId, body, labels })),
+      messages: text.messages
+        .filter(({ deliveryId }) => !previousInputs || delivered?.deliveryIds.has(deliveryId))
+        .map(({ deliveryId, body, labels }) => ({ id: deliveryId, body, labels })),
       ...(request.abandonedStagedRequests && { abandoned: request.abandonedStagedRequests }),
     };
   }
@@ -268,7 +300,9 @@ export async function execute(
         return;
       }
       await meter.finish(runtime, true);
-      await replacement("refused");
+      await replacement(
+        refused.type === "error" && refused.detail === "conversation_too_long" ? "too_long" : "refused",
+      );
       handle = await open();
       meter = usage.invocation(p.check.profileId);
       await meter.start(handle);
@@ -378,7 +412,7 @@ export async function execute(
             await checkpoint();
             void pollRemarks();
             if (restored) {
-              report("resumed");
+              report(previousInputs ? "round_resumed" : "resumed");
               restored = undefined;
             }
             break;
@@ -482,6 +516,27 @@ export async function execute(
       yieldedForRemark ||= pending && !!sessions && !!nativeId;
       if (yieldedForRemark) await checkpoint(undefined, true);
     }
+    if (
+      delivered &&
+      end.type === "turn.completed" &&
+      whole &&
+      !yieldedForRemark &&
+      text.ticketDigest &&
+      nativeId &&
+      sessions &&
+      runtime.restore
+    ) {
+      p.completedConversation = {
+        generation: receipt.generation,
+        binding: p.conversationKey,
+        objective,
+        ticketDigest: text.ticketDigest,
+        objections: p.objections,
+        skillsDigest,
+        ref: sessions.sessionRef(nativeId),
+        roundInputs: delivered.inputs,
+      };
+    } else p.completedConversation = undefined;
     return { end, quota, said, lastMessage: said.map(({ text }) => text).join(""), yieldedForRemark };
   } finally {
     ended = true;

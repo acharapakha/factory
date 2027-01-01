@@ -71,6 +71,7 @@ export interface LaunchBinding extends ProgramPins {
   brief?: string;
   /** The build and test commands of the project's settings, which the host runs on a finished commit. */
   checkCommands?: readonly string[];
+  itemId?: string;
   receipt: AssemblyReceipt;
   content: unknown;
   profileId: string;
@@ -169,6 +170,7 @@ export interface SessionHostOptions {
       contain(reason: Parameters<OutputHost["contain"]>[0] | "secret_detected"): Promise<void>;
     };
   facts(execution: TurnExecution): Promise<TurnFacts>;
+  committedRound?: NonNullable<HostQuestions["committedRound"]>;
   /** Whether another direct remark is waiting. Confirm the remarks in this invocation after model activity. */
   checkRemarks?(execution: TurnExecution, reached?: true): Promise<boolean>;
   /** The handoffs among these that can still be shown. */

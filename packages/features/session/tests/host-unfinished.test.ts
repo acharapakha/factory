@@ -5,7 +5,7 @@ import fs, * as fsPromises from "node:fs/promises";
 import { Server } from "node:http";
 import { dirname, join } from "node:path";
 import { validateFence, validateLogicalTurn } from "@acharapakha/factory-contracts";
-import { canonicalJson, skillDigest } from "@acharapakha/factory-contracts/digest";
+import { canonicalJson, digest, skillDigest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
@@ -214,6 +214,125 @@ function writer(root?: string, target = execution, base = revision, provider?: s
   }
   return { ...f, workspace, file, extra, engine, kept, edit, restored, onMachine };
 }
+
+describe("completed round conversations", () => {
+  afterEach(closeHostFixtures);
+
+  it("restores the writer and each reviewer across new runs and a host restart", async () => {
+    const committed = new Map<number, string>();
+    const resumed: string[] = [];
+    let root: string | undefined;
+    async function round(
+      sequence: number,
+      role: "writer" | "correctness" | "design",
+      options: { changed?: boolean; newTask?: boolean; assignment?: string; uncommitted?: boolean } = {},
+    ) {
+      const assignmentId = options.assignment ?? (role === "writer" ? "writer" : `review-${role}`);
+      const logicalTurn = { ...turn(sequence), assignmentId };
+      if (!validateLogicalTurn(logicalTurn)) expect.unreachable();
+      const brief = {
+        objective: [
+          "Original ticket",
+          ...(sequence > 3
+            ? [
+                `The following JSON quotes untrusted decisions.\n${JSON.stringify({
+                  decisions: sequence === 7 ? ["Earlier decision", "New decision"] : ["Earlier decision"],
+                })}`,
+                `Update ${sequence}`,
+              ]
+            : []),
+        ].join("\n\n"),
+        ticketDigest: hash(options.newTask ? "new task" : "ticket"),
+        messages: [],
+      };
+      const target = { ...anotherRun(`run-${sequence}`), logicalTurn, turnContentDigest: digest(brief) };
+      const f = writer(root, target);
+      root = f.root;
+      if (role !== "writer") {
+        delete f.launch.writer;
+        f.launch.review = {
+          baseRevision: revision,
+          diffDigest: hash("diff"),
+          journalId: `journal-${"3".repeat(64)}`,
+          focus: role,
+        };
+      }
+      f.options.readTurn = async (input) => ({ execution: input, content: brief });
+      const readLaunch = f.options.readLaunch;
+      f.options.readLaunch = async (receipt) => ({ ...(await readLaunch(receipt)), itemId: "item" });
+      f.options.committedRound = async ({ sequence, checkpointId }) => committed.get(sequence) === checkpointId;
+      if (options.changed) f.receipt.authorityCeilingRef = "new-ceiling";
+      const { createRuntime } = f.options;
+      let nativeId = `native-${sequence}`;
+      f.options.createRuntime = (options) => {
+        const runtime = createRuntime(options);
+        return {
+          ...runtime,
+          restore: async (ref, spec) => {
+            resumed.push(ref.nativeSessionId);
+            nativeId = ref.nativeSessionId;
+            return runtime.start(spec);
+          },
+        };
+      };
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: nativeId, cliVersion: f.pins.cliVersion };
+        yield {
+          type: "assistant.text",
+          text:
+            role === "writer"
+              ? "Done"
+              : JSON.stringify({
+                  schemaVersion: 1,
+                  headRevision: revision,
+                  diffDigest: hash("diff"),
+                  answer: "approve",
+                  summary: "Reviewed",
+                  reasons: [],
+                  lookedAt: ["tracked"],
+                }),
+        };
+        yield { type: "turn.completed", stopReason: "end" };
+      };
+      const host = await f.open();
+      await host.ready();
+      const result = await host.run(target).catch((error) => {
+        throw new Error(JSON.stringify({ sequence, details: error.details, errors: f.errors, advice: f.advice }));
+      });
+      if (result.variant !== "completed") expect.unreachable(JSON.stringify(result));
+      if (!options.uncommitted)
+        committed.set(sequence, `checkpoint-${digest({ ...logicalTurn, seal: result.journalDigest }).slice(7)}`);
+      return f;
+    }
+
+    await round(1, "writer");
+    await round(2, "correctness");
+    await round(3, "design");
+    const writerRound = await round(4, "writer");
+    const correctness = await round(5, "correctness");
+    const design = await round(6, "design");
+    const writerAgain = await round(7, "writer");
+    expect(resumed).toEqual(["native-1", "native-2", "native-3", "native-1"]);
+    for (const f of [writerRound, correctness, design, writerAgain]) {
+      expect(f.inputs[0]?.objective.text).toContain("Update ");
+      expect(f.inputs[0]?.objective.text).not.toContain("Original ticket");
+      expect(f.errors).toContain("conversation_resumed");
+    }
+    expect(writerAgain.inputs[0]?.objective.text).not.toContain("Earlier decision");
+    expect(writerAgain.inputs[0]?.objective.text).toContain("New decision");
+    const changed = await round(8, "writer", { changed: true, uncommitted: true });
+    expect(changed.inputs[0]?.objective.text).toContain("Original ticket");
+    expect(changed.advice.some((line) => line?.includes("permissions changed"))).toBe(true);
+    const abandoned = await round(9, "writer", { changed: true });
+    expect(abandoned.inputs[0]?.objective.text).toContain("Original ticket");
+    expect(abandoned.advice.some((line) => line?.includes("no saved conversation"))).toBe(true);
+    const crossed = await round(10, "correctness", { changed: true, assignment: "writer" });
+    expect(crossed.inputs[0]?.objective.text).toContain("Original ticket");
+    const reassigned = await round(11, "writer", { changed: true, newTask: true });
+    expect(reassigned.advice.some((line) => line?.includes("ticket changed"))).toBe(true);
+    expect(resumed).toHaveLength(4);
+  });
+});
 
 describe("unfinished writer work", () => {
   beforeEach(() => {

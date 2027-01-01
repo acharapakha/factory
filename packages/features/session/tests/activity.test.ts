@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import { type ActivityRow, validateLogicalTurn } from "@acharapakha/factory-contracts";
+import { CONVERSATION_REPORTS } from "@acharapakha/factory-contracts/words";
 import * as db from "@acharapakha/factory-platform-db";
 import { aFence } from "@acharapakha/factory-testkit";
 import { liveAnswers, publishTurns } from "../src/activities/host/index.ts";
@@ -265,13 +266,16 @@ describe("activity", () => {
     const line = "Progress: coding | 0% | 1440 min";
     const send = (sequence: number, text: string, cut = false) =>
       buffer.publish({ logicalTurn, fence, state: "text", message: { sequence, text, cut, at } });
+    buffer.publish({ logicalTurn, fence, state: "report", at, line: CONVERSATION_REPORTS.round_resumed });
     send(1, line);
     send(2, "Progress: finished | 100% | 0 min", true);
     send(1, "Progress: replay | 1% | 9 min");
     expect(buffer.report(target)).toStrictEqual({ runId: fence.runId, at, line });
+    expect(buffer.conversation(target)?.line).toBe(CONVERSATION_REPORTS.round_resumed);
     expect(buffer.report({ logicalTurn: turn(logicalTurn.logicalTurnSeq + 1), fence })).toBeUndefined();
     buffer.publish({ logicalTurn, fence, state: "withheld" });
     expect(buffer.report(target)).toBeUndefined();
+    expect(buffer.conversation(target)).toBeUndefined();
   });
 
   it("twenty working executions keep their latest reports while only ten message windows stay, until each ends", () => {

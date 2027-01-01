@@ -7,6 +7,7 @@ import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult, ImageInfo } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
 import { attemptPath, Resources } from "./cleanup.ts";
+import { completedRounds } from "./completed-round.ts";
 import { interrupted, type Replacement, RuntimeLoss } from "./execute.ts";
 import { changedWorkspacePaths, earlierObjection, type freshStarts, resetWorkspace } from "./fresh-start.ts";
 import { mirror, objectId } from "./git.ts";
@@ -19,6 +20,7 @@ import type { checks } from "./probe.ts";
 import { attach } from "./proxy.ts";
 import { scan, withhold } from "./scan.ts";
 import {
+  type Conversation,
   changedBinding,
   conversationBinding,
   conversationParts,
@@ -568,9 +570,11 @@ export async function prepare(
       programStart: randomUUID() as string,
       designPending: Boolean(content.roundHistory && !workspace?.continueFrom),
       restart,
-      replacementReason,
+      replacementReason: replacementReason as Replacement | undefined,
       conversationKey,
       bindingParts,
+      rounds: completedRounds(host, binding, content, bindingParts),
+      completedConversation: undefined as Conversation | undefined,
       objections,
       directory,
       content,

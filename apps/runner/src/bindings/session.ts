@@ -23,6 +23,7 @@ import {
   type Pins,
   readAccountEmails,
   removeEndedMirrors,
+  removeEndedRounds,
   removeEndedWork,
   type SessionHostOptions,
   type ShortQuestion,
@@ -453,6 +454,7 @@ export async function openSessionHost(
       return { execution: stored, content: (await readers.readTurn(stored)).content };
     },
     original: answers.original,
+    committedRound: answers.committedRound,
     async binding(request) {
       const digest = request.tokenHash.slice("sha256:".length);
       digests.delete(digest);
@@ -588,10 +590,16 @@ export async function openSessionHost(
       (runIds) => answers.ended({ projectId, runIds, kept: true }),
       report,
     ).catch(() => report("Kept work of ended items could not be removed. The runner tries again in an hour"));
+  const tidyRounds = () =>
+    removeEndedRounds(root, (runIds) => answers.ended({ projectId, runIds })).catch(() =>
+      report("Saved conversations of ended items could not be removed. The runner tries again in an hour"),
+    );
   void tidyWork();
+  void tidyRounds();
   const timer = setInterval(() => {
     void tidy();
     void tidyWork();
+    void tidyRounds();
     void host.retryUsage();
   }, 3_600_000).unref();
   if (lifetime) {

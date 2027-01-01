@@ -13,6 +13,9 @@ export interface AgentReport {
 
 export const CONVERSATION_REPORTS = {
   resumed: "The agent continued its conversation after an interruption because its task and workspace were recovered",
+  round_resumed: "The same agent continued its conversation from the previous round",
+  quota: "A new agent took over because the previous agent reached its account limit",
+  too_long: "A new agent took over because the previous conversation reached its context limit",
   refused: "A new agent took over because the program refused the previous conversation",
   work_unread:
     "A new agent started from the last finished change because the previous agent's output could not be read in full. The previous files are kept for the owner",
@@ -47,19 +50,19 @@ export function agentNotes({ tasks }: WorkStatus, reports: readonly AgentReport[
   const active = tasks.items.filter(({ run }) => run?.phase === "in_turn");
   const notes: string[] = [];
   for (const [index, { run }] of active.entries()) {
-    const report = reports.find(({ runId, line }) => runId === run?.runId && line !== undefined);
+    const conversation = reports.find(({ runId, line }) => runId === run?.runId && isConversationReport(line));
+    const report = reports.find(
+      ({ runId, line }) => runId === run?.runId && line !== undefined && !isConversationReport(line),
+    );
     const event = reports.find(({ runId, line }) => runId === run?.runId && line === undefined);
-    if (!report && !event) continue;
+    if (conversation?.line) notes.push(conversation.line);
+    if (!report && (!event || conversation)) continue;
     const latest = Math.max(report ? Date.parse(report.at) : 0, event ? Date.parse(event.at) : 0);
     const seconds = Math.max(0, Math.floor((clock - latest) / 1_000));
     const age = seconds < 60 ? `${seconds} s` : span(Math.floor(seconds / 60));
     const agent = active.length > 1 ? `Agent ${index + 1}` : "The agent";
     const activity = `${agent} was last active ${age} ago`;
     const line = report?.line;
-    if (isConversationReport(line)) {
-      notes.push(line);
-      continue;
-    }
     const parsed = line && progressLine(line);
     if (!report || !parsed) {
       notes.push(`${activity} and has yet to report`);

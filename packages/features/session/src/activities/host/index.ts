@@ -21,6 +21,7 @@ export type {
 } from "./bindings.ts";
 export { runChangeChecks } from "./change-checks.ts";
 export { hostClean, REPRODUCTIONS, restoreAccess } from "./cleanup.ts";
+export { removeEndedRounds } from "./completed-round.ts";
 export { environmentFailure, requestEnvironment, serveEnvironments, ticketEnvironment } from "./environment.ts";
 export { reviewChanges } from "./git.ts";
 export { createSessionHost } from "./host.ts";

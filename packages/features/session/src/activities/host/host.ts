@@ -306,7 +306,16 @@ export async function createSessionHost(options: SessionHostOptions) {
       p.designPending = false;
       interrupted(signal);
       const objective = hash(text.objective);
-      if (sameTicket(p.restart, objective, text.ticketDigest)) {
+      if (p.rounds && !p.restart && !p.replacementReason && !p.check.sessions?.refs.has(p.receipt.sessionId)) {
+        const previousRound = await p.rounds.claim(request);
+        p.restart = previousRound.conversation;
+        p.replacementReason =
+          previousRound.reason ??
+          (!previousRound.conversation && (p.content.roundHistory || p.content.review?.previousMirror)
+            ? "missing"
+            : undefined);
+      }
+      if (!p.restart?.roundInputs && sameTicket(p.restart, objective, text.ticketDigest)) {
         requireHost(await usageClosed, "usage_checkpoint_close_failed");
         interrupted(signal);
       }
@@ -317,7 +326,10 @@ export async function createSessionHost(options: SessionHostOptions) {
         unsent = true;
       });
       // A call can outlive the program that made it, and what its output shows decides about the turn.
-      if (first.end.type === "turn.limit") reportCause(host.report, p.check.provider, "plan_limit");
+      if (first.end.type === "turn.limit") {
+        reportCause(host.report, p.check.provider, "plan_limit");
+        await p.rounds?.lost(request, "quota");
+      }
       await p.tools.endCalls();
       interrupted(signal);
       const extra = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, extraUntil - Date.now()))]);
@@ -399,7 +411,15 @@ export async function createSessionHost(options: SessionHostOptions) {
       await Promise.all(handIns);
       const handoff = final ? p.tools.handoff() : undefined;
       const handoffs = { programStart: p.programStart, ...(handoff && { handoff }), questions };
-      await record.write(result.variant, { result, ...resumable(p) }, { ...files, handoffs });
+      const completed =
+        final && result.variant === "completed" && !p.resources.plan.work?.unread ? p.completedConversation : undefined;
+      const rounds = p.rounds;
+      await record.write(
+        result.variant,
+        { result, ...resumable(p) },
+        { ...files, handoffs },
+        completed && rounds ? (seal) => rounds.save(request, seal, completed) : undefined,
+      );
       refusals.delete(fence.runId);
       p.resources.trace(() => endTrace?.(false));
       endTrace = undefined;
@@ -424,6 +444,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       }
       const stall = loss.reason === "progress_silent" || loss.reason === "progress_loop" ? loss.reason : undefined;
       if (owned && p) {
+        if (loss.reason === "conversation_too_long") await p.rounds?.lost(request, "too_long");
         p.check.sessions?.refs.delete(p.receipt.sessionId);
         if (stall || loss.reason === "conversation_too_long" || p.exposed.aborted || p.resources.plan.work?.unread)
           await p.resources.step("conversation_remove_failed", () => forgetConversation(host, request.fence.runId));
