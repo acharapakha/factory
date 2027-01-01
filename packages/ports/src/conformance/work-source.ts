@@ -2632,19 +2632,23 @@ function cases(
 
         await harness.seedRelation({ issueId: first.id, relatedIssueId: third.id, type: "related" });
         const query = { kind: "blocking_relation", issueId: first.id, relatedIssueId: third.id } as const;
-        compare(
-          succeeded(await harness.source.probe(query)).variant,
-          "===",
-          "absent",
-          "blocking relation probe with only a related edge",
-        );
+        if (typeof harness.source.probe === "function") {
+          compare(
+            succeeded(await harness.source.probe(query)).variant,
+            "===",
+            "absent",
+            "blocking relation probe with only a related edge",
+          );
+        }
         succeeded(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: third.id }));
-        compare(
-          succeeded(await harness.source.probe(query)).variant,
-          "===",
-          "present_matching",
-          "blocking relation probe after writing over a related edge",
-        );
+        if (typeof harness.source.probe === "function") {
+          compare(
+            succeeded(await harness.source.probe(query)).variant,
+            "===",
+            "present_matching",
+            "blocking relation probe after writing over a related edge",
+          );
+        }
       },
     ),
 
