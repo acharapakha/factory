@@ -116,13 +116,13 @@ describe("work retry reads", () => {
     );
     expect(sentence.next).toContain("2099-01-02 05:04 UTC");
 
-    traversal = { ...stage, roundFailure: { ...roundFailure, firstAt: roundFailure.latestAt } };
+    traversal = { ...stage, roundFailure: { ...roundFailure, firstAt: "2099-01-02T05:03:01.000Z" } };
     const simultaneous = listBody(await list(caller, {}, params));
     if (!validateWorkList(simultaneous) || !simultaneous.items[0]) expect.unreachable();
     const same = simultaneous.items[0];
     const sameTime = statusSentence(
       { work: same.status, reason: same.reason, progress: same.progress, openApprovals: 0 },
-      Date.parse("2099-01-02T05:23:05.000Z"),
+      Date.parse("2099-01-02T05:23:10.000Z"),
     );
     expect(sameTime.now.match(/05:03 UTC, 20 min ago/g)).toHaveLength(1);
     expect(sameTime.now).not.toContain("Latest at");
@@ -339,7 +339,10 @@ describe("work retry reads", () => {
         expect(reason).toEqual(detail);
         const sentence = statusSentence({ work: status, reason, progress, openApprovals: 0 }, Date.now());
         expect(sentence.now).not.toContain("consecutive");
-        expect(sentence.now.includes("sent the change back")).toBe(endReason !== undefined);
+        if (endReason?.startsWith("returned:review")) expect(sentence.now).toContain("sent the change back");
+        if (endReason === "returned:unnamed_check") expect(sentence.now).toContain("check failed");
+        if (!endReason)
+          expect(sentence.now).not.toMatch(/sent the change back|check failed|went back and began again/i);
         if (effects) expect(sentence.now).toContain("merge queue");
       }
     };
@@ -365,6 +368,35 @@ describe("work retry reads", () => {
     await readStatus();
     readChange.mockRestore();
     effects = undefined;
+
+    for (const { returned, reason } of [
+      { returned: { kind: "automatic_return", reason: null }, reason: "returned:unnamed_check" },
+      { returned: { kind: "round", reason: "ci_failed" }, reason: "returned:unnamed_check" },
+      { returned: { kind: "sent_back", reason: null }, reason: "returned:person" },
+    ]) {
+      traversal = correction;
+      last = { itemId, body: {}, ...returned };
+      await readStatus(reason);
+      traversal = nextReview;
+      last = { ...last, correctionReview: nextReview.traversalId };
+      review = { traversalId: nextReview.traversalId, phase: "running" };
+      await readStatus(reason);
+      review = { traversalId: nextReview.traversalId, phase: "completed", answer: { answer: "approve" } };
+      await readStatus();
+      traversal = nextShip;
+      await readStatus();
+    }
+
+    traversal = correction;
+    last = { itemId, kind: "round", body: {}, reason: "progress_silent" };
+    await readStatus("returned:round:progress_silent");
+    traversal = nextReview;
+    last = { ...last, roundAdvanced: true };
+    await readStatus();
+    traversal = { ...nextReview, roundFailure: { ...roundFailure, reason: "progress_silent" } };
+    const retryStillRunning = await getReason(owner, {}, params);
+    if (!validateWorkReason(retryStillRunning)) expect.unreachable();
+    expect(readRoundFailure(retryStillRunning)).toMatchObject({ reason: "progress_silent", count: 3 });
 
     traversal = { ...stage };
     const scanReason = "change_unscannable:decode-depth-exceeded";

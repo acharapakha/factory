@@ -379,8 +379,9 @@ export function statusSentence(facts: Facts, at: number): Sentence {
         const elapsed = span(Math.floor((at - Date.parse(instant)) / 60_000));
         return `${utc}, ${elapsed} ago`;
       };
-      const latest = latestAt === firstAt ? "" : ` Latest at ${time(latestAt)}.`;
-      context.push(`${count} consecutive failures since ${time(firstAt)}.${latest}`);
+      const first = time(firstAt);
+      const latest = time(latestAt);
+      context.push(`${count} consecutive failures since ${first}.${latest === first ? "" : ` Latest at ${latest}.`}`);
     }
   }
   return { ...sentence, now: [...context, sentence.now].join(" ") };

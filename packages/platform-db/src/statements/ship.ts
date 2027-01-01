@@ -166,6 +166,8 @@ export interface LastReturn {
   readonly body: Partial<Record<string, unknown>>;
   /** The review on the current route, if it began after the return. */
   readonly correctionReview?: string;
+  /** The active route has moved beyond the stage where this round restarted. */
+  readonly roundAdvanced?: true;
   /** Why the round before the present one ended. */
   readonly reason: string | null;
   /** The stored merge that a failed check denied, for its owner to read. */
@@ -183,9 +185,8 @@ export const lastReturns = declare<[readonly string[]], LastReturn>(
   `select i.item_id,
      case when c.sequence is not null then 'unknown' when r.kind is not null then r.kind else 'round' end as kind,
      r.body,b.reason,f.body as operation,
-     case when c.sequence is null and
-       (r.kind='review_return' or (r.kind is null and b.reason in ('review_objection','review_objected','plan_review_objected')))
-     then (
+     (c.sequence is null and r.kind is null and b.stage_id<>(i.route->-1->>'stageId')) as round_advanced,
+     case when c.sequence is null then (
        select t.traversal_id from jsonb_array_elements(i.route) e(step)
        join public.stage_turns t on t.item_id=i.item_id and t.traversal_id=e.step->>'traversalId'
        where e.step->>'stageId'='review' and t.sequence>=case when r.kind is null then b.sequence else r.sequence end
@@ -193,7 +194,7 @@ export const lastReturns = declare<[readonly string[]], LastReturn>(
      ) end as correction_review
    from public.items_projection i
    left join lateral (
-     select t.sequence,t.queued_at,e.step->'round'->>'reason' as reason,
+     select t.sequence,t.queued_at,e.step->>'stageId' as stage_id,e.step->'round'->>'reason' as reason,
        (select p.traversal_id from public.stage_turns p where p.item_id=i.item_id and p.sequence<t.sequence
         order by p.sequence desc limit 1) as ended
      from jsonb_array_elements(i.route) with ordinality e(step,n)
@@ -238,7 +239,7 @@ export const lastReturns = declare<[readonly string[]], LastReturn>(
      and not exists(select from public.approvals a where a.item_id=i.item_id and a.run_id is null
        and a.approver is not null and a.state<>'denied' and a.opened_at>=extract(epoch from
          coalesce(c.queued_at,case when r.kind is null then b.queued_at else r.queued_at end))*1000)`,
-  ({ item_id: itemId, kind, body, reason, operation, correction_review }) => {
+  ({ item_id: itemId, kind, body, reason, operation, correction_review, round_advanced }) => {
     if (
       !validateId(itemId) ||
       !(reason === null || validateId(reason)) ||
@@ -256,6 +257,7 @@ export const lastReturns = declare<[readonly string[]], LastReturn>(
       reason,
       operation,
       ...(validateId(correction_review) && { correctionReview: correction_review }),
+      ...(round_advanced === true && { roundAdvanced: true }),
     };
   },
 );

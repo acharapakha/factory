@@ -187,6 +187,7 @@ function returnedFor(
     case "sent_back":
       return validateId(via) ? returnReason("program", [via], repairRound) : returnReason("person", [], repairRound);
     case "round":
+      if (reason?.split(":", 1)[0] === "ci_failed") return returnReason("unnamed_check");
       if (reason?.startsWith("secret_detected:") || reason?.startsWith("change_unscannable:"))
         return `returned:round:${reason}`;
       // What follows the colon can be file or check names from the code host.
@@ -202,7 +203,13 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
   const repairs = await read.repairWaits(itemIds);
   const returns = await read.lastReturns(itemIds);
   for (const [itemId, last] of returns) {
-    if (!last.correctionReview) continue;
+    const operational = last.kind === "round" && last.reason !== null && !isRoutineReturn(last.reason);
+    if (operational && last.roundAdvanced) {
+      // Active failures are read from the traversal, even if the retry needs to pass through earlier stages.
+      returns.delete(itemId);
+      continue;
+    }
+    if (operational || !last.correctionReview) continue;
     const review = await read.review(itemId);
     if (
       review?.traversalId === last.correctionReview &&
@@ -217,6 +224,7 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
     const routine =
       last?.kind === "automatic_return" ||
       last?.kind === "review_return" ||
+      last?.kind === "sent_back" ||
       (last?.kind === "round" && last.reason && isRoutineReturn(last.reason));
     const queued = change?.wait?.kind === "checks" && change.wait.reason === "in_merge_queue";
     const failedCheck = last && readFailedCheck(last.operation, last.body.dispatchAttemptId);
