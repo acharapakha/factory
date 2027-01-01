@@ -41,13 +41,20 @@ async function checkPlan(path: string, signal: AbortSignal, host: CodexHost): Pr
   }
 }
 
-export const readModels = (program: string, stop: AbortSignal, host: CodexHost) =>
+export const readModels = (
+  program: string,
+  stop: AbortSignal,
+  host: CodexHost,
+  onKnownModels?: (models: readonly PoolModel[]) => void,
+) =>
   faultsOf(RuntimeFault).outward(async () => {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(TIMEOUT_MS)]);
     const { path, list } = await reviewerProgram(program, TIMEOUT_MS, signal, host.run);
-    await checkPlan(path, signal, host);
-    return Object.entries(FAMILIES).flatMap(([family, facts]) => {
+    const models = Object.entries(FAMILIES).flatMap(([family, facts]) => {
       const newest = newestOf(list, family, facts.effort);
       return newest ? [{ ...newest, ...facts, beyondPlan: false }] : [];
     });
+    onKnownModels?.(models);
+    await checkPlan(path, signal, host);
+    return models;
   });

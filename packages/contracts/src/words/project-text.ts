@@ -75,6 +75,8 @@ function problemText(
       return `${ticket ? `The ticket ${ticket} is` : "A ticket is"} still open. Ask again when it has ended.`;
     case "project_stopped":
       return "The project is stopped. Start it, then ask again.";
+    case "model_choice_unavailable":
+      return "Choose an available model and effort from the project's model list and try again.";
     case "custom_profiles":
       return "The project's roles use several models or another program, so one new model or effort doesn't fit. The owner has to edit its file.";
     case "setup_failed":

@@ -51,6 +51,7 @@ import { changeSetting } from "./project-add.ts";
 import { controlProject } from "./project-control.ts";
 import { editProject, editUsage } from "./project-edit.ts";
 import { type Discovery, findProject, findUsage } from "./project-find.ts";
+import type { modelDiscovery } from "./project-models.ts";
 import {
   abandonProject,
   type Env,
@@ -319,6 +320,7 @@ export interface Outside {
   codeHosts: readonly CodeHostEntry[];
   trackers: readonly TrackerEntry[];
   skills: typeof listSkills;
+  models?: ReturnType<typeof modelDiscovery>;
 }
 
 async function setUp(
@@ -619,7 +621,7 @@ export async function projectCommand(
   const [verb, file, option] = args;
   if (verb === "control" && file && args.length === 2) return controlProject(file, env);
   if (verb === "find") return findProject(args.slice(1), env, readProjectFile, outside);
-  if (verb === "edit") return editProject(args.slice(1), env, readProjectFile, outside);
+  if (verb === "edit") return editProject(args.slice(1), env, readProjectFile, outside, outside.models);
   if (verb === "settings")
     return (file === "add" || file === "allow-questions" ? changeSetting : projectSettings)(args.slice(1), env);
   if ((verb === "inventory" && args.length <= 2) || (verb === "idle" && args.length === 1))

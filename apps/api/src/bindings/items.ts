@@ -26,6 +26,7 @@ import { openVersions } from "./new-version.ts";
 import { ownBindings } from "./own.ts";
 import { planTickets } from "./plan-tickets.ts";
 import { programReach } from "./program-reach.ts";
+import { readProjectModelChoices } from "./project-models.ts";
 import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
@@ -219,6 +220,7 @@ export async function openItems(
     ...commandBindings(approving),
     ...ticketBindings(db, source),
     ...instanceProjects({
+      modelChoices: readProjectModelChoices(env),
       data,
       owner: logins.owner,
       readiness,

@@ -215,7 +215,9 @@ export function instanceProjects({
   listProjects,
   db,
   bootId,
+  modelChoices,
 }: {
+  readonly modelChoices?: (text: string, projectId: ProjectId) => Promise<Row["modelChoices"]>;
   readonly data?: string | undefined;
   readonly tree?: Parameters<typeof branchDevcontainer>[2];
   readonly db?: Repositories;
@@ -491,6 +493,7 @@ export function instanceProjects({
     _step,
     _check,
     clean,
+    checkLogin,
   ): Promise<InstanceProjects | undefined> => {
     if (!(await mayAsk(caller))) return undefined;
     // The launcher publishes a project before its request says so. Read later, a request would be ahead of what runs.
@@ -612,6 +615,10 @@ export function instanceProjects({
             next && (await clean?.(next)) ? describeTicketSettings(setup.setup, next, origins) : installed;
         }
       }
+      if (text && modelChoices && project.state !== "paused") {
+        const choices = await modelChoices(text, projectId).catch(() => undefined);
+        if (choices && (await clean?.(choices))) project.modelChoices = choices;
+      }
       try {
         if (!text) continue;
         const file = environmentOfFile(text, projectId);
@@ -635,6 +642,7 @@ export function instanceProjects({
         console.error(`Could not read the environment or target branch of project ${projectId}.`);
       }
     }
+    if (projects.some(({ modelChoices }) => modelChoices)) await checkLogin?.();
     return {
       acceptsProjects: because === undefined,
       ...(because && { closedBecause: because }),

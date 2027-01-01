@@ -3228,6 +3228,7 @@ export const PROJECT_PROBLEMS: ReadonlySet<unknown> = new Set<ProjectRequestProb
   "ticket_open",
   "project_stopped",
   "custom_profiles",
+  "model_choice_unavailable",
 ]);
 
 /** Every field of an answer that may grow, down to its values. A field that the schema gains is missing here until it is added. */
@@ -3259,6 +3260,10 @@ const GROWING_ANSWERS = {
       state: true,
       since: true,
       downReason: true,
+      modelChoices: {
+        models: { id: true, name: true, provider: true, efforts: true, unavailable: true },
+        providerProblems: { provider: true, reason: true },
+      },
       found: {
         repository: true,
         account: true,

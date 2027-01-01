@@ -5,7 +5,7 @@ import { faultsOf, HostProblem, isFields, runBriefly } from "@acharapakha/factor
 import { type PoolModel, type ProviderConnector, RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { readClaudeAccount } from "./account.ts";
 import type { ClaudeHost } from "./index.ts";
-import { commandArguments, sessionEnvironment } from "./settings.ts";
+import { commandArguments, EFFORTS, sessionEnvironment } from "./settings.ts";
 
 /** The program's name for the newest model of a family, and what the factory uses that family for. */
 const FAMILIES: Readonly<Record<string, Omit<PoolModel, "model" | "beyondPlan">>> = {
@@ -40,7 +40,7 @@ export const readModels = (
     const found = await Promise.all(
       Object.entries(FAMILIES).map(async ([family, facts]) => {
         const model = await ask(family);
-        return model ? [{ ...model, ...facts }] : [];
+        return model ? [{ ...model, ...facts, efforts: EFFORTS }] : [];
       }),
     );
     return found.flat();

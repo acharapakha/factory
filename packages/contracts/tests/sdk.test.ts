@@ -1148,10 +1148,24 @@ describe("sdk", () => {
       projects: [{ name: "docs", projectId: "51c046a4-4d4a-4a46-92c7-8fd5d76ff6fc", state: "paused", revision: "7" }],
     };
 
-    const requests = replies(Response.json(view), Response.json(paused));
+    const withModels = {
+      ...paused,
+      projects: [
+        {
+          ...paused.projects[0],
+          state: "ready",
+          modelChoices: {
+            models: [{ id: "codex-sol", name: "Codex Sol", provider: "codex", efforts: ["medium"] }],
+            providerProblems: [{ provider: "agy", reason: "The factory could not read the provider's models." }],
+          },
+        },
+      ],
+    };
+    const requests = replies(Response.json(view), Response.json(paused), Response.json(withModels));
     const client = sdk.createClient(options);
     expect<unknown>(await client.listInstanceProjects()).toStrictEqual(view);
     expect<unknown>(await client.listInstanceProjects()).toStrictEqual(paused);
+    expect<unknown>(await client.listInstanceProjects()).toStrictEqual(withModels);
     for (const request of requests) {
       expect(request.url).toBe(`${baseUrl}/v1/instance/projects`);
       if (request.method !== "GET") expect.unreachable();

@@ -92,6 +92,11 @@ describe("models", () => {
   // Why: usage credits cost money beyond the plan, and nobody agreed to that.
   it("a model is named by the version that the program tells, and marked when the plan doesn't cover it", async () => {
     const { connector, env, model } = install();
+    const models = await connector.models(connector.find(env) ?? "", new AbortController().signal);
+    expect(models.find(({ model }) => model === "claude-opus-5-6")).toMatchObject({
+      effort: "medium",
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+    });
     const names = async () =>
       (await connector.models(connector.find(env) ?? "", new AbortController().signal)).map((entry) => [
         entry.model,

@@ -1,5 +1,9 @@
 # Client contract changes
 
+## 1.13.0
+
+- A project row from `listInstanceProjects()` can include `modelChoices` for the verified owner. It lists model IDs, names, providers, supported efforts and any reasons they are unavailable. `providerProblems` gives the reasons for providers whose models could not be read. Released clients already pass through the field at runtime.
+
 ## 1.12.0
 
 - Owners can read the draft `listHandoffs({ itemId, words, result, … })`: what each agent left at the end of its run, the newest first. `claims` is what the agent said. Show it as untrusted plain text. `facts` is what the factory knows itself. An entry whose `author` is `factory` has no claims, because the run ended without a handoff. Ask with `next` as `cursor` for the page after.

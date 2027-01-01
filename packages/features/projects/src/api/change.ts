@@ -62,7 +62,7 @@ function untouched({ project, launch }: Read, environment: ProjectEnvironment | 
 }
 
 /** What works in this project, or undefined if its owner chose several models or another program. */
-function workingProfile({ project: { provider, bindings, profiles, explicit } }: Read) {
+function workingProfile({ project: { provider, bindings, profiles, explicit } }: Pick<Read, "project">) {
   const lead = bindings.lead?.chain[0] ? profiles[bindings.lead.chain[0]] : undefined;
   if (!explicit) return lead;
   const alike = Object.entries(bindings).every(([role, binding]) => {
@@ -76,6 +76,11 @@ function workingProfile({ project: { provider, bindings, profiles, explicit } }:
     );
   });
   return alike ? lead : undefined;
+}
+
+export function editableModel({ project }: Pick<Read, "project">) {
+  const lead = project.bindings.lead?.chain[0];
+  return generatedModel(project) && lead ? project.profiles[lead] : workingProfile({ project });
 }
 
 /**
@@ -147,7 +152,7 @@ export function changeFile(
   const type = workType ?? project.workType;
   const generated = generatedModel(project);
   const lead = project.bindings.lead?.chain[0];
-  const working = generated && lead ? project.profiles[lead] : workingProfile(before.value);
+  const working = editableModel(before.value);
   const wanted = { model: model ?? working?.model, effort: effort ?? working?.effort };
   const other = wanted.model !== working?.model || wanted.effort !== working?.effort;
   if (!project.model && !other) doc.set("workType", type);

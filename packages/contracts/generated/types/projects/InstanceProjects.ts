@@ -36,6 +36,28 @@ export interface InstanceProjects {
     state: InstanceProjectState;
     since?: Instant;
     /**
+     * Model and effort pairs for this project, with availability at discovery time. Only the verified owner gets this field.
+     */
+    modelChoices?: {
+      models: {
+        id: Id;
+        name: string;
+        provider: Id;
+        /**
+         * @minItems 1
+         */
+        efforts: Id[];
+        /**
+         * Why this model cannot be selected.
+         */
+        unavailable?: string;
+      }[];
+      providerProblems: {
+        provider: Id;
+        reason: string;
+      }[];
+    };
+    /**
      * Why the programs of a project that is down ended, and whether the factory starts them again. It can quote a program's output, so show it as untrusted plain text. Only the owner's own login gets it.
      */
     downReason?: string;
