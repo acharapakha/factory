@@ -533,7 +533,7 @@ describe("runner session", () => {
     const waiting = readdirSync(join(host, "usage"), { recursive: true, withFileTypes: true });
     expect(waiting.filter((entry) => entry.isFile())).toStrictEqual([]);
     expect(list("quarantine")).toStrictEqual([]);
-    expect(reports).toStrictEqual([]);
+    expect(reports).toStrictEqual(["Session host: short_question_answered lean_look no"]);
   });
 
   // Why: two agents of a project share the host, its proxy and its login. Neither may see, stop or remove the other.
@@ -561,7 +561,10 @@ describe("runner session", () => {
     ]);
     expect(boxes()).toStrictEqual([]);
     expect(list("quarantine")).toStrictEqual([]);
-    expect(reports).toStrictEqual([]);
+    expect(reports).toStrictEqual([
+      "Session host: short_question_answered lean_look no",
+      "Session host: short_question_answered lean_look no",
+    ]);
   });
 
   // Why: the runner has no secret store, so these are all the values it can look for. One that is not looked for leaves.

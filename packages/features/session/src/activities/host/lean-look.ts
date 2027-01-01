@@ -239,40 +239,6 @@ export async function roundDesign(
       ? ["For other decisions return a short diagnosis and the chosen next step in plain text. Do not include secrets."]
       : []),
   ].join("\n");
-  function readPlan(answer: string) {
-    const plan: unknown = JSON.parse(answer);
-    if (
-      !split ||
-      typeof plan !== "object" ||
-      plan === null ||
-      Object.keys(plan).length !== 2 ||
-      !("advice" in plan) ||
-      typeof plan.advice !== "string" ||
-      !plan.advice.trim() ||
-      !("parts" in plan) ||
-      !areSplitParts(plan.parts)
-    )
-      throw new Error("invalid split decision");
-    return { advice: plan.advice, parts: plan.parts };
-  }
-  const accept = async (raw: string) => {
-    const answer = raw.trim();
-    if (!answer || answer.length > 4000 || !answer.isWellFormed() || answer.includes("\0"))
-      throw new Error("invalid design answer");
-    let shown = answer;
-    if (scope) {
-      if (!isRoundScopeDecision(answer) && !answer.startsWith("Fork: ")) throw new Error("invalid scope answer");
-    } else if (answer.startsWith("{")) {
-      const { advice, parts } = readPlan(answer);
-      const decoded = [advice, ...parts.flatMap(({ title, text }) => [title, text])].join("\n");
-      const quoted = JSON.stringify({ advice, followUps: parts.map(({ title }) => ({ title, created: false })) });
-      shown = [answer, decoded, quoted].join("\n");
-    } else {
-      shown = [answer, JSON.stringify({ advice: answer })].join("\n");
-    }
-    if (await check(p.output, shown, deadline)) throw new Error("design answer withheld");
-    return "answered" as const;
-  };
   let mayBeSplit = false;
   let triedScopePublication = false;
   const design = async () => {
@@ -376,7 +342,7 @@ export async function roundDesign(
     const revision = headRevision ?? workspace.baseRevision;
     const remaining = Math.max(1, Math.floor(LIMIT_MS - (performance.now() - began)));
     return (
-      await ask({ rules, text, revision, name: scope ? "round_scope" : "round_design", accept }, remaining, deadline)
+      await ask({ rules, text, revision, name: scope ? "round_scope" : "round_design" }, remaining, deadline)
     )?.trim();
   };
   try {
@@ -410,8 +376,20 @@ export async function roundDesign(
     let followUps: { title: string; created: boolean }[] | undefined;
     const quote = () => JSON.stringify({ advice, followUps });
     if (answer.startsWith("{")) {
-      if (!split) throw new Error("invalid split decision");
-      const { advice: instructions, parts } = readPlan(answer);
+      const plan: unknown = JSON.parse(answer);
+      if (
+        !split ||
+        typeof plan !== "object" ||
+        plan === null ||
+        Object.keys(plan).length !== 2 ||
+        !("advice" in plan) ||
+        typeof plan.advice !== "string" ||
+        !plan.advice.trim() ||
+        !("parts" in plan) ||
+        !areSplitParts(plan.parts)
+      )
+        throw new Error("invalid split decision");
+      const { advice: instructions, parts } = plan;
       const decoded = [instructions, ...parts.flatMap(({ title, text }) => [title, text])].join("\n");
       if (await check(p.output, `${answer}\n${decoded}`, deadline)) throw new Error("split decision withheld");
       advice = instructions;

@@ -30,13 +30,7 @@ import {
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import { readSkill } from "@acharapakha/factory-platform/skills";
-import {
-  type ProviderConnector,
-  type ProviderOpen,
-  type QuestionFailure,
-  RUNTIME_ERROR_CLASSES,
-  RuntimeFault,
-} from "@acharapakha/factory-ports/worker-runtime";
+import type { ProviderConnector, ProviderOpen, QuestionFailure } from "@acharapakha/factory-ports/worker-runtime";
 import { projectImages } from "./environment.ts";
 import { type MachineHost, machineHost } from "./machine.ts";
 import { sandboxNetwork } from "./network.ts";
@@ -79,7 +73,10 @@ export async function askShortly(
 type QuestionProgram = Parameters<typeof askShortly>[0] & { id: string };
 
 const failureKinds: readonly QuestionFailure[] = [
-  ...RUNTIME_ERROR_CLASSES,
+  "auth",
+  "transient",
+  "adapter_incompatible",
+  "fatal",
   "timeout",
   "aborted",
   "output_limit",
@@ -132,12 +129,8 @@ export async function askWithRetry(
           return answer;
         }
       }
-    } catch (error) {
-      if (!failure.kind)
-        failure.kind =
-          error instanceof RuntimeFault && RUNTIME_ERROR_CLASSES.includes(error.errorClass)
-            ? error.errorClass
-            : "unexpected";
+    } catch {
+      failure.kind ??= "unexpected";
     }
     kind = failure.kind ?? "no_answer";
     if (kind === "cleanup_failed") break;
