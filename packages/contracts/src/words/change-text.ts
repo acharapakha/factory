@@ -31,6 +31,10 @@ export const isFailedCheck = ({ command, end, fromSettings }: NonNullable<Change
     ? end.exitCode !== 0 && (fromSettings === true || command === "pnpm run check:changed")
     : fromSettings === true;
 
+/** The fixed line printed by the local repository check. */
+export const databaseProofNotice =
+  "Local checks leave out database proofs. Affected proofs run in pull request CI when the pull request is ready.";
+
 /** A failed factory check in the status. The host scans exactly this text before it stores the output. */
 export const failedCheckText = ({ command, output }: { readonly command: string; readonly output?: string }) =>
   [

@@ -1,6 +1,7 @@
 // How workspace checks ended on the commit of an approval, as its change summary stored it.
 // For a joined change these are the results on the agent's commit before the join.
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
+import { databaseProofNotice } from "@acharapakha/factory-contracts/words";
 
 export function checkLines(
   checks: ChangeSummary["checks"],
@@ -10,7 +11,7 @@ export function checkLines(
 ): string[] {
   if (!checks?.length) return ["The factory ran no sandbox checks on this commit."];
   const reasons = { time_limit: "time limit", output_limit: "output limit", sandbox_failed: "sandbox failed" } as const;
-  const lines = checks.flatMap(({ command, end, oldCode, output }) => {
+  const lines = checks.flatMap(({ command, end, oldCode, output, fromSettings }) => {
     const shown = quoted(command);
     let line: string;
     if (end.variant === "not_finished") line = `  NOT FINISHED (${reasons[end.reason]}): ${shown}`;
@@ -24,9 +25,17 @@ export function checkLines(
             ? ". ON THE OLD CODE IT PASSED TOO, so its tests may not prove the change."
             : ". On the old code it failed, as it should.",
       );
+    const details = output?.split("\n") ?? [];
+    const scopeNotice = command === "pnpm run check:changed" && !fromSettings && details.includes(databaseProofNotice);
+    if (scopeNotice) line += ` — ${databaseProofNotice}`;
     if (!withOutput || end.variant !== "exited" || end.exitCode === 0) return [line];
     if (output === undefined) return [line, "    Its output is not shown."];
-    return [line, ...(output ? output.split("\n").map((each) => `    ${quoted(each)}`) : [])];
+    return [
+      line,
+      ...(output
+        ? details.filter((each) => !scopeNotice || each !== databaseProofNotice).map((each) => `    ${quoted(each)}`)
+        : []),
+    ];
   });
   const machine = checks.some(({ place }) => place === "machine");
   const onMac = beforeJoin

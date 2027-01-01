@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the proofs on a real PostgreSQL and NATS, in parts. Each part has a stack of its own, so CI gives each
 # a machine of its own. Without a name, all parts run one after the other. --files prints which file belongs to which part.
+# The features part can take a newline-separated list of selected proof files.
 set -euo pipefail
 parts=(storage load ship features approvals items races setup settings projects projects_archive projects_other projects_reads)
 part="${1-}"
@@ -64,6 +65,24 @@ case "$part" in
     exit 2
     ;;
 esac
+
+if [[ -n ${2-} ]]; then
+  available="$(printf '%s\n' "${inventory[@]}" "${features[@]}")"
+  mapfile -t requested <<< "$2"
+  for file in "${requested[@]}"; do
+    if [[ $part != features || -z $file || $'\n'$available$'\n' != *$'\n'"$file"$'\n'* ]]; then
+      echo "Invalid isolation proof selection. Use --files to list the proofs for each part." >&2
+      exit 2
+    fi
+  done
+  selected=$'\n'$2$'\n'
+  if [[ $selected != *$'\n'"${inventory[0]}"$'\n'* ]]; then inventory=(); fi
+  remaining=()
+  for file in "${features[@]}"; do
+    if [[ $selected == *$'\n'"$file"$'\n'* ]]; then remaining+=("$file"); fi
+  done
+  features=("${remaining[@]}")
+fi
 
 # A private Compose project ensures the drift probes never touch a developer's stack.
 export NATS_PORT=0 POSTGRES_PORT=0 TEMPORAL_PORT=0 POSTGRES_USER=factory POSTGRES_DB=factory PGHOST=127.0.0.1 PGDATABASE=factory
@@ -173,8 +192,8 @@ case "$part" in
   items) halves '^items (a|an) ' "${items[@]}" ;;
   features)
     # Inventory must see an empty installation. Its cleanup runs before the parallel feature proofs.
-    proofs "${inventory[@]}" || status=$?
-    proofs "${features[@]}" || status=$?
+    if (( ${#inventory[@]} )); then proofs "${inventory[@]}" || status=$?; fi
+    if (( ${#features[@]} )); then proofs "${features[@]}" || status=$?; fi
     ;;
   races) proofs "${races[@]}" || status=$? ;;
   setup)

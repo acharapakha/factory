@@ -1,5 +1,5 @@
 import type { ChangeSummary } from "@acharapakha/factory-contracts";
-import { failedCheckText, isFailedCheck } from "@acharapakha/factory-contracts/words";
+import { databaseProofNotice, failedCheckText, isFailedCheck } from "@acharapakha/factory-contracts/words";
 import { cleanText, describeFailures } from "./failed-tests.ts";
 import { loopbackProxyEnv } from "./proxy.ts";
 import { type CommandEnd, collector, commandRunner, keepAll, type Sandbox } from "./workspace-tools/container.ts";
@@ -235,22 +235,43 @@ export async function runChangeChecks(
         ? exec([file, reporterOptions(file), ...program], left, keepAll, reports, own)
         : exec(program, left, keepAll, undefined, own));
       check.end = endOf(result);
-      if (result.kind !== "container_lost" && isFailedCheck(check)) {
+      if (result.kind === "container_lost") return ran;
+      const all = result.output.head;
+      if (
+        own === undefined &&
+        Buffer.from(all).toString().split("\n").includes(databaseProofNotice) &&
+        (await isClean(databaseProofNotice))
+      ) {
+        check.output = databaseProofNotice;
+      }
+      if (isFailedCheck(check)) {
         // At the end of the turn the writer can't go on here. The next round gets the result with its output.
         if (!signal.aborted) ran.note = correction(check);
-        const all = result.output.head;
+        const notice = check.output;
+        const noticeBytes = notice ? Buffer.byteLength(notice) + 1 : 0;
         const last = all.subarray(-SHOWN_BYTES - scanMargin);
-        const tail = cleanText(last);
+        const tail = cleanText(last)
+          .split("\n")
+          .filter((line) => line !== notice)
+          .join("\n");
         const xml = reports.output().head.toString();
         const steps = tail.match(/^Failed checks: .{1,200}$/gm)?.at(-1) ?? "";
-        const failures = describeFailures(cleanText(all), xml, STORED_BYTES - Buffer.byteLength(steps) - 1);
+        const failures = describeFailures(
+          cleanText(all),
+          xml,
+          STORED_BYTES - noticeBytes - Buffer.byteLength(steps) - 1,
+        );
         const lines = (...parts: string[]) => parts.filter(Boolean).join("\n");
         // The writer and the status get one text about failed tests, and then the end of the output.
         // A short output adds only its line about failed steps once failed tests are named.
         const short = failures.named > 0 && all.length === last.length;
-        const room = STORED_BYTES - Buffer.byteLength(failures.text) - 1;
-        const stored = lines(failures.text, short ? steps : lastLines(tail, room, STORED_LINES));
-        const note = correction(check, lines(failures.text, short ? steps : lastLines(tail)));
+        const room = STORED_BYTES - noticeBytes - Buffer.byteLength(failures.text) - 1;
+        const limit = STORED_LINES - (notice ? 1 : 0);
+        const stored = lines(notice ?? "", failures.text, short ? steps : lastLines(tail, room, limit));
+        const note = correction(
+          check,
+          lines(notice ?? "", failures.text, short ? steps : lastLines(tail, SHOWN_BYTES - noticeBytes)),
+        );
         const texts = [
           // A value can be cut off in what is shown, so scan what that was cut from. Check both forms of each part:
           // removing terminal controls can bring two halves of a value together.

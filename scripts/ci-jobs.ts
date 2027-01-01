@@ -3,8 +3,8 @@
 //   node scripts/ci-jobs.ts gate <event> <file>     reads the results of all jobs (`toJSON(needs)`), and prints PASSED
 //                                                   only when they are right
 //   node scripts/ci-jobs.ts early <event> <file>    prints whether the long jobs run before the merge queue, too
-// Only pull_request, draft and merge_group need the changed paths, each ended by NUL. BASE names the commit they are
-// compared with.
+// Pull requests, drafts and merge groups need the changed paths, each ended by NUL. BASE names the commit they
+// are compared with.
 // A proven push needs the release packages and the required checks. Other pushes and dispatches run everything.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync as fileExists, readFileSync as readFile, statSync } from "node:fs";
@@ -272,6 +272,8 @@ export function ciJobs(run: typeof commands = commands, locate: (path: string) =
     jobs: { job: string; entry: Entry; files: Map<string, string> }[];
     used: Set<string>;
     proofs: string[];
+    featureProofs: string[];
+    featureFiles: (proof: string) => Map<string, string>;
   };
   let read: Dependencies | undefined;
   function dependencies(): Dependencies {
@@ -280,14 +282,17 @@ export function ciJobs(run: typeof commands = commands, locate: (path: string) =
     const ci = readFileSync(".github/workflows/ci.yml", "utf8");
     const found: Dependencies["jobs"] = [];
 
-    const parts = run.proofs().map((line) => line.split(" "));
-    const proofs = parts.map(([, file = ""]) => file);
+    const parts = run.proofs().map((line) => {
+      const [part = "", file = ""] = line.split(" ");
+      return { part, file };
+    });
+    const proofs = parts.map(({ file }) => file);
     // The PostgreSQL runner lists each part and its proofs. Its shared helpers reach every part.
     const shared = all
       .named(readFileSync(SHELL, "utf8").replace(/^\s*#.*$/gm, ""), ".")
       .filter((path) => !proofs.includes(path));
-    for (const part of unique(parts.map(([name = ""]) => name))) {
-      const own = parts.filter(([name]) => name === part).map(([, file = ""]) => file);
+    for (const part of unique(parts.map(({ part }) => part))) {
+      const own = parts.filter((entry) => entry.part === part).map(({ file }) => file);
       found.push({ job: "isolation", entry: { part }, files: all.reach([...shared, ...own]) });
     }
 
@@ -310,7 +315,17 @@ export function ciJobs(run: typeof commands = commands, locate: (path: string) =
       const entries = name === "local-stack" ? stackParts.map((part) => ({ part })) : [{}];
       for (const entry of entries) found.push({ job: name, entry, files });
     }
-    read = { jobs: found, used: all.used(), proofs };
+    const featureProofs = parts.filter(({ part }) => part === "features").map(({ file }) => file);
+    const featureDependencies = new Map<string, Map<string, string>>();
+    function featureFiles(proof: string) {
+      let files = featureDependencies.get(proof);
+      if (!files) {
+        files = all.reach([...shared, proof]);
+        featureDependencies.set(proof, files);
+      }
+      return files;
+    }
+    read = { jobs: found, used: all.used(), proofs, featureProofs, featureFiles };
     return read;
   }
 
@@ -361,44 +376,73 @@ export function ciJobs(run: typeof commands = commands, locate: (path: string) =
   function select(event: string, changed: readonly string[], explain = true): Jobs {
     if (event === "proven") return Object.fromEntries(long.map((name) => [name, []]));
     const whole = wholeRun(event, changed);
-    const { jobs: cases, proofs } = dependencies();
+    const { jobs: cases, proofs, featureProofs, featureFiles } = dependencies();
+    const pullRequest = event === "pull_request" || event === "queued_pull_request";
     const jobs: Jobs = {};
     for (const { job: name, entry, files } of cases) {
       jobs[name] ??= [];
       const subject = subjects[name];
-      function reason(path: string) {
+      function reason(path: string, filesForEntry = files) {
         if (path === ".github/dependabot.yml") return;
-        if (proofs.includes(path)) return name === "isolation" && files.get(path) === "" ? path : undefined;
+        if (proofs.includes(path)) return name === "isolation" && filesForEntry.get(path) === "" ? path : undefined;
         // Only this job runs them. The launcher's tests leave them out by name.
         if (/^deploy\/local\/test\/jaeger(\.test\.mjs|-expiry\.yaml)$/.test(path))
           return name === "trace-storage" ? path : undefined;
-        const from = files.get(path);
+        const from = filesForEntry.get(path);
         // Many files can lead to a text. It counts if one of the job's proofs names it.
         if (isText(path))
-          return files.has(path) && [...files.keys()].some((file) => proofFile(file) && names(file, path))
+          return filesForEntry.has(path) &&
+            [...filesForEntry.keys()].some((file) => proofFile(file) && names(file, path))
             ? path
             : undefined;
-        if (from !== undefined && (proofFile(path) || name === "trace-storage")) return path;
+        if (
+          from !== undefined &&
+          (proofFile(path) || name === "trace-storage" || (pullRequest && name === "isolation"))
+        )
+          return path;
         if (
           !/^deploy\/local\/test\/.*\.test\.\w+$/.test(path) &&
           subject?.globs.some((glob) => matchesGlob(path, glob))
         )
           return `${path} — ${subject.proves}`;
-        // The database holds what guards approvals, secrets, logins and merges, and a proof of that can depend on any
-        // package. They are short, so all of them run for everything but texts and tests.
-        if (name === "isolation" && packageOf(path) && !/\/tests\/|\.test\.\w+$/.test(path)) return path;
+        // The queue keeps broad coverage of package changes. A deleted source has no edges in the current graph.
+        if (
+          name === "isolation" &&
+          (!pullRequest || deleted(path)) &&
+          packageOf(path) &&
+          !/\/tests\/|\.test\.\w+$/.test(path)
+        )
+          return path;
         return;
       }
-      let why = event === "draft" ? undefined : whole;
-      for (const path of event === "draft" ? [] : changed) {
+      const label = [name, ...Object.values(entry)].join(" ");
+      if (event === "draft" || (event === "queued_pull_request" && name !== "isolation")) {
+        if (explain)
+          console.error(
+            `leaves out ${label}: runs ${event === "draft" ? "once the pull request is ready" : "in the merge queue"} if affected`,
+          );
+        continue;
+      }
+      let why = whole;
+      for (const path of changed) {
         if (why) break;
         why = reason(path);
       }
       if (explain)
         console.error(
-          `${why === undefined ? "leaves out" : "runs"} ${[name, ...Object.values(entry)].join(" ")}${why === undefined ? "" : `: ${JSON.stringify(why)}`}`,
+          `${why === undefined ? "leaves out" : "runs"} ${label}${why === undefined ? "" : `: ${JSON.stringify(why)}`}`,
         );
-      if (why !== undefined) jobs[name].push(entry);
+      if (why === undefined) continue;
+      if (pullRequest && whole === undefined && name === "isolation" && entry.part === "features") {
+        const selected = featureProofs.filter((proof) =>
+          changed.some((path) =>
+            proofs.includes(path) ? path === proof : reason(path, featureFiles(proof)) !== undefined,
+          ),
+        );
+        if (selected.length > 0) jobs[name].push({ ...entry, files: selected.join("\n") });
+      } else {
+        jobs[name].push(entry);
+      }
     }
     return jobs;
   }
@@ -406,7 +450,7 @@ export function ciJobs(run: typeof commands = commands, locate: (path: string) =
   type Needs = Record<string, { result: string; outputs: Record<string, string> }>;
 
   /** A draft is a pull request that runs only the quick checks. Its ci-ok has another name, so it can't be merged. */
-  const scoped = (event: string) => ["pull_request", "draft", "merge_group"].includes(event);
+  const scoped = (event: string) => ["pull_request", "queued_pull_request", "draft", "merge_group"].includes(event);
   const packageOf = (path: string) => /^(?:apps|packages)\/[^/]+/.exec(path)?.[0];
   /** Subpaths that each lead to one source file, and nothing else that Node allows. */
   const isPlain = (exports: unknown): exports is Record<string, string> =>
@@ -457,10 +501,10 @@ export function ciJobs(run: typeof commands = commands, locate: (path: string) =
   /** Names as GitHub shows them, including individual matrix entries. */
   function affected(files: string[]) {
     const selectedNames = () => {
-      const selected = select("pull_request", files, false);
+      const selected = select("merge_group", files, false);
       const names = new Set(
         Object.entries(selected).flatMap(([name, entries]) =>
-          entries.map((entry) => (Object.keys(entry).length ? `${name} (${Object.values(entry).join(", ")})` : name)),
+          entries.map(({ part }) => (part === undefined ? name : `${name} (${part})`)),
         ),
       );
       return names;
