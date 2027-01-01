@@ -33,7 +33,9 @@ function create(folder: string, before: (path: string) => string | undefined = (
 }
 const { affected, changedFiles, early, select, validateSubjects } = create(root);
 const names = (jobs: Jobs) =>
-  Object.entries(jobs).flatMap(([job, entries]) => entries.map((entry) => [job, ...Object.values(entry)].join(" ")));
+  Object.entries(jobs).flatMap(([job, entries]) =>
+    entries.map(({ part }) => (part === undefined ? job : `${job} ${part}`)),
+  );
 const chosen = (...paths: string[]) => names(select("pull_request", paths, false));
 const everything = names(select("push", [], false));
 
@@ -80,9 +82,8 @@ describe("ci jobs", () => {
   afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
   // Why: all programs import the features. That alone used to start almost every job.
-  it("a projects change runs the database proofs on pull requests and merge groups", () => {
-    for (const event of ["pull_request", "merge_group"])
-      expect(names(select(event, projects))).toStrictEqual(isolation);
+  it("projects proofs run in pull requests and the merge group keeps its broader coverage", () => {
+    expect(names(select("merge_group", projects, false))).toStrictEqual(isolation);
     expect(chosen("apps/api/tests/projects.postgres.ts")).toStrictEqual([
       "isolation setup",
       "isolation settings",
@@ -91,7 +92,9 @@ describe("ci jobs", () => {
       "isolation projects_other",
       "isolation projects_reads",
     ]);
-    for (const path of ["apps/cli/src/guide.ts", "apps/cli/src/gone.ts", "packages/features/gone/src/index.ts"])
+    expect(chosen("apps/cli/src/guide.ts")).toContain("isolation approvals");
+    expect(chosen("apps/cli/src/guide.ts")).not.toContain("isolation load");
+    for (const path of ["apps/cli/src/gone.ts", "packages/features/gone/src/index.ts"])
       expect(chosen(path), path).toStrictEqual(isolation);
   });
 
@@ -107,7 +110,8 @@ describe("ci jobs", () => {
     expect(unitJob).toContain("TURBO_SCM_BASE: HEAD^1");
     expect(unitJob).toContain("TURBO_SCM_HEAD: HEAD");
     expect(unitJob).toContain("fetch-depth: 2");
-    expect(rootScripts.scripts["test:changed"]).toBe(
+    expect(rootScripts.scripts["test:changed"]).toContain("Affected proofs run in pull request CI");
+    expect(rootScripts.scripts["test:changed"]).toEndWith(
       `bun test --timeout=30000 --tsconfig-override=$PWD/tsconfig.tests.json --changed=\${BASE:-origin/main} --parallel --path-ignore-patterns='**/jaeger.test.mjs' ./apps ./packages ./scripts ./deploy/local/test`,
     );
     expect(rootScripts.scripts.test).toMatch(/turbo run test .*--continue=always/);
@@ -161,8 +165,15 @@ describe("ci jobs", () => {
     }
   });
 
+  it("a pull request in front of a queue runs only the affected database proof files", () => {
+    const file = "packages/features/session/tests/questions.postgres.ts";
+    expect(select("queued_pull_request", [file], false).isolation).toStrictEqual([{ part: "features", files: file }]);
+    expect(names(select("queued_pull_request", ["README.md"], false))).toStrictEqual([]);
+    expect(names(select("queued_pull_request", ["images/sandbox-base/Dockerfile"], false))).not.toContain("images");
+  });
+
   // Why: the queue tests what it merges, so an ordinary pull request needs no second full run in front of it.
-  it("in front of a queue only risky files start the long jobs early", () => {
+  it("in front of a queue only risky files start the other long jobs early", () => {
     for (const path of [
       ".github/workflows/ci.yml",
       "apps/api/src/bindings/approvals.ts",
@@ -180,7 +191,10 @@ describe("ci jobs", () => {
     expect(step).toMatch(/ci-jobs\.ts early/);
     expect(step).toMatch(/gh api .*merge_queue/);
     expect(step).toMatch(/= true/);
-    expect(step).toMatch(/EVENT=draft/);
+    expect(step).toMatch(/EVENT=queued_pull_request/);
+    expect(workflow).toContain("pull_request|queued_pull_request|draft|merge_group)");
+    expect(workflow).toContain('postgres.sh "$PART" "$FILES"');
+    expect(workflow).toContain("FILES: ${{ matrix.files }}");
   });
 
   // Why: a renamed folder must not silently disable the job that proves it.
@@ -237,7 +251,7 @@ describe("ci jobs", () => {
       "packages/contracts/src/words/en.json",
       "packages/platform-db/src/index.ts",
     ])
-      expect(chosen(path), path).toStrictEqual(isolation);
+      expect(names(select("merge_group", [path], false)), path).toStrictEqual(isolation);
     expect(chosen(".github/dependabot.yml", "deploy/local/README.md")).toStrictEqual([]);
   });
 
@@ -361,19 +375,20 @@ describe("ci jobs", () => {
     for (const path of [data, helper, other, code]) expect(seen(path), path).toStrictEqual(everything);
     expect(seen(image)).toStrictEqual(["images", "container-runtime"]);
     expect(seen(own)).toStrictEqual([]);
-    expect(seen(terminal)).toStrictEqual(isolation);
+    expect(seen(terminal)).toContain("isolation approvals");
+    expect(seen(terminal)).not.toContain("isolation storage");
   });
 
   // Why: a change to an approval, a secret, a login or a merge must not wait for main to find what it broke, and a list of
   // the packages that guard them was never complete.
-  it("every source file of a package starts all proofs on a real database", () => {
+  it("every source file of a package starts all database proofs in the merge group", () => {
     const sources = globSync(["apps/*/src/**/*.ts", "packages/**/src/**/*.ts", "packages/**/machines/*.json"], {
       cwd: root,
       exclude: ["**/node_modules/**", "**/tests/**", "**/*.test.ts"],
     });
     expect(sources.length > 500).toBeTruthy();
     for (const path of sources) {
-      const found = chosen(path).filter((job) => job.startsWith("isolation "));
+      const found = names(select("merge_group", [path], false)).filter((job) => job.startsWith("isolation "));
       expect(found, path).toStrictEqual(isolation);
     }
   });
@@ -426,12 +441,12 @@ describe("ci jobs", () => {
     const fixture = create(folder);
     const { problems } = fixture;
     const changed = projects;
-    const jobs = fixture.select("pull_request", changed, false);
+    const jobs = fixture.select("queued_pull_request", changed, false);
     const outputs = {
       jobs: JSON.stringify(jobs),
       packages: JSON.stringify([build]),
     };
-    const wrong = (needs: Parameters<typeof problems>[0]) => problems(needs, "pull_request", changed, false);
+    const wrong = (needs: Parameters<typeof problems>[0]) => problems(needs, "queued_pull_request", changed, false);
     const results = Object.fromEntries(
       list.split(",").flatMap((each) => {
         const name = each.trim();
@@ -444,9 +459,9 @@ describe("ci jobs", () => {
     );
     expect(wrong(results)).toStrictEqual([]);
     const change = (name: string, result: string) => ({ ...results, [name]: { result, outputs: {} } });
+    expect(wrong(change("isolation", "failure"))).toStrictEqual(["isolation: failure instead of success"]);
     for (const [name, result] of [
       ["isolation", "skipped"],
-      ["isolation", "failure"],
       ["isolation", "cancelled"],
       ["package", "skipped"],
       ["package", "cancelled"],
@@ -503,7 +518,9 @@ describe("ci jobs", () => {
     }
     const one = { ...whole, isolation: whole.isolation?.slice(0, 1) ?? [] };
     expect(problems(ran(one, JSON.stringify(folders)), "push", changed, false).length).toBe(1);
-    expect(problems(results, "merge_group", changed, false)).toStrictEqual([]);
+    expect(problems(results, "merge_group", changed, false)).toStrictEqual([
+      "prepare did not ask for the jobs that this change needs",
+    ]);
     // Every other job of the workflow is a part of it, and it knows each of them.
     const all = [...ci.slice(ci.indexOf("\njobs:")).matchAll(/^ {2}([\w-]+):$/gm)].map(([, name = ""]) => name);
     expect(Object.keys(results).sort()).toStrictEqual(

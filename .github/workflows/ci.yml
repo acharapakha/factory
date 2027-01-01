@@ -11,7 +11,7 @@ name: ci
 #              local-stack, trace-storage
 #              images (sandbox image and Docker runtime suites share the same build)
 #   on a draft: no long job, and no ci-ok
-#   on a PR for main, while main has a merge queue: no long job either, except for risky files (ci-jobs.ts)
+#   on a PR for main, while main has a merge queue: affected isolation proofs, plus other long jobs for risky files
 #   in a merge queue: the long jobs, too, compared with the base named by the queue
 #   on main only: ci-ok ── release / <each publishable package> (publishes the tarball this
 #   run built and smoke-tested, when its version is not on npm yet)
@@ -111,11 +111,11 @@ jobs:
           case "$EVENT" in
             pull_request|draft|merge_group) git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed" ;;
           esac
-          # The queue runs the long jobs anyway, on the commit that it merges. Without an answer from GitHub they run here.
+          # Defer the other long jobs to the queue when it will check the commit it merges.
           if [ "$EVENT" = pull_request ] && [ "$TARGET" = main ] &&
             [ "$(node scripts/ci-jobs.ts early "$EVENT" "$RUNNER_TEMP/changed")" = false ] &&
             [ "$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq 'any(.[]; .type == "merge_queue")')" = true ]; then
-            EVENT=draft
+            EVENT=queued_pull_request
           fi
           echo "event=$EVENT" >> "$GITHUB_OUTPUT"
           jobs=$(node scripts/ci-jobs.ts select "$EVENT" "$RUNNER_TEMP/changed")
@@ -368,9 +368,10 @@ jobs:
         uses: $/.github/actions/compose-images
         with:
           group: nats
-      - run: time bash packages/platform-db/tests/postgres.sh "$PART"
+      - run: time bash packages/platform-db/tests/postgres.sh "$PART" "$FILES"
         env:
           PART: ${{ matrix.part }}
+          FILES: ${{ matrix.files }}
 
   local-stack:
     name: local-stack (${{ matrix.part }})
@@ -585,7 +586,7 @@ jobs:
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           if [ "$BASE" != "HEAD^1" ]; then git fetch --quiet --depth=1 origin "$BASE"; fi
           case "$EVENT" in
-            pull_request|draft|merge_group) git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed" ;;
+            pull_request|queued_pull_request|draft|merge_group) git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed" ;;
           esac
           # The word is asked for, too, so a check that did nothing can't pass.
           verdict=$(echo "$NEEDS" | node scripts/ci-jobs.ts gate "$EVENT" "$RUNNER_TEMP/changed")
