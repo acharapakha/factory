@@ -22,15 +22,11 @@ import {
   selectLabeledWorkType,
   validateWorkType,
 } from "@acharapakha/factory-domain/work";
-import type {
-  IssueFacts,
-  ObjectAuthorshipEvidence,
-  QueueReader,
-  WorkSource,
-} from "@acharapakha/factory-ports/work-source";
+import type { ObjectAuthorshipEvidence, QueueReader, WorkSource } from "@acharapakha/factory-ports/work-source";
 import { readCandidates } from "./queue.ts";
+import { sameBlockers, verifyCandidate } from "./readiness.ts";
 
-export { readQueue, withQueueWork } from "./queue.ts";
+export { queueBody, readQueue, withQueueWork } from "./queue.ts";
 export {
   desired,
   observeTrackerUpdate,
@@ -432,18 +428,6 @@ export interface ReadyTicketQuery {
   readonly local?: ReadonlyMap<string, LocalCandidateState>;
 }
 
-/** Require the same incoming dependency IDs in the final answer as in the queue. */
-function sameBlockers(issue: Pick<IssueFacts, "id" | "relations">, expected: ReadonlySet<string>): boolean {
-  const found = new Set<string>();
-  for (const { direction, type, issueId, relatedIssueId } of issue.relations) {
-    if (type === "unknown" || !validateId(issueId) || !validateId(relatedIssueId)) return false;
-    if (direction === "forward" ? issueId !== issue.id : direction !== "inverse" || relatedIssueId !== issue.id)
-      return false;
-    if (type === "blocks" && relatedIssueId === issue.id) found.add(issueId);
-  }
-  return !found.has(issue.id) && found.size === expected.size && [...found].every((id) => expected.has(id));
-}
-
 /** Read anew and verify each eligible candidate and its blockers together before planning try one. */
 export async function selectReadyTicket({
   reader,
@@ -470,44 +454,13 @@ export async function selectReadyTicket({
     if (assessCandidate(candidate, local).state !== "eligible") continue;
     const { key, sourceId } = candidate;
     if (!sourceId) return err("malformed_payload");
-    const refs = new Map([[sourceId, key]]);
-    for (const blocker of candidate.dependsOn) {
-      if (!blocker.sourceId) return err("malformed_payload");
-      refs.set(blocker.sourceId, blocker.key);
-    }
-    const result = await reader.getIssueFacts([...refs.keys()]);
-    if (!result.ok) {
-      if (result.error.kind === "not_found") {
-        unconfirmed = true;
-        continue;
-      }
-      return err(result.error.kind);
-    }
-    const issues = new Map(result.value.map((issue) => [issue.id, issue]));
-    if (issues.size !== result.value.length || result.value.some(({ id }) => !refs.has(id)))
-      return err("malformed_payload");
-    const issue = issues.get(sourceId);
-    if (
-      !issue ||
-      issue.archived ||
-      issue.sourceRevision !== candidate.sourceRevision ||
-      issues.size !== refs.size ||
-      result.value.some(
-        (fact) =>
-          fact.identifier !== refs.get(fact.id) ||
-          !fact.sourceRevision ||
-          !allowedTeamIds.includes(fact.teamId) ||
-          fact.category !== (fact.id === sourceId ? "unstarted" : "completed"),
-      )
-    ) {
+    const checked = await verifyCandidate(reader, project, candidate);
+    if (!checked.ok) return checked;
+    if (checked.value.variant === "unconfirmed") {
       unconfirmed = true;
       continue;
     }
-    refs.delete(sourceId);
-    if (!sameBlockers(issue, new Set(refs.keys()))) {
-      unconfirmed = true;
-      continue;
-    }
+    const { issue, blockerIds } = checked.value;
     // The verified issue has the revision of the queue entry that supplied the labels and title.
     const choice = selectTicketWorkType(candidate, workType, workTypes, undefined, refusedWorkTypes);
     if (!choice.ok) {
@@ -523,7 +476,7 @@ export async function selectReadyTicket({
       identifier: key,
       teamId: issue.teamId,
       sourceRevision: issue.sourceRevision,
-      blockerIds: [...refs.keys()],
+      blockerIds,
       workType: selectedType,
     };
     const start = buildWorkItemStart(project, workType, ticket);

@@ -41,8 +41,13 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   Without either, a title starting with `Plan:` chooses research and other titles use the project's kind.
 - `selectReadyTicket(query)` requires a kind that `kindOfWork` of `domain-work` calls a change and a fresh complete queue from the project's connector.
   Missing ticket revisions, missing or invalid source IDs, conflicting identities and tracker failures end the choice.
-  One read checks each eligible candidate and its blockers together without comments.
-  A changed candidate revision, changed dependencies, unknown relations, inaccessible tickets and unconfirmed completion make it try the next candidate.
+  The queue and selector use the same verification for a candidate whose dependencies appear closed.
+  The candidate must belong to an allowed team.
+  A reader with a separate blocker lookup may confirm completion in another team of the same tracker.
+  Other readers check the candidate and blockers together in a scoped read.
+  A changed candidate revision, changed dependencies, unknown relations, inaccessible tickets and unconfirmed completion make selection try the next candidate.
+  The queue retains an unconfirmed dependency's reason for display and keeps candidate verification failures separate from dependency states.
+  Its local overlay uses admission's stored refusals for tracker-closed dependencies.
   If none is left after that, the reason is `candidate_unconfirmed`.
   With no ready ticket left to verify, the reason is `no_eligible_candidate`.
   A ready answer carries the ticket identity, revision, blocker IDs, kind of work and try-one plan.

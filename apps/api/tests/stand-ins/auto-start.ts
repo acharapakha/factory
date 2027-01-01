@@ -83,6 +83,19 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
     dependsOn: blocked ? [{ key: "EX-9", sourceId: "id-EX-9", state: "open" }] : [],
   });
   let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
+  const crossTeam = mode === "cross-team-blocker" || mode === "unreadable-blocker" || mode === "stored-blocker";
+  const unknownAtList = mode === "unknown-blocker";
+  if (crossTeam || unknownAtList)
+    tickets = [
+      {
+        ...queued("EX-1", 1),
+        dependsOn: (mode === "unreadable-blocker" ? ["OTHER-8", "OTHER-9"] : ["OTHER-9"]).map((key) => ({
+          key,
+          sourceId: `id-${key}`,
+          state: unknownAtList ? "unknown" : "closed",
+        })),
+      },
+    ];
   const retroMode = mode?.startsWith("retro") === true;
   if (retroMode) tickets = [queued("EX-1", 1)];
   // The last retro is of the day before, and no ticket has ended since.
@@ -350,6 +363,8 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         reviews: async () => [],
         shipRecords: async () => [],
         ticketsAtWork: async () => ({ working: new Map(atWork.get(projectId)), takenOver: new Map() }),
+        blockerRefusals: async () =>
+          mode === "stored-blocker" ? new Map([["id-OTHER-9", "blocker_unknown"]]) : new Map(),
         // The first ticket's last try failed, the second's never became an item, and the third is at work.
         lastTryStates: async (_tracker: string, [first, second, third]: readonly string[]) =>
           mode === "machine-tickets"
@@ -488,7 +503,15 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
       teamId,
       archived: false,
       sourceRevision: "1",
-      relations: [],
+      relations: crossTeam
+        ? (tickets[0]?.dependsOn ?? []).map(({ key }) => ({
+            id: `dependency-${key}`,
+            direction: "inverse" as const,
+            type: "blocks" as const,
+            issueId: `id-${key}`,
+            relatedIssueId: "id-EX-1",
+          }))
+        : [],
       category: "unstarted" as const,
     };
   };
@@ -511,7 +534,16 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
             value: { tickets, complete: mode !== "incomplete", backlog: { count: 0, complete: true } },
           };
         },
-        getIssueFacts: async (ids: readonly string[]) => ({ ok: true, value: ids.map(issue) }),
+        getIssueFacts: async (ids: readonly string[]) => ({
+          ok: true,
+          value: ids.filter((id) => !crossTeam || id !== "id-OTHER-9").map(issue),
+        }),
+        ...(crossTeam && {
+          getBlockerStates: async () => ({
+            ok: true,
+            value: mode === "unreadable-blocker" ? [] : [{ id: "id-OTHER-9", identifier: "OTHER-9", completed: true }],
+          }),
+        }),
         async getIssue(ref: Parameters<WorkSource["getIssue"]>[0]) {
           const facts = issue(ref.kind === "identifier" ? ref.identifier : ref.id);
           const { id, sourceRevision } = facts;
@@ -562,7 +594,21 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
   }
 
   async function play(baseUrl: string) {
-    if (queueLabels) {
+    if (mode === "unreadable-blocker" || mode === "stored-blocker" || unknownAtList) {
+      const client = createClient({ baseUrl, token: "synthetic-owner", projectId: first });
+      let readiness: string | undefined;
+      const { answer } = await client.getTicketQueue(
+        { refresh: "now" },
+        {
+          onTicketReadiness: (codes) => {
+            readiness = codes;
+          },
+        },
+      );
+      const ticket = answer?.list.tickets[0];
+      record(JSON.stringify({ ready: ticket?.ready, dependsOn: ticket?.dependsOn, readiness }));
+      if (mode === "unreadable-blocker") await minutes(1);
+    } else if (queueLabels) {
       const response = await fetch(`${baseUrl}/v1/projects/${first}/tickets`, {
         headers: { Authorization: "Bearer synthetic-owner" },
       });

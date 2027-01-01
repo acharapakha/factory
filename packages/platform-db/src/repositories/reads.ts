@@ -66,7 +66,15 @@ import { itemSpendAttempts, runSpendAttempts, spendAttempts, spendRuns, spendSta
 import type { Tx } from "../transaction.ts";
 import { page, repository } from "./activity.ts";
 import { delegation } from "./delegations.ts";
-import { activeTries, automaticPlaces, intakeOf, REPAIR_SOURCE, suggestionTry, ticketsAtWork } from "./intakes.ts";
+import {
+  activeTries,
+  automaticPlaces,
+  blockerRefusals,
+  intakeOf,
+  REPAIR_SOURCE,
+  suggestionTry,
+  ticketsAtWork,
+} from "./intakes.ts";
 import { bugInput, chosenBrief, outlineId, workOf, worksOf } from "./items.ts";
 import { invalid } from "./refusal.ts";
 import { runtimeReleaseOf, stageRuntimeOf } from "./releases.ts";
@@ -583,6 +591,8 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
     waitingForStep: async () => new Set(await tx.query(waitingForStep)),
     /** The keys of the tracker's tickets whose item can still do something. */
     ticketsAtWork: (connectorInstanceId: string) => ticketsAtWork(tx, known(connectorInstanceId)),
+    blockerRefusals: (connectorInstanceId: string, sourceIds: readonly string[]) =>
+      blockerRefusals(tx, known(connectorInstanceId), sourceIds.map(known)),
     /** The state of the last try of each named source ID. One that was never tried is missing. */
     lastTryStates: async (connectorInstanceId: string, sourceIds: readonly string[]) =>
       new Map(

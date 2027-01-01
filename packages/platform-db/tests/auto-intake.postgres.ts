@@ -611,12 +611,17 @@ describe("auto intake", () => {
     if (!intakeId) expect.unreachable();
     await recordAdmission(context, intakeId, { variant: "admitted", repository: "repo", baseRevision: "base" });
     const dependent = () => auto("two", ["one"]);
+    const storedBlockers = () => readTogether(context, (read) => read.blockerRefusals("tracker", ["one", "other"]));
+    expect(await storedBlockers()).toEqual(new Map([["one", "blocker_open"]]));
     expect<unknown>(await dependent()).toStrictEqual(refused("blocker_open"));
     await asOwner(
       `insert into public.items_projection values
-    ($1,'item-one-1',$2,'closed',0,'{"variant":"stable"}',null,'[]',4,'end')`,
+    ($1,'item-one-1',$2,'delivered',0,'{"variant":"stable"}',null,'[]',4,'end')`,
       [projectId, workType],
     );
+    expect(await storedBlockers()).toEqual(new Map([["one", "blocker_open"]]));
+    expect<unknown>(await dependent()).toStrictEqual(refused("blocker_open"));
+    await asOwner("update public.items_projection set status='closed' where item_id='item-one-1'");
     await asOwner(
       `insert into public.stage_turns values
     ($1,'item-one-1','stage','agent',1,false,true,now(),'claim',now(),null)`,
@@ -624,12 +629,14 @@ describe("auto intake", () => {
     );
     expect<unknown>(await auto("two")).toStrictEqual(refused("agent_busy"));
     await asOwner("update public.stage_turns set active=false,released_at=now() where item_id='item-one-1'");
+    expect(await storedBlockers()).toEqual(new Map([["one", "blocker_unknown"]]));
     expect<unknown>(await dependent()).toStrictEqual(refused("blocker_unknown"));
     await asOwner(
       `insert into public.tracker_updates values
     ($1,'item-one-1',$2,'completed','todo','done','confirmed',null,1,1)`,
       [projectId, intakeId],
     );
+    expect(await storedBlockers()).toEqual(new Map());
     if ((await dependent()).variant !== "applied") expect.unreachable();
   });
 

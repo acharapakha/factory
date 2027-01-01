@@ -1,6 +1,7 @@
 // Reads tickets and comments, keeps them to one workspace and its teams, and turns them into the port's shapes.
 
 import type {
+  BlockerState,
   IssueFacts,
   ObjectAuthorshipEvidence,
   UnattributedAuthorshipReason,
@@ -12,8 +13,10 @@ import type {
 } from "@acharapakha/factory-ports/work-source";
 import type { Arguments, LinearAgent } from "./agent.ts";
 import {
+  BLOCKER_FIELDS,
   category,
   commentFields,
+  decodeBlockerStates,
   decodeComments,
   decodeFacts,
   decodeIssuePage,
@@ -245,6 +248,26 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
     }));
   }
 
+  async function readBlockerStates(ids: readonly string[]): Promise<readonly BlockerState[]> {
+    const wanted = new Set(ids);
+    if (!wanted.size || wanted.size !== ids.length) throw invalid("ids", "expected distinct ticket IDs");
+    const items = decodeBlockerStates(
+      await agent.read("RetrieveEntities", {
+        entities: ids.map((key) => ({ type: "Issue", id: id(key, "id") })),
+        selectByType: { Issue: BLOCKER_FIELDS },
+      }),
+    );
+    const states: BlockerState[] = [];
+    for (const item of items) {
+      if (!wanted.delete(item.id)) throw malformed("unexpected or repeated ticket");
+      checkWorkspace(item.url);
+      if (!IDENTIFIER.test(item.identifier)) throw malformed("a ticket without a proper key");
+      if (!item.trashed)
+        states.push({ id: item.id, identifier: item.identifier, completed: item.statusType === "completed" });
+    }
+    return states;
+  }
+
   /** A ticket that is missing, deleted or in another team is not told apart. */
   async function readIssue(ref: WorkSourceIssueRef): Promise<WorkSourceIssue> {
     const key = ref.kind === "id" ? id(ref.id, "id") : ref.identifier;
@@ -326,6 +349,7 @@ export function ticketReader(agent: LinearAgent, { instanceId, organization, all
     readIssue,
     readStatus,
     readFacts,
+    readBlockerStates,
     listArguments,
     nextSkip,
     issuePage,

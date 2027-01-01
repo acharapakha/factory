@@ -11,11 +11,11 @@ async function queue(scenario: string, ...args: string[]) {
 async function boardQueue(
   work: string,
   tickets: readonly object[],
-  { complete = true, asking = false, refusalCodes = "" } = {},
+  { complete = true, asking = false, refusalCodes = "", readinessCodes = "" } = {},
 ) {
   const list = { tickets, complete, backlog: { count: 0, complete: true } };
   const body = { projectId: "proj-1", source: "tracker", asking, answer: { at: new Date().toISOString(), list } };
-  const { baseUrl } = terminalServer(work, undefined, undefined, { body, refusalCodes });
+  const { baseUrl } = terminalServer(work, undefined, undefined, { body, refusalCodes, readinessCodes });
   const result = await cli(await factoryEnvironment(baseUrl), ["queue"]);
   expect(result.status, result.stderr).toBe(0);
   return result.stdout;
@@ -47,6 +47,43 @@ describe("queue", () => {
     expect(text).toMatch(/\nWaiting for other tickets: None\n/);
   });
 
+  it("explains unreadable blockers and changed candidates in their own rows", async () => {
+    const text = await boardQueue(
+      "all-ended",
+      [
+        {
+          ...ticket(1),
+          ready: false,
+          dependsOn: [
+            { key: "OTHER-9", state: "unknown" },
+            { key: "OTHER-8", state: "unknown" },
+            { key: "OTHER-7", state: "unknown" },
+          ],
+        },
+        { ...ticket(2), ready: false, dependsOn: [{ key: "OTHER-10", state: "closed" }] },
+      ],
+      { readinessCodes: "sr00r01,c" },
+    );
+    expect(text).toContain(
+      "Waits for: OTHER-9 (cannot read this ticket in the tracker), OTHER-8 (cannot read this ticket in the tracker), OTHER-7 (tracker did not give a usable state)",
+    );
+    expect(text).toContain("Readiness could not be verified: 1");
+    expect(text).toContain("The ticket changed while being checked. Refresh the queue.");
+    expect(text).not.toContain("Waits for: OTHER-10");
+  });
+
+  it("explains the fallback when the response limit omits detailed reasons", async () => {
+    const text = await boardQueue(
+      "all-ended",
+      [{ ...ticket(1), ready: false, dependsOn: [{ key: "OTHER-9", state: "unknown" }] }],
+      { readinessCodes: "!s" },
+    );
+    expect(text).toContain(
+      "Some readiness details exceeded the response limit. Inspect the named blockers in the tracker.",
+    );
+    expect(text).toContain("OTHER-9 (no readable completion evidence was supplied)");
+  });
+
   // Why: the owner picks the next ticket from this. A cut list or an unknown dependency must be plain to see, and a title
   // from outside must not pass for a line of the factory.
   it("queue shows what is ready, what waits for what, and how old and complete the list is", async () => {
@@ -64,7 +101,7 @@ Cannot start automatically: 1
 Waiting for other tickets: 1
   EX-2: "Title of EX-2"
     Priority: none. Created 3 h 0 min ago. https://tracker.example/EX-2
-    Waits for: EX-3 (open), EX-4 (unknown), EX-6 (cancelled)
+    Waits for: EX-3 (open), EX-4 (no readable completion evidence was supplied), EX-6 (cancelled)
     Cancelled, so never done: EX-6. Somebody should look whether this ticket still needs it.
 Already in progress, in the tracker or this factory: 1 (EX-3)
 Not marked as to do (backlog and triage): 50 or more

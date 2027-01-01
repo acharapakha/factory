@@ -114,6 +114,47 @@ describe("auto start", () => {
     expect(lines).toStrictEqual([started("EX-1")]);
   });
 
+  it("starts after a completed cross-team blocker and reports an unreadable blocker in the API queue", async () => {
+    const complete = await run("cross-team-blocker");
+    expect(complete.events).toContain("submit EX-1");
+    expect(complete.lines).toStrictEqual([started("EX-1")]);
+
+    const unreadable = await run("unreadable-blocker");
+    expect(unreadable.events).toContain(
+      JSON.stringify({
+        ready: false,
+        dependsOn: [
+          { key: "OTHER-8", state: "unknown" },
+          { key: "OTHER-9", state: "unknown" },
+        ],
+        readiness: "sr00r01",
+      }),
+    );
+    expect(unreadable.events).not.toContain("submit EX-1");
+  });
+
+  it("reports missing state for a dependency already unknown in the tracker list", async () => {
+    const { events } = await run("unknown-blocker");
+    expect(events).toContain(
+      JSON.stringify({
+        ready: false,
+        dependsOn: [{ key: "OTHER-9", state: "unknown" }],
+        readiness: "s",
+      }),
+    );
+  });
+
+  it("does not show a tracker-closed blocker as ready when admission lacks stored confirmation", async () => {
+    const { events } = await run("stored-blocker");
+    expect(events).toContain(
+      JSON.stringify({
+        ready: false,
+        dependsOn: [{ key: "OTHER-9", state: "unknown" }],
+        readiness: "su00",
+      }),
+    );
+  });
+
   // Why: the factory never writes into the folder, so the file of a delivered ticket still says that it is ready.
   it("a ready file of a folder starts by itself, and once it is delivered it doesn't start again", async () => {
     const { events, lines } = await run("folder", [first], true);

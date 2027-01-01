@@ -412,6 +412,16 @@ export interface IssueFacts
 export interface QueueReader extends Pick<WorkSource, "listQueue"> {
   readonly instanceId: string;
   getIssueFacts(ids: readonly string[]): Promise<WorkSourceResult<readonly IssueFacts[]>>;
+  /** Read only completion evidence from the same tracker, including readable issues outside the allowed teams.
+   * Omit inaccessible issues. The IDs are used only to match the answers to the requested blockers.
+   */
+  getBlockerStates?(ids: readonly string[]): Promise<WorkSourceResult<readonly BlockerState[]>>;
+}
+
+export interface BlockerState {
+  readonly id: string;
+  readonly identifier: string;
+  readonly completed: boolean;
 }
 
 /** A ticket that must be closed first. It can be in another team. */

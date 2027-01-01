@@ -57,11 +57,80 @@ const cases: Readonly<Record<string, Awaited<ReturnType<Reader["getIssueFacts"]>
   "a missing blocker": { ok: true, value: [candidate, lastBlocker] },
   "a renamed blocker": { ok: true, value: [candidate, { ...firstBlocker, identifier: "EX-9" }, lastBlocker] },
   "a reopened blocker": { ok: true, value: [candidate, { ...firstBlocker, category: second.category }, lastBlocker] },
-  "a blocker outside the team": { ok: true, value: [candidate, { ...firstBlocker, teamId: "other" }, lastBlocker] },
+  "a blocker outside the team on a scoped-only reader": {
+    ok: true,
+    value: [candidate, { ...firstBlocker, teamId: "other" }, lastBlocker],
+  },
   "a blocker the tracker cannot find": { ok: false, error: { kind: "not_found", id: "issue-3", resource: "issue" } },
 };
 
 describe("readiness", () => {
+  it("can start after a completed cross-team blocker and shows an unreadable blocker as waiting", async () => {
+    let readable = true;
+    const reader = {
+      instanceId: project.connectorInstanceId,
+      listQueue: queue([queued(1, [dep(3), dep(4)])]),
+      getIssueFacts: async () => ({ ok: true as const, value: [candidate] }),
+      getBlockerStates: async () => ({
+        ok: true as const,
+        value: [
+          { id: firstBlocker.id, identifier: firstBlocker.identifier, completed: true },
+          ...(readable ? [{ id: lastBlocker.id, identifier: lastBlocker.identifier, completed: true }] : []),
+        ],
+      }),
+    };
+    const choose = () => selectReadyTicket({ reader, project, workType: entry });
+    const display = () => readQueue(reader, undefined, { reader, project });
+    expect(await choose()).toMatchObject({
+      ok: true,
+      value: { variant: "ready", start: { intake: { sourceObjectId: candidate.id } } },
+    });
+    expect(await display()).toMatchObject({ value: { list: { tickets: [{ ready: true }] } } });
+    readable = false;
+    expect(await choose()).toMatchObject({ value: { variant: "none", reason: "candidate_unconfirmed" } });
+    const waiting = await display();
+    if (!waiting.ok) expect.unreachable();
+    expect(waiting.value.list.tickets[0]).toMatchObject({
+      ready: false,
+      dependsOn: [
+        { key: "EX-3", state: "closed" },
+        { key: "EX-4", state: "unknown", reason: "not_readable" },
+      ],
+    });
+  });
+
+  it("reports candidate changes and tracker failures without changing the displayed blocker status", async () => {
+    let reply: Awaited<ReturnType<Reader["getIssueFacts"]>> = {
+      ok: true,
+      value: changed({ sourceRevision: "rev-2" }),
+    };
+    const reader: Reader = {
+      instanceId: project.connectorInstanceId,
+      listQueue: queue([queued(1, [dep(3), dep(4)])]),
+      getIssueFacts: async () => reply,
+    };
+    const display = () => readQueue(reader, undefined, { reader, project });
+    const check = (readinessReason: string) => ({
+      value: {
+        list: {
+          tickets: [
+            {
+              ready: false,
+              readinessReason,
+              dependsOn: [
+                { key: "EX-3", state: "closed" },
+                { key: "EX-4", state: "closed" },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(await display()).toMatchObject(check("candidate_changed"));
+    reply = { ok: false, error: { kind: "timeout", timeoutMs: 1, operation: "getIssueFacts" } };
+    expect(await display()).toMatchObject(check("tracker_unavailable"));
+  });
+
   it("choice reads the tracker anew, even when a display has an earlier answer", async () => {
     let listQueue = queue([queued(2)]);
     const reader: Reader = {
