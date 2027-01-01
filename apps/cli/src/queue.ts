@@ -1,12 +1,53 @@
 import type { CallOptions } from "@acharapakha/factory-contracts/sdk";
-import { commandLine, PROGRAM } from "@acharapakha/factory-contracts/words";
+import { commandLine, PROGRAM, TICKET_READINESS_CODES } from "@acharapakha/factory-contracts/words";
 import type { Client, createCommands } from "./commands.ts";
 import { versionLine } from "./commands.ts";
 import type { Verb } from "./index.ts";
 import { age, endWord } from "./status-text.ts";
 
 type Queue = Awaited<ReturnType<Client["getTicketQueue"]>>;
-type Ticket = NonNullable<Queue["answer"]>["list"]["tickets"][number];
+type WireTicket = NonNullable<Queue["answer"]>["list"]["tickets"][number];
+type Ticket = Omit<WireTicket, "dependsOn"> & {
+  readinessReason?: "candidate_changed" | "tracker_unavailable";
+  dependsOn: (WireTicket["dependsOn"][number] & {
+    reason?: "not_readable" | "not_completed" | "blocker_open" | "blocker_unknown";
+  })[];
+};
+
+type PresentedQueue = Omit<Queue, "answer"> & {
+  answer?: {
+    at: NonNullable<Queue["answer"]>["at"];
+    list: Omit<NonNullable<Queue["answer"]>["list"], "tickets"> & { tickets: Ticket[] };
+  };
+};
+
+function withReadiness(queue: Queue, codes: string | undefined): PresentedQueue {
+  const { answer } = queue;
+  const rows = codes?.split(",");
+  if (!answer || rows?.length !== answer.list.tickets.length) return queue;
+  const tickets = answer.list.tickets.map((ticket, index): Ticket => {
+    const code = rows[index];
+    if (code === TICKET_READINESS_CODES.candidate_changed) return { ...ticket, readinessReason: "candidate_changed" };
+    if (code === TICKET_READINESS_CODES.tracker_unavailable)
+      return { ...ticket, readinessReason: "tracker_unavailable" };
+    const depIndex = Number(code?.slice(1));
+    const reason = Object.entries(TICKET_READINESS_CODES).find(([, value]) => value === code?.[0])?.[0];
+    if (
+      reason !== "not_readable" &&
+      reason !== "not_completed" &&
+      reason !== "blocker_open" &&
+      reason !== "blocker_unknown"
+    )
+      return ticket;
+    return {
+      ...ticket,
+      dependsOn: ticket.dependsOn.map((dep, i) =>
+        i === depIndex && dep.state !== "closed" ? { ...dep, reason } : dep,
+      ),
+    };
+  });
+  return { ...queue, answer: { ...answer, list: { ...answer.list, tickets } } };
+}
 type Item = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 type Admission = Awaited<ReturnType<Client["getAdmission"]>>;
 type Scope = { readonly client: Client; readonly operations: readonly string[] };
@@ -14,6 +55,13 @@ type Scope = { readonly client: Client; readonly operations: readonly string[] }
 type LastTry = { readonly key: string; readonly itemId?: string; readonly ended: string };
 
 const ENDS: Readonly<Record<string, string>> = { d: "Delivered", c: "Cancelled", f: "Failed" };
+
+const BLOCKER_REASONS: Record<NonNullable<Ticket["dependsOn"][number]["reason"]>, string> = {
+  not_readable: "cannot read this ticket in the tracker",
+  not_completed: "tracker says it is unfinished",
+  blocker_open: "factory work is still open",
+  blocker_unknown: "factory has no confirmed completion for its latest try",
+};
 
 const TITLE_LIMIT = 200;
 const NAMED_LIMIT = 10;
@@ -27,7 +75,7 @@ function quoted(title: string): string {
 }
 
 function ticketLines(
-  { key, title, url, priority, createdAt, ready, dependsOn }: Ticket,
+  { key, title, url, priority, createdAt, ready, dependsOn, readinessReason }: Ticket,
   project: string | undefined,
   tries: readonly LastTry[],
   labelRefusal?: string,
@@ -45,9 +93,15 @@ function ticketLines(
         ]
       : []),
     ...(labelRefusal ? [`    ${labelRefusal}`] : []),
+    ...(readinessReason === "candidate_changed"
+      ? ["    The ticket changed while being checked. Refresh the queue."]
+      : []),
+    ...(readinessReason === "tracker_unavailable"
+      ? ["    The tracker did not verify readiness. Refresh the queue when it is available."]
+      : []),
     ...(open.length
       ? [
-          `    Waits for: ${open.map(({ key, state }) => `${key} (${state === "unknown" ? "completion unconfirmed" : state})`).join(", ")}`,
+          `    Waits for: ${open.map(({ key, state, reason }) => `${key} (${(reason && BLOCKER_REASONS[reason]) || (state === "unknown" ? "completion unconfirmed" : state)})`).join(", ")}`,
         ]
       : []),
     ...(cancelled.length
@@ -137,7 +191,7 @@ function startLine(
 }
 
 export function queueText(
-  { source, asking, refreshFrom, answer, failure }: Queue,
+  { source, asking, refreshFrom, answer, failure }: ReturnType<typeof withReadiness>,
   open: Item | undefined,
   project: string | undefined,
   admission?: Admission,
@@ -165,6 +219,7 @@ export function queueText(
   const dependencyReady = todo.filter(({ ready }) => ready);
   const refused = todo.filter(({ key, ready }) => labelRefusals.has(key) || (ready && ended.has(key)));
   const ready = dependencyReady.filter((ticket) => !refused.includes(ticket));
+  const unverified = todo.filter((ticket) => ticket.readinessReason && !labelRefusals.has(ticket.key));
   // A refresh refused as too early, or one already under way, leaves nothing to ask for now.
   const offer = refreshFrom === undefined && !asking ? ` Ask again now with: ${again} --refresh` : "";
   return [
@@ -191,10 +246,11 @@ export function queueText(
       : []),
     ...group(
       "Waiting for other tickets",
-      todo.filter(({ key, ready }) => !ready && !labelRefusals.has(key)),
+      todo.filter((ticket) => !ticket.ready && !ticket.readinessReason && !labelRefusals.has(ticket.key)),
       project,
       tries,
     ),
+    ...(unverified.length ? group("Readiness could not be verified", unverified, project, tries) : []),
     `Already in progress, in the tracker or this factory: ${inProgress(tickets.filter(({ state }) => state !== "unstarted"))}`,
     `Not marked as to do (backlog and triage): ${backlog.complete ? backlog.count || "None" : `${backlog.count} or more`}`,
     ...(paused ? [] : [startLine(open, complete && dependencyReady.length === 0, project, admission)]),
@@ -212,7 +268,8 @@ export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
       return commands.read(project, ["GetTicketQueue"], async (scope, call) => {
         let codes: string | undefined;
         let ends: string | undefined;
-        const queue = await scope.client.getTicketQueue(options.refresh === true ? { refresh: "now" } : {}, {
+        let readiness: string | undefined;
+        const raw = await scope.client.getTicketQueue(options.refresh === true ? { refresh: "now" } : {}, {
           ...call,
           onTicketLabelRefusals: (value) => {
             codes = value;
@@ -220,7 +277,11 @@ export function queueVerb(commands: ReturnType<typeof createCommands>): Verb {
           onTicketEndedTries: (value) => {
             ends = value;
           },
+          onTicketReadiness: (value) => {
+            readiness = value;
+          },
         });
+        const queue = withReadiness(raw, readiness);
         const tickets = queue.answer?.list.tickets;
         const labelRefusals = new Map<string, string>();
         if (tickets && codes?.length === tickets.length) {

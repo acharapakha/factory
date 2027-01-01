@@ -11,11 +11,11 @@ async function queue(scenario: string, ...args: string[]) {
 async function boardQueue(
   work: string,
   tickets: readonly object[],
-  { complete = true, asking = false, refusalCodes = "" } = {},
+  { complete = true, asking = false, refusalCodes = "", readinessCodes = "" } = {},
 ) {
   const list = { tickets, complete, backlog: { count: 0, complete: true } };
   const body = { projectId: "proj-1", source: "tracker", asking, answer: { at: new Date().toISOString(), list } };
-  const { baseUrl } = terminalServer(work, undefined, undefined, { body, refusalCodes });
+  const { baseUrl } = terminalServer(work, undefined, undefined, { body, refusalCodes, readinessCodes });
   const result = await cli(await factoryEnvironment(baseUrl), ["queue"]);
   expect(result.status, result.stderr).toBe(0);
   return result.stdout;
@@ -45,6 +45,21 @@ describe("queue", () => {
       /\n {2}EX-2:[^\n]*\n[^\n]*\n {4}Its label selects a kind of work this project cannot start automatically\./,
     );
     expect(text).toMatch(/\nWaiting for other tickets: None\n/);
+  });
+
+  it("explains unreadable blockers and changed candidates in their own rows", async () => {
+    const text = await boardQueue(
+      "all-ended",
+      [
+        { ...ticket(1), ready: false, dependsOn: [{ key: "OTHER-9", state: "unknown" }] },
+        { ...ticket(2), ready: false, dependsOn: [{ key: "OTHER-10", state: "closed" }] },
+      ],
+      { readinessCodes: "r00,c" },
+    );
+    expect(text).toContain("Waits for: OTHER-9 (cannot read this ticket in the tracker)");
+    expect(text).toContain("Readiness could not be verified: 1");
+    expect(text).toContain("The ticket changed while being checked. Refresh the queue.");
+    expect(text).not.toContain("Waits for: OTHER-10");
   });
 
   // Why: the owner picks the next ticket from this. A cut list or an unknown dependency must be plain to see, and a title

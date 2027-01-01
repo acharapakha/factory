@@ -1,16 +1,21 @@
 import {
   type ItemState,
   type ProjectId,
-  type TicketList,
   type TicketQueue,
   validateId,
   validateTicketQueueInput,
   type WorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
-import { TICKET_ENDED_TRIES_HEADER, TICKET_LABEL_REFUSALS_HEADER } from "@acharapakha/factory-contracts/words";
+import {
+  TICKET_ENDED_TRIES_HEADER,
+  TICKET_LABEL_REFUSALS_HEADER,
+  TICKET_READINESS_CODES,
+  TICKET_READINESS_HEADER,
+} from "@acharapakha/factory-contracts/words";
 import {
   chooseLabeledWorkType,
   chooseWorkType,
+  queueBody,
   readQueue,
   withQueueWork,
 } from "@acharapakha/factory-features/intake/api";
@@ -20,7 +25,7 @@ import { type Binding, JsonWithHeaders, OperationProblem } from "./http.ts";
 
 interface Tracker {
   readonly name: string;
-  readonly working: (sourceIds: readonly string[]) => ReturnType<typeof ownWork>;
+  readonly working: (sourceIds: readonly string[], blockerIds: readonly string[]) => ReturnType<typeof ownWork>;
   readonly reader: Parameters<typeof readQueue>[0];
   readonly labelRefusal?: Parameters<typeof readQueue>[1];
   readonly readiness?: Parameters<typeof readQueue>[2];
@@ -31,7 +36,7 @@ interface Known {
   running?: Promise<void> | undefined;
   answer?: {
     readonly at: number;
-    readonly list: TicketList;
+    readonly list: Parameters<typeof queueBody>[0];
     readonly ids: ReadonlyMap<string, string>;
     readonly refusals?: string;
   };
@@ -86,14 +91,23 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
     }
     const { answer, failure, running } = known;
     // The tracker answer is cached, but a local start must show up for the very next caller.
-    const own = answer?.list.tickets.length ? await tracker.working([...answer.ids.values()]) : undefined;
+    const blockerIds = new Set<string>();
+    for (const ticket of answer?.list.tickets ?? []) {
+      for (const dep of ticket.dependsOn) {
+        const id = answer?.ids.get(dep.key);
+        if (dep.state === "closed" && id !== undefined) blockerIds.add(id);
+      }
+    }
+    const own = answer?.list.tickets.length
+      ? await tracker.working([...answer.ids.values()], [...blockerIds])
+      : undefined;
     const list = answer && own ? withQueueWork(answer.list, own, answer.ids) : answer?.list;
     const body = {
       projectId,
       source: tracker.name,
       asking: running !== undefined,
       ...(tooEarly && { refreshFrom: instant(now() + GAP_MS - since) }),
-      ...(answer && list && { answer: { at: instant(answer.at), list } }),
+      ...(answer && list && { answer: { at: instant(answer.at), list: queueBody(list) } }),
       ...(failure && { failure: { at: instant(failure.at), reason: failure.reason } }),
     } satisfies TicketQueue;
     if (!answer || !own || !list) return body;
@@ -101,8 +115,15 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
       const id = answer.ids.get(key);
       return state === "unstarted" && id !== undefined && own.lastTries.has(id) ? endCode(own.lastTries.get(id)) : "-";
     });
+    const diagnostics = list.tickets.map(({ readinessReason, dependsOn }) => {
+      if (readinessReason) return TICKET_READINESS_CODES[readinessReason];
+      const index = dependsOn.findIndex(({ reason }) => reason !== undefined);
+      const reason = dependsOn[index]?.reason;
+      return reason ? `${TICKET_READINESS_CODES[reason]}${String(index).padStart(2, "0")}` : "-";
+    });
     return new JsonWithHeaders(body, {
       [TICKET_ENDED_TRIES_HEADER]: tries.join(""),
+      ...(diagnostics.some((code) => code !== "-") && { [TICKET_READINESS_HEADER]: diagnostics.join(",") }),
       ...(answer.refusals && { [TICKET_LABEL_REFUSALS_HEADER]: answer.refusals }),
     });
   };
@@ -130,11 +151,17 @@ function endCode(status: ItemState | null | undefined): "d" | "c" | "f" | "-" {
   return status === "failed" || status === null ? "f" : "-";
 }
 
-async function ownWork(context: ProjectContext, tracker: string, sourceIds: readonly string[]) {
+async function ownWork(
+  context: ProjectContext,
+  tracker: string,
+  sourceIds: readonly string[],
+  blockerIds: readonly string[],
+) {
   try {
     return await readTogether(context, async (read) => ({
       ...(await read.ticketsAtWork(tracker)),
       lastTries: await read.lastTryStates(tracker, sourceIds),
+      ...(blockerIds.length && { blockerRefusals: await read.blockerRefusals(tracker, blockerIds) }),
     }));
   } catch {
     throw new OperationProblem("POLICY_STORE_UNAVAILABLE");
@@ -181,7 +208,8 @@ export function ticketBindings(db: Repositories, source: Source, queue = ticketQ
               : undefined,
           name,
           reader: setup.queueReader ?? setup.reader,
-          working: (ids: readonly string[]) => ownWork(context, setup.project.connectorInstanceId, ids),
+          working: (ids: readonly string[], blockers: readonly string[]) =>
+            ownWork(context, setup.project.connectorInstanceId, ids, blockers),
         };
         const answer = await queue(context.projectId, tracker, input.refresh === "now");
         // The project file may have changed meanwhile and not allow these tickets any more. The next call asks anew.

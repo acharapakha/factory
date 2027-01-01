@@ -399,16 +399,19 @@ export const originalStart = declare<[string, string, boolean], Record<string, u
 // A closed dependency with no local history needs only the tracker's proof. For a local
 // predecessor, require confirmation for the latest try, never a previous one. After a try that failed or was
 // cancelled the factory never completes the ticket, so there the tracker's proof counts again.
-export const unconfirmedBlocker = declare<[string, readonly string[]], boolean>(
+export const unconfirmedBlockers = declare<[string, readonly string[]], string>(
   "callback",
-  `select from (select distinct on (source_object_id) intake_id,project_id,item_id from public.intakes
+  `select latest.source_object_id from (select distinct on (source_object_id) source_object_id,intake_id,project_id,item_id from public.intakes
      where connector_id=$1 and source_object_id=any($2) and try_number is not null
      order by source_object_id,try_number desc) latest
    where not exists(select from public.tracker_updates u
      where u.intake_id=latest.intake_id and u.desired='completed' and u.state='confirmed')
    and not exists(select from public.items_projection p
-     where (p.project_id,p.item_id)=(latest.project_id,latest.item_id) and p.status in ('failed','cancelled')) limit 1`,
-  () => true,
+     where (p.project_id,p.item_id)=(latest.project_id,latest.item_id) and p.status in ('failed','cancelled'))`,
+  ({ source_object_id }) => {
+    if (!validateId(source_object_id)) throw new Error("Invalid stored blocker ID");
+    return source_object_id;
+  },
 );
 
 export const triesOfItems = declare<[readonly string[]], LatestTry>(

@@ -94,9 +94,41 @@ describe("readiness", () => {
       ready: false,
       dependsOn: [
         { key: "EX-3", state: "closed" },
-        { key: "EX-4", state: "unknown" },
+        { key: "EX-4", state: "unknown", reason: "not_readable" },
       ],
     });
+  });
+
+  it("reports candidate changes and tracker failures without changing the displayed blocker status", async () => {
+    let reply: Awaited<ReturnType<Reader["getIssueFacts"]>> = {
+      ok: true,
+      value: changed({ sourceRevision: "rev-2" }),
+    };
+    const reader: Reader = {
+      instanceId: project.connectorInstanceId,
+      listQueue: queue([queued(1, [dep(3), dep(4)])]),
+      getIssueFacts: async () => reply,
+    };
+    const display = () => readQueue(reader, undefined, { reader, project });
+    const check = (readinessReason: string) => ({
+      value: {
+        list: {
+          tickets: [
+            {
+              ready: false,
+              readinessReason,
+              dependsOn: [
+                { key: "EX-3", state: "closed" },
+                { key: "EX-4", state: "closed" },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(await display()).toMatchObject(check("candidate_changed"));
+    reply = { ok: false, error: { kind: "timeout", timeoutMs: 1, operation: "getIssueFacts" } };
+    expect(await display()).toMatchObject(check("tracker_unavailable"));
   });
 
   it("choice reads the tracker anew, even when a display has an earlier answer", async () => {

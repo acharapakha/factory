@@ -271,6 +271,24 @@ export async function ticketsAtWork(tx: Tx, connectorInstanceId: string) {
   return { working: keys(working), takenOver };
 }
 
+/** Explain the same stored blockers to the queue and to admission under its start lock. */
+export async function blockerRefusals(tx: Tx, connectorInstanceId: string, ids: readonly string[], active?: Active) {
+  const refusals = new Map<string, "blocker_open" | "blocker_unknown">();
+  if (!ids.length) return refusals;
+  const wanted = new Set(ids);
+  for (const {
+    record: { sourceObject },
+  } of active ?? (await activeTries(tx.query))) {
+    if (sourceObject.connectorInstanceId === connectorInstanceId && wanted.has(sourceObject.sourceObjectId))
+      refusals.set(sourceObject.sourceObjectId, "blocker_open");
+  }
+  const remaining = ids.filter((id) => !refusals.has(id));
+  if (remaining.length)
+    for (const id of await tx.query(sql.unconfirmedBlockers, connectorInstanceId, remaining))
+      refusals.set(id, "blocker_unknown");
+  return refusals;
+}
+
 type OwnerStart = [
   request: CommandRequest,
   input: Source,
@@ -397,15 +415,9 @@ function startIntake(
     if (machine && !running && !free && holder)
       return refused(auto ? MACHINE_TICKET_OPEN : `${OPEN_ITEM}:${holder.itemId}`);
     if (auto) {
-      if (
-        active.some(
-          ({ record: { sourceObject: obj } }) =>
-            obj.connectorInstanceId === connectorInstanceId && auto.blockerIds.includes(obj.sourceObjectId),
-        )
-      )
-        return refused("blocker_open");
-      if (auto.blockerIds.length && (await tx.query(sql.unconfirmedBlocker, connectorInstanceId, auto.blockerIds))[0])
-        return refused("blocker_unknown");
+      const blockers = await blockerRefusals(tx, connectorInstanceId, auto.blockerIds, active);
+      const blocker = blockers.values().next().value;
+      if (blocker) return refused(blocker);
       if (!(await agentPlaces(tx, working, maxOpen))) return refused("agent_busy");
     }
     if (running && last.workType !== workType) return refused(`${WORK_TYPE_MISMATCH}:${last.itemId}`);

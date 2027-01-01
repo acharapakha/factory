@@ -265,6 +265,8 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `readTogether` exposes `itemWorkType(itemId, workType, shipped)` to read the entry pinned in the original intake dispatch or find the shipped entry by name.
 - `ticketsAtWork(connectorInstanceId)`, one of the reads of `readTogether`, maps source IDs to ticket keys at start separately for `working` and `takenOver`.
   Stopping counts as work and delivery ends it.
+- `blockerRefusals(connectorInstanceId, sourceIds)` reports the dependency refusals used by automatic admission.
+  An open try takes precedence over missing confirmation of the latest try.
 - `lastTryStates(connectorInstanceId, sourceIds)` gives the item state of each ticket's newest try, or null if it never became an item.
 - `lastReturns(itemIds)` gives why each open item last went back, from the stored returns and the round on its route.
   A return is over once an approval asked for after it has been given.

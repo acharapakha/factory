@@ -19,7 +19,10 @@ export interface ReadinessScope {
   readonly allowedTeamIds: readonly string[];
 }
 
-const unconfirmed = (waiting: readonly string[] = []) => ok({ variant: "unconfirmed", waiting } as const);
+type BlockerReason = "not_readable" | "not_completed";
+
+const unconfirmed = (waiting: ReadonlyMap<string, BlockerReason> = new Map()) =>
+  ok({ variant: "unconfirmed", waiting } as const);
 
 /** Verify candidate scope and current completion before declaring a ticket with blockers ready. */
 export async function verifyCandidate(
@@ -41,7 +44,7 @@ export async function verifyCandidate(
   if (!result.ok) {
     if (result.error.kind === "not_found") {
       const missing = blockers.get(result.error.id);
-      return unconfirmed(missing ? [missing] : []);
+      return unconfirmed(missing ? new Map([[missing, "not_readable"]]) : undefined);
     }
     return err(result.error.kind);
   }
@@ -61,33 +64,32 @@ export async function verifyCandidate(
   )
     return unconfirmed();
 
-  let waiting: string[];
+  const waiting = new Map<string, BlockerReason>();
   if (reader.getBlockerStates && blockerIds.length) {
     const read = await reader.getBlockerStates(blockerIds);
     if (!read.ok) {
       if (read.error.kind === "not_found" || read.error.kind === "forbidden") {
         const missing = read.error.kind === "not_found" && blockers.get(read.error.id);
-        return unconfirmed(missing ? [missing] : [...blockers.values()]);
+        for (const key of missing ? [missing] : blockers.values()) waiting.set(key, "not_readable");
+        return unconfirmed(waiting);
       }
       return err(read.error.kind);
     }
     const states = new Map(read.value.map((state) => [state.id, state]));
     if (states.size !== read.value.length || read.value.some(({ id }) => !blockers.has(id)))
       return err("malformed_payload");
-    waiting = [...blockers].flatMap(([id, key]) => {
+    for (const [id, key] of blockers) {
       const state = states.get(id);
-      return state?.identifier === key && state.completed === true ? [] : [key];
-    });
+      if (state?.identifier !== key) waiting.set(key, "not_readable");
+      else if (state.completed !== true) waiting.set(key, "not_completed");
+    }
   } else {
-    waiting = [...blockers].flatMap(([id, key]) => {
+    for (const [id, key] of blockers) {
       const fact = issues.get(id);
-      return fact?.identifier === key &&
-        fact.sourceRevision &&
-        fact.category === "completed" &&
-        project.allowedTeamIds.includes(fact.teamId)
-        ? []
-        : [key];
-    });
+      if (fact?.identifier !== key || !fact.sourceRevision || !project.allowedTeamIds.includes(fact.teamId))
+        waiting.set(key, "not_readable");
+      else if (fact.category !== "completed") waiting.set(key, "not_completed");
+    }
   }
-  return waiting.length ? unconfirmed(waiting) : ok({ variant: "confirmed", issue, blockerIds } as const);
+  return waiting.size ? unconfirmed(waiting) : ok({ variant: "confirmed", issue, blockerIds } as const);
 }

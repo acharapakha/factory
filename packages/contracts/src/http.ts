@@ -22,6 +22,7 @@ import {
   type TakeoverDetails,
   TICKET_ENDED_TRIES_HEADER,
   TICKET_LABEL_REFUSALS_HEADER,
+  TICKET_READINESS_HEADER,
   TRACKER_STATUS_HEADER,
   type TrackerStatus,
   WORK_FOLDER_HEADER,
@@ -167,6 +168,7 @@ export interface CallOptions {
   readonly onSuggestionOwnCommits?: (commits: readonly (string | undefined)[]) => void;
   /** For getTicketQueue, receives the label refusal codes in ticket order when the server gives them. */
   readonly onTicketLabelRefusals?: (codes: string) => void;
+  readonly onTicketReadiness?: (codes: string) => void;
   /** For getTicketQueue, receives how the last try of each ticket ended, in ticket order. Not called by an older server. */
   readonly onTicketEndedTries?: (codes: string) => void;
   /** Milliseconds for this call. Defaults to 30 seconds per request or two minutes for the entire poll. */
@@ -457,6 +459,11 @@ export function transport({
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketLabelRefusals) {
       const codes = response.headers.get(TICKET_LABEL_REFUSALS_HEADER);
       if (codes && /^[-cd]{1,500}$/.test(codes)) call.onTicketLabelRefusals(codes);
+    }
+    if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketReadiness) {
+      const codes = response.headers.get(TICKET_READINESS_HEADER);
+      if (codes && codes.length <= 1999 && /^(?:[-ct]|[rnou][0-9]{2})(?:,(?:[-ct]|[rnou][0-9]{2})){0,499}$/.test(codes))
+        call.onTicketReadiness(codes);
     }
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketEndedTries) {
       const codes = response.headers.get(TICKET_ENDED_TRIES_HEADER);

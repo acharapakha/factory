@@ -26,7 +26,7 @@ import type { ObjectAuthorshipEvidence, QueueReader, WorkSource } from "@acharap
 import { readCandidates } from "./queue.ts";
 import { sameBlockers, verifyCandidate } from "./readiness.ts";
 
-export { readQueue, withQueueWork } from "./queue.ts";
+export { queueBody, readQueue, withQueueWork } from "./queue.ts";
 export {
   desired,
   observeTrackerUpdate,

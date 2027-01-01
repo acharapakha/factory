@@ -92,6 +92,7 @@ export function database(rows: Partial<Reads>): Reads {
     automaticPlaces: unexpected,
     openIntakes: unexpected,
     ticketsAtWork: unexpected,
+    blockerRefusals: unexpected,
     ...rows,
   };
 }

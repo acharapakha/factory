@@ -62,6 +62,16 @@ export {
 export { span, usageLines } from "./usage-text.ts";
 
 /** One character per ticket in the queue response, in list order. A dash means no refusal. */
+export const TICKET_READINESS_HEADER = "Factory-Ticket-Readiness";
+export const TICKET_READINESS_CODES = {
+  candidate_changed: "c",
+  tracker_unavailable: "t",
+  not_readable: "r",
+  not_completed: "n",
+  blocker_open: "o",
+  blocker_unknown: "u",
+} as const;
+
 export const TICKET_LABEL_REFUSALS_HEADER = "Factory-Ticket-Label-Refusals";
 
 /**

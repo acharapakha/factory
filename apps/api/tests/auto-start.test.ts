@@ -124,9 +124,21 @@ describe("auto start", () => {
       JSON.stringify({
         ready: false,
         dependsOn: [{ key: "OTHER-9", state: "unknown" }],
+        readiness: "r00",
       }),
     );
     expect(unreadable.events).not.toContain("submit EX-1");
+  });
+
+  it("does not show a tracker-closed blocker as ready when admission lacks stored confirmation", async () => {
+    const { events } = await run("stored-blocker");
+    expect(events).toContain(
+      JSON.stringify({
+        ready: false,
+        dependsOn: [{ key: "OTHER-9", state: "unknown" }],
+        readiness: "u00",
+      }),
+    );
   });
 
   // Why: the factory never writes into the folder, so the file of a delivered ticket still says that it is ready.

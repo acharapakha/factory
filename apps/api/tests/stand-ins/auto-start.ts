@@ -83,7 +83,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
     dependsOn: blocked ? [{ key: "EX-9", sourceId: "id-EX-9", state: "open" }] : [],
   });
   let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
-  const crossTeam = mode === "cross-team-blocker" || mode === "unreadable-blocker";
+  const crossTeam = mode === "cross-team-blocker" || mode === "unreadable-blocker" || mode === "stored-blocker";
   if (crossTeam)
     tickets = [{ ...queued("EX-1", 1), dependsOn: [{ key: "OTHER-9", sourceId: "id-OTHER-9", state: "closed" }] }];
   const retroMode = mode?.startsWith("retro") === true;
@@ -353,6 +353,8 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         reviews: async () => [],
         shipRecords: async () => [],
         ticketsAtWork: async () => ({ working: new Map(atWork.get(projectId)), takenOver: new Map() }),
+        blockerRefusals: async () =>
+          mode === "stored-blocker" ? new Map([["id-OTHER-9", "blocker_unknown"]]) : new Map(),
         // The first ticket's last try failed, the second's never became an item, and the third is at work.
         lastTryStates: async (_tracker: string, [first, second, third]: readonly string[]) =>
           mode === "machine-tickets"
@@ -531,7 +533,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         ...(crossTeam && {
           getBlockerStates: async () => ({
             ok: true,
-            value: mode === "cross-team-blocker" ? [{ id: "id-OTHER-9", identifier: "OTHER-9", completed: true }] : [],
+            value: mode === "unreadable-blocker" ? [] : [{ id: "id-OTHER-9", identifier: "OTHER-9", completed: true }],
           }),
         }),
         async getIssue(ref: Parameters<WorkSource["getIssue"]>[0]) {
@@ -584,12 +586,20 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
   }
 
   async function play(baseUrl: string) {
-    if (mode === "unreadable-blocker") {
+    if (mode === "unreadable-blocker" || mode === "stored-blocker") {
       const client = createClient({ baseUrl, token: "synthetic-owner", projectId: first });
-      const { answer } = await client.getTicketQueue({ refresh: "now" });
+      let readiness: string | undefined;
+      const { answer } = await client.getTicketQueue(
+        { refresh: "now" },
+        {
+          onTicketReadiness: (codes) => {
+            readiness = codes;
+          },
+        },
+      );
       const ticket = answer?.list.tickets[0];
-      record(JSON.stringify({ ready: ticket?.ready, dependsOn: ticket?.dependsOn }));
-      await minutes(1);
+      record(JSON.stringify({ ready: ticket?.ready, dependsOn: ticket?.dependsOn, readiness }));
+      if (mode === "unreadable-blocker") await minutes(1);
     } else if (queueLabels) {
       const response = await fetch(`${baseUrl}/v1/projects/${first}/tickets`, {
         headers: { Authorization: "Bearer synthetic-owner" },

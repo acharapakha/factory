@@ -46,7 +46,8 @@ The app supplies a project-scoped reader. The reader must refuse incomplete page
   A reader with a separate blocker lookup may confirm completion in another team of the same tracker.
   Other readers check the candidate and blockers together in a scoped read.
   A changed candidate revision, changed dependencies, unknown relations, inaccessible tickets and unconfirmed completion make selection try the next candidate.
-  The queue shows an unconfirmed dependency by key with state `unknown`.
+  The queue retains an unconfirmed dependency's reason for display and keeps candidate verification failures separate from dependency states.
+  Its local overlay uses admission's stored refusals for tracker-closed dependencies.
   If none is left after that, the reason is `candidate_unconfirmed`.
   With no ready ticket left to verify, the reason is `no_eligible_candidate`.
   A ready answer carries the ticket identity, revision, blocker IDs, kind of work and try-one plan.

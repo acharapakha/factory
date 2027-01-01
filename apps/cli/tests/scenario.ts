@@ -1014,7 +1014,7 @@ export function terminalServer(
   scenario: string,
   report?: object | null,
   timing?: object | "lost" | null,
-  queue?: { body: object; refusalCodes: string },
+  queue?: { body: object; refusalCodes: string; readinessCodes?: string },
 ) {
   const talk = scenario.startsWith("talk-");
   const delegated = scenario.startsWith("delegated-takeover");
@@ -1098,6 +1098,8 @@ export function terminalServer(
       return send(problem("POLICY_STORE_UNAVAILABLE", 503), 503);
     if (name === "GetTicketQueue" && queue?.refusalCodes)
       res.setHeader("Factory-Ticket-Label-Refusals", queue.refusalCodes);
+    if (name === "GetTicketQueue" && queue?.readinessCodes)
+      res.setHeader("Factory-Ticket-Readiness", queue.readinessCodes);
     if (name === "AnswerSuggestion" && scenario === "suggestions-refused")
       return send(
         {
