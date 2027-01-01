@@ -1543,6 +1543,12 @@
       "major": 1,
       "digest": "sha256:23062bc6ab9e7f19b0fd974ab37c365e10fb3c281eb216ac39e962a616413e3a"
     },
+    "urn:factory:projects:EnvironmentBuildStatus:1": {
+      "family": "projects",
+      "name": "EnvironmentBuildStatus",
+      "major": 1,
+      "digest": "sha256:8907a160aa8433f5d438c7524c657f5bb128984b45ec475f52717f14fca099ab"
+    },
     "urn:factory:projects:InstanceProjectState:1": {
       "family": "projects",
       "name": "InstanceProjectState",
@@ -1553,7 +1559,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:9971b478758498481a04e72c5e2a9c673a5c7b909e835460fa306eb636b907ee"
+      "digest": "sha256:0e8107b81abb45c3b3ab01ce0554f0e14b22b2466e7391466f0fc5ce1df0f6ed"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -8544,7 +8550,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:9971b478758498481a04e72c5e2a9c673a5c7b909e835460fa306eb636b907ee"
+      "outputDigest": "sha256:0e8107b81abb45c3b3ab01ce0554f0e14b22b2466e7391466f0fc5ce1df0f6ed"
     },
     {
       "operationId": "ListLeases",

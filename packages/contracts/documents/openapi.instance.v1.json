@@ -2401,6 +2401,26 @@
           "initialSettingsRef": { "$ref": "#/components/schemas/Id_v1" }
         }
       },
+      "EnvironmentBuildStatus_v1": {
+        "title": "EnvironmentBuildStatus",
+        "description": "The build of the saved project environment. A failed build blocks new tickets.",
+        "type": "object",
+        "x-factory-open": true,
+        "required": ["state", "since"],
+        "properties": {
+          "state": {
+            "type": "string",
+            "x-factory-open": true,
+            "x-extensible-enum": ["not_built", "building", "built", "failed"]
+          },
+          "since": { "$ref": "#/components/schemas/Instant_v1" },
+          "untrustedOutput": {
+            "description": "Checked failure details, including the failing Docker step and the output tail when available. Display as untrusted text.",
+            "type": "string",
+            "maxLength": 16000
+          }
+        }
+      },
       "InstanceProjectState_v1": {
         "title": "InstanceProjectState",
         "description": "Current state of a project or a request to add it.",
@@ -2633,6 +2653,7 @@
                   "description": "The owner's environment as JSON text, null when unset. Absent when unavailable.",
                   "type": "string"
                 },
+                "environmentBuild": { "$ref": "#/components/schemas/EnvironmentBuildStatus_v1" },
                 "proposedDevcontainer": {
                   "description": "A file on the target branch that the owner can select explicitly.",
                   "type": "string",

@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
@@ -147,6 +148,24 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       outside ? outside.codeHost(place) : repository.openCodeHost(checkLogs(scanner.value, config.accountFile));
     const host = openHost();
     closing.push(async () => host.dispose?.());
+    const root = join(dataRoot, projectId, "host");
+    const path = repositoryPath(dataRoot, projectId, repoId);
+    async function fetchSource() {
+      stop.signal.throwIfAborted();
+      // The mirror checks read access itself. Reopen the login even after a successful check.
+      const source = openHost();
+      using _cancel = addAbortListener(stop.signal, () => {
+        void source.dispose?.().catch(() => {});
+      });
+      return source.mirrorRepository({ repo: place.repo, branch: baseRef, path }).finally(() => source.dispose?.());
+    }
+    let fetching: ReturnType<typeof fetchSource> | undefined;
+    function refreshSource() {
+      fetching ??= fetchSource().finally(() => {
+        fetching = undefined;
+      });
+      return fetching;
+    }
     const packs = await loadPacks();
     await loadOwnWorkTypes(ownRoot, packs, whyOwnWorkTypeCannotRun, report);
     const activities = controlActivities({
@@ -177,17 +196,11 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
           throw error;
         }),
       async updateSource(itemId?: string) {
-        const path = repositoryPath(dataRoot, projectId, repoId);
-        // The mirror checks read access itself. Reopen the login even after a successful check.
-        const source = openHost();
-        const copied = await source
-          .mirrorRepository({ repo: place.repo, branch: baseRef, path })
-          .finally(() => source.dispose?.());
+        const copied = await refreshSource();
         if (copied.ok) {
           const target = { repository: repoId, baseRevision: copied.value.revision };
           // Only intake supplies an item. A later round or join may fetch a different target.
           if (!itemId || !config.environment) return ok(target);
-          const root = join(dataRoot, projectId, "host");
           const ready = await requestEnvironment(root, { itemId, ...target }).catch(() => undefined);
           if (ready) return ok(target);
           report(
@@ -213,7 +226,24 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
     closing.push(disconnect);
     const publish = () => serveBuild(buildId, stop.signal);
     await runControl(config, registrations, publish, async () => {
-      const root = join(dataRoot, projectId, "host");
+      const { signal } = stop;
+      const checkEnvironment = async () => {
+        while (!signal.aborted) {
+          try {
+            const copied = await refreshSource();
+            if (copied.ok && !signal.aborted) {
+              await requestEnvironment(root, { repository: repoId, baseRevision: copied.value.revision }, signal);
+            } else if (!signal.aborted) report("Could not fetch the target for the project environment. Will retry.");
+          } catch {
+            if (!signal.aborted) report("Could not request the project environment check. Will retry.");
+          }
+          await delay(60_000, undefined, { signal }).catch(() => {});
+        }
+      };
+      if (config.environment) {
+        const checking = checkEnvironment();
+        closing.push(() => checking);
+      }
       const canAbandon = canAbandonTurn.bind(null, root);
       const progress = { reported: new Set<string>() };
       const relay = runRelay({
@@ -230,7 +260,6 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
       });
       closing.push(() => relay.catch(() => {}));
       const sink = outboxSink(client);
-      const { signal } = stop;
       const lookAtWaiting = waitingTickets(context, sink, signal, report);
       const agents = reconcileAgents(context, root, sink.inspect, lookAtWaiting, signal, report);
       closing.push(() => agents);

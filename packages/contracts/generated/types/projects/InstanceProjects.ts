@@ -1,6 +1,7 @@
 import type { Id } from "../common/Id.ts";
 import type { Instant } from "../common/Instant.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
+import type { EnvironmentBuildStatus } from "../projects/EnvironmentBuildStatus.ts";
 import type { InstanceProjectState } from "../projects/InstanceProjectState.ts";
 import type { ProjectName } from "../projects/ProjectName.ts";
 import type { ProjectNetworkHosts } from "../projects/ProjectNetworkHosts.ts";
@@ -142,6 +143,7 @@ export interface InstanceProjects {
      * The owner's environment as JSON text, null when unset. Absent when unavailable.
      */
     environment?: string;
+    environmentBuild?: EnvironmentBuildStatus;
     /**
      * A file on the target branch that the owner can select explicitly.
      */

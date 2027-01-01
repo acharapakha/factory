@@ -47,7 +47,9 @@ Owns host-runner process startup, the check of its environment, and binding host
   It uses the projects host entry for validation and proposals.
   Before admission it builds from the fetched target and keeps a private image pin by item for every session and reproduction.
   For a failed build it checks the step, last lines and any advice about unlisted hosts before logging or keeping them for the ticket.
-  With `environment.tools` and no matching approval, the first start asks a host model without tools, builds the proposed instructions and refuses admission.
+  For a saved project environment, the runner checks the target commit fetched by the worker.
+  A new ticket can share that check for the same commit, and a failed commit blocks admission without changing existing pins.
+  With `environment.tools` and no matching approval, the runner asks a host model without tools, builds the proposed instructions and requires approval before admitting new tickets.
   The build uses `command -v` for names supplied by the model and for project commands, including absolute paths but skipping checkout-relative paths.
   The proposal lists the programs found and asks the owner to read the lines before approving because the lookup checks neither versions nor completeness.
   Each of up to three attempts uses the same isolated build network and scans model inputs and outputs.

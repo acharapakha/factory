@@ -4,7 +4,9 @@ import {
   type DockerCommand,
   type dockerRuntime,
 } from "@acharapakha/factory-connectors/container-docker";
+import { branchRevision } from "@acharapakha/factory-connectors/workspace-clone";
 import type { contentReaders } from "@acharapakha/factory-features/messaging/activities/host";
+import { environmentRevision } from "@acharapakha/factory-features/projects/activities/host";
 import {
   Refusal,
   type SessionHostOptions,
@@ -12,7 +14,7 @@ import {
   ticketEnvironment,
 } from "@acharapakha/factory-features/session/activities/host";
 import { type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
-import { currentTools, isHostName } from "./network.ts";
+import { isHostName, savedEnvironment } from "./network.ts";
 import type { HostSettings } from "./runner.ts";
 import { projectSetup } from "./setup.ts";
 
@@ -88,7 +90,34 @@ export function projectImages(
     async serve(host: SessionHostOptions, scanner: Scanner, key: string, opening: AsyncDisposableStack) {
       // Setup works out the lines of an image.
       const setup = onMachine ? undefined : await projectSetup(host, settings.environment);
-      if (!settings.environment) return;
+      const file = settings.proxy?.projectFile;
+      const readSaved = () => (file ? savedEnvironment(file, host.projectId) : undefined);
+      const saved = await readSaved()?.catch(() => undefined);
+      const repository = saved?.repository;
+      const revision = repository && environmentRevision(settings.environment, repository.repoId, repository.baseRef);
+      const check =
+        repository && revision && saved.revision === revision
+          ? {
+              revision,
+              current: async () => (await readSaved()?.catch(() => undefined))?.revision === revision,
+              async target(signal: AbortSignal) {
+                const { path } = await host.repository(repository.repoId);
+                return {
+                  repository: repository.repoId,
+                  baseRevision: await branchRevision(path, repository.baseRef, signal),
+                };
+              },
+            }
+          : undefined;
+      if (file && !check) {
+        report("Could not match the saved project environment. Check the project file and restart the project.");
+        if (settings.environment) opening.use(await serveEnvironments(host, false));
+        return;
+      }
+      if (!settings.environment) {
+        if (check) opening.use(await serveEnvironments(host, "", undefined, check));
+        return;
+      }
       const { commands, tools, run: _, readable: _named, ...choice } = settings.environment;
       async function clean(text: string, ...tokens: string[]) {
         const bytes = Buffer.from(text);
@@ -103,7 +132,7 @@ export function projectImages(
       const text = [tools, ...Object.values(choice), ...Object.values(commands ?? {})].filter(Boolean).join("\n");
       if (text && !(await clean(text).catch(() => false))) {
         report("Take the secret out of the environment block of the project file and restart the runner.");
-        opening.use(await serveEnvironments(host, false));
+        opening.use(await serveEnvironments(host, false, undefined, check));
         return;
       }
       commandsChecked = true;
@@ -111,66 +140,66 @@ export function projectImages(
       const brief = lines.length ? ["The project file gives these commands.", ...lines].join("\n") : "";
       if (onMachine) {
         advice = brief;
-        opening.use(await serveEnvironments(host, brief, "no-image"));
+        opening.use(await serveEnvironments(host, brief, "no-image", check));
         return;
       }
       if (!setup && !Object.keys(choice).length) {
-        opening.use(await serveEnvironments(host, brief));
+        opening.use(await serveEnvironments(host, brief, undefined, check));
         return;
       }
-      if (!host.proxy || !("containerId" in host.proxy))
-        throw new Error("Set up the sandbox proxy to build a project environment.");
       opening.use(
-        await serveEnvironments(host, brief, async ({ hosts, ...input }) => {
-          const file = settings.proxy?.projectFile;
-          if (file && !(await currentTools(file, host.projectId, tools).catch(() => false)))
-            return {
-              failure: "Check environment.tools in the project file and restart the project before starting a ticket.",
-            };
-          // Scan before clipping and again after stripping controls and deriving any advice.
-          const token = new URL(input.network.env.HTTPS_PROXY).username;
-          const safe = (text: string) => clean(text, token).catch(() => false);
-          async function log(messages: string[], advice: string[] = []) {
-            const raw = messages.join("\n");
-            const output = [...advice, ...messages.map(bounded)].join("\n");
-            if (!(await safe(raw)) || (output !== raw && !(await safe(output)))) {
-              const withheld = "Project build output withheld by the secret check.";
-              host.progress(withheld);
-              return withheld;
+        await serveEnvironments(
+          host,
+          brief,
+          async ({ hosts, ...input }) => {
+            // Scan before clipping and again after stripping controls and deriving any advice.
+            const token = new URL(input.network.env.HTTPS_PROXY).username;
+            const safe = (text: string) => clean(text, token).catch(() => false);
+            async function log(messages: string[], advice: string[] = []) {
+              const raw = messages.join("\n");
+              const output = [...advice, ...messages.map(bounded)].join("\n");
+              if (!(await safe(raw)) || (output !== raw && !(await safe(output)))) {
+                const withheld = "Project build output withheld by the secret check.";
+                host.progress(withheld);
+                return withheld;
+              }
+              host.progress(`Project build output ${JSON.stringify(output)}`);
+              return output;
             }
-            host.progress(`Project build output ${JSON.stringify(output)}`);
-            return output;
-          }
-          async function build(instructions: string | undefined, signal: AbortSignal) {
-            const result = await buildEnvironment(
-              {
-                ...input,
-                signal,
-                choice: instructions === undefined ? choice : { ...choice, instructions },
-                base: settings.image,
-                cache: join(root, "images"),
-                host: {
-                  DOCKER_HOST: `unix://${settings.dockerSocket}`,
-                  ...(process.env.PATH && { PATH: process.env.PATH }),
+            async function build(instructions: string | undefined, signal: AbortSignal) {
+              const result = await buildEnvironment(
+                {
+                  ...input,
+                  signal,
+                  choice: instructions === undefined ? choice : { ...choice, instructions },
+                  base: settings.image,
+                  cache: join(root, "images"),
+                  host: {
+                    DOCKER_HOST: `unix://${settings.dockerSocket}`,
+                    ...(process.env.PATH && { PATH: process.env.PATH }),
+                  },
                 },
-              },
-              docker,
-            );
-            if ("image" in result) {
-              if (result.notes.length) await log(result.notes);
-              return result.image;
+                docker,
+              );
+              if ("image" in result) {
+                if (result.notes.length) await log(result.notes);
+                return result.image;
+              }
+              // Cleanup notes can name private cache paths. Keep those local.
+              const output = result.lines.filter((line) => !line.startsWith("Remove leftover "));
+              const local = result.lines.filter((line) => line.startsWith("Remove leftover "));
+              if (local.length) await log(local);
+              const step = output.findLastIndex((line) => /^Step \d+\/\d+ : /.test(line));
+              const advice = step < 0 || hosts === "any" ? [] : hostAdvice(output.slice(step), hosts);
+              if (step >= 0) output[step] = `Failed step — ${output[step]}`;
+              return { failure: await log([result.sentence, ...output], advice) };
             }
-            // Cleanup notes can name private cache paths. Keep those local.
-            const output = result.lines.filter((line) => !line.startsWith("Remove leftover "));
-            const local = result.lines.filter((line) => line.startsWith("Remove leftover "));
-            if (local.length) await log(local);
-            const step = output.findLastIndex((line) => /^Step \d+\/\d+ : /.test(line));
-            const advice = step < 0 || hosts === "any" ? [] : hostAdvice(output.slice(step), hosts);
-            if (step >= 0) output[step] = `Failed step — ${output[step]}`;
-            return { failure: await log([result.sentence, ...output], advice) };
-          }
-          return setup ? setup({ signal: input.signal, safe, build }) : build(choice.instructions, input.signal);
-        }),
+            return setup
+              ? setup({ signal: input.signal, safe, build, recheck: Boolean(check) })
+              : build(choice.instructions, input.signal);
+          },
+          check,
+        ),
       );
     },
   };

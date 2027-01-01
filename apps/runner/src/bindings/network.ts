@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { ProjectId } from "@acharapakha/factory-contracts";
-import { npmRegistryOf } from "@acharapakha/factory-features/projects/activities/host";
+import { environmentOfFile, npmRegistryOf } from "@acharapakha/factory-features/projects/activities/host";
 import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 import type { HostSettings } from "./runner.ts";
 
@@ -35,18 +35,21 @@ async function ownerFile(path: string, projectId: string) {
     const doc = parseDocument(text, { prettyErrors: false, stringKeys: true });
     if (doc.errors.length || doc.warnings.length || !isMap(doc.contents) || doc.get("projectId") !== projectId)
       throw invalid;
-    return doc;
+    return { doc, text };
   } catch {
     throw invalid;
   }
 }
 
-export async function currentTools(path: string, projectId: string, tools: string | undefined) {
-  const doc = await ownerFile(path, projectId);
-  return doc.getIn(["environment", "tools"]) === tools;
+export async function savedEnvironment(path: string, projectId: string) {
+  const { text } = await ownerFile(path, projectId);
+  return environmentOfFile(text, projectId);
 }
 
-function hostsOf(doc: Awaited<ReturnType<typeof ownerFile>>, fallback: readonly string[]): readonly string[] | "any" {
+function hostsOf(
+  doc: Awaited<ReturnType<typeof ownerFile>>["doc"],
+  fallback: readonly string[],
+): readonly string[] | "any" {
   if (doc.has("internet")) {
     const internet = doc.get("internet", true);
     if (!isScalar(internet) || internet.tag || internet.anchor) throw invalid;
@@ -67,7 +70,7 @@ function hostsOf(doc: Awaited<ReturnType<typeof ownerFile>>, fallback: readonly 
 export async function sandboxNetwork(proxy: HostSettings["proxy"], projectId: ProjectId) {
   const path = proxy?.projectFile;
   if (!proxy || !path) return { hosts: proxy?.hosts ?? [] };
-  const doc = await ownerFile(path, projectId);
+  const { doc } = await ownerFile(path, projectId);
   const hosts = hostsOf(doc, proxy.hosts);
   if (!doc.has("npmRegistry")) return { hosts };
   const registry = doc.get("npmRegistry", true);

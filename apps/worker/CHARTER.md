@@ -80,6 +80,9 @@ For any other wait that is over, status offers the owner the cancel.
 A pending report can wake the desk, and a withdrawal can wake a delivery under that approval.
 The look leaves workflow timers and external writes to their existing owners.
 
+For projects with a saved environment, the worker refreshes the target at startup and once a minute after each check finishes.
+It asks the runner to check the fetched commit without creating a ticket.
+
 The worker refreshes the target on entry to a new round and finds the item's last finished change, including a recorded join.
 It supplies the finished writer commit separately for the comparison between rounds.
 The writer receives an eligible diff with its labels and any verified, scanned objection to the same change.

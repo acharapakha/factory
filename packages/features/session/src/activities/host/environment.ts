@@ -3,7 +3,11 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { validateItemId } from "@acharapakha/factory-contracts";
+import {
+  type EnvironmentBuildStatus,
+  validateEnvironmentBuildStatus,
+  validateItemId,
+} from "@acharapakha/factory-contracts";
 import lifecycle from "../../../environment.machine.json" with { type: "json" };
 import type { SandboxHosts, SessionHostOptions } from "./bindings.ts";
 import { hash, privateParent, Refusal, read, replace, requireHost, take } from "./private.ts";
@@ -16,8 +20,10 @@ function transition(phase: Phase, event: "reuse" | "build" | "pin" | "fail"): Ph
   throw new Error(`${phase} does not accept ${event}`);
 }
 
-type Target = { itemId: string; repository: string; baseRevision: string };
-type Pin = Target & { image: string; brief: string };
+type BuildTarget = { repository: string; baseRevision: string };
+type Target = BuildTarget & { itemId?: string };
+type Pin = BuildTarget & { itemId: string; image: string; brief: string };
+type BuildRefusal = { failure: string; proposed?: true };
 type Build = (input: {
   repository: string;
   hosts: SandboxHosts;
@@ -26,20 +32,53 @@ type Build = (input: {
     env: Record<"HTTP_PROXY" | "HTTPS_PROXY" | "http_proxy" | "https_proxy" | "NO_PROXY", string>;
   };
   signal: AbortSignal;
-}) => Promise<string | { failure: string } | undefined>;
+}) => Promise<string | BuildRefusal | undefined>;
+
+type SavedEnvironment = {
+  revision: string;
+  current(): Promise<boolean>;
+  target(signal: AbortSignal): Promise<BuildTarget>;
+};
+
+export const environmentBuildFile = "environment-build.json";
+const outputLimit = 16000;
+
+export function parseEnvironmentBuild(raw: string, revision: string) {
+  const record: unknown = JSON.parse(raw);
+  if (
+    !record ||
+    typeof record !== "object" ||
+    !("revision" in record) ||
+    record.revision !== revision ||
+    !("status" in record) ||
+    !validateEnvironmentBuildStatus(record.status)
+  )
+    return;
+  const { state, since, untrustedOutput } = record.status;
+  const baseRevision = "baseRevision" in record ? record.baseRevision : undefined;
+  if (baseRevision !== undefined && !commitId(baseRevision)) return;
+  const status: EnvironmentBuildStatus = {
+    state,
+    since,
+    ...(state === "failed" && untrustedOutput !== undefined && { untrustedOutput }),
+  };
+  return { baseRevision, status };
+}
+
+function commitId(value: unknown): value is string {
+  return typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+}
 
 function target(value: unknown): value is Target {
   return (
     !!value &&
     typeof value === "object" &&
-    "itemId" in value &&
-    validateItemId(value.itemId) &&
+    (!("itemId" in value) || validateItemId(value.itemId)) &&
     "repository" in value &&
     typeof value.repository === "string" &&
     /^[A-Za-z0-9][\w.-]{0,127}$/.test(value.repository) &&
     "baseRevision" in value &&
-    typeof value.baseRevision === "string" &&
-    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.baseRevision)
+    commitId(value.baseRevision)
   );
 }
 const imageRef = /^[\w][\w./:-]*@sha256:[a-f0-9]{64}$/;
@@ -70,7 +109,7 @@ export async function ticketEnvironment(root: string, itemId: string) {
 
 async function buildImage(
   host: SessionHostOptions,
-  { repository, baseRevision }: Target,
+  { repository, baseRevision }: BuildTarget,
   build: Build,
   signal: AbortSignal,
 ) {
@@ -119,10 +158,11 @@ async function line(socket: Socket) {
 }
 
 /** Only an explicit refusal returns false. A missing or broken connection gives no answer. */
-export async function requestEnvironment(root: string, request: Target) {
+export async function requestEnvironment(root: string, request: Target, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const socketPath = await read(address(root));
   if (!socketPath) return;
-  const socket = connect(socketPath);
+  const socket = connect({ path: socketPath, signal });
   socket.setTimeout(26 * 60_000, () => socket.destroy());
   try {
     socket.write(`${JSON.stringify(request)}\n`);
@@ -137,7 +177,12 @@ export async function requestEnvironment(root: string, request: Target) {
  * Only the local control worker can ask for a build. It never supplies a path, proxy grant or image.
  * With `"no-image"`, for work that runs in no image, a new item is answered without a pin.
  */
-export async function serveEnvironments(host: SessionHostOptions, brief: string | false, build?: Build | "no-image") {
+export async function serveEnvironments(
+  host: SessionHostOptions,
+  brief: string | false,
+  build?: Build | "no-image",
+  saved?: SavedEnvironment,
+) {
   const { root } = host;
   await privateParent(root);
   // A full project path can exceed the platform's Unix socket path limit.
@@ -148,6 +193,93 @@ export async function serveEnvironments(host: SessionHostOptions, brief: string 
   const stop = new AbortController();
   const pending = new Set<Promise<void>>();
   const busy = new Set<string>();
+  const dockerBuild = typeof build === "function" ? build : undefined;
+  const publishBuild = (state: EnvironmentBuildStatus["state"], baseRevision?: string, untrustedOutput?: string) =>
+    replace(
+      join(root, environmentBuildFile),
+      JSON.stringify({
+        revision: saved?.revision,
+        baseRevision,
+        status: { state, since: new Date().toISOString(), ...(untrustedOutput && { untrustedOutput }) },
+      }),
+    );
+  async function checkSaved(input?: BuildTarget): Promise<string | BuildRefusal> {
+    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(25 * 60_000)]);
+    const { baseRevision } = input ?? {};
+    const failed =
+      "Could not build the saved environment. Check the target mirror, proxy and Docker, then restart the project.";
+    await publishBuild("building", baseRevision);
+    let result: string | BuildRefusal | undefined;
+    try {
+      if (brief === false)
+        result = { failure: "Remove the secret from the project environment and restart the project." };
+      else if (dockerBuild && input) result = await buildImage(host, input, dockerBuild, signal);
+      else result = host.image;
+      signal.throwIfAborted();
+      if (typeof result === "string" && !imageRef.test(result)) result = undefined;
+    } catch {
+      result = undefined;
+    }
+    if (stop.signal.aborted) {
+      await publishBuild("not_built", baseRevision);
+      return { failure: failed };
+    }
+    if (typeof result === "string" || result?.proposed) {
+      await publishBuild("built", baseRevision);
+      return result;
+    }
+    const failure = result?.failure || failed;
+    await publishBuild("failed", baseRevision, failure.length <= outputLimit ? failure : failed);
+    return { failure };
+  }
+  let last: { baseRevision: string; result: ReturnType<typeof checkSaved> } | undefined;
+  let building: ReturnType<typeof checkSaved> | undefined;
+  async function imageForSaved(input: Target, signal: AbortSignal): Promise<string | BuildRefusal> {
+    requireHost(saved && (await saved.current()), "environment_target_changed");
+    if (!dockerBuild) {
+      requireHost(initial, "environment_unavailable");
+      return initial;
+    }
+    const changed = { failure: "The target branch moved during the environment check. Start the ticket again." };
+    for (;;) {
+      signal.throwIfAborted();
+      const target = await saved.target(signal);
+      if (target.repository !== input.repository || target.baseRevision !== input.baseRevision) return changed;
+      const previous = last;
+      if (previous?.baseRevision === input.baseRevision) {
+        const image = await previous.result;
+        // A ticket can rebuild an image removed from the local cache.
+        if (!input.itemId || typeof image !== "string" || (await host.containers.inspectImage(image)).ok) return image;
+        if (last !== previous) continue;
+        last = undefined;
+      }
+      if (building) {
+        if (input.itemId)
+          return {
+            failure:
+              "Another target commit is still building. Check the project build status, then start the ticket again.",
+          };
+        await building;
+        continue;
+      }
+      signal.throwIfAborted();
+      const result = recordedBuild(input).finally(() => {
+        building = undefined;
+      });
+      building = result;
+      last = { baseRevision: input.baseRevision, result };
+      return result;
+    }
+  }
+
+  function recordedBuild(input?: BuildTarget) {
+    return checkSaved(input).catch(() => {
+      const failure = "Could not record the environment build. Check the runner’s data folder and restart the project.";
+      host.progress(failure);
+      return { failure };
+    });
+  }
+  let initial: ReturnType<typeof checkSaved> | undefined;
   async function handle(socket: Socket) {
     const cancelled = new AbortController();
     socket.on("error", () => cancelled.abort());
@@ -157,27 +289,42 @@ export async function serveEnvironments(host: SessionHostOptions, brief: string 
     const input: unknown = JSON.parse(await line(socket));
     requireHost(target(input), "invalid_environment_request");
     const { itemId, repository, baseRevision } = input;
+    if (itemId === undefined) {
+      const result = await imageForSaved(input, signal);
+      socket.end(typeof result === "string" || result.proposed ? "ready\n" : "refused\n");
+      return;
+    }
     requireHost(!busy.has(itemId), "environment_busy");
     busy.add(itemId);
     let phase: Phase = "requested";
     try {
       await rm(failurePath(root, itemId), { force: true });
-      requireHost(brief !== false, "environment_refused");
       const pin = await ticketEnvironment(root, itemId);
       if (pin) {
         requireHost(pin.repository === repository && pin.baseRevision === baseRevision, "environment_target_changed");
         phase = transition(phase, "reuse");
-      } else if (build === "no-image") {
-        phase = transition(phase, "reuse");
       } else {
+        if (build === "no-image" && !saved) {
+          socket.end("ready\n");
+          return;
+        }
         phase = transition(phase, "build");
-        const image = build ? await buildImage(host, input, build, signal) : host.image;
+        const image = saved
+          ? await imageForSaved(input, signal)
+          : dockerBuild
+            ? await buildImage(host, input, dockerBuild, signal)
+            : host.image;
         if (typeof image === "object") {
           await replace(failurePath(root, itemId), image.failure);
           throw new Refusal("environment_build_failed");
         }
-        requireHost(image && imageRef.test(image), "environment_build_failed");
+        requireHost(brief !== false && image && imageRef.test(image), "environment_build_failed");
+        if (saved) requireHost(await saved.current(), "environment_target_changed");
         signal.throwIfAborted();
+        if (build === "no-image") {
+          socket.end("ready\n");
+          return;
+        }
         await replace(
           path(root, itemId),
           JSON.stringify({ itemId, repository, baseRevision, image, brief } satisfies Pin),
@@ -212,9 +359,17 @@ export async function serveEnvironments(host: SessionHostOptions, brief: string 
   lifetime.defer(async () => {
     server.close();
     stop.abort();
+    await initial;
     await Promise.allSettled(pending);
     await rm(address(root), { force: true });
   });
+  if (saved) {
+    if (dockerBuild) {
+      await publishBuild("not_built").catch(() =>
+        host.progress("Could not clear the environment build status. Check the runner’s data folder."),
+      );
+    } else initial = recordedBuild();
+  }
   await replace(address(root), socketPath);
   return lifetime.move();
 }

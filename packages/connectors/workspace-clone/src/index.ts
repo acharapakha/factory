@@ -193,6 +193,18 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions, execute: Exe
   };
 }
 
+/** Read the installed target without fetching or checking out repository code. */
+export async function branchRevision(repository: string, branch: string, signal?: AbortSignal, execute: Execute = run) {
+  const { stdout } = await execute(
+    "git",
+    [...settings, "-C", repository, "rev-parse", "--verify", "--end-of-options", `refs/heads/${branch}^{commit}`],
+    { env, timeout: 2000, maxBuffer: 4096, signal },
+  );
+  const revision = stdout.trim();
+  if (!REVISION.test(revision)) throw new Error("Cannot read the target revision.");
+  return revision;
+}
+
 /** The host keeps a bare copy. Inspect only regular files in its target tree, without checking out untrusted code. */
 export async function branchDevcontainer(repository: string, branch: string, execute: Execute = run) {
   const paths = [".devcontainer/devcontainer.json", ".devcontainer.json"] as const;

@@ -180,6 +180,7 @@ properties:
         environment:
           description: The owner's environment as JSON text, null when unset. Absent when unavailable.
           type: string
+        environmentBuild: { $ref: "urn:factory:projects:EnvironmentBuildStatus:1" }
         proposedDevcontainer:
           description: A file on the target branch that the owner can select explicitly.
           type: string

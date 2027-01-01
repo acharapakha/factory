@@ -1,8 +1,8 @@
 // The projects of the installation, and the owner's way to ask for one more. The launcher carries a request out.
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { branchDevcontainer } from "@acharapakha/factory-connectors/workspace-clone";
+import { branchDevcontainer, branchRevision } from "@acharapakha/factory-connectors/workspace-clone";
 import {
   type ActorRef,
   type ClientPrincipal,
@@ -21,6 +21,7 @@ import {
   repositoryPath,
   ticketSettingsOfFile,
 } from "@acharapakha/factory-features/projects/api";
+import { environmentBuildFile, parseEnvironmentBuild } from "@acharapakha/factory-features/session/activities/host";
 import {
   acceptCommandAfter,
   declineCommand,
@@ -583,13 +584,19 @@ export function instanceProjects({
       }
       // The launcher keeps the legacy file alongside projects/ and project-requests/.
       let text: string | undefined;
+      let savedAt: string | undefined;
       let next: ReturnType<typeof ticketSettingsOfFile>;
       if (folder) {
         const home = dirname(folder);
         try {
-          const legacy =
-            project.name === "factory" ? readPrivateText(join(home, "project.yaml"), 65536, "legacy") : undefined;
-          text = legacy ?? readPrivateText(join(home, "projects", `${project.name}.yaml`), 65536, "named");
+          const legacyPath = join(home, "project.yaml");
+          const namedPath = join(home, "projects", `${project.name}.yaml`);
+          const legacy = project.name === "factory" ? readPrivateText(legacyPath, 65536, "legacy") : undefined;
+          text = legacy ?? readPrivateText(namedPath, 65536, "named");
+          if (text)
+            savedAt = lstatSync(legacy === undefined ? namedPath : legacyPath, {
+              throwIfNoEntry: false,
+            })?.mtime.toISOString();
           if (text && setup && !setup.failedStep) next = ticketSettingsOfFile(text, projectId);
         } catch {
           console.error(`Could not read the file of project ${projectId}.`);
@@ -623,7 +630,31 @@ export function instanceProjects({
         if (!text) continue;
         const file = environmentOfFile(text, projectId);
         if (!file) continue;
-        const { environment, repository } = file;
+        const { environment, repository, revision } = file;
+        if (data && savedAt && revision) {
+          const statusPath = join(data, projectId, "host", environmentBuildFile);
+          let status: Row["environmentBuild"];
+          try {
+            const raw = readPrivateText(statusPath, 128 * 1024);
+            const record = raw && parseEnvironmentBuild(raw, revision);
+            if (record && repository) {
+              const mirror = repositoryPath(data, projectId, repository.repoId);
+              if (
+                !record.baseRevision ||
+                record.baseRevision ===
+                  (await branchRevision(mirror, repository.baseRef, undefined, tree).catch(() => undefined))
+              )
+                status = record.status;
+            }
+          } catch {
+            console.error(`Could not read the environment build status of project ${projectId}.`);
+          }
+          if (status?.state === "building" && (project.state === "down" || project.state === "paused"))
+            status = undefined;
+          if (status?.untrustedOutput !== undefined && !(await clean?.(status.untrustedOutput)))
+            delete status.untrustedOutput;
+          project.environmentBuild = status ?? { state: "not_built", since: savedAt };
+        }
         if (environment) {
           if (await clean?.(environment)) {
             project.environment = JSON.stringify(environment);

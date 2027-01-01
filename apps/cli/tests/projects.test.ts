@@ -220,6 +220,21 @@ describe("projects", () => {
     expect(owner.sent).toHaveLength(0);
   });
 
+  it("shows a failed saved build and quotes its output", async () => {
+    const environmentBuild = {
+      state: "failed",
+      since,
+      untrustedOutput: "Failed step — RUN false\nExited with status 1.",
+    } as const;
+    const owner = await api([], { listed: [{ projectId, state: "ready", environmentBuild }] });
+    const output = (await owner.run("project", "list")).stdout;
+    expect(output).toContain(`Environment build: failed since ${since}.`);
+    expect(output).toContain("New tickets cannot start on this revision.");
+    expect(output).toContain('"Failed step — RUN false"\n  "Exited with status 1."');
+    const json = JSON.parse((await owner.run("project", "list", "--json")).stdout);
+    expect(json.projects[0].environmentBuild).toEqual(environmentBuild);
+  });
+
   // Why: "its next start tries again" would send the owner away from the one thing that they have to put right.
   it("the list says why a project's programs don't run", async () => {
     const downReason = "They ended again and again, so the factory stopped trying: worker ended";

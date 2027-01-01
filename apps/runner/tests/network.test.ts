@@ -3,7 +3,7 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateProjectId } from "@acharapakha/factory-contracts";
-import { currentTools, sandboxNetwork } from "../src/bindings/network.ts";
+import { sandboxNetwork, savedEnvironment } from "../src/bindings/network.ts";
 
 it("new sandboxes get the latest owner hosts and previous snapshots keep their grants", async () => {
   const root = await mkdtemp(join(tmpdir(), "project-network-"));
@@ -48,13 +48,30 @@ it("new sandboxes get the latest owner hosts and previous snapshots keep their g
 });
 
 // Why: a file edit must block the previous setup even before the project restarts.
-it("compares the runner description with the current owner file", async () => {
+it("identifies each saved environment and its target independently of file formatting", async () => {
   const root = await mkdtemp(join(tmpdir(), "project-tools-"));
   const file = join(root, "project.yaml");
   try {
-    await writeFile(file, "projectId: docs\nenvironment: { tools: Maven }\n", { mode: 0o600 });
-    expect(await currentTools(file, "docs", "Maven")).toBe(true);
-    expect(await currentTools(file, "docs", "Rust")).toBe(false);
+    const write = (environment: string) =>
+      writeFile(
+        file,
+        `projectId: docs
+configuration:
+  configId: config
+  repos: [{ repoId: main, codeHostInstanceId: host, externalRepoId: remote, baseRef: trunk }]
+  connectors: []
+  profileImports: []
+environment: ${environment}
+`,
+        { mode: 0o600 },
+      );
+    await write("{ tools: Maven, instructions: RUN true }");
+    const saved = await savedEnvironment(file, "docs");
+    expect(saved).toMatchObject({ environment: { tools: "Maven" }, repository: { repoId: "main", baseRef: "trunk" } });
+    await write("{ instructions: RUN true, tools: Maven }");
+    expect((await savedEnvironment(file, "docs"))?.revision).toBe(saved?.revision);
+    await write("{ tools: Maven, instructions: RUN false }");
+    expect((await savedEnvironment(file, "docs"))?.revision).not.toBe(saved?.revision);
   } finally {
     await rm(root, { force: true, recursive: true });
   }

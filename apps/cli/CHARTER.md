@@ -80,9 +80,9 @@ On a refused environment build, status quotes the untrusted build output and inc
   When an addition records a list, `project add` and `project list` name the hosts allowed at setup or say the list was empty.
   While setup is under way they name the hosts that will be allowed after it, and with a problem they name none.
   The owner edits the project's file to change its hosts for future sandboxes or its passthrough setting for the next factory start.
-- `factory project change <name> --tools "Java 25, Maven, gh, Postgres client"` requests setup on the first ticket after restart.
-  The ticket waits for a successful build and then refuses to start until the owner approves.
-  Read the proposed instructions there or in `factory project list`, then run `factory project change <name> --approve-setup <digest>`.
+- `factory project list` shows the saved environment's build state, time and checked failure details, when available.
+  `factory project change <name> --tools "Java 25, Maven, gh, Postgres client"` requests a setup build when the runner starts.
+  Read the proposed instructions in `factory project list`, then run `factory project change <name> --approve-setup <digest>` before starting a ticket.
   The command refuses a proposal whose digest differs from the one shown.
   Edit the lines below the setup comment in `environment.instructions` if needed, or repeat `--tools` after approval to request a fresh setup.
 - In `project add`, `--team` accepts a key or full name, or `"Tracker: Team"` to search within one tracker.
