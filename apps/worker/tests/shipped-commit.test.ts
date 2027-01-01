@@ -606,6 +606,7 @@ describe("shipped commit", () => {
         traversalRuns: async (_, pass) => (pass === "implement" ? [prior] : rows),
         changeSummary: async (_, head) => ({ ...change, headRevision: head, diffDigest: digest(head) }),
         runResult: async (id) => journal(id),
+        runStart: async () => null,
         earlierPass: async () => null,
         itemAttemptUsage: async () => attempts,
         ...overrides,
@@ -713,6 +714,12 @@ describe("shipped commit", () => {
         journalId: journal(prior.runId),
       });
     }
+    const resealed = { ...second, headRevision: prior.headRevision };
+    const resealedStart = { headRevision: prior.headRevision, journalId: journal(prior.runId) };
+    expect(await ship.source(stage(), store([resealed], kept))).toBeNull();
+    expect(await ship.source(stage(), store([resealed], { runStart: async () => resealedStart }))).toMatchObject({
+      headRevision: prior.headRevision,
+    });
     const red = store([unchanged], {
       ...kept,
       changeSummary: async (_, head) => ({
@@ -804,6 +811,15 @@ describe("shipped commit", () => {
     expect(JSON.parse(result.objections?.text ?? "")).toEqual(answer.reasons);
     expect(result.review.fullBaseRevision).toBe(base);
     expect(result.review.diffDigest).toBe(digest(head));
+
+    const kept = await ship.reviewed(itemId, "review", {
+      ...db,
+      traversalRuns: async () => [{ ...run, headRevision: prior }],
+    });
+    expect(kept?.workspace.baseRevision).toBe(prior);
+    expect(kept?.review.baseRevision).toBe(prior);
+    expect(kept?.planOfReview?.kind).toBe("item");
+    expect(kept?.objections).toEqual(result.objections);
 
     // A red check can send the writer back without settling the disputed line.
     const other = git.commit("Check fix", { "a.ts": "problem", "b.ts": "fixed" }, prior);

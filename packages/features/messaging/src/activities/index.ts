@@ -387,6 +387,12 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
         additional: work,
         carryOmitted: found.carryOmitted === true,
         decided,
+        reviewReturnWithOwnerInput:
+          found.writes &&
+          !found.delegation &&
+          !returned.failedCheck &&
+          Boolean(open || (returned.reviewReturn && reason)) &&
+          Boolean(decided.length),
         earlierFindings,
         handoffs,
       },

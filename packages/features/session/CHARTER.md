@@ -499,7 +499,9 @@ The read-only researcher can also return a triage finding or a single test for t
   The content pins the optional local repository identity and base commit, model, effort, sandbox image digest, skill IDs and digests, and rules.
   A writer's prompt asks for a commit body of one short paragraph, or `## ` sections when the user's instructions name pull request sections, omitting any section that does not apply.
   With `workspace.start` the clone begins at the commit of an earlier turn, taken from that turn's mirror, and the agent is told so.
-  The change still counts from the base commit, and a turn that adds nothing to that start made none.
+  The change still counts from the base commit.
+  A review return with visible owner input can seal the clean starting commit again if the writer records how that input settles the objection in its handoff.
+  The stored summary keeps its original checks and the next review judges the explanation alongside the owner input.
   When `workspace.nextWriter` is set, the repository check still records its result on the summary without prompting the first writer to repair a failure.
   When `workspace.start.adoptable` is explicitly false, the host verifies the owner's returned snapshot before showing it to the writer, who replaces the snapshot with the finished commit.
   When `workspace.start.adoptable` is true, a clean checkout left at the starting commit checks that commit, reports no missing commit when it passes, and records a failure observation on the completed turn when uncommitted edits remain or the check fails.

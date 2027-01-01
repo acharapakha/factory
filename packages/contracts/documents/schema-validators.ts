@@ -2406,6 +2406,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "reversible_only",
   "review",
   "reviewAfterJoin",
+  "reviewReturnWithOwnerInput",
   "reviewedRevision",
   "reviewedThrough",
   "revision",

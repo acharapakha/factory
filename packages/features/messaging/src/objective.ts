@@ -198,6 +198,7 @@ export function objectiveContent(
     additional = "",
     carryOmitted,
     decided = [],
+    reviewReturnWithOwnerInput = false,
     earlierFindings = [],
     handoffs = [],
   }: {
@@ -208,6 +209,7 @@ export function objectiveContent(
     additional?: string;
     carryOmitted?: boolean;
     decided?: readonly (string | { question: string; selected: string })[];
+    reviewReturnWithOwnerInput?: boolean;
     earlierFindings?: readonly string[];
     /** Only named here. The host reads their text when it shows them, so a removed one leaves no copy. */
     handoffs?: NonNullable<TurnContent["handoffs"]>;
@@ -277,6 +279,7 @@ ${JSON.stringify({ finding: openReview })}`);
   const json: JsonValue = {
     objective,
     ticketDigest: ticketDigest(ticket),
+    ...(reviewReturnWithOwnerInput && { reviewReturnWithOwnerInput: true }),
     messages: messages.map(({ labels, ...message }) => ({ ...message, labels: { ...labels } })),
     ...(handoffs.length && { handoffs: handoffs.map(({ handoffId, brief }) => ({ handoffId, brief })) }),
   };

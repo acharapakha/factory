@@ -12,6 +12,9 @@ required: [objective, messages]
 properties:
   objective: { type: string, minLength: 1 }
   ticketDigest: { $ref: "urn:factory:common:Digest:1" }
+  reviewReturnWithOwnerInput:
+    description: A returned writer's objective includes visible owner input and an earlier review objection.
+    const: true
   messages:
     type: array
     items:

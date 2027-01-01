@@ -3,10 +3,10 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symli
 import fs from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type ChangeSummary, type TurnHandoffs, validateRunId } from "@acharapakha/factory-contracts";
-import { digestBytes } from "@acharapakha/factory-contracts/digest";
+import { digest, digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { removeEndedMirrors } from "../src/activities/host/index.ts";
-import { git } from "./git.ts";
+import { git, workspaceCommand } from "./git.ts";
 import { askTools, closeHostFixtures, execution, fixtureHost, hash, secondEmail, turn } from "./host-fixture.ts";
 
 /** A run whose agent committed one change. */
@@ -102,6 +102,63 @@ describe("host workspace", () => {
       mock.restore();
     }
   });
+
+  it.each(["settled", "no reason", "no answer", "dirty"])(
+    "keeps a returned commit only when supported (%s)",
+    async (outcome) => {
+      const f = changed();
+      const workspace = f.launch.workspace;
+      const headRevision = f.state.head;
+      if (!workspace || !headRevision) expect.unreachable();
+      const journalId = `journal-${"1".repeat(64)}`;
+      git(f.workspace, "clone", "--quiet", "--bare", f.workspace, join(f.root, `${journalId}.git`));
+      f.launch.workspace = { ...workspace, start: { headRevision, journalId } };
+      f.launch.writer = true;
+      const exec = f.options.containers.exec;
+      f.options.containers.exec = async (id, scope, command) => {
+        const result = await exec(id, scope, command);
+        const { argv } = command;
+        if (!result.ok || !argv.includes("status")) return result;
+        const status = workspaceCommand(f.workspace, "git", argv.slice(1)).stdout;
+        return ok({
+          ...result.value,
+          stdout: (async function* () {
+            yield status;
+          })(),
+        });
+      };
+      const objective = "The owner chose to defer the export feature.";
+      const content = {
+        objective,
+        messages: [],
+        ...(outcome !== "no answer" && { reviewReturnWithOwnerInput: true as const }),
+      };
+      f.options.readTurn = async (input) => ({ execution: input, content });
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        if (outcome === "dirty") writeFileSync(join(f.workspace, "file"), "uncommitted edit");
+        if (outcome !== "no reason")
+          await askTools(f, "tools/call", {
+            name: "handoff",
+            arguments: {
+              typeOfWork: "implementation",
+              result: "done",
+              smooth: "yes",
+              decisions: [{ what: "Keep the commit unchanged", why: "The owner deferred the missing export feature." }],
+            },
+          });
+        yield { type: "turn.completed", stopReason: "end" };
+      };
+      const host = await f.open();
+      await host.ready();
+      const result = await host.run({ ...execution, turnContentDigest: digest(content) });
+      await host.end();
+      if (result.variant !== "completed") expect.unreachable();
+      expect(result.wipCommit).toBe(outcome === "settled" ? headRevision : undefined);
+      expect(existsSync(join(f.root, `${result.journalRef}.git`))).toBe(outcome === "settled");
+      expect(f.inputs).toHaveLength(1);
+    },
+  );
 
   it.each([
     "blocked twice",

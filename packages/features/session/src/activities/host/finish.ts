@@ -352,14 +352,19 @@ async function blockerHandoff(output: Prepared["output"], words: string, signal:
 const WORKSPACE_AGAIN =
   "Use the workspace tools first. The factory did not find a commit from your last attempt. Call the sandbox run tool with git status, then use the sandbox edit_file, write_file or run tools to make the change and commit it. If access still blocks you, give the tool name and its error in your handoff.";
 
+const KEEP_COMMIT = "Keep the commit unchanged";
+
+export const keepCommitInstruction = `If the quoted owner input settles the review objection without a code change, leave the checkout clean at the starting commit. In handoff set result to done and add a decisions entry with what set to "${KEEP_COMMIT}" and why explaining which objection the owner input settles. Reviewers will verify that explanation.`;
+
 /** Where the turn stands after the agent's program has ended. */
 async function standing(
   host: SessionHostOptions,
-  { resources, content, box }: Prepared,
+  { resources, content, box, tools }: Prepared,
   request: TurnExecution,
   end: Events["end"],
   signal: AbortSignal,
-  yieldedForRemark = false,
+  yieldedForRemark: boolean | undefined,
+  reviewReturnWithOwnerInput: boolean | undefined,
 ) {
   requireHost(!resources.errors.length, "turn_cleanup_failed");
   const facts = end.type === "turn.completed" ? await host.facts(request) : undefined;
@@ -399,9 +404,19 @@ async function standing(
       requireHost(resources.plan.workspace === "isolated_clone", "validator_changed");
       wipCommit = revision;
     } else if (final && resources.plan.workspace === "isolated_clone") {
-      if (start?.adoptable && revision === start.headRevision && !(await changedWorkspacePaths(box, signal)).length)
-        adoptedHead = revision;
-      else host.report("no_commit");
+      const handoff =
+        reviewReturnWithOwnerInput && content.writer && start?.adoptable === undefined ? tools.handoff() : undefined;
+      const settled = handoff?.result === "done" && handoff.decisions?.some(({ what }) => what === KEEP_COMMIT);
+      if (
+        start &&
+        revision === start.headRevision &&
+        (start.adoptable || settled) &&
+        !(await changedWorkspacePaths(box, signal)).length
+      ) {
+        // Seal the same Git object as this pass's result so normal assessment and review require its evidence.
+        if (settled) wipCommit = revision;
+        else adoptedHead = revision;
+      } else host.report("no_commit");
     }
   }
   return { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, adoptedHead, helperStartHead } as const;
@@ -422,16 +437,21 @@ export async function finish(
   allowance: () => ReturnType<SessionHostOptions["allowance"]>,
   /** Ends the turn. */
   signal: AbortSignal,
+  reviewReturnWithOwnerInput?: true,
 ) {
   const { resources, content, box, output } = p;
   const { logicalTurn, fence } = request;
   let { quota, lastMessage } = first;
-  let now = await standing(host, p, request, first.end, signal, first.yieldedForRemark);
+  const stand = ({ end, yieldedForRemark }: Events) =>
+    standing(host, p, request, end, signal, yieldedForRemark, reviewReturnWithOwnerInput);
+  let now = await stand(first);
   // The agent's program and its calls have ended, so nothing changes the workspace meanwhile.
   const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
   const check = async ({ final, isHelper, delegating, wipCommit, adoptedHead }: typeof now) => {
     const revision = wipCommit ?? adoptedHead;
     if (!(final && revision && content.workspace) || isHelper || delegating) return undefined;
+    // The stored summary keeps the original check results when this pass seals the same object.
+    if (wipCommit && wipCommit === content.workspace.start?.headRevision) return undefined;
     const ran = await runChangeChecks(
       box,
       { baseRevision: content.workspace.baseRevision, revision, commands: p.checkCommands },
@@ -467,8 +487,7 @@ export async function finish(
     p.tools.beginTurn();
     const second = await again(WORKSPACE_AGAIN);
     quota = second?.quota ?? quota;
-    const next =
-      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
+    const next = second?.end.type === "turn.completed" ? await stand(second) : undefined;
     if (second && next) {
       now = next;
       lastMessage = second.lastMessage;
@@ -486,8 +505,7 @@ export async function finish(
     const second = await again(note);
     quota = second?.quota ?? quota;
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
-    const next =
-      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
+    const next = second?.end.type === "turn.completed" ? await stand(second) : undefined;
     if (!second || !next?.final) {
       if (writer && !now.isHelper) preserveWork = true;
       return false;
@@ -588,8 +606,7 @@ export async function finish(
     const second = await again(note);
     quota = second?.quota ?? quota;
     // After a limit or an error the sandbox may be gone, and the first commit counts anyway.
-    const next =
-      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
+    const next = second?.end.type === "turn.completed" ? await stand(second) : undefined;
     let remaining = left;
     let checkCorrection: string | undefined;
     if (
@@ -645,8 +662,7 @@ export async function finish(
     host.report("review_asked_again");
     const second = await again(REVIEW_AGAIN);
     quota = second?.quota ?? quota;
-    const next =
-      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
+    const next = second?.end.type === "turn.completed" ? await stand(second) : undefined;
     if (second && next?.final) {
       now = next;
       answer = lastAnswer(p, second.said);

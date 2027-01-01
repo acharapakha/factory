@@ -29,7 +29,7 @@ import {
 } from "../shipping-fixture.ts";
 import { startFromTicket, ticketSource } from "./intake-start.ts";
 import { assessStage, mergeOf, planShip, readRound, recordTransition, takeTurn } from "./item-stand-ins.ts";
-import { checked, Lab, type Ticket } from "./lab.ts";
+import { checked, Lab, shippedType, type Ticket } from "./lab.ts";
 import * as run from "./run-stand-ins.ts";
 import { type Line, standIn, TABLE } from "./table.ts";
 import { commit } from "./world.ts";
@@ -76,6 +76,74 @@ describe("the whole path", () => {
       });
       clean(ticket);
     });
+  });
+
+  it("reviews the same stored commit after the owner accepts a review gap", async () => {
+    const askId = "accept-gap";
+    let answered = false;
+    const changes = [
+      standIn("session.runTurn.v1", (world) => async (input) => {
+        const done = await run.runTurn(world)(input);
+        if (done.variant !== "completed" || world.runs.size === 1) return done;
+        const row = world.turn(input.logicalTurn);
+        const { head, ...journal } = row.journal ?? expect.unreachable();
+        if (world.runs.size === 3 && answered) {
+          expect(head).toBe(commit("a"));
+          return done; // The host seals the writer's earlier head again.
+        }
+        row.journal = journal;
+        const { wipCommit: _, ...withoutCommit } = done;
+        if (world.runs.size === 3) return { ...withoutCommit, stopReason: "waiting", turnOutcome: "waiting_for" };
+        row.review = world.runs.size === 2 ? "ask_owner" : "approve";
+        return withoutCommit;
+      }),
+      standIn("session.readTurn.v1", (world) => async (input) => {
+        const read = await run.readTurn(world)(input);
+        if (world.runs.size !== 3 || answered) return read;
+        const { resultRef: _, ...waiting } = read;
+        return { ...waiting, askIds: [askId], turnOutcome: "waiting_for" };
+      }),
+      standIn("messaging.resolveWait.v1", () => async ({ questionMessageId }) => {
+        expect(questionMessageId).toBe(askId);
+        answered = true;
+        return { variant: "answered", askId, answerMessageId: "defer-the-missing-export" };
+      }),
+      standIn("gate.returnReview.v1", (world) => async ({ itemId }) => {
+        if (world.answered(itemId) === "ask_owner") return { variant: "returned", ref: "missing-export", number: 1 };
+        expect(answered).toBe(true);
+        expect(world.answered(itemId)).toBe("approve");
+        expect(world.head(itemId)).toBe(commit("a"));
+        return { variant: "not_needed" };
+      }),
+    ];
+    const table = [...TABLE.filter((line) => !changes.some(({ name }) => name === line.name)), ...changes];
+    await lab.ticket(
+      table,
+      async (ticket) => {
+        await ticket.start();
+        await ticket.resolve(await ticket.asked(), "approved");
+        const end = await ticket.end();
+        expect(end.item.tag).toBe("closed");
+        expect(end.edgeCounters).toMatchObject({ impl_passed: 2, review_passed: 2, ship_sent_back: 1 });
+        expect(ticket.world.runs.size).toBe(4);
+        expect(ticket.world.count("session.runTurn.v1")).toBe(5);
+        expect(ticket.world.codeHost.main).toBe(mergeOf(commit("a")));
+        clean(ticket);
+      },
+      async (projectId) => {
+        const start = await startFromTicket(projectId);
+        const [writer] = start.stagePlans.implement?.tasks ?? [];
+        if (!writer) expect.unreachable();
+        return {
+          ...start,
+          workDefinition: shippedType("ticket-with-review"),
+          stagePlans: {
+            ...start.stagePlans,
+            review: { gates: [], tasks: [{ ...writer, taskId: checked("review", validateAssignmentId) }] },
+          },
+        };
+      },
+    );
   });
 
   it("a stage turn is refused for an unknown traversal or one the item has left", async () => {
