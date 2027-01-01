@@ -2087,6 +2087,68 @@ describe("items", () => {
     await shows(unanswered);
   });
 
+  it("reads three review runs in order after two returns replace the route", async () => {
+    const { owner, member, stranger, ...project } = await setup({ scan: true });
+    const { projectId, asOwner } = project;
+    const item = "three-reviews";
+    async function recordReview(name: string, index: number) {
+      const headRevision = String(index + 1).repeat(40);
+      const { itemId, runId, logicalTurn } = await startRun(project, name, { item, reviews: headRevision });
+      const reasons =
+        index === 2
+          ? []
+          : [
+              {
+                code: index === 0 ? "not_the_ticket" : "weaker_test",
+                text: `Objection ${index + 1}`,
+                paths: ["file.ts"],
+              },
+            ];
+      const said = {
+        headRevision,
+        diffDigest: digest("diff"),
+        answer: reasons.length ? "ask_owner" : "approve",
+        summary: `Read revision ${index + 1}`,
+        reasons,
+        lookedAt: [],
+      };
+      await asOwner(
+        `update public.turns set reserved=false,checkpoint_id='checkpoint-'||run_id,command_digest=$3,checkpoint=$4
+         where project_id=$1 and run_id=$2 and logical_turn_seq=$5`,
+        [
+          projectId,
+          runId,
+          Buffer.alloc(32),
+          JSON.stringify({ review: { schemaVersion: 1, ...said } }),
+          logicalTurn.logicalTurnSeq,
+        ],
+      );
+      await asOwner(
+        'update public.run_fences set run_state=\'{"tag":"completed"}\' where project_id=$1 and run_id=$2',
+        [projectId, runId],
+      );
+      return { variant: "answered", runId, ...said };
+    }
+    // Deliberately use run IDs that sort differently from their start order.
+    const saved = [await recordReview("z-first", 0), await recordReview("m-second", 1), await recordReview("a-third", 2)];
+    const itemId = `item-${item}`;
+    const expected = saved.map(({ reasons, ...review }, index) => ({
+      ...review,
+      reasons: reasons.map((reason) => ({ ...reason, settledBy: saved[index + 1]?.runId })),
+    }));
+    for (const who of [owner, member])
+      expect<unknown>(await who.getWorkReviewHistory(itemId)).toStrictEqual({
+        projectId,
+        itemId,
+        untrusted: true,
+        reviews: expected,
+      });
+    const runs = (await owner.getWorkRuns(itemId)).runs;
+    for (const { runId } of expected) expect(runs).toContainEqual(expect.objectContaining({ runId, part: "reviewed" }));
+    await expect(stranger.getWorkReviewHistory(itemId)).rejects.toMatchObject(problem("access_denied"));
+    await expect(owner.getWorkReviewHistory("item-none")).rejects.toMatchObject(problem("access_denied"));
+  });
+
   // Why: a single approval of a big change must not count, and an objection must not get lost behind an approval.
   it("the reviews of a big change count together", async () => {
     const { owner: _, ...project } = await setup();

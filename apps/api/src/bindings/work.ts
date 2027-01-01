@@ -19,6 +19,7 @@ import {
   type WorkProgress,
   type WorkReason,
   type WorkReview,
+  type WorkReviewHistory,
   type WorkStatus,
 } from "@acharapakha/factory-contracts";
 import type { JsonValue } from "@acharapakha/factory-contracts/digest";
@@ -515,6 +516,60 @@ async function reviewOf(
   return { ...scope, review: { variant: over ? "unanswered" : "running", runId, headRevision } };
 }
 
+/** The review records outlive the route, which drops stages when work goes back. */
+async function reviewHistoryOf(
+  context: ProjectContext,
+  itemId: ItemId,
+  clean: Parameters<Handler>[5],
+): Promise<WorkReviewHistory | undefined> {
+  const snapshot = await readTogether(context, async (read) => {
+    const item = await read.item(itemId);
+    if (!item && !(await read.intake(itemId))) return undefined;
+    const runs = await read.reviewHistory(itemId);
+    const sensitive = new Set<RunId>();
+    for (const run of runs)
+      if (run.answer && !run.revoked && (await read.reviewLabels(run.runId))?.sensitive) sensitive.add(run.runId);
+    return { item, runs, sensitive };
+  });
+  if (!snapshot) return undefined;
+  const { item, runs, sensitive } = snapshot;
+  const visible = new Set<RunId>();
+  for (const { runId, answer, revoked } of runs)
+    if (answer && !revoked && !sensitive.has(runId) && (await clean?.(answer))) visible.add(runId);
+
+  const reviews: WorkReviewHistory["reviews"] = runs.map((run, index) => {
+    const { runId, headRevision, traversalId, phase, answer } = run;
+    const identity = { runId, headRevision };
+    if (!answer) {
+      const active = item && !OVER.includes(item.status) && item.route.at(-1)?.traversalId === traversalId;
+      return { ...identity, variant: active && !ENDED.includes(phase) ? "running" : "unanswered" };
+    }
+    if (!visible.has(runId)) return { ...identity, variant: "withheld" };
+    const { schemaVersion: _, reasons, ...said } = answer;
+    const later = reasons.length
+      ? runs
+          .slice(index + 1)
+          .filter(
+            (next) =>
+              next.traversalId !== traversalId &&
+              (next.focus === null || next.focus === run.focus) &&
+              visible.has(next.runId),
+          )
+      : [];
+    return {
+      ...identity,
+      ...said,
+      variant: "answered",
+      reasons: reasons.map((reason) => {
+        // Reviewers carry open objections forward. A reused code may still represent the same objection.
+        const settledBy = later.find((next) => next.answer?.reasons.every(({ code }) => code !== reason.code))?.runId;
+        return { ...reason, ...(settledBy && { settledBy }) };
+      }),
+    };
+  });
+  return { projectId: context.projectId, itemId, untrusted: true, reviews };
+}
+
 /**
  * The answer to a step stays stored when the item has gone on. It counts while the item itself says that it waits, and
  * no longer than it wanted to. A step that was sent is only asked about, which has no such end.
@@ -871,6 +926,13 @@ export function workBindings(
         if (!context || !validateItemId(id)) return undefined;
         const plan = host && (await planProgress(host.data, context.projectId, id));
         return reviewOf(context, id, clean, plan?.reviewDigest);
+      },
+    ],
+    [
+      "GetWorkReviewHistory",
+      async (caller, _input, { projectId, id }, _stepUp, _check, clean) => {
+        const context = await open(db, caller, projectId);
+        return context && validateItemId(id) ? reviewHistoryOf(context, id, clean) : undefined;
       },
     ],
     ["PauseWork", control("PauseWork", "pause")],

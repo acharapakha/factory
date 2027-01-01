@@ -166,6 +166,8 @@ On a refused environment build, status quotes the untrusted build output and inc
   With `--show-next` the next version waits for the owner whatever its review says.
   It shows the card and asks no question, since nothing ships by it.
   `status` offers it when the server says that the change can go back, and says how often it did.
+- With `GetWorkReviewHistory`, `status <item>` lists the review runs in start order and names the run that settled an objection when the API gives one.
+  `status --json` includes the response as `reviewHistory`.
 - `factory withdraw <approval>` takes an approval back as long as nothing was sent under it. It asks no question. With `--command-id` the server is always asked, so a withdrawal whose answer got lost gives the same answer again. `status` lists what was approved for an item and names the approver, using the title from the API. It distinguishes the publication rule from an independent review and a program.
 - For a program with a login of its own the server names no challenge. `approve` then sends the answer without one.
 - `factory command <id> [--json]` finds a stored command and rechecks access with the current login.

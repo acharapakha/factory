@@ -143,6 +143,8 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   A review is over once the item has left its stage, also when its run broke.
   Once the change was sent back, its answer counts as none (`unanswered`), because it is about an earlier change, until the next review starts or the item moves on without one.
   At shipping, a pass without a reviewer turn or a recorded spending refusal reports `none`.
+  `GetWorkReviewHistory` gives each recorded review run in start order, including runs from earlier visits to review.
+  It quotes scanned answers as untrusted data and names the later review run that settled an objection when its scope covers the objection and its answer no longer reports that code.
 - For a start refused with `environment_refused`, `GetWorkReason` can include a `Factory-Environment-Failure` header only for the verified owner and the owner's chats.
   The API checks the private build report again before sending its bounded untrusted text and forbids caching the response.
   Missing or withheld reports leave the reason intact.

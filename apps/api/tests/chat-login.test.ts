@@ -32,6 +32,7 @@ const READS = [
   "GetWorkProgress",
   "GetWorkReason",
   "GetWorkReview",
+  "GetWorkReviewHistory",
   "GetWorkRuns",
   "GetWorkStatus",
   "GetWriterConversation",

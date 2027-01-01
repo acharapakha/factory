@@ -16,7 +16,7 @@ import {
   type Work,
 } from "@acharapakha/factory-contracts/words";
 import type { Client } from "./commands.ts";
-import { type Review, reviewLines } from "./review-text.ts";
+import { type Review, type ReviewHistory, reviewHistoryLines, reviewLines } from "./review-text.ts";
 import type { Returns } from "./send-back.ts";
 import { type Timing, timingLines } from "./timing-text.ts";
 
@@ -63,6 +63,7 @@ interface Facts {
   /** Empty for a server from before this read, and in a list. */
   readonly review: Partial<Review>;
   readonly reviewReason?: string | undefined;
+  readonly reviewHistory?: ReviewHistory | undefined;
   readonly runs?: Awaited<ReturnType<Client["getWorkRuns"]>>["runs"] | undefined;
   /** Null when it can't be said for sure whether one is open. */
   readonly approvals: readonly OpenApproval[] | null;
@@ -223,9 +224,12 @@ export function workText(facts: Facts, clock = Date.now()): string {
     ...(offer && cancel ? [`  ${offer}: ${cancel}`] : []),
     ...(facts.openQuestion === null ? ["Writer's question: Unknown. The conversation can't be read."] : []),
     ...(end ? [] : approvalLines(facts, clock)),
+    ...(facts.reviewHistory ? reviewHistoryLines(facts.reviewHistory, review, facts.reviewReason) : []),
     ...(review.review?.variant === "none" && work.workTypeId === "ticket_with_review" && work.stage?.stageId === "ship"
       ? ["The reviewer could not start. No review is available for this change."]
-      : reviewLines(review, facts.reviewReason)),
+      : facts.reviewHistory?.reviews.length
+        ? []
+        : reviewLines(review, facts.reviewReason)),
     ...(facts.runs ?? []).map(
       ({ runId, program, model, part }) =>
         `${part === "reviewed" ? "Reviewed" : "Worked"}: ${program.charAt(0).toUpperCase()}${program.slice(1)}, ${model} (${runId})`,

@@ -615,6 +615,7 @@ export type { WorkProgress } from "./types/work/WorkProgress.ts";
 export type { WorkReason } from "./types/work/WorkReason.ts";
 export type { WorkResult } from "./types/work/WorkResult.ts";
 export type { WorkReview } from "./types/work/WorkReview.ts";
+export type { WorkReviewHistory } from "./types/work/WorkReviewHistory.ts";
 export type { WorkRuns } from "./types/work/WorkRuns.ts";
 export type { WorkStatus } from "./types/work/WorkStatus.ts";
 export type { WorkTicketUrl } from "./types/work/WorkTicketUrl.ts";
@@ -1295,6 +1296,7 @@ export {
   validateWorkReason,
   validateWorkResult,
   validateWorkReview,
+  validateWorkReviewHistory,
   validateWorkRuns,
   validateWorkStatus,
   validateWorkTicketUrl,

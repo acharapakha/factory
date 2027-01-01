@@ -324,6 +324,7 @@ describe("sdk", () => {
       "getWorkProgress",
       "getWorkReason",
       "getWorkReview",
+      "getWorkReviewHistory",
       "getWorkRuns",
       "getWorkStatus",
       "getWorkTiming",

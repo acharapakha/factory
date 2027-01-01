@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createTicketToolServer } from "../src/index.ts";
-import { api, clock, closeCliFixtures, factoryEnvironment, registerCliCleanup } from "./cli-fixture.ts";
+import { api, cli, clock, closeCliFixtures, factoryEnvironment, registerCliCleanup } from "./cli-fixture.ts";
 
 afterEach(closeCliFixtures);
 
@@ -51,6 +51,23 @@ test("a named MCP login finds work, reads a quoted review, takes over and return
   const row = list.items[1];
   const receipt = fixture("commands/CommandReceipt/applied");
   const review = fixture("work/WorkReview/answered");
+  const history = {
+    projectId: "proj-1",
+    itemId: "item-1",
+    untrusted: true,
+    reviews: [
+      {
+        ...review.review,
+        runId: "run-first",
+        answer: "ask_owner",
+        summary: "First objection",
+        reasons: [
+          { code: "not_the_ticket", text: "Keep the earlier behavior", paths: [], settledBy: review.review.runId },
+        ],
+      },
+      review.review,
+    ],
+  };
   const url = api((request, response) => {
     const path = new URL(request.url, "http://localhost").pathname;
     const manages = request.headers.authorization === "Bearer delegate";
@@ -72,6 +89,7 @@ test("a named MCP login finds work, reads a quoted review, takes over and return
           "GetWorkStatus",
           "GetWorkReason",
           "GetWorkReview",
+          "GetWorkReviewHistory",
           ...(manages ? ["TakeOverWork", "GetCommand"] : []),
         ],
       });
@@ -79,6 +97,7 @@ test("a named MCP login finds work, reads a quoted review, takes over and return
     if (path === `${project}/work/item-1`) return send({ ...row.status, status: state });
     if (path === `${project}/work/item-1/reason`) return send(row.reason);
     if (path === `${project}/work/item-1/review`) return send(review);
+    if (path === `${project}/work/item-1/reviews`) return send(history);
     if (path === `${project}/tickets/EX-1`)
       return send({
         projectId: "proj-1",
@@ -152,6 +171,12 @@ test("a named MCP login finds work, reads a quoted review, takes over and return
   expect((await manage("status")).structuredContent).toMatchObject({
     untrustedData: { items: expect.arrayContaining([expect.objectContaining({ itemId: "item-1", key: "EX-1" })]) },
   });
+  const status = await cli(env, ["status", "item-1"]);
+  expect(status.status).toBe(0);
+  expect(status.stdout).toContain(`Settled in run ${review.review.runId}`);
+  expect(status.stdout.indexOf("First objection")).toBeLessThan(status.stdout.indexOf(review.review.summary));
+  const json = await cli(env, ["status", "item-1", "--json"]);
+  expect(JSON.parse(json.stdout)).toMatchObject({ reviewHistory: history });
   expect((await manage("ticket", { ticket: "EX-1" })).structuredContent).toMatchObject({
     untrustedData: {
       untrustedText: expect.stringContaining("Test body"),

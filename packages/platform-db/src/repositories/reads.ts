@@ -377,7 +377,7 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
      */
     async review(itemId: string, evenRevoked = false, selectBy?: "answered") {
       if (!selectBy) return reviewAt(null);
-      const rows = await tx.query(itemReviews, known(itemId));
+      const rows = await tx.query(itemReviews, known(itemId), false);
       const ids = rows.toReversed().flatMap((row) => (row.answer ? [row.traversalId] : []));
       for (const id of new Set(ids)) {
         const review = await reviewAt(id);
@@ -451,9 +451,11 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
         return { ...review, traversalId, judgement: plan.kind, coveredHead: plan.headRevision };
       }
     },
+    /** Review runs across traversals, including attempts that ended without an answer. */
+    reviewHistory: (itemId: string) => tx.query(itemReviews, known(itemId), true),
     /** Every completed review of the item with a valid answer, the oldest first. */
     reviews: async (itemId: string) =>
-      (await tx.query(itemReviews, known(itemId))).flatMap(({ runId, traversalId, answer }) =>
+      (await tx.query(itemReviews, known(itemId), false)).flatMap(({ runId, traversalId, answer }) =>
         answer ? [{ runId, traversalId, answer }] : [],
       ),
     /** The effective labels of the review run's committed turns, or null if none can be verified. */

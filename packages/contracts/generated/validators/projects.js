@@ -6617,6 +6617,7 @@ const schema94 = {
     "GetWorkProgress",
     "GetWorkReason",
     "GetWorkReview",
+    "GetWorkReviewHistory",
     "GetWorkRuns",
     "GetWorkStatus",
     "GetWriterConversation",

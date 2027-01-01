@@ -49,6 +49,7 @@ export type ProjectOperationId =
   | "GetWorkProgress"
   | "GetWorkReason"
   | "GetWorkReview"
+  | "GetWorkReviewHistory"
   | "GetWorkRuns"
   | "GetWorkStatus"
   | "GetWriterConversation"
