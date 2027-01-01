@@ -120,7 +120,16 @@ describe("work retry reads", () => {
     expect(readRoundFailure(filtered)?.reason).toBe("change_unscannable:decode-depth");
 
     item.status = "running";
-    traversal = { ...stage, traversalSeq: 5 };
+    traversal = { stageId: stage.stageId, traversalId: "ship-2", traversalSeq: 5, roundFailure };
+    const trying = await getReason(caller, {}, params);
+    if (!validateWorkReason(trying)) expect.unreachable();
+    expect(readRoundFailure(trying)).toEqual(roundFailure);
+    expect(readRoundRetry(trying)).toBeUndefined();
+    const tryingPage = listBody(await list(caller, {}, params));
+    if (!validateWorkList(tryingPage)) expect.unreachable();
+    expect(tryingPage.items[0]?.reason).toEqual(trying);
+
+    traversal = { ...stage, traversalSeq: 6 };
     expect(await getReason(caller, {}, params)).toEqual({ projectId, itemId });
 
     const data = await mkdtemp(join(tmpdir(), "work-retry-"));

@@ -720,6 +720,14 @@ describe("ticket rounds", () => {
       },
       async (item) => {
         await item.until("open approval", approvalPending);
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        const entries = records.filter(({ enteredStage }) => enteredStage);
+        expect(entries.findLast(({ enteredStage }) => enteredStage?.stageId === "implement")).toHaveProperty(
+          "roundFailure",
+        );
+        const shipEntry = entries.findLast(({ enteredStage }) => enteredStage?.stageId === "ship");
+        expect(shipEntry).toBeDefined();
+        expect(shipEntry).not.toHaveProperty("roundFailure");
         expect((await item.state()).roundHistory?.count).toBe(3);
         expect((await item.command({ variant: "pause" })).variant).toBe("declined");
         if (failedPauseAt === undefined) expect.unreachable();
@@ -794,9 +802,17 @@ describe("ticket rounds", () => {
         expect(Date.parse(laterAt)).toBeGreaterThan(Date.parse(firstAt));
         const changedAt = new Date(times[4] ?? NaN).toISOString();
         const latestChangedAt = new Date(times[5] ?? NaN).toISOString();
-        const failures = (item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[])
-          .filter((record) => record.roundRetry)
-          .map((record) => record.roundFailure);
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        const entries = records.filter((record) => record.enteredStage);
+        expect(entries[2]).toMatchObject({
+          roundFailure: { reason: "host_unreadable", count: 2, firstAt, latestAt: firstAt },
+        });
+        expect(entries[3]).toMatchObject({
+          roundFailure: { reason: "host_unreadable", count: 3, firstAt, latestAt },
+        });
+        expect(entries[3]).not.toHaveProperty("roundRetry");
+        expect(records.at(-1)).not.toHaveProperty("roundFailure");
+        const failures = records.filter((record) => record.roundRetry).map((record) => record.roundFailure);
         expect(failures.slice(1)).toEqual([
           { reason: "host_unreadable", count: 4, firstAt, latestAt: laterAt },
           { reason: "change_checks_failed", count: 1, firstAt: changedAt, latestAt: changedAt },

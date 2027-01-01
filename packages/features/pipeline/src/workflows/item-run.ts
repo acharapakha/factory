@@ -349,10 +349,7 @@ export class ItemRun {
     const { state } = this;
     const { projectId, itemId, item, ciWaitUntil, roundRetry } = state;
     const failure = state.roundFailure?.failure;
-    const showFailure =
-      failure &&
-      ((roundRetry?.reason === failure.reason && (to.tag === "running" || to.tag === "paused")) ||
-        (to.tag === "paused" && what.reasonRef === failure.reason));
+    const showFailure = failure && (to.tag === "running" || to.tag === "paused");
     this.pendingMove = to;
     const receipt = await this.call.recordTransition({
       projectId,

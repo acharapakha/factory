@@ -382,8 +382,9 @@ export const itemArea = (tx: Tx, project: string) => ({
       if (request.roundRetry && fromState === "running" && toState === "running" && !enter)
         active.roundRetry = request.roundRetry;
       else delete active.roundRetry;
-      if (enter || (toState !== "running" && toState !== "paused")) delete active.roundFailure;
-      else if (request.roundFailure) active.roundFailure = request.roundFailure;
+      if (!enter && request.roundFailure && (toState === "running" || toState === "paused"))
+        active.roundFailure = request.roundFailure;
+      else delete active.roundFailure;
     }
     const { turnKind } = change;
     if (turnKind !== undefined && (!enter || (turnKind !== "agent" && turnKind !== "delivery")))
@@ -409,7 +410,14 @@ export const itemArea = (tx: Tx, project: string) => ({
           route.splice(previous - 1, 2);
         else route.splice(previous);
       }
-      const step = { ...enter, traversalSeq, ...(round && { round }), ...(roundHistory && { roundHistory }) };
+      const { roundFailure } = request;
+      const step = {
+        ...enter,
+        traversalSeq,
+        ...(round && { round }),
+        ...(roundHistory && { roundHistory }),
+        ...(roundFailure && { roundFailure }),
+      };
       if (!sql.traversal(step)) invalid("Invalid round");
       route.push(step);
     }

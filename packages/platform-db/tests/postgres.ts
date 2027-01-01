@@ -3206,7 +3206,14 @@ describe("platform-db", () => {
       await expect(recordItemTransition(ctx, rework, next, fact("pass"))).rejects.toThrow(/IDEMPOTENCY_CONFLICT/);
       expect(await listPositions(ctx)).toStrictEqual(before);
       if ((await readItem(ctx, itemId))?.revision !== 4) expect.unreachable();
-      await recordItemTransition(ctx, rework, next, fact("rework"));
+      const roundFailure = {
+        reason: "host_unreadable",
+        count: 2,
+        firstAt: "2026-01-01T00:00:00.000Z",
+        latestAt: "2026-01-01T00:01:00.000Z",
+      };
+      await recordItemTransition(ctx, { ...rework, roundFailure }, next, fact("rework"));
+      expect((await readItem(ctx, itemId))?.route.at(-1)).toMatchObject({ ...next.enter, roundFailure });
       expect(await readStageOutputs(ctx, itemId)).toStrictEqual([]);
       expect((await rebuildFromLedger(ctx)).get(itemId)?.outputs).toStrictEqual([]);
       await expect(
@@ -3265,6 +3272,7 @@ describe("platform-db", () => {
         },
         fact("built"),
       );
+      expect((await readItem(ctx, itemId))?.route.at(-1)).not.toHaveProperty("roundFailure");
       const proof = "verified";
       await recordActivity(ctx, { ...identity("produce", 2), operation: "verify", input: {} }, async (ops) => ({
         result: true,

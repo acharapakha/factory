@@ -767,6 +767,9 @@ async function advanceStage(run: ItemRun, next: NextStage): Promise<boolean> {
         state.roundHistory = history;
       }
     }
+    const stageId = state.stage?.traversal.stageId;
+    if (!next.returnReason && stageId !== next.stageId && state.roundFailure?.step === `stage:${stageId}`)
+      delete state.roundFailure;
     state.nextStageId = next.stageId;
   }
   return true;
