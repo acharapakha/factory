@@ -22,6 +22,11 @@ export function reasonText(code: string): string {
     const [, rule, path] = code.split(":");
     return `${text} Rule ${rule}${path ? ` in ${path.replaceAll("~", "/")}` : ""}`;
   }
+  if (code.startsWith("change_unscannable:") || code.startsWith("scan_unavailable:")) {
+    const [, kind, path] = code.split(":");
+    const cause = REASONS.get(kind ?? "") ?? kind;
+    return path ? `${text} ${path.replaceAll("~", "/")} — ${cause}.` : `${text} ${cause}.`;
+  }
   if (code.startsWith("preparation_failed:")) {
     const [, check, step] = code.split(":");
     // Every failed check has a step, so its words explain also a check that has none of its own.

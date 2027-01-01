@@ -22,7 +22,7 @@ import { continueAsNew, signalExternal } from "./generated/calls.ts";
 import { closed, declaredCalls, failure, id, requireValid, workerShutdown } from "./io.ts";
 import { accountOf, quotaActivities, sameAccount } from "./quota.ts";
 import { excludeStops, replacePreparation } from "./stop-patch.ts";
-import { type Completion, refusedText, Turn } from "./turn.ts";
+import { type Completion, refusedText, Turn, turnLoss } from "./turn.ts";
 
 const MAX_QUOTA_RETRIES = 3;
 const MAX_STALE_RETRIES = 3;
@@ -1022,7 +1022,31 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     return exhausted();
   }
 
+  function scanRefusal(reason: string | undefined, detail?: string) {
+    if ((reason !== "change_unscannable" && reason !== "scan_unavailable") || !patched("return-unscannable-change"))
+      return;
+    const safeDetail =
+      typeof detail === "string" && /^[A-Za-z0-9._-]+(?::[A-Za-z0-9._~-]+)?$/.test(detail) && detail.length <= 85
+        ? detail
+        : null;
+    return ApplicationFailure.nonRetryable("The factory could not finish scanning the change", reason, safeDetail);
+  }
+
+  async function stopForScan(scan: ApplicationFailure) {
+    handed = undefined;
+    const committed = await abandon("stop_or_cancel");
+    if (committed) {
+      if (told === scan) told = undefined;
+      return settled(committed);
+    }
+    if (state.tag === "in_turn") await move({ type: "turn_abandoned", waitingFor: false });
+    told = scan;
+    throw scan;
+  }
+
   function withheld(reason: string | undefined, scanDetail?: string) {
+    const scan = scanRefusal(reason, scanDetail);
+    if (scan) return scan;
     if (reason === "secret_detected" && patched("end-held-change-on-secret"))
       return ApplicationFailure.nonRetryable("The change did not pass the secret scan", reason, scanDetail ?? null);
     if (reason === "out_of_scope" && start.delegation?.variant === "helper")
@@ -1167,8 +1191,6 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     const reason = journal?.variant === "found" && journal.phase === "lost" ? journal.loss?.reason : undefined;
     const stopReason = reason ?? turn.reportedReason;
     const stopped = stopReason === "stopped" || (!stopReason && (turn.stoppedByFactory || journal?.stoppedByFactory));
-    if (!stopped || !freeStops) recoveries++;
-    const spent = recoveries > settings.values["run.max_recoveries"];
     judge(lost, journal);
     if (journal?.variant === "found") {
       requireValid(runs.isCurrent(priorFence, journal.fence) && journal.batchId === turn.batchId);
@@ -1177,6 +1199,9 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
         leavingProvider = true;
       await journalQuota(lost, journal);
     } else if (lost.outageFence) await journalQuota(lost, journal);
+    if (told?.type === "change_unscannable" || told?.type === "scan_unavailable") return stopForScan(told);
+    if (!stopped || !freeStops) recoveries++;
+    const spent = recoveries > settings.values["run.max_recoveries"];
     if (!journal) {
       if (interrupted()) return;
       log.warn("The turn journal could not be read before recovery expired", { runId, logicalTurn, hostId });
@@ -1380,6 +1405,14 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
       if (interrupted() && isCancellation(error)) return;
       // Noted before anything is stored: a stop that comes while that waits didn't end this turn.
       if (handed && !interrupted()) handed = { ...handed, stopped: false };
+      const lossReport = turnLoss(error);
+      const scan = scanRefusal(lossReport?.reason, lossReport?.scanDetail);
+      if (scan) {
+        if (!interrupted()) return stopForScan(scan);
+        told = scan;
+        handed = undefined;
+        return;
+      }
       const loss = turn.lose(error);
       log.warn("A turn was lost", { runId, logicalTurn: turn.state.turn, reason: loss.reason ?? "timeout" });
       // For a chain, read the sealed outcome before recording an outage. A result wins and the

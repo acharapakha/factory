@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
-import { ok } from "@acharapakha/factory-contracts/kernel";
+import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { removeEndedMirrors } from "../src/activities/host/index.ts";
 import { git } from "./git.ts";
 import { askTools, closeHostFixtures, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
@@ -600,6 +600,52 @@ describe("host workspace", () => {
       });
       expect(f.advice).toContain(unsafe ? "example" : 'example "file"');
     }
+  });
+
+  it("a scan refusal names the affected file in a multi-file change without the content", async () => {
+    const f = changed("unreadable payload", "src/file.ts");
+    writeFileSync(join(f.workspace, "README.md"), "clean change");
+    git(f.workspace, "add", "README.md");
+    git(f.workspace, "commit", "--amend", "--no-edit");
+    f.state.head = git(f.workspace, "rev-parse", "HEAD");
+    const output = f.options.output;
+    f.options.output = (receipt) => ({
+      ...output(receipt),
+      scanner: {
+        scan: async (bytes) =>
+          Buffer.from(bytes).includes("unreadable payload") ? err({ kind: "decode-depth-exceeded", limit: 2 }) : ok([]),
+      },
+    });
+    const a = await f.open();
+    await a.ready();
+    await expect(a.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+    expect(await a.read()).toMatchObject({
+      loss: { reason: "change_unscannable", scanDetail: "decode-depth-exceeded:src~file.ts" },
+    });
+    expect(f.steps).not.toContain("stage");
+  });
+
+  it("retries a scanner startup failure while keeping the same writer turn", async () => {
+    const f = changed("clean payload");
+    const output = f.options.output;
+    let interrupted = false;
+    f.options.output = (receipt) => ({
+      ...output(receipt),
+      scanner: {
+        scan: async (bytes) => {
+          if (!interrupted && Buffer.from(bytes).includes("clean payload")) {
+            interrupted = true;
+            return err({ kind: "spawn-failed", code: "EAGAIN" });
+          }
+          return ok([]);
+        },
+      },
+    });
+    const a = await f.open();
+    await a.ready();
+    expect((await a.run(execution)).variant).toBe("completed");
+    expect(interrupted).toBe(true);
+    expect(f.steps.filter((step) => step === "stage")).toHaveLength(1);
   });
 
   // A record that could not be written names no mirror, so nobody would ever remove it.

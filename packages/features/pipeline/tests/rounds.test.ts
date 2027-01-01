@@ -33,6 +33,7 @@ describe("ticket rounds", () => {
   });
 
   it("every stop starts the same item again with its reason", async () => {
+    const repeatable = END_REASONS.filter((reason) => !/^(?:change_unscannable|scan_unavailable)(?::|$)/.test(reason));
     let index = 0;
     const times: number[] = [];
     const fakes = healthy();
@@ -45,7 +46,7 @@ describe("ticket rounds", () => {
         "pipeline.readRound.v1": async (request) => ({ ...(await read(request)), finishedRevision: `commit-${index}` }),
         "pipeline.assessStage.v1": async ({ requestId, ...scope }) => {
           times.push(await lab.env.currentTimeMs());
-          const reasonRef = END_REASONS[index++];
+          const reasonRef = repeatable[index++];
           return reasonRef
             ? { variant: "finding", kind: "rejected", findingId: requestId, reasonRef }
             : { variant: "passed", evidence: { ...scope, assessmentRef: requestId, outputs: [], checkpoints: [] } };
@@ -53,16 +54,50 @@ describe("ticket rounds", () => {
       },
       async (item) => {
         expect((await item.result()).item.tag).toBe("closed");
-        expect(times).toEqual(Array(END_REASONS.length + 1).fill(times[0]));
+        expect(times).toEqual(Array(repeatable.length + 1).fill(times[0]));
         const transitions = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
         expect(transitions.every((t) => t.itemId === item.itemId && t.toState !== "failed")).toBe(true);
         expect(transitions.filter((t) => t.enteredStage).map((t) => t.reasonRef)).toStrictEqual([
           undefined,
-          ...END_REASONS,
+          ...repeatable,
         ]);
       },
     );
   });
+
+  for (const corrected of [false, true]) {
+    it(`starts one writer correction and ${corrected ? "accepts it" : "pauses on a second refusal"}`, async () => {
+      const reason = "change_unscannable:decode-depth-exceeded:src~file.ts";
+      const plan = stage(task("writer", "scan_refusal"));
+      await lab.item({ stagePlans: { implement: plan } }, {}, async (item) => {
+        await item.until("original writer", (s) => Object.keys(s.runs).length === 1);
+        await item.finishRun("writer");
+        const correction = await item.until(
+          "correction writer",
+          (s) => s.round?.reason === reason && Object.keys(s.runs).length === 1,
+        );
+        expect(correction.roundHistory).toBeUndefined();
+        if (corrected) {
+          const runId = Object.keys(correction.runs)[0];
+          await lab.env.client.workflow
+            .getHandle(`run/${runId}`)
+            .signal("session.checkInGate.v1", { variant: "release" });
+          expect((await item.result()).item.tag).toBe("closed");
+        } else {
+          await item.finishRun("writer");
+          await item.until("scan pause", (s) => s.item.tag === "paused");
+          expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({
+            toState: "paused",
+            reasonRef: reason,
+          });
+        }
+        const entries = (item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[]).filter(
+          (record) => record.enteredStage,
+        );
+        expect(entries.map(({ reasonRef }) => reasonRef)).toEqual([undefined, reason]);
+      });
+    });
+  }
 
   it("a failing repository check on a test absent from the ticket starts another round before publication", async () => {
     const { entry, stagePlans } = shippedType("ticket-first");

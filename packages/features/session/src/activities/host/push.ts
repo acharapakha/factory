@@ -22,6 +22,8 @@ type PushReason = ScanReason | "secret_detected";
 
 export interface PushHost extends ScanHost<PushReason> {
   finding?(rule: string, path?: string): void;
+  /** A refused scan's fixed cause and a candidate path, which the caller must check before release. */
+  scanFailure?(changeProblem: boolean, cause: string, path?: string): void;
   readonly runGit?: import("./git.ts").RunGit | undefined;
   readonly scanner: Scanner;
   /** Private, labelled storage bound to this run and diff reference. */
@@ -378,20 +380,21 @@ type Collected = Awaited<ReturnType<typeof collect>>;
 /** What a check does with the content, whoever made it. */
 interface Inspector extends Pick<PushHost, "runGit" | "scanner" | "stage" | "finding"> {
   readonly joined?: boolean;
+  readonly signal?: AbortSignal | undefined;
   /** Compares the content with the values in use, such as the agent's login. */
   exact(bytes: Buffer): Promise<PushReason | "too_large" | undefined>;
   refuse(bytes: Buffer, reason: PushReason | "too_large"): Promise<Result<never, PushError>>;
   /** Gets the content before its scan, and nothing once the scan has an answer. */
   scanning?(bytes: Buffer | undefined): void;
   /** Gets why a scan came to no result: a fixed code, never anything of the content. */
-  failed?(cause: string): void;
+  failed?(cause: string, path?: string): void;
   /** Gets the folder that a failed check could not remove. */
   left?(path: string): void;
 }
 
 const MAX_SCAN_BYTES = 64 * 1024 * 1024;
 
-const TOO_LARGE = new Set<ScanError["kind"]>([
+const TOO_LARGE: ReadonlySet<string> = new Set([
   "input-too-large",
   "report-too-large",
   "decode-budget-exceeded",
@@ -450,6 +453,20 @@ function repeatsPath(path: string, found: string) {
   return false;
 }
 
+/** Git emits patch sections in raw diff order. A section must reproduce the limit to name its file. */
+async function refusedPatchPath(host: Inspector, content: Buffer, files: ChangeSummary["files"], kind: string) {
+  const sections = content.toString("latin1").split(/(?=^diff --git )/m);
+  if (sections.length !== files.length) return undefined;
+  for (const [index, section] of sections.entries()) {
+    if (host.signal?.aborted) break;
+    const result = await host.scanner.scan(Buffer.from(section, "latin1"), host.signal);
+    if (result?.ok !== false) continue;
+    if (result.error.kind === kind) return files[index]?.path;
+    if (scanInterruption(result.error)) break;
+  }
+  return undefined;
+}
+
 async function scanPush(
   host: Inspector,
   collected: Collected,
@@ -472,10 +489,19 @@ async function scanPush(
     let isOld = (_line: string) => false;
     if ((part.patch || part.before) && (tooDeep || (result?.ok === true && result.value?.length)))
       isOld = await oldLines(collected, part);
-    if (tooDeep)
-      result = await scanRules(Buffer.from(lines.map((l) => (isOld(l) ? shallow(l) : l)).join("\n"), "latin1"));
+    let content = part.bytes;
+    if (tooDeep) {
+      content = Buffer.from(lines.map((l) => (isOld(l) ? shallow(l) : l)).join("\n"), "latin1");
+      result = await scanRules(content);
+    }
     if (result?.ok !== true) {
-      host.failed?.(result?.error?.kind ?? "report-malformed");
+      const kind = result?.error?.kind ?? "report-malformed";
+      let path = part.path ?? (part.patch?.length === 1 ? part.patch[0]?.path : undefined);
+      if (host.failed && !path && part.patch && TOO_LARGE.has(kind)) {
+        // Attribution is diagnostic only. Even if it fails, keep the original refusal.
+        path = await refusedPatchPath(host, content, part.patch, kind).catch(() => undefined);
+      }
+      host.failed?.(kind, path);
       const cause = result?.error && scanInterruption(result.error);
       if (cause) throw new Interrupted("scan", cause);
       return result?.error && TOO_LARGE.has(result.error.kind) ? "too_large" : "scan_failed";
@@ -770,13 +796,16 @@ export async function checkPush(
   let unscanned: Buffer | undefined;
   let left: string | undefined;
   let cause: string | undefined;
-  const failed = (kind: string) => {
+  let path: string | undefined;
+  const failed = (kind: string, file?: string) => {
     cause = kind;
+    path = file;
   };
   const inspector: Inspector = {
     ...(host.finding && { finding: host.finding }),
     runGit: host.runGit,
     scanner: host.scanner,
+    signal,
     stage: (summary, bytes) => host.stage(summary, bytes),
     exact: (bytes) => scan(host, bytes, failed),
     failed,
@@ -800,7 +829,11 @@ export async function checkPush(
   }
   /** Names the cause once, with the answer that ends the check. */
   function answer(result: Result<never, PushError>) {
-    if (!result.ok && result.error.kind === "scan_failed") report?.(`scan_failed:${cause}`);
+    if (!result.ok && result.error.kind === "scan_failed") {
+      const kind = cause ?? "report-malformed";
+      report?.(`scan_failed:${kind}`);
+      host.scanFailure?.(TOO_LARGE.has(kind), kind, path);
+    }
     return result;
   }
   for (let attempt = 1; ; attempt++) {

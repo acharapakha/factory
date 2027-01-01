@@ -788,6 +788,10 @@ The turn and workspace continue.
 
 `checkPush(host, input, report, signal)` checks a proposed push without contacting a remote. The connector owns transport. **An interruption is no finding.** Git, the scanner, the file system or `stage` can be stopped, or the machine can run out of space or handles. The check then runs again from the start, three times at most, and not after `signal`. Content whose scan never came to an end is withheld, whatever stopped the last try. After the last try the turn is refused as `untrusted_fetch`, `scan_failed` or `stage_failed`. A finding is never tried again. `report` gets `untrusted_fetch:<step>` with the step that failed. When the check ends with `scan_failed`, it also gets `scan_failed:<cause>` once: the `kind` that the scanner or the comparison with the values in use gave in the last try, or `threw` if one of them threw. Content above the scan limit is `input-too-large`, and an answer of the scanner that can't be read is `report-malformed`. The code holds nothing of the content or of an error.
 
+For a writer's change, a scan refusal names its fixed cause and the file when it can be identified and its name passes the output checks.
+The run retires the reservation and passes the reason to the item without a turn recovery.
+Scanner interruptions use the local check retries before the run reports that the scanner could not finish.
+
 After a conflict-free merge, `joinBase` compares the actual commit tree with Git's merge tree.
 It also compares the changed files from the input head's base to that head and from the target to the joined commit.
 The proof names the input head, target and joined commit only when the trees match and both lists have the same paths, modes and blob IDs.

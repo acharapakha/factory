@@ -60,6 +60,16 @@ async function ends({ runId, assignmentId }: RunStart, profileId: string, proof:
   if (profileId === "checks_in") await condition(() => released);
   if (profileId === "moves") return { variant: "superseded", runId, cause: "failover_decided" };
   if (profileId === "brief_withheld") throw ApplicationFailure.nonRetryable("withheld", "brief_withheld");
+  if (profileId === "scan_refusal") {
+    await condition(() => told !== null || released);
+    if (!released && told === "finish")
+      throw ApplicationFailure.nonRetryable(
+        "withheld",
+        "change_unscannable",
+        "decode-depth-exceeded:src~file.ts",
+        proof,
+      );
+  }
   if (profileId === "task_text_unsafe") throw ApplicationFailure.nonRetryable("refused", "task_text_unsafe");
   if (profileId === "refused_or_away") {
     if (!(await condition(() => told === "finish", "2 minutes")))

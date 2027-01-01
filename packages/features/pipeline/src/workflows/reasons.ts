@@ -95,6 +95,8 @@ const REASONS = {
   preparation_failed: "waits",
   protected_value_shown: "goes_back",
   secret_detected: "goes_back",
+  change_unscannable: "waits",
+  scan_unavailable: "waits",
   brief_withheld: "goes_back",
   report_withheld: "goes_back",
   task_text_unsafe: "waits",
@@ -158,6 +160,8 @@ const REASONS = {
 /** Reasons that begin like this name their case after it. */
 const FAMILIES = {
   "secret_detected:": "goes_back",
+  "change_unscannable:": "waits",
+  "scan_unavailable:": "waits",
   "base_clash:": "goes_back",
   "ci_check_missing:": "waits",
   "ci_failed:": "goes_back",

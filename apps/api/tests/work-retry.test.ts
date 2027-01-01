@@ -207,5 +207,21 @@ describe("work retry reads", () => {
     }
     expect(failed).toHaveBeenLastCalledWith({}, "try-1");
     expect(scanned[0]).toEqual([check.names, check.hostNames]);
+
+    failed.mockRestore();
+    const scanReason = "change_unscannable:decode-depth-exceeded";
+    last = { itemId, kind: "round", body: {}, reason: `${scanReason}:src~file.ts`, operation: null };
+    expect(await getReason(owner, {}, params, undefined, undefined, scan(true))).toMatchObject({
+      endReason: `returned:round:${scanReason}:src~file.ts`,
+    });
+    owns = false;
+    expect(await getReason(member, {}, params, undefined, undefined, scan(true))).toMatchObject({
+      endReason: `returned:round:${scanReason}`,
+    });
+    owns = true;
+    item = { ...item, status: "paused", endReason: `${scanReason}:src~other.ts` };
+    expect(await getReason(owner, {}, params, undefined, undefined, scan(true))).toMatchObject({
+      endReason: `${scanReason}:src~other.ts`,
+    });
   });
 });

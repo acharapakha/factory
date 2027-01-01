@@ -25,6 +25,12 @@ function validateTurnLoss(value: unknown): value is TurnLoss {
     /^[a-z][a-z0-9_]{0,63}$/.test(value.reason)
   );
 }
+export function turnLoss(error: unknown): TurnLoss | undefined {
+  const cause = failure(error);
+  const detail = cause instanceof ApplicationFailure && cause.type === "turn_lost" ? cause.details?.[0] : undefined;
+  return validateTurnLoss(detail) ? detail : undefined;
+}
+
 /** Why control refused the text of the turn. The same stored data gets the same answer, so no retry can help. */
 export function refusedText(error: unknown): "task_text_unsafe" | "task_text_unusable" | undefined {
   const cause = failure(error);
@@ -58,8 +64,7 @@ export class Turn {
   }
   lose(error: unknown) {
     const cause = failure(error);
-    const detail = cause instanceof ApplicationFailure && cause.type === "turn_lost" ? cause.details?.[0] : undefined;
-    const report = validateTurnLoss(detail) ? detail : undefined;
+    const report = turnLoss(error);
     if (
       !report &&
       !(cause instanceof TimeoutFailure || (workerShutdown(error) && patched("recover-turn-on-worker-shutdown")))

@@ -56,7 +56,7 @@ export function lossOf(error: unknown, started: boolean): TurnLoss {
           : "fatal",
     submissionPhase: started ? "unknown" : "before_input",
     reason,
-    ...(reason === "secret_detected" &&
+    ...(["secret_detected", "change_unscannable", "scan_unavailable"].includes(reason) &&
       error instanceof Refusal &&
       typeof error.cause === "string" && { scanDetail: error.cause }),
   };

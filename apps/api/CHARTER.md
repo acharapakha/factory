@@ -169,7 +169,7 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
   Numbered returns carry their stored ordinal as the repair round.
   The return stays until an approval asked for after it has been given.
   A return without a recorded reason is reported as unknown.
-  A round's reason leaves out file and check names.
+  A round's reason leaves out file and check names except for a scanned filename in a secret scan refusal shown to the verified owner.
   A failed check is named only after its names passed the scan, and in a repository that isn't known to be public only for the owner's own login.
   Everybody else reads that an unnamed check failed.
 - For the verified owner and the owner's chats, `ListWork` and `GetWorkStatus` can include a `Factory-Agent-Reports` response header.
