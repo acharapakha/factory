@@ -5,7 +5,7 @@
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:93bc926103089d0368e951d28ee6508c9065b554c46b68e936961267db5e9c7e",
     "http/v1/openapi.instance.v1.json": "sha256:5ca631cbacb93ff048f7fbe26b78688dc1479c9932ef8d2b8f84ec094025f263",
-    "compat/v1/openapi.compat.v1.json": "sha256:a4310399509d5bebc0b9699aa89b26b3ea9db787287ea5c950f89a535489cb65"
+    "compat/v1/openapi.compat.v1.json": "sha256:cc3db0eb1acfb0e90010cf73cc253eaee7117d82fbf4a8a097b1e615d59571c3"
   },
   "families": {
     "attach/v1": {
@@ -25875,6 +25875,46 @@
         ],
         "urn:factory:work:WorkTicketUrl:1": [
           { "name": "ticket-page", "value": "https://tracker.example/issue/41/original" }
+        ]
+      }
+    },
+    "pipeline/v1": {
+      "family": "pipeline",
+      "major": 1,
+      "lifecycle": "published",
+      "schemas": {
+        "urn:factory:pipeline:RoundFailure:1": {
+          "name": "RoundFailure",
+          "digest": "sha256:4b46834f38a50a907ce67930e8638cb1456ec50b45239107b7081b31b8905e26",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:pipeline:RoundFailure:1",
+            "title": "RoundFailure",
+            "description": "Consecutive attempts that ended at the same step for the same reason.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reason", "count", "firstAt", "latestAt"],
+            "properties": {
+              "reason": { "$ref": "urn:factory:common:Id:1" },
+              "count": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "firstAt": { "$ref": "urn:factory:common:Instant:1" },
+              "latestAt": { "$ref": "urn:factory:common:Instant:1" }
+            }
+          }
+        }
+      },
+      "declarations": {},
+      "fixtures": {
+        "urn:factory:pipeline:RoundFailure:1": [
+          {
+            "name": "repeated",
+            "value": {
+              "reason": "host_unreadable",
+              "count": 4,
+              "firstAt": "2026-12-29T00:00:00.000Z",
+              "latestAt": "2026-12-29T00:01:00.000Z"
+            }
+          }
         ]
       }
     }
