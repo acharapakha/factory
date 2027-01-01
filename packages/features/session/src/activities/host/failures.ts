@@ -54,7 +54,7 @@ export function lossOf(error: unknown, started: boolean): TurnLoss {
         : ["deadline", "turn_lost", "stopped", "host_failure", "provider_unavailable"].includes(reason)
           ? "transient"
           : "fatal",
-    submissionPhase: started ? "unknown" : "before_input",
+    submissionPhase: started && reason !== "round_split_ticket_unconfirmed" ? "unknown" : "before_input",
     reason,
     ...(["secret_detected", "change_unscannable", "scan_unavailable"].includes(reason) &&
       error instanceof Refusal &&

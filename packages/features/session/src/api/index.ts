@@ -42,6 +42,7 @@ import type { outputBuffer } from "./output.ts";
 
 export { handIn } from "../handoff.ts";
 export {
+  areSplitParts,
   checkedProfile,
   type HostQuestions,
   isRoundScopeDecision,
@@ -86,6 +87,11 @@ export interface HostStoreOptions {
     itemId: string,
     question: Parameters<NonNullable<HostQuestions["split"]>>[0],
   ) => Promise<boolean[]>;
+  readonly pendingSplit?: (
+    context: ProjectContext,
+    itemId: string,
+    sensitive: boolean,
+  ) => ReturnType<NonNullable<HostQuestions["pendingSplit"]>>;
   readonly checked?: HostQuestions["checked"];
   readonly roundScope?: (context: ProjectContext, itemId: string, decision?: string) => Promise<string | null>;
   readonly ticket?: (context: ProjectContext, itemId: string) => ReturnType<NonNullable<HostQuestions["ticket"]>>;
@@ -102,6 +108,7 @@ export function hostStore({
   checked,
   modelPrices,
   split,
+  pendingSplit,
   roundScope,
   ticket,
   activity,
@@ -202,6 +209,14 @@ export function hostStore({
     ...(ticket && {
       ticket: async ({ projectId, itemId }) => ticket(await scopeOf(projectId), itemId),
     }),
+    async pendingSplit({ execution: { logicalTurn, fence } }) {
+      const context = await scopeOf(logicalTurn.projectId);
+      await readPresentation(context, { logicalTurn, fence });
+      if (!pendingSplit) return { missing: [] };
+      const { itemId } = await readRunSettings(context, fence);
+      const labels = await readRunEvidence(context, fence, ({ labels }) => ({ value: labels, labels }));
+      return pendingSplit(context, itemId, labels.sensitive);
+    },
     ...(split && {
       async split(question) {
         const { logicalTurn, fence } = question.execution;

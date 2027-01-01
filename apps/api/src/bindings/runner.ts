@@ -31,6 +31,7 @@ export async function startRunnerAnswers(
   split?: Parameters<typeof hostStore>[0]["split"],
   roundScope?: Parameters<typeof hostStore>[0]["roundScope"],
   ticket?: Parameters<typeof hostStore>[0]["ticket"],
+  pendingSplit?: Parameters<typeof hostStore>[0]["pendingSplit"],
 ) {
   if (!settings) return undefined;
   if (!served) throw new StartError("FACTORY_PROJECTS must name at least one project");
@@ -59,6 +60,7 @@ export async function startRunnerAnswers(
             checked,
             modelPrices: runPrices.models,
             ...(split && { split }),
+            ...(pendingSplit && { pendingSplit }),
             ...(roundScope && { roundScope }),
             ...(ticket && { ticket }),
             activity,

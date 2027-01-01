@@ -30,7 +30,7 @@ import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
 import { ticketRoundScope } from "./round-scope.ts";
-import { publishRoundSplit } from "./round-split.ts";
+import { publishRoundSplit, settleRoundSplit } from "./round-split.ts";
 import { runActionBindings } from "./run-actions.ts";
 import { runnerSettings } from "./runner.ts";
 import { openChecks } from "./scan.ts";
@@ -255,6 +255,26 @@ export async function openItems(
       name: `project-${projectId}`,
       archived: archived.has(projectId),
     }));
+  async function publishSplit(
+    context: ProjectContext,
+    root: string,
+    itemId: string,
+    { round, parts }: Pick<Parameters<NonNullable<HostQuestions["split"]>>[0], "round" | "parts">,
+  ) {
+    const unavailable = () => parts.map(() => false);
+    if (!(await isProjectActive(context))) return unavailable();
+    const intake = await readItemIntake(context, itemId);
+    const teamId = intake?.ticket.tracker?.teamId;
+    if (!intake || !teamId || intake.ticket.objective.labels.sensitive) return unavailable();
+    const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
+    const setup = await source(context);
+    if (setup?.project.connectorInstanceId !== connectorInstanceId) return unavailable();
+    const publisher = setup.publisher(teamId);
+    if (!publisher) return unavailable();
+    const parent = await publisher.getIssue({ kind: "id", id: sourceObjectId });
+    if (!parent.ok || parent.value.id !== sourceObjectId || parent.value.teamId !== teamId) return unavailable();
+    return publishRoundSplit(publisher, root, itemId, round, connectorInstanceId, parent.value, parts);
+  }
   return {
     bindings,
     checks,
@@ -288,28 +308,37 @@ export async function openItems(
             itemId: string,
             { round, parts }: Parameters<NonNullable<HostQuestions["split"]>>[0],
           ) => {
-            const unavailable = () => parts.map(() => false);
-            if (!(await isProjectActive(context))) return unavailable();
-            const intake = await readItemIntake(context, itemId);
-            const teamId = intake?.ticket.tracker?.teamId;
-            if (!intake || !teamId || intake.ticket.objective.labels.sensitive) return unavailable();
-            const { connectorInstanceId, sourceObjectId } = intake.record.sourceObject;
-            const setup = await source(context);
-            if (setup?.project.connectorInstanceId !== connectorInstanceId) return unavailable();
-            const publisher = setup.publisher(teamId);
-            if (!publisher || !(await cleanJson(parts))) return unavailable();
-            const parent = await publisher.getIssue({ kind: "id", id: sourceObjectId });
-            if (!parent.ok || parent.value.id !== sourceObjectId || parent.value.teamId !== teamId)
-              return unavailable();
-            return publishRoundSplit(
-              publisher,
-              join(data, "round-splits", context.projectId),
-              itemId,
-              round,
-              connectorInstanceId,
-              parent.value,
-              parts,
-            );
+            const root = join(data, "round-splits", context.projectId);
+            return settleRoundSplit(root, itemId, async (pending, keep) => {
+              const plan = { round, parts };
+              if (pending && (pending.round !== round || JSON.stringify(pending.parts) !== JSON.stringify(parts)))
+                return parts.map(() => false);
+              if (pending?.confirmed) return parts.map(() => true);
+              const unavailable = () => parts.map(() => false);
+              if (!(await cleanJson(parts))) return unavailable();
+              if (!pending) await keep(plan);
+              const confirmed = await publishSplit(context, root, itemId, plan).catch(unavailable);
+              if (confirmed.every(Boolean)) await keep({ ...plan, confirmed: true });
+              return confirmed;
+            });
+          },
+    pendingSplit:
+      data === undefined
+        ? undefined
+        : async (context: ProjectContext, itemId: string, sensitive: boolean) => {
+            const root = join(data, "round-splits", context.projectId);
+            return settleRoundSplit(root, itemId, async (pending, keep) => {
+              if (!pending) return { missing: [] };
+              if (sensitive || !(await cleanJson(pending.parts))) return null;
+              if (pending.confirmed) return { parts: pending.parts };
+              const confirmed = await publishSplit(context, root, itemId, pending).catch(() =>
+                pending.parts.map(() => false),
+              );
+              const missing = pending.parts.filter((_, index) => !confirmed[index]).map(({ title }) => title);
+              if (missing.length) return { missing };
+              await keep({ ...pending, confirmed: true });
+              return { parts: pending.parts };
+            });
           },
     runner,
     visibleProjects,

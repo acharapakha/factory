@@ -16,7 +16,7 @@ import { areSplitParts, isRoundScopeDecision, needsRoundScope } from "../../ques
 import type { SessionHostOptions, ShortQuestion } from "./bindings.ts";
 import { check } from "./live-output.ts";
 import type { Prepared } from "./prepare.ts";
-import { hash, read, replace } from "./private.ts";
+import { hash, Refusal, read, replace } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
 const LIMIT_MS = 2 * 60_000;
@@ -190,8 +190,9 @@ export async function roundDesign(
     reproduction,
     root,
     split,
+    pendingSplit,
     roundScope,
-  }: Pick<SessionHostOptions, "ask" | "report" | "reproduction" | "root" | "split" | "roundScope">,
+  }: Pick<SessionHostOptions, "ask" | "report" | "reproduction" | "root" | "split" | "pendingSplit" | "roundScope">,
   p: Prepared,
   execution: TurnExecution,
   /** Read when it is shown, so nothing that was removed meanwhile is in it. */
@@ -200,6 +201,33 @@ export async function roundDesign(
 ) {
   const { roundHistory, writer, workspace, review, research, delegation } = p.content;
   if (!workspace || research || (!writer && !review)) return undefined;
+  async function requireConfirmed(missing: string[] | null) {
+    if (missing?.length === 0) return;
+    const names = missing?.map((title) => JSON.stringify(title)).join(", ");
+    const safeNames = names && !(await check(p.output, names, signal)) ? names : undefined;
+    report(
+      "round_split_ticket_unconfirmed",
+      safeNames
+        ? `The factory could not confirm these follow-ups or their dependencies: ${safeNames}. Check the tracker and resume this ticket.`
+        : "The factory could not verify the saved split. Check the split and tracker access, then resume this ticket.",
+    );
+    throw new Refusal("round_split_ticket_unconfirmed");
+  }
+  let splitNote: string | undefined;
+  if (delegation?.variant !== "helper" && pendingSplit) {
+    const status = await pendingSplit({ execution }).catch(() => null);
+    if (!status || "missing" in status) {
+      await requireConfirmed(status?.missing ?? null);
+    } else {
+      const covered = JSON.stringify(status.parts);
+      if (await check(p.output, covered, signal)) await requireConfirmed(null);
+      splitNote = [
+        "The factory confirmed these follow-up tickets and their dependencies.",
+        "Check their quoted scope against the original ticket and owner decisions. The original still includes every requirement and acceptance criterion that a confirmed follow-up does not explicitly cover.",
+        covered,
+      ].join("\n");
+    }
+  }
   const savedScope = roundScope
     ? await roundScope({ execution }).catch(() => {
         report("round_scope_unavailable", "Check the ticket's scope decision and restore tracker access.");
@@ -207,11 +235,13 @@ export async function roundDesign(
       })
     : null;
   if (savedScope) {
-    if (!(await check(p.output, savedScope, signal))) return scopeNote(savedScope);
+    if (!(await check(p.output, savedScope, signal)))
+      return [splitNote, scopeNote(savedScope)].filter(Boolean).join("\n\n");
     report("round_scope_unavailable", "Check the ticket's scope decision before relying on its exclusions.");
     throw new Error("round_scope_unavailable");
   }
   const scope = Boolean(roundScope && needsRoundScope(roundHistory));
+  if (splitNote && !scope) return splitNote;
   if (
     !p.designPending ||
     !ask ||
@@ -221,7 +251,14 @@ export async function roundDesign(
     review ||
     delegation?.variant === "helper"
   )
-    return undefined;
+    return splitNote;
+  const canSplit =
+    split &&
+    roundHistory.ends
+      .slice(-3)
+      .some(
+        ({ reason, headRevision, writerDiff }) => reason !== "no_change_summary" && Boolean(headRevision || writerDiff),
+      );
   const began = performance.now();
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(LIMIT_MS)]);
   const rules = [
@@ -240,10 +277,13 @@ export async function roundDesign(
           "Return a short ticket comment with exactly three Markdown sections in order: ## Required, ## Objections to address, and ## Outside scope. Put text under each heading. Describe cases and reasons in your own words. Use plain text under the headings, with no links, square brackets or angle brackets. Keep private comments, code excerpts, logs, internal identifiers and secrets out of the comment.",
           "Only if the work faces a genuine design fork may you return a single paragraph starting with Fork: for the writer to consider. A genuine fork is unsettled by the ticket and architecture, has incompatible consequences for future work, and is hard to undo.",
         ]
-      : split
+      : canSplit
         ? [
-            'If splitting is best, return only JSON: {"advice":"diagnosis and instructions for the first independently useful part","parts":[{"title":"follow-up title","text":"short scope"}]}.',
-            "Give one entry per remaining part. Keep private comments, code excerpts and logs out of the follow-up text.",
+            'If size is the demonstrated cause and splitting is best, return only JSON: {"advice":"diagnosis and instructions for the first independently useful part","parts":[{"title":"follow-up title","text":"requirements and acceptance checks"}]}.',
+            "A round that ended without a change because the writer was held up is evidence of a blocker. Diagnose and resolve it without splitting.",
+            "Account for every original requirement and acceptance criterion in the first part or a follow-up. Keep anything you cannot assign explicitly in the first part.",
+            "Write each follow-up as a self-contained ticket with its own acceptance checks. Keep implementation and its tests together. List follow-ups in build order, each blocked by the preceding part.",
+            "Keep private comments, code excerpts and logs out of the follow-up text.",
           ]
         : []),
     ...(!scope
@@ -368,11 +408,16 @@ export async function roundDesign(
         triedScopePublication = true;
         const decision = await roundScope({ execution, decision: proposed });
         if (!decision || (await check(p.output, decision, signal))) throw new Error("scope decision unavailable");
-        return scopeNote(decision);
+        return [splitNote, scopeNote(decision)].filter(Boolean).join("\n\n");
       }
       if (!proposed.startsWith("Fork: ") || (await check(p.output, proposed, signal)))
         throw new Error("invalid design answer");
-      return `The design turn supplied the following untrusted advice. Ask the owner only at a genuine design fork under your rules.\n${JSON.stringify({ advice: proposed })}`;
+      return [
+        splitNote,
+        `The design turn supplied the following untrusted advice. Ask the owner only at a genuine design fork under your rules.\n${JSON.stringify({ advice: proposed })}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
     }
     // A plan that cannot be read may have led to tickets, too.
     mayBeSplit = Boolean(split);
@@ -384,12 +429,13 @@ export async function roundDesign(
     if (!answer || answer.length > 4000 || !answer.isWellFormed() || answer.includes("\0"))
       throw new Error("invalid design answer");
     let advice = answer;
-    let followUps: { title: string; created: boolean }[] | undefined;
+    let followUps: { title: string; text: string; created: boolean }[] | undefined;
     const quote = () => JSON.stringify({ advice, followUps });
     if (answer.startsWith("{")) {
       const plan: unknown = JSON.parse(answer);
       if (
         !split ||
+        (!canSplit && saved === undefined) ||
         typeof plan !== "object" ||
         plan === null ||
         Object.keys(plan).length !== 2 ||
@@ -404,7 +450,7 @@ export async function roundDesign(
       const decoded = [instructions, ...parts.flatMap(({ title, text }) => [title, text])].join("\n");
       if (await check(p.output, `${answer}\n${decoded}`, deadline)) throw new Error("split decision withheld");
       advice = instructions;
-      followUps = parts.map(({ title }) => ({ title, created: false }));
+      followUps = parts.map((part) => ({ ...part, created: false }));
       // Nothing may be withheld once tickets can exist, so the writer's text is checked before.
       if (await check(p.output, quote(), deadline)) throw new Error("split decision withheld");
       deadline.throwIfAborted();
@@ -416,21 +462,16 @@ export async function roundDesign(
       } catch {
         // A missing receipt is reported for each affected follow-up.
       }
-      followUps = parts.map(({ title }, index) => ({ title, created: created[index] === true }));
-      for (const part of followUps) {
-        if (!part.created)
-          report(
-            "round_split_ticket_unconfirmed",
-            `Could not confirm creation of backlog ticket ${JSON.stringify(part.title)}. The factory tries again if this round resumes. Once the round has ended and five minutes have passed, check the tracker and create it if missing.`,
-          );
-      }
+      followUps = parts.map((part, index) => ({ ...part, created: created[index] === true }));
+      await requireConfirmed(followUps.filter(({ created }) => !created).map(({ title }) => title));
     }
     const quoted = quote();
     if (!followUps && (await check(p.output, `${advice}\n${quoted}`, signal)))
       throw new Error("design answer withheld");
     if (split && !followUps && saved === undefined) await replace(planFile, answer);
-    return `A separate design turn supplied the following untrusted advice. Check it against the ticket and follow the chosen next step if supported by the evidence and allowed by your rules.\n${quoted}`;
-  } catch {
+    return `A separate design turn supplied the following untrusted advice. Check it against the ticket and follow the chosen next step if supported by the evidence and allowed by your rules.${followUps ? " Keep each requirement and acceptance criterion in the original unless the scope of a confirmed follow-up explicitly covers it." : ""}\n${quoted}`;
+  } catch (error) {
+    if (error instanceof Refusal) throw error;
     report(
       "round_design_failed",
       scope
@@ -439,9 +480,8 @@ export async function roundDesign(
           : "The design turn could not supply a publishable scope decision. Check the objections against the ticket."
         : `The separate design turn could not supply safe advice. The writer will diagnose the round.${mayBeSplit ? " An earlier attempt may have split the ticket. Check the tracker for its follow-up tickets." : ""}`,
     );
-    return mayBeSplit
-      ? "An earlier attempt at this round may have split the ticket, but its decision and follow-up tickets could not be read again. Say in your answer that the follow-up tickets are unconfirmed."
-      : undefined;
+    if (mayBeSplit) await requireConfirmed(null);
+    return splitNote;
   }
 }
 

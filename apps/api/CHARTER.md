@@ -81,10 +81,12 @@ The existing owner return and decision paths keep their precedence.
 
 When a live round design splits an item, the runner requests follow-up tickets through the private live-turn endpoint.
 The API uses the parent ticket's configured tracker and team and creates the follow-ups in backlog with a reference to the parent.
-It keeps the round's plan digest and gives each follow-up a fixed marker.
-After an interruption the publisher looks for that marker first, so it finds the ticket or creates it once.
-Within five minutes of an earlier attempt it only looks, because that write can still arrive, and reports a ticket it does not find as unconfirmed.
-Unconfirmed creations are reported to the writer by title.
+It saves the plan against the item before publishing and gives each follow-up a fixed marker.
+The publisher looks for the marker before creating a ticket and looks again when it loses the reply.
+Within five minutes of an uncertain attempt it only looks, because that write can still arrive.
+It establishes blocking relations from the original through the follow-ups in build order.
+The publisher names unconfirmed follow-ups in a comment on the original when the tracker accepts the comment.
+Before a writer or reviewer starts, the API reconciles any unfinished split and supplies the missing titles or the scope of the confirmed follow-ups.
 
 A new start and a ticket preview require an active project that is ready. Set `FACTORY_BOOT_ID` to a fresh UUID and `FACTORY_READINESS_FILE` to an absolute path. An invalid boot setting or only one boot setting stops startup. The supervisor atomically replaces this private file with `{"bootId":"<uuid>","served":["<project uuid>"],"ready":[]}`. Publish the served projects before the API starts. Keep a project in `served` for reads and recovery even when it loses readiness. Only projects in `served` can appear in `ready`. Clear `ready` before stopping. The API reads the file anew for each lookup. A missing, stale, invalid or unreadable file serves no projects.
 

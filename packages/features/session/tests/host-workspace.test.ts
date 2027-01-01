@@ -219,16 +219,18 @@ describe("host workspace", () => {
     f.launch.writer = true;
     f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
     f.state.head = f.launch.workspace.baseRevision;
-    f.launch.roundHistory = {
-      count,
-      ends: [{ reason: "change_checks_failed" }, { reason: "sent_back" }, { reason: "join_refused" }],
-    };
+    const ends = [
+      { reason: "change_checks_failed" },
+      { reason: "sent_back", headRevision: "b".repeat(40) },
+      { reason: "join_refused" },
+    ];
+    f.launch.roundHistory = { count, ends };
     const calls: string[] = [];
     const parts = [{ title: "Handle missing configuration", text: "Report the missing path during setup." }];
     f.options.split = async (question) => {
       expect(f.inputs).toHaveLength(0);
       expect(question).toEqual({ execution, round: 6, parts });
-      return [false];
+      return [true];
     };
     f.options.ask = async ({ rules, text }) => {
       if (!rules.includes("why the work keeps returning")) return '{"extra":false}';
@@ -250,15 +252,62 @@ describe("host workspace", () => {
         objective: "private objective",
         roundHistory: {
           count,
-          ends: [{ reason: "change_checks_failed" }, { reason: "sent_back" }, { reason: "join_refused" }],
+          ends,
         },
       });
       expect(f.inputs[0]?.objective.text).toContain("Use the existing target adapter.");
-      if (count === 6) {
-        expect(f.errors).toContain("round_split_ticket_unconfirmed");
-        expect(f.inputs[0]?.objective.text).toContain('"title":"Handle missing configuration","created":false');
-      }
+      if (count === 6) expect(f.inputs[0]?.objective.text).toContain('"created":true');
     }
+  });
+
+  it("stops a writer before input and names the missing follow-up until it is confirmed", async () => {
+    const title = "Handle missing configuration";
+    const parts = [{ title, text: "Report the missing path during setup." }];
+    for (const phase of ["publication fails", "still missing", "confirmed"]) {
+      const f = changed();
+      f.launch.writer = true;
+      if (phase === "publication fails") {
+        f.launch.roundHistory = { count: 3, ends: [{ reason: "sent_back", headRevision: "b".repeat(40) }] };
+        f.options.ask = async () => JSON.stringify({ advice: "Deliver the first part.", parts });
+        f.options.split = async () => [false];
+      } else {
+        f.options.pendingSplit = async () => (phase === "still missing" ? { missing: [title] } : { parts });
+      }
+      const a = await f.open();
+      await a.ready();
+      if (phase === "confirmed") {
+        await a.run(execution);
+        expect(f.inputs).toHaveLength(1);
+        expect(f.inputs[0]?.objective.text).toContain(parts[0]?.text ?? "");
+        expect(f.inputs[0]?.objective.text).toContain("The original still includes every requirement");
+      } else {
+        await expect(a.run(execution)).rejects.toThrow("turn_lost");
+        expect(f.inputs).toHaveLength(0);
+        expect(f.errors).toContain("round_split_ticket_unconfirmed");
+        expect(f.advice.join(" ")).toContain(title);
+      }
+      await a.end();
+    }
+  });
+
+  it("does not split when recent rounds ended without changes", async () => {
+    const f = changed();
+    f.launch.writer = true;
+    f.launch.roundHistory = {
+      count: 3,
+      ends: Array.from({ length: 3 }, () => ({ reason: "no_change_summary" })),
+    };
+    f.options.split = async () => expect.unreachable();
+    f.options.ask = async ({ rules }) => {
+      expect(rules).not.toContain("If size is the demonstrated cause");
+      return JSON.stringify({ advice: "Split.", parts: [{ title: "Later work", text: "Move this out." }] });
+    };
+    const a = await f.open();
+    await a.ready();
+    await a.run(execution);
+    await a.end();
+    expect(f.inputs).toHaveLength(1);
+    expect(f.inputs[0]?.objective.text).not.toContain("Later work");
   });
 
   it("gives the designer the diff of the sealed change a returned writer starts from", async () => {
@@ -336,7 +385,7 @@ describe("host workspace", () => {
       f.launch.writer = true;
       f.launch.workspace = { repository: "repo", baseRevision: "a".repeat(40) };
       f.state.head = f.launch.workspace.baseRevision;
-      f.launch.roundHistory = { count, ends: [{ reason: "sent_back" }] };
+      f.launch.roundHistory = { count, ends: [{ reason: "sent_back", headRevision: "b".repeat(40) }] };
       f.options.split = async ({ round }) => {
         splits.push(round);
         return [true];
@@ -350,7 +399,8 @@ describe("host workspace", () => {
       await a.ready();
       await a.run(execution);
       await a.end();
-      expect(f.inputs[0]?.objective.text).toContain('"title":"Document setup","created":true');
+      expect(f.inputs[0]?.objective.text).toContain('"title":"Document setup"');
+      expect(f.inputs[0]?.objective.text).toContain('"created":true');
     }
     expect(splits).toEqual([3, 3, 6]);
     expect(asked).toBe(2);

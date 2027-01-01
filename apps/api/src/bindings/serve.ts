@@ -76,6 +76,7 @@ export async function serve(
         items?.split,
         items?.roundScope,
         items?.ticket,
+        items?.pendingSplit,
       );
       return { tools, answers };
     } catch (error) {

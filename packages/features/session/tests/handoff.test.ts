@@ -193,6 +193,7 @@ describe("handoff", () => {
 
   it("a decision is carried out and passed on before its handoff arrives", async () => {
     const f = designing();
+    f.launch.roundHistory = { count: 3, ends: [{ reason: "sent_back", headRevision: "b".repeat(40) }] };
     const parts = [{ title: "Document setup", text: "Explain the configuration." }];
     const handoff = Promise.withResolvers<string>();
     const kept: unknown[] = [];
@@ -200,15 +201,19 @@ describe("handoff", () => {
       kept.push(question);
       return true;
     };
-    f.options.split = async () => [true];
+    let published = false;
+    f.options.split = async () => {
+      published = true;
+      return [true];
+    };
     f.options.ask = async ({ conversation }) => {
       if (conversation) conversation.goOn = () => handoff.promise;
       return JSON.stringify({ advice: "Deliver the first part.", parts });
     };
+    let beforeHandoff: { objective: string; published: boolean; kept: number } | undefined;
     f.state.turn = async function* (input) {
       // The writer works already, and only now the other agent hands in.
-      expect(input.objective.text).toContain('"title":"Document setup","created":true');
-      expect(kept).toHaveLength(1);
+      beforeHandoff = { objective: input.objective.text, published, kept: kept.length };
       handoff.resolve(JSON.stringify(said));
       yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
       yield { type: "turn.completed", stopReason: "end" };
@@ -216,6 +221,11 @@ describe("handoff", () => {
     const host = await f.open();
     await host.ready();
     await host.run(execution);
+    expect(beforeHandoff).toEqual({
+      objective: expect.stringContaining(JSON.stringify({ ...parts[0], created: true })),
+      published: true,
+      kept: 1,
+    });
     expect(kept[1]).toMatchObject({ result: "done", handoff: said });
     await host.end();
   });

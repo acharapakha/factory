@@ -481,6 +481,7 @@ export async function openSessionHost(
     keepQuestion: answers.keepQuestion,
     allowance: answers.allowance,
     split: answers.split,
+    pendingSplit: answers.pendingSplit,
     roundScope: answers.roundScope,
     checkRemarks: (execution, reached) => answers.remarks({ execution, ...(reached && { reached }) }),
     async facts(execution) {
