@@ -140,7 +140,7 @@ export async function advanceChange(
     current = prepared;
   }
   const result = await start(current, touched.has() ? "fresh" : "recover");
-  if (result) finish(result);
+  if (result) save({ projectId, state: result, since: time(), draftDigest: current.draftDigest });
 }
 
 /** For a step that ended without a reason that a client knows. */

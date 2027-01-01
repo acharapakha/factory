@@ -24,9 +24,18 @@ import {
 import { type Publication, projectReadiness } from "../../../apps/api/src/bindings/readiness.ts";
 import { deviceLogins } from "../../../packages/connectors/client-auth-file/src/index.ts";
 import { fileSecretStore } from "../../../packages/connectors/secrets-file/src/index.ts";
+import { err, ok } from "../../../packages/contracts/kernel/src/index.ts";
 import { validateProjectId } from "../../../packages/contracts/src/index.ts";
 import { createClient } from "../../../packages/contracts/src/sdk.ts";
-import { changeProjectFile, machineDefaults } from "../../../packages/features/projects/src/api/index.ts";
+import {
+  changeProjectFile,
+  machineDefaults,
+  parseProjectFile,
+} from "../../../packages/features/projects/src/api/index.ts";
+import { lifecycle } from "../../../packages/platform-db/src/directory.ts";
+import { openRepositoriesFor } from "../../../packages/platform-db/src/repositories/activity.ts";
+import { projectStatus } from "../../../packages/platform-db/src/statements/project-active.ts";
+import { type ProjectSetup, readSetup } from "../../../packages/platform-db/src/statements/projects.ts";
 import { type StartSystem, up, writePrivate, writeReadiness } from "../factory.ts";
 import { storageChecks } from "../recovery.ts";
 import type { Program, SupervisorSystem } from "../supervisor.ts";
@@ -56,6 +65,7 @@ type Row = NonNullable<
   projectId: string;
   digest?: string;
   effort?: string;
+  setup?: ProjectSetup;
 };
 
 const running = new Set<number>();
@@ -106,7 +116,7 @@ class Handle extends EventEmitter {
 
 export { cleanHomes as cleanLaunchers } from "./home.ts";
 
-export async function factory() {
+export async function factory({ settingsReadback = false } = {}) {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   registerHomeCleanup(() => {
     jest.useRealTimers();
@@ -174,6 +184,51 @@ export async function factory() {
   putJson("rows", [{ projectId: PROJECT, lifecycle: "active", claims: claims(1), digest }]);
   const rows = (): Row[] => home.read("rows");
   const storeRow = (row: Row) => putJson("rows", [...rows().filter((old) => old.projectId !== row.projectId), row]);
+  const db = settingsReadback
+    ? openRepositoriesFor({
+        async close() {},
+        async withMachineTx() {
+          throw new Error("Unexpected machine transaction");
+        },
+        isOwner: () => true,
+        async resolveScope(_actor, projectId) {
+          return validateProjectId(projectId) && rows().some((row) => row.projectId === projectId)
+            ? ok({ projectId })
+            : err("not_found");
+        },
+        async listProjects() {
+          return rows()
+            .map(({ projectId }) => projectId)
+            .filter(validateProjectId);
+        },
+        async withProjectTx({ projectId }, work) {
+          const row = rows().find((row) => row.projectId === projectId);
+          if (!row) throw new Error("Unknown project");
+          return work({
+            async query(statement, ..._values) {
+              if (Object.is(statement, projectStatus))
+                return [statement.decode({ lifecycle: lifecycle[row.lifecycle], version: row.version ?? 1 })];
+              if (Object.is(statement, readSetup))
+                return row.setup
+                  ? [
+                      statement.decode({
+                        setup: row.setup,
+                        digest: "0".repeat(64),
+                        failed_step: null,
+                        snapshot: null,
+                        owner_layer: null,
+                      }),
+                    ]
+                  : [];
+              throw new Error("Unexpected project statement");
+            },
+            async duringWrite() {
+              throw new Error("Unexpected write");
+            },
+          });
+        },
+      })
+    : undefined;
   const stop = new Set<AbortController>();
   const handles = new Set<Handle>();
   const launches = new Set<Promise<unknown>>();
@@ -255,6 +310,7 @@ export async function factory() {
           folder: settings.FACTORY_PROJECT_REQUESTS,
           ownsInstance: async () => true,
           listProjects: async () => projectState.served?.() ?? [],
+          ...(db && { db }),
         }),
       );
       async function send(input: URL | RequestInfo, init: RequestInit = {}) {
@@ -338,13 +394,18 @@ export async function factory() {
       }
       case "edit": {
         const { change }: { change: ProjectSettingsChange } = JSON.parse(readFileSync(request, "utf8"));
-        if (change.linearTeams) beside("found.json", JSON.stringify({ ok: false, code: "team_not_found" }));
+        if (change.linearTeams && !settingsReadback)
+          beside("found.json", JSON.stringify({ ok: false, code: "team_not_found" }));
         else {
           const earlier = readFileSync(request.replace("request.json", "earlier.yaml"), "utf8");
           const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await fixturePacks());
           const edited = changeProjectFile(
             earlier,
-            { ...(change.effort && { effort: change.effort }) },
+            {
+              ...(change.effort && { effort: change.effort }),
+              ...(change.linearTeams && { teamIds: change.linearTeams }),
+              ...(change.workType && { workType: change.workType }),
+            },
             program.command.slice(5),
             defaults,
           );
@@ -413,7 +474,18 @@ export async function factory() {
             teams: [JSON.stringify(["org", /allowedTeamIds: \[ *(\w+)/.exec(text)?.[1]])],
           };
           const lifecycle = failed ? "provisioning_failed" : has("unfinished-setup") ? "provisioning" : "active";
+          let setup: ProjectSetup | undefined;
+          if (settingsReadback) {
+            const parsed = parseProjectFile(
+              text,
+              machineDefaults({ image: "none", dataRoot: "/" }, await fixturePacks()),
+            );
+            if (!parsed.ok) expect.unreachable();
+            const { provider, profileId, workType, allowedTeamIds, configuration } = parsed.value;
+            setup = { provider, profileId, workType, allowedTeamIds, configuration };
+          }
           storeRow({
+            ...(setup && { setup }),
             projectId,
             claims,
             version,
@@ -672,9 +744,10 @@ export async function factory() {
     });
     return progress({ instanceId: instanceId ?? "", principalScopeId: "owner", requestId });
   }
+  const chatToken = async () => (await logins.create("chat", undefined, undefined, true))();
   /** As a chat of the owner asks. */
   async function askInChat() {
-    const token = (await logins.create("chat", undefined, undefined, true))();
+    const token = await chatToken();
     const login = await logins.clientAuth(token).authenticate();
     if (!login.ok) expect.unreachable();
     const requestId = randomUUID();
@@ -738,6 +811,7 @@ export async function factory() {
     clean,
     launch,
     client,
+    chatClient: async () => as(await chatToken()),
     ask,
     askInChat,
     leave,

@@ -43,6 +43,17 @@ export function shownProject(
       ? `The project's programs don't run. ${row.downReason}`
       : projectText({ ...shown, ...(found && { found }) }, closedBecause),
   ];
+  if (row.settings) {
+    const { allowedTeamIds, workType } = row.settings;
+    const source = (value: string) =>
+      value === "file" ? "project file" : value === "change" ? "project change" : JSON.stringify(value);
+    now.push(
+      `Teams: ${JSON.stringify(allowedTeamIds.current.value)} (${source(allowedTeamIds.current.source)}).`,
+      `Work type: ${JSON.stringify(workType.current.value)} (${source(workType.current.source)}).`,
+    );
+    if (allowedTeamIds.next) now.push(`Teams after setup: ${JSON.stringify(allowedTeamIds.next)} (project file).`);
+    if (workType.next) now.push(`Work type after setup: ${JSON.stringify(workType.next)} (project file).`);
+  }
   const { environment, proposedDevcontainer: path } = row;
   if (environment === "null") {
     now.push("Environment unset.");

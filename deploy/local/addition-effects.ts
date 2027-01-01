@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname } from "node:path";
+import { replace } from "../../apps/api/src/bindings/project-find.ts";
 import {
   isProjectRequestFound,
   isProjectRequestProblem,
@@ -22,6 +23,7 @@ import {
   requestKey,
   requestPaths,
 } from "../../apps/api/src/bindings/project-requests.ts";
+import { changedTicketSettings } from "../../apps/api/src/bindings/project-ticket-settings.ts";
 import { digestBytes } from "../../packages/contracts/src/digest.ts";
 import { validateProjectId } from "../../packages/contracts/src/index.ts";
 import { type AdditionEffects, draftDigest, FactoryChanged } from "./additions.ts";
@@ -286,8 +288,8 @@ export function additionEffects({
       } catch {
         return checking("project_files_invalid");
       }
-      const { found } = requestPaths(folder, requestKey(request));
-      for (const file of [draft, earlier, found]) rmSync(file, { force: true });
+      const { found, settings } = requestPaths(folder, requestKey(request));
+      for (const file of [draft, earlier, found, settings]) rmSync(file, { force: true });
       const bytes = readFileSync(project.file);
       writeFileSync(earlier, bytes, { flag: "wx", mode: 0o600, flush: true });
       // The parsed file and the copy must be of the same moment.
@@ -321,6 +323,11 @@ export function additionEffects({
       } as const;
       const problem = await checkFiles(candidate, signal);
       if (problem) return problem;
+      const checked = read_.get(projectId);
+      if (!checked || draftDigest(draft) !== digest) return checking("project_files_invalid");
+      const origins = changedTicketSettings(project.project, checked.project);
+      // The record is durable before setup. Only a terminal journal with the matching draft counts it.
+      if (Object.keys(origins).length) await replace(settings, JSON.stringify({ draftDigest: digest, ...origins }));
       if (edited.ownProfile)
         say(
           `Project ${request.name} gets a model profile of its own, ${edited.ownProfile}: another project uses its name.`,

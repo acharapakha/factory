@@ -90,6 +90,33 @@ export interface InstanceProjects {
       matches?: ProjectTeamMatch[];
     };
     /**
+     * The installed project settings and any different values in its file for the next successful setup. Only the owner's own login gets them.
+     */
+    settings?: {
+      allowedTeamIds: {
+        current: {
+          /**
+           * @minItems 1
+           */
+          value: Id[];
+          source: "file" | "change" | (string & {});
+        };
+        /**
+         * Team IDs from the project file when they differ from the installed IDs.
+         *
+         * @minItems 1
+         */
+        next?: Id[];
+      };
+      workType: {
+        current: {
+          value: Id;
+          source: "file" | "change" | (string & {});
+        };
+        next?: Id;
+      };
+    };
+    /**
      * The owner's environment as JSON text, null when unset. Absent when unavailable.
      */
     environment?: string;

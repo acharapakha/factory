@@ -44,6 +44,23 @@ export {
   setupHeader,
 } from "../environment.ts";
 
+/** Read the choices in a file independently of the installed setup. Setup still validates the full file. */
+export function ticketSettingsOfFile(text: string, projectId: string) {
+  const parsed = readProjectYaml(text);
+  if (!parsed.ok) return;
+  const input: unknown = parsed.value.doc.toJS();
+  if (!mapping(input) || input.projectId !== projectId) return;
+  const { allowedTeamIds, workType } = input;
+  if (
+    !Array.isArray(allowedTeamIds) ||
+    !allowedTeamIds.length ||
+    !allowedTeamIds.every(validateId) ||
+    !validateId(workType)
+  )
+    return;
+  return { allowedTeamIds, workType };
+}
+
 /** Read only the owner's switch and the branch where a proposal could come from. */
 export function environmentOfFile(text: string, projectId: string) {
   const parsed = readProjectYaml(text);

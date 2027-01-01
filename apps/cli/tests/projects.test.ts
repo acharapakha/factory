@@ -230,6 +230,24 @@ describe("projects", () => {
     expect(await said(served)).toContain("its next start tries again");
   });
 
+  it("lists installed settings and the values from the next setup", async () => {
+    const row: Partial<Row> = {
+      projectId,
+      state: "ready",
+      settings: {
+        allowedTeamIds: { current: { value: ["DOC", "WEB"], source: "change" }, next: ["OPS"] },
+        workType: { current: { value: "ticket_with_review", source: "file" } },
+      },
+    };
+    const owner = await api([], { listed: [row] });
+    const { stdout } = await owner.run("project", "list");
+    expect(stdout).toContain('Teams: ["DOC","WEB"] (project change).');
+    expect(stdout).toContain('Teams after setup: ["OPS"] (project file).');
+    expect(stdout).toContain('Work type: "ticket_with_review" (project file).');
+    const json = await owner.run("project", "list", "--json");
+    expect(JSON.parse(json.stdout).projects[0].settings).toStrictEqual(row.settings);
+  });
+
   // Why: The offer on addition must be repeatable from the list and require an explicit owner change.
   it("offers a copyable devcontainer command and shows the chosen environment", async () => {
     const path = ".devcontainer/devcontainer.json";

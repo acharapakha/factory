@@ -2525,6 +2525,65 @@
                     "matches": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectTeamMatch_v1" } }
                   }
                 },
+                "settings": {
+                  "description": "The installed project settings and any different values in its file for the next successful setup. Only the owner's own login gets them.",
+                  "type": "object",
+                  "x-factory-open": true,
+                  "required": ["allowedTeamIds", "workType"],
+                  "properties": {
+                    "allowedTeamIds": {
+                      "type": "object",
+                      "x-factory-open": true,
+                      "required": ["current"],
+                      "properties": {
+                        "current": {
+                          "type": "object",
+                          "x-factory-open": true,
+                          "required": ["value", "source"],
+                          "properties": {
+                            "value": {
+                              "type": "array",
+                              "minItems": 1,
+                              "items": { "$ref": "#/components/schemas/Id_v1" }
+                            },
+                            "source": {
+                              "type": "string",
+                              "x-factory-open": true,
+                              "x-extensible-enum": ["file", "change"]
+                            }
+                          }
+                        },
+                        "next": {
+                          "description": "Team IDs from the project file when they differ from the installed IDs.",
+                          "type": "array",
+                          "minItems": 1,
+                          "items": { "$ref": "#/components/schemas/Id_v1" }
+                        }
+                      }
+                    },
+                    "workType": {
+                      "type": "object",
+                      "x-factory-open": true,
+                      "required": ["current"],
+                      "properties": {
+                        "current": {
+                          "type": "object",
+                          "x-factory-open": true,
+                          "required": ["value", "source"],
+                          "properties": {
+                            "value": { "$ref": "#/components/schemas/Id_v1" },
+                            "source": {
+                              "type": "string",
+                              "x-factory-open": true,
+                              "x-extensible-enum": ["file", "change"]
+                            }
+                          }
+                        },
+                        "next": { "$ref": "#/components/schemas/Id_v1" }
+                      }
+                    }
+                  }
+                },
                 "environment": {
                   "description": "The owner's environment as JSON text, null when unset. Absent when unavailable.",
                   "type": "string"
