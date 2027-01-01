@@ -9,6 +9,7 @@ tables:
   owns:
     [
       attempts,
+      run_conversations,
       run_fences,
       runs,
       turns,
