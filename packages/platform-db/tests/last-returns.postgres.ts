@@ -63,7 +63,7 @@ describe("last returns", () => {
   const repair = { stageId: "implement", traversalId: "repair" };
   const again = { stageId: "ship", traversalId: "again" };
 
-  it("a failed check stays the reason until the approval asked for after it is given", async () => {
+  it("a failed check stays the reason until approval when there is no correction review", async () => {
     await goes([work, ship]);
     expect(await last()).toBeUndefined();
     await approval("first", 2, "approved");
@@ -85,6 +85,34 @@ describe("last returns", () => {
     expect(await last()).toMatchObject(check);
     await approval("yes", 4, "approved");
     expect(await last()).toBeUndefined();
+  });
+
+  it.each(["review_return", "automatic_return"])(
+    "identifies the review on the correction route for %s",
+    async (kind) => {
+      const firstReview = { stageId: "review", traversalId: "review-1" };
+      const nextReview = { stageId: "review", traversalId: "review-2" };
+      await goes([work, firstReview, ship]);
+      await record(kind, "return-1", { traversalId: "ship", number: 1 });
+      expect((await last())?.correctionReview).toBeUndefined();
+      await goes([work, firstReview, ship, repair], ["repair"]);
+      expect((await last())?.correctionReview).toBeUndefined();
+      await goes([work, firstReview, ship, repair, nextReview, again], ["repair"]);
+      await goes([repair, nextReview, again]);
+      expect(await last()).toMatchObject({ kind, correctionReview: nextReview.traversalId });
+    },
+  );
+
+  it("identifies when the route has moved beyond the restarted stage", async () => {
+    const round = { traversalId: repair.traversalId, reason: "progress_silent" };
+    const trying = { ...repair, round };
+    const review = { stageId: "review", traversalId: "review" };
+    await goes([work, trying]);
+    expect(await last()).toMatchObject({ kind: "round", reason: "progress_silent" });
+    expect((await last())?.roundAdvanced).toBeUndefined();
+    await goes([work, trying, review]);
+    await goes([trying, review]);
+    expect(await last()).toMatchObject({ kind: "round", roundAdvanced: true });
   });
 
   it("the newest return wins, and an ended item has none", async () => {

@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validateProjectId, validateWorkList, validateWorkReason } from "@acharapakha/factory-contracts";
+import {
+  validateItemId,
+  validateProjectId,
+  validateWorkList,
+  validateWorkReason,
+} from "@acharapakha/factory-contracts";
 import { readRoundFailure, readRoundRetry, statusSentence } from "@acharapakha/factory-contracts/words";
 import * as broker from "@acharapakha/factory-features/broker/api";
 import * as db from "@acharapakha/factory-platform-db";
@@ -22,7 +27,8 @@ describe("work retry reads", () => {
     const projectId = "proj-1";
     if (!validateProjectId(projectId)) expect.unreachable();
     const itemId = "item-1";
-    const roundRetry = { at: "2099-01-02T05:04:05.000Z", reason: "review_objected" };
+    if (!validateItemId(itemId)) expect.unreachable();
+    const roundRetry = { at: "2099-01-02T05:04:05.000Z", reason: "host_unreadable" };
     const stage = { stageId: "ship", traversalId: "ship-1", traversalSeq: 4 };
     let item: { status: string; revision: number; endReason: string | null; ciWaitUntil: null } = {
       status: "running",
@@ -32,7 +38,7 @@ describe("work retry reads", () => {
     };
     const roundFailure = {
       reason: roundRetry.reason,
-      count: 69,
+      count: 3,
       firstAt: "2099-01-01T18:03:05.000Z",
       latestAt: "2099-01-02T05:03:05.000Z",
     };
@@ -49,7 +55,10 @@ describe("work retry reads", () => {
     const missing = new Set<string>();
     const still = new Map<string, string>();
     let last: object | undefined;
+    let review: object | null = null;
+    let effects: object | undefined;
     const reads = {
+      review: async () => review,
       work,
       openIntakes: async () => [{ itemId }],
       startedWork: async (_after: unknown, _limit: number, selection: { include: boolean }) =>
@@ -66,7 +75,7 @@ describe("work retry reads", () => {
               },
             ]
           : [],
-      itemEffects: async () => new Map(),
+      itemEffects: async () => new Map(effects ? [[itemId, effects]] : []),
       waitingForSlot: async () => new Set(),
       missingWorkflows: async () => missing,
       standstills: async () => still,
@@ -100,12 +109,24 @@ describe("work retry reads", () => {
     expect(row.reason).toEqual(repeated);
     const sentence = statusSentence(
       { work: row.status, reason: row.reason, progress: row.progress, openApprovals: 0 },
-      0,
+      Date.parse("2099-01-02T05:23:05.000Z"),
     );
     expect(sentence.now).toContain(
-      `69 consecutive failures. First at ${roundFailure.firstAt}. Latest at ${roundFailure.latestAt}.`,
+      "3 consecutive failures since 18:03 UTC, 11 h 20 min ago. Latest at 05:03 UTC, 20 min ago.",
     );
-    expect(sentence.next).toContain(roundRetry.at);
+    expect(sentence.next).toContain("2099-01-02 05:04 UTC");
+
+    traversal = { ...stage, roundFailure: { ...roundFailure, firstAt: "2099-01-02T05:03:01.000Z" } };
+    const simultaneous = listBody(await list(caller, {}, params));
+    if (!validateWorkList(simultaneous) || !simultaneous.items[0]) expect.unreachable();
+    const same = simultaneous.items[0];
+    const sameTime = statusSentence(
+      { work: same.status, reason: same.reason, progress: same.progress, openApprovals: 0 },
+      Date.parse("2099-01-02T05:23:03.000Z"),
+    );
+    expect(sameTime.now.match(/05:03 UTC/g)).toHaveLength(1);
+    expect(sameTime.now).toContain("since 05:03 UTC, 20 min ago");
+    expect(sameTime.now).not.toContain("Latest at");
 
     item.status = "paused";
     traversal = { ...stage, roundFailure };
@@ -205,7 +226,9 @@ describe("work retry reads", () => {
     for (const cause of ["base_clash", "ci_failed"]) {
       traversal = { ...stage, roundRetry: { ...roundRetry, reason: `${cause}:private` } };
       const waiting = await code({ kind: "round", reason: cause });
-      expect(readRoundRetry({ endReason: waiting ?? "" })?.reason).toBe(`returned:round:${cause}`);
+      expect(readRoundRetry({ endReason: waiting ?? "" })?.reason).toBe(
+        cause === "base_clash" ? "returned:round:base_clash" : "returned:unnamed_check",
+      );
     }
 
     // The round before was refused, too, but only the stored reason says why the item stands still.
@@ -272,23 +295,20 @@ describe("work retry reads", () => {
       };
       const detail = await getReason(owner, {}, params, undefined, undefined, scan(true));
       if (!validateWorkReason(detail)) expect.unreachable();
-      expect(readRoundFailure(detail)).toEqual({
-        ...returnFailure,
-        reason: namedReturn,
-        ...(waiting && { at: roundRetry.at }),
-      });
+      expect(readRoundFailure(detail)).toBeUndefined();
+      expect(readRoundRetry(detail)?.reason ?? detail.endReason).toBe(namedReturn);
       const page = listBody(await list(owner, {}, params, undefined, undefined, scan(true)));
       if (!validateWorkList(page) || !page.items[0]) expect.unreachable();
       const { status, reason, progress } = page.items[0];
       expect(reason).toEqual(detail);
       const sentence = statusSentence({ work: status, reason, progress, openApprovals: 0 }, 0);
       expect(sentence.now).toContain("a check failed there: unit.");
-      expect(sentence.now).toContain("1 consecutive failure.");
+      expect(sentence.now).not.toContain("consecutive");
       expect(sentence.now).not.toContain("more often");
       owns = false;
       const restricted = await getReason(member, {}, params, undefined, undefined, scan(true));
       if (!validateWorkReason(restricted)) expect.unreachable();
-      expect(readRoundFailure(restricted)?.reason).toBe(unnamed);
+      expect(readRoundRetry(restricted)?.reason ?? restricted.endReason).toBe(unnamed);
       owns = true;
     }
 
@@ -302,12 +322,82 @@ describe("work retry reads", () => {
       { work: fallback.status, reason: fallback.reason, progress: fallback.progress, openApprovals: 0 },
       0,
     );
-    expect(fallbackSentence.now).toContain("The change was sent back");
+    expect(fallbackSentence.now).not.toContain("consecutive");
     expect(fallbackSentence.now).not.toContain("more often");
 
-    traversal = { ...stage, roundFailure: { ...roundFailure, reason: "review_objection" } };
-    const reviewed = await code({ kind: "review_return", body: { objections: ["weaker_test"] } });
-    expect(readRoundFailure({ endReason: reviewed ?? "" })?.reason).toBe("returned:review:weaker_test");
+    const objectionStreak = { ...roundFailure, reason: "review_objection" };
+    const correction = { stageId: "implement", traversalId: "implement-2", traversalSeq: 5 };
+    const nextReview = { stageId: "review", traversalId: "review-2", traversalSeq: 6 };
+    const nextShip = { ...stage, traversalId: "ship-2", traversalSeq: 7 };
+    const readStatus = async (endReason?: string) => {
+      const detail = await getReason(owner, {}, params);
+      if (!validateWorkReason(detail)) expect.unreachable();
+      expect(detail).toEqual({ projectId, itemId, ...(endReason && { endReason }) });
+      for (const operation of ["ListWork", "ListWorkWithTicketUrls"]) {
+        const page = listBody(await handlers.get(operation)?.(owner, {}, params));
+        if (!validateWorkList(page) || !page.items[0]) expect.unreachable();
+        const { status, reason, progress } = page.items[0];
+        expect(reason).toEqual(detail);
+        const sentence = statusSentence({ work: status, reason, progress, openApprovals: 0 }, Date.now());
+        expect(sentence.now).not.toContain("consecutive");
+        if (endReason?.startsWith("returned:review")) expect(sentence.now).toContain("sent the change back");
+        if (endReason === "returned:unnamed_check") expect(sentence.now).toContain("check failed");
+        if (!endReason)
+          expect(sentence.now).not.toMatch(/sent the change back|check failed|went back and began again/i);
+        if (effects) expect(sentence.now).toContain("merge queue");
+      }
+    };
+    const reviewReturn = { itemId, kind: "review_return", body: { objections: ["weaker_test"] } };
+    last = reviewReturn;
+    traversal = { ...stage, roundFailure: objectionStreak };
+    await readStatus("returned:review:weaker_test");
+    traversal = { ...correction, roundFailure: objectionStreak };
+    await readStatus("returned:review:weaker_test");
+    last = { ...reviewReturn, correctionReview: nextReview.traversalId };
+    traversal = { ...nextReview, roundFailure: objectionStreak };
+    review = { traversalId: "review-1", phase: "completed", answer: { answer: "approve" } };
+    await readStatus("returned:review:weaker_test");
+    review = { ...review, traversalId: nextReview.traversalId };
+    await readStatus();
+    const readChange = spyOn(broker, "readChange").mockReturnValue({
+      pullRequest: { variant: "none" },
+      wait: { kind: "checks", reason: "in_merge_queue", step: "sent" },
+    });
+    effects = {};
+    review = null;
+    traversal = { ...nextShip, roundFailure: objectionStreak };
+    await readStatus();
+    readChange.mockRestore();
+    effects = undefined;
+
+    for (const { returned, reason } of [
+      { returned: { kind: "automatic_return", reason: null }, reason: "returned:unnamed_check" },
+      { returned: { kind: "round", reason: "ci_failed" }, reason: "returned:unnamed_check" },
+      { returned: { kind: "sent_back", reason: null }, reason: "returned:person" },
+    ]) {
+      traversal = correction;
+      last = { itemId, body: {}, ...returned };
+      await readStatus(reason);
+      traversal = nextReview;
+      last = { ...last, correctionReview: nextReview.traversalId };
+      review = { traversalId: nextReview.traversalId, phase: "running" };
+      await readStatus(reason);
+      review = { traversalId: nextReview.traversalId, phase: "completed", answer: { answer: "approve" } };
+      await readStatus();
+      traversal = nextShip;
+      await readStatus();
+    }
+
+    traversal = correction;
+    last = { itemId, kind: "round", body: {}, reason: "progress_silent" };
+    await readStatus("returned:round:progress_silent");
+    traversal = nextReview;
+    last = { ...last, roundAdvanced: true };
+    await readStatus();
+    traversal = { ...nextReview, roundFailure: { ...roundFailure, reason: "progress_silent" } };
+    const retryStillRunning = await getReason(owner, {}, params);
+    if (!validateWorkReason(retryStillRunning)) expect.unreachable();
+    expect(readRoundFailure(retryStillRunning)).toMatchObject({ reason: "progress_silent", count: 3 });
 
     traversal = { ...stage };
     const scanReason = "change_unscannable:decode-depth-exceeded";

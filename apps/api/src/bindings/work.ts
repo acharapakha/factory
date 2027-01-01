@@ -27,6 +27,7 @@ import {
   type AgentReport,
   ENVIRONMENT_FAILURE_HEADER,
   isFailedPreparation,
+  isRoutineReturn,
   isTaskRefusal,
   notMoving,
   readRoundFailure,
@@ -160,7 +161,7 @@ interface Outside {
   /** Why the worker's last look found that the item waits in vain. */
   readonly standstill?: string | undefined;
   readonly repair: string | undefined;
-  /** Why the item went back, as a code, until an approval after it was given. */
+  /** Why the current correction began, as a code. */
   readonly returned: string | undefined;
   /** The ordinal of the recorded return, which starts a repair round. */
   readonly repairRound?: number;
@@ -186,6 +187,7 @@ function returnedFor(
     case "sent_back":
       return validateId(via) ? returnReason("program", [via], repairRound) : returnReason("person", [], repairRound);
     case "round":
+      if (reason?.split(":", 1)[0] === "ci_failed") return returnReason("unnamed_check");
       if (reason?.startsWith("secret_detected:") || reason?.startsWith("change_unscannable:"))
         return `returned:round:${reason}`;
       // What follows the colon can be file or check names from the code host.
@@ -200,8 +202,31 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
   const still = await read.standstills(itemIds);
   const repairs = await read.repairWaits(itemIds);
   const returns = await read.lastReturns(itemIds);
+  for (const [itemId, last] of returns) {
+    const operational = last.kind === "round" && last.reason !== null && !isRoutineReturn(last.reason);
+    if (operational && last.roundAdvanced) {
+      // Active failures are read from the traversal, even if the retry needs to pass through earlier stages.
+      returns.delete(itemId);
+      continue;
+    }
+    if (operational || !last.correctionReview) continue;
+    const review = await read.review(itemId);
+    if (
+      review?.traversalId === last.correctionReview &&
+      review.phase === "completed" &&
+      review.answer?.answer === "approve"
+    )
+      returns.delete(itemId);
+  }
   return (itemId) => {
     const last = returns.get(itemId);
+    const change = effects.has(itemId) ? readChange(effects.get(itemId)) : undefined;
+    const routine =
+      last?.kind === "automatic_return" ||
+      last?.kind === "review_return" ||
+      last?.kind === "sent_back" ||
+      (last?.kind === "round" && last.reason && isRoutineReturn(last.reason));
+    const queued = change?.wait?.kind === "checks" && change.wait.reason === "in_merge_queue";
     const failedCheck = last && readFailedCheck(last.operation, last.body.dispatchAttemptId);
     const number = last?.body.number;
     const repairRound =
@@ -212,9 +237,9 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
       workflowMissing: missing.has(itemId),
       standstill: still.get(itemId),
       repair: repairs.get(itemId),
-      change: effects.has(itemId) ? readChange(effects.get(itemId)) : undefined,
+      change,
       waitsForSlot: waiting.has(itemId),
-      returned: last && returnedFor(last, failedCheck, repairRound),
+      returned: last && !(routine && queued) ? returnedFor(last, failedCheck, repairRound) : undefined,
       ...(repairRound !== undefined && { repairRound }),
       failedCheck,
     };
@@ -250,9 +275,14 @@ function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Pa
 function retryReason(reason: string, returned: string | undefined): string {
   // The round ended with this very return, whose code says more.
   if ((reason === "sent_back" || reason === "review_objection") && returned) return returned;
-  // What follows the colon here are file or check names from the code host.
+  if (reason === "review_objection" || reason === "plan_review_objected") return returnReason("review");
+  // File and check names from the code host must go through checkNaming.
   const [code = reason, ...names] = reason.split(":");
-  return names.length && (code === "base_clash" || code === "ci_failed") ? returnReason("round", [code]) : reason;
+  if (code === "ci_failed")
+    return returned && /^returned:(?:repair-[1-9]\d*-)?(?:queue_check|check|unnamed_check)(?=:|$)/.test(returned)
+      ? returned
+      : returnReason("unnamed_check");
+  return names.length && code === "base_clash" ? returnReason("round", [code]) : reason;
 }
 
 export function reasonOf(
@@ -265,7 +295,11 @@ export function reasonOf(
   const status = work.item?.status;
   const retry = status === "running" ? work.traversal?.roundRetry : undefined;
   const failure = status === "running" || status === "paused" ? work.traversal?.roundFailure : undefined;
-  const stored = work.item?.endReason;
+  const recordedReason = work.item?.endReason;
+  const stored =
+    (status === "running" || status === "paused") && recordedReason && isRoutineReturn(recordedReason)
+      ? undefined
+      : recordedReason;
   const stoppedScan = stored?.split(":")[0];
   let endReason = retry
     ? roundRetryReason({ ...retry, reason: retryReason(retry.reason, returned) })
@@ -276,11 +310,11 @@ export function reasonOf(
           stoppedScan === "scan_unavailable")
       ? stored
       : (returned ?? stored ?? neverBegan(work));
-  if (failure && (!retry || retry.reason === failure.reason)) {
+  if (failure && !isRoutineReturn(failure.reason) && (!retry || retry.reason === failure.reason)) {
     // Resolve return codes as for a scheduled retry. Keep scan filenames out of the compact reason.
     const code = retryReason(failure.reason, returned);
     const reason = code.replace(/^((?:returned:round:)?(?:secret_detected|change_unscannable):[^:]+):.+$/, "$1");
-    endReason = roundFailureReason({ ...failure, reason }, retry?.at);
+    endReason = failure.count >= 2 ? roundFailureReason({ ...failure, reason }, retry?.at) : (endReason ?? reason);
   }
   if (!work.item && !endReason && work.intake) {
     const { record, delayed } = work.intake;

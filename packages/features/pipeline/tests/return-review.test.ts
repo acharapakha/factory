@@ -318,7 +318,8 @@ describe("a review before approval", () => {
       },
     };
     await lab.item(ticket, gate, async (item) => {
-      const { roundRetry } = await item.until("repeated review return", (state) => !!state.roundRetry);
+      const { roundRetry, roundFailure } = await item.until("repeated review return", (state) => !!state.roundRetry);
+      expect(roundFailure).toBeUndefined();
       expect(roundRetry).toEqual({
         at: new Date((await lab.env.currentTimeMs()) + 60_000).toISOString(),
         reason: "review_objection",
