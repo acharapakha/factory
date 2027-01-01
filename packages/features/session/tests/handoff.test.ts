@@ -241,6 +241,22 @@ describe("handoff", () => {
     await host.end();
   });
 
+  it("tells a writer to verify an earlier read-only claim in the current run", async () => {
+    const f = designing();
+    const content = { objective: "Do it.", messages: [], handoffs: [{ handoffId: "one", brief: false }] };
+    const request = { ...execution, turnContentDigest: digest(content) };
+    f.options.readTurn = async () => ({ execution: request, content });
+    f.options.handoffs = async () => [left("one", "My workspace is read-only.")];
+    const host = await f.open();
+    await host.ready();
+    await host.run(request);
+    const objective = f.inputs[0]?.objective.text;
+    expect(objective).toContain("My workspace is read-only.");
+    expect(objective).toContain("may be out of date");
+    expect(objective).toContain("try the tools in your current run");
+    await host.end();
+  });
+
   it("the host seals the handoff, shows earlier ones as they are now and keeps reasons out of the prompt", async () => {
     const f = fixtureHost();
     const read = f.options.readTurn;

@@ -400,6 +400,7 @@ export async function createSessionHost(options: SessionHostOptions) {
         sealed: files,
         final,
         preserveWork,
+        handoff,
       } = await finishTurn(first).catch((error: unknown) => {
         if (error instanceof YieldedForRemark) return finishTurn(error.events);
         throw error;
@@ -409,7 +410,6 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (final && !preserveWork && p.resources.plan.work)
         await p.resources.saveWork({ ...p.resources.plan.work, finalJournal: record.journalId });
       await Promise.all(handIns);
-      const handoff = final ? p.tools.handoff() : undefined;
       const handoffs = { programStart: p.programStart, ...(handoff && { handoff }), questions };
       const completed =
         final && result.variant === "completed" && !p.resources.plan.work?.unread ? p.completedConversation : undefined;

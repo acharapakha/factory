@@ -79,6 +79,11 @@ export async function execute(
   const writes = resources.plan.workspace === "isolated_clone";
   const workspace = workspaceRoot(p.box);
   const runDir = join(resources.scratch, randomUUID());
+  const toolsForTurn = [...factoryTools.map((name) => `mcp__factory__${name}`), ...tools.names.map(sandboxTool)];
+  const writerTools =
+    writes && !readsOnly
+      ? `This program's own file system is read-only on purpose. The factory gives you a writable workspace at ${workspace}. Use the sandbox tools \`edit_file\` and \`write_file\` to edit and \`run\` to run commands, including Git commands to commit. In Codex these are \`mcp__sandbox__edit_file\`, \`mcp__sandbox__write_file\` and \`mcp__sandbox__run\`. Try the factory's tools before reporting that work is blocked. If a call fails, say which tool you tried and what it returned.`
+      : undefined;
   const spec: SessionSpec<Values> = {
     project: receipt.projectId,
     assignment: receipt.assignmentId,
@@ -91,8 +96,9 @@ export async function execute(
     workspaceToolsUrl: tools.url,
     profile,
     // Limit the session to the tools of this role.
-    tools: [...factoryTools.map((name) => `mcp__factory__${name}`), ...tools.names.map(sandboxTool)],
+    tools: toolsForTurn,
     prompt: [
+      ...(writerTools ? [writerTools] : []),
       content.rules,
       ...skillPrompt.rules,
       ...(p.projectBrief && (content.writer || content.review) ? [p.projectBrief] : []),
@@ -131,7 +137,7 @@ export async function execute(
   using observation = observe?.(
     request,
     content.review ? "reviewer" : content.research ? "researcher" : "writer",
-    spec.tools ?? p.pins.expectedTools,
+    toolsForTurn,
   );
   interrupted(signal);
   const { restart, replacementReason } = p;
@@ -192,6 +198,9 @@ export async function execute(
   async function open(): Promise<SessionHandle<Values>> {
     interrupted(signal);
     p.programStart = randomUUID();
+    host.progress(
+      `Run ${receipt.runId}, attempt ${request.fence.attemptId}, program ${p.programStart} tool inventory: ${JSON.stringify(toolsForTurn)}`,
+    );
     try {
       if (restored && runtime.restore) return await runtime.restore(restored.ref, spec, promptChanged);
       if (resuming && known) return await runtime.resume(known, spec);
@@ -230,6 +239,7 @@ export async function execute(
       objective: {
         ref: request.objectiveRef,
         text: [
+          (resuming || possiblySeen) && writerTools,
           restored &&
             promptChanged &&
             `The factory updated the rules for this run. Follow these current rules:\n${spec.prompt}`,
