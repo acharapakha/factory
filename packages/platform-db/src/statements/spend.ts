@@ -166,6 +166,7 @@ type RunDetails = Pick<
 };
 
 // Before assembly the runtime resolution is what links a run to its item.
+// A takeover outranks a round continuation, and both outrank ordinary starts and resumes.
 export const spendRuns = declare<[readonly string[]], RunDetails>(
   "callback",
   `with linked as (
@@ -211,7 +212,11 @@ export const spendRuns = declare<[readonly string[]], RunDetails>(
   left join lateral (
     select decision from public.run_conversations c
     where (c.project_id,c.run_id)=(l.project_id,l.run_id)
-    order by c.logical_turn_seq desc,c.generation desc limit 1
+    order by case
+      when c.decision in ('started','live_resumed','resumed') then 2
+      when c.decision = 'round_resumed' then 1
+      else 0
+    end,c.logical_turn_seq desc,c.generation desc limit 1
   ) c on true
   order by started_at nulls last,public.run_began_at(l.run_id),l.run_id`,
   ({

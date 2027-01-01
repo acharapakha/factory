@@ -150,7 +150,7 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `readTogether` offers `projectSpendRows()` for the owner report. It returns ticket identifiers for numbered starts, unlinked items, spend settings at the last decision (or the latest resolved settings before a decision), and usage by attempt with UTC decision and receipt times. A live reservation without counts is pending. A refusal or a proven non-launch leaves no gap. No ticket or launch text is returned.
 - `readTogether` offers `itemRuns(itemId)` for that item alone, with the same run details in start order across its traversals.
 - `readTogether` offers `itemRunSpendRows(itemId)` with starts, spend attempts and run metadata across all tries of the same connector and source object.
-  Run metadata includes the last recorded conversation decision, when known.
+  Run metadata shows the most recent takeover if one was recorded, otherwise a continuation from the previous round or the latest start or resume.
   An unlinked item stands alone.
   Assembly or runtime resolution links a run to the item.
   The metadata uses the latest visible launch and stored run transition receipts when available.

@@ -380,7 +380,8 @@ The API reads starts and attempts in one snapshot and returns the usage domain's
 It prices each attempt with its own model and gives the same subtotal as the ticket or unlinked start in project spend.
 It describes each run from the stored launch, try and run order, verified review answers and run state.
 A purpose or result without evidence reads `not recorded`.
-The run includes its latest recorded conversation decision, or null when unknown.
+The run includes its recorded conversation decision, or null when unknown.
+It prefers a takeover, then a continuation from the previous round, then the latest start or resume.
 Runs with no possible model call have zero usage, and runs with missing counts say so even when some reports were priced.
 
 ### Retro suggestions

@@ -9255,6 +9255,21 @@ describe("platform-db", () => {
       ),
     ).rejects.toMatchObject(code("attempt_superseded"));
 
+    for (const [run, decision] of [
+      [continued, "live_resumed"],
+      [replacement, "resumed"],
+    ] as const) {
+      const { logicalTurn, fence, assignmentId } = run;
+      await session.abandonTurn(project.context, { logicalTurn, fence, event: "fresh_rehydration" }, runRules);
+      const next = await session.reserveTurn(
+        project.context,
+        { projectId: project.projectId, assignmentId, fence, requestId: `after-${fence.runId}` },
+        runRules,
+      );
+      expect(next.logicalTurnSeq).toBe(logicalTurn.logicalTurnSeq + 1);
+      await session.recordRunConversation(project.context, { logicalTurn: next, fence }, decision);
+    }
+
     await project.asOwner(
       "update public.run_fences set run_state=jsonb_build_object('tag','completed','runId',run_id),terminal=true where project_id=$1",
       [project.projectId],
