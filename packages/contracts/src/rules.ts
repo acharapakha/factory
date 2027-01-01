@@ -3229,6 +3229,7 @@ export const PROJECT_PROBLEMS: ReadonlySet<unknown> = new Set<ProjectRequestProb
   "project_stopped",
   "custom_profiles",
   "model_choice_unavailable",
+  "model_selection_replaced",
 ]);
 
 /** Every field of an answer that may grow, down to its values. A field that the schema gains is missing here until it is added. */
@@ -3261,8 +3262,20 @@ const GROWING_ANSWERS = {
       state: true,
       since: true,
       downReason: true,
+      modelPoolWaiting: true,
       modelChoices: {
-        models: { id: true, name: true, provider: true, efforts: true, unavailable: true },
+        legacyNotice: true,
+        models: {
+          id: true,
+          name: true,
+          provider: true,
+          efforts: true,
+          unavailable: true,
+          selectedEffort: true,
+          waitingEffort: true,
+          discoveryNotice: true,
+          ineligible: true,
+        },
         providerProblems: { provider: true, reason: true },
       },
       found: {
@@ -3280,7 +3293,15 @@ const GROWING_ANSWERS = {
         skippedPaths: true,
         questionNotice: true,
       },
-      problem: { step: true, code: true, subject: true, ticket: true, matches: team, missingHosts: true },
+      problem: {
+        step: true,
+        code: true,
+        subject: true,
+        ticket: true,
+        matches: team,
+        missingHosts: true,
+        missingRoles: true,
+      },
     },
   } satisfies Fields<InstanceProjects>,
   "urn:factory:projects:RequestProjectResult:1": {

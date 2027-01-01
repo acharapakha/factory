@@ -11,16 +11,49 @@ const bindingsKey = "project.bindings.{role}";
 /** The roles that run today, with the class of model each one works with. */
 const ROLES = { lead: "coding", validator: "review", researcher: "research" } as const;
 
-/** One model of each provider for each kind of work. If no provider has a model made for it, the strong ones do it. */
-export function modelProfiles(found: readonly { readonly id: string; readonly models: readonly PoolModel[] }[]) {
+export type ModelSelection = readonly { readonly provider: string; readonly model: string; readonly effort: string }[];
+
+type OfferedModels = readonly { readonly id: string; readonly models: readonly PoolModel[] }[];
+
+/** Keep the automatic provider choices and fallback rules for each kind of work. */
+export function modelProfiles(found: OfferedModels) {
+  return profilesForKinds(found, false);
+}
+
+/** Keep all explicitly selected candidates in the order the owner gave them. */
+export function selectedModelProfiles(found: OfferedModels, selection: ModelSelection) {
+  const available = selection.map(({ provider, model, effort }) => {
+    const offered = found
+      .find(({ id }) => id === provider)
+      ?.models.find(
+        (entry) =>
+          entry?.model === model &&
+          entry.beyondPlan === false &&
+          Array.isArray(entry.strengths) &&
+          (entry.effort === effort || (Array.isArray(entry.efforts) && entry.efforts.includes(effort))),
+      );
+    return { id: provider, models: offered ? [{ ...offered, effort }] : [] };
+  });
+  if (available.some(({ models }) => !models.length)) return;
+  return profilesForKinds(available, true);
+}
+
+function profilesForKinds(found: OfferedModels, selected: boolean) {
   const profiles: WorkerProfiles = {};
   for (const modelClass of Object.values(ROLES)) {
     const choose = (fits: (model: PoolModel) => boolean) =>
       found.flatMap(({ id: provider, models }) => {
-        const model = models.find((each) => !each.beyondPlan && fits(each));
-        return model ? [{ provider, model: model.model, effort: model.effort, modelClass }] : [];
+        const eligible = (each: PoolModel) => each && each.beyondPlan === false && fits(each);
+        const first = selected ? undefined : models.find(eligible);
+        const matching = selected ? models.filter(eligible) : first ? [first] : [];
+        return matching.map(({ model, effort }) => ({
+          provider,
+          model,
+          effort,
+          modelClass,
+        }));
       });
-    const made = choose(({ strengths }) => strengths.includes(modelClass));
+    const made = choose(({ strengths }) => Array.isArray(strengths) && strengths.includes(modelClass));
     for (const profile of made.length ? made : choose(({ tier }) => tier === "strong"))
       profiles[`${profile.provider}-${modelClass}-${digest(profile).slice(7, 15)}`] = profile as WorkerProfiles[string];
   }
@@ -45,7 +78,8 @@ export function parseWorkerProfiles(text: string): WorkerProfiles | undefined {
 }
 
 /** Whether the owner chose extra profiles or roles in the file. The reviewer that an earlier version added is no such choice. */
-export const choosesModels = (project: Parsed) => !project.legacy && generatedModel(project) === undefined;
+export const choosesModels = (project: Parsed) =>
+  project.modelPool !== undefined || (!project.legacy && generatedModel(project) === undefined);
 
 /** The same selection for setup's bindings and the launcher's program profiles. */
 export function profilesForProviders(profiles: WorkerProfiles, providers?: readonly string[]): WorkerProfiles {

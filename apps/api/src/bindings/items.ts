@@ -19,7 +19,7 @@ import { chatReach } from "./chat-login.ts";
 import { commandBindings } from "./commands.ts";
 import { databaseLogin, gateway, openDatabase, POOLS, StartError } from "./database.ts";
 import { handoffBindings } from "./handoffs.ts";
-import { instanceProjects } from "./instance-projects.ts";
+import { instanceProjects, projectAdmissionOpen } from "./instance-projects.ts";
 import { currentTicket, intakeBindings } from "./intake.ts";
 import { loginsFor } from "./logins.ts";
 import { openVersions } from "./new-version.ts";
@@ -180,9 +180,10 @@ export async function openItems(
       staysOpen: open.flatMap((group) => group.staysOpen),
     };
   });
+  const admit = (id: ProjectId) => ready(id) && (!requests || projectAdmissionOpen(requests, id));
   const auto = autoStarts(env, db, source, {
     served: () => served?.() ?? [],
-    ready,
+    ready: admit,
     passed,
     researchAvailable,
     ...(files && {
@@ -203,7 +204,7 @@ export async function openItems(
     ),
     ...resultBindings(db, files, servingBuild),
     ...suggestionBindings(db, files, servingBuild, ownRoot === undefined ? undefined : { root: ownRoot, ownsInstance }),
-    ...intakeBindings({ db, servingBuild, source, ready, passed, researchAvailable }),
+    ...intakeBindings({ db, servingBuild, source, ready, admit, passed, researchAvailable }),
     ...workBindings(db, servingBuild, runner, data ? { data, ownsInstance } : undefined, async (context) =>
       archived.has(context.projectId) ? undefined : tickets.takeoverStatus(context),
     ),

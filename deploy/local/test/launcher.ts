@@ -10,6 +10,8 @@ import { PassThrough, Readable } from "node:stream";
 import { httpHandler } from "../../../apps/api/src/bindings/http.ts";
 import { instanceProjects } from "../../../apps/api/src/bindings/instance-projects.ts";
 import { operator } from "../../../apps/api/src/bindings/logins.ts";
+import { editProject } from "../../../apps/api/src/bindings/project-edit.ts";
+import { modelDiscovery, readProjectModelChoices } from "../../../apps/api/src/bindings/project-models.ts";
 import {
   type AdditionRequest,
   type ProjectAdditions,
@@ -30,6 +32,7 @@ import { createClient } from "../../../packages/contracts/src/sdk.ts";
 import {
   changeProjectFile,
   machineDefaults,
+  modelProfiles,
   parseProjectFile,
 } from "../../../packages/features/projects/src/api/index.ts";
 import { lifecycle } from "../../../packages/platform-db/src/directory.ts";
@@ -116,7 +119,24 @@ class Handle extends EventEmitter {
 
 export { cleanHomes as cleanLaunchers } from "./home.ts";
 
-export async function factory({ settingsReadback = false } = {}) {
+const offeredModels = ["claude", "codex"].map((id) => ({
+  id,
+  title: id,
+  program: `/${id}`,
+  models: [
+    {
+      model: `${id}-pool`,
+      effort: "medium",
+      efforts: ["medium", "high"],
+      tier: "strong" as const,
+      strengths: ["coding", "review"] as const,
+      description: "",
+      beyondPlan: false,
+    },
+  ],
+}));
+
+export async function factory({ settingsReadback = false, machinePool = false } = {}) {
   jest.useFakeTimers({ doNotFake: ["performance"] });
   registerHomeCleanup(() => {
     jest.useRealTimers();
@@ -305,6 +325,12 @@ export async function factory({ settingsReadback = false } = {}) {
           checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } },
         },
         instanceProjects({
+          ...(machinePool && {
+            modelChoices: readProjectModelChoices(
+              settings,
+              modelDiscovery(settings, async () => offeredModels),
+            ),
+          }),
           owner: logins.owner,
           readiness: projectState,
           folder: settings.FACTORY_PROJECT_REQUESTS,
@@ -394,7 +420,10 @@ export async function factory({ settingsReadback = false } = {}) {
       }
       case "edit": {
         const { change }: { change: ProjectSettingsChange } = JSON.parse(readFileSync(request, "utf8"));
-        if (change.linearTeams && !settingsReadback)
+        if (change.modelSelection !== undefined && settings) {
+          const discovery = modelDiscovery(settings, async () => offeredModels);
+          await editProject(program.command.slice(4), settings, (file) => readFile(file, "utf8"), {}, discovery);
+        } else if (change.linearTeams && !settingsReadback)
           beside("found.json", JSON.stringify({ ok: false, code: "team_not_found" }));
         else {
           const earlier = readFileSync(request.replace("request.json", "earlier.yaml"), "utf8");
@@ -548,7 +577,10 @@ export async function factory({ settingsReadback = false } = {}) {
       }
       if (!added && role === "worker") await waitForFlag("slow-worker", handle.stop.signal);
       if (handle.stop.signal.aborted) return;
-      if (role === "runner") put(`places-${id}`, String(settings.FACTORY_AGENT_PLACES));
+      if (role === "runner") {
+        put(`places-${id}`, String(settings.FACTORY_AGENT_PLACES));
+        put(`profiles-${id}`, settings.FACTORY_PROFILES ?? "{}");
+      }
       if (!added && role === "runner") put("first-profiles", settings.FACTORY_PROFILES ?? "{}");
       if (added && crash(role)) return;
       if (added && role === "runner") {
@@ -615,7 +647,7 @@ export async function factory({ settingsReadback = false } = {}) {
       previousStart: async () => [],
       inventory: lookup,
       directory: async () => new Map(rows().map((row) => [row.projectId, row])),
-      refreshModels: async () => ({ kept: {} }),
+      refreshModels: async () => ({ kept: {}, ...(machinePool && { latest: modelProfiles(offeredModels) }) }),
       tickets: async () => undefined,
       ...(progress && { progress }),
       now: () => Date.now() + (has("a-minute-later") ? 60_000 : 0),

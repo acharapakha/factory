@@ -12,6 +12,7 @@ import {
   machineDefaults,
   newProjectFile,
   parseProjectFileWithLaunch,
+  withModels,
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { TrackerFindResult } from "@acharapakha/factory-ports/work-source";
@@ -19,7 +20,7 @@ import { folderTracker } from "../src/bindings/folder-tracker.ts";
 import { changeTeamLookup, editProject } from "../src/bindings/project-edit.ts";
 import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
 import { modelDiscovery, readProjectModelChoices } from "../src/bindings/project-models.ts";
-import { requestKey, requestPaths } from "../src/bindings/project-requests.ts";
+import { type ProjectSettingsChange, requestKey, requestPaths } from "../src/bindings/project-requests.ts";
 import type { TrackerEntry } from "../src/bindings/trackers.ts";
 
 type Match = Extract<TrackerFindResult, { ok: true }>;
@@ -102,6 +103,10 @@ it("writes every offered model and effort and leaves no draft for an unlisted pa
       ];
     });
     const choices = await readProjectModelChoices(env, discover)(text, projectId);
+    expect(choices).toHaveProperty(
+      "legacyNotice",
+      "The model and effort in the project file have no effect while the machine pool is in use.",
+    );
     expect(choices?.providerProblems).toEqual(
       expect.arrayContaining([
         { provider: "codex", reason: "Sign in to the provider with a subscription." },
@@ -131,7 +136,7 @@ it("writes every offered model and effort and leaves no draft for an unlisted pa
       efforts: ["high"],
       unavailable: "Sign in to the provider with a subscription.",
     });
-    const edit = async (change: { model: string; effort: string }) => {
+    const edit = async (change: Partial<ProjectSettingsChange>, earlier = text) => {
       const {
         principalScopeId,
         actor: { instanceId },
@@ -148,7 +153,7 @@ it("writes every offered model and effort and leaves no draft for an unlisted pa
         }),
         { mode: 0o600 },
       );
-      await writeFile(paths.earlier, text, { mode: 0o600 });
+      await writeFile(paths.earlier, earlier, { mode: 0o600 });
       await editProject([paths.request], env, (path) => readFile(path, "utf8"), {}, discover);
       return paths;
     };
@@ -161,7 +166,72 @@ it("writes every offered model and effort and leaves no draft for an unlisted pa
         expect(parsed.ok && parsed.value.project.model).toEqual({ model: id, effort });
       }
     }
+    const previous = await edit({ model: "claude-fast", effort: "low" });
+    const parsedEarlier = parseProjectFileWithLaunch(await readFile(previous.draft, "utf8"), defaults);
+    if (!parsedEarlier.ok) expect.unreachable();
+    const automaticPool = {
+      writer: { provider: "claude", model: "claude-latest", effort: "medium", modelClass: "coding" },
+    };
+    const running = withModels(parsedEarlier.value.project, automaticPool);
+    expect(running.profiles).toEqual(automaticPool);
+    const listed = await readProjectModelChoices(env, discover)(await readFile(previous.draft, "utf8"), projectId, {
+      "project.bindings.{role}": running.bindings,
+      "user.model_profiles.{id}": { ...parsedEarlier.value.project.profiles, ...running.profiles },
+    });
+    expect(listed?.legacyNotice).toMatch(/have no effect/);
+    expect(listed?.models.find(({ id }) => id === "claude-fast")?.ineligible).toMatch(/outside/);
+    const undiscovered = await readProjectModelChoices(env, discover)(
+      text.replace("claude-latest", "claude-saved"),
+      projectId,
+    );
+    expect(undiscovered?.models.find(({ id }) => id === "claude-saved")?.unavailable).toBe(
+      "The provider's discovery did not list this model.",
+    );
+    const pinned = await readProjectModelChoices(env, discover)(text, projectId, {
+      "project.bindings.{role}": { lead: { chain: ["writer"] } },
+      "user.model_profiles.{id}": { writer: { ...automaticPool.writer, model: "claude-older" } },
+    });
+    const installed = pinned?.models.find(({ id }) => id === "claude-older");
+    expect(installed).toMatchObject({
+      efforts: ["medium"],
+      selectedEffort: "medium",
+      discoveryNotice: "The provider's discovery did not list this model.",
+    });
+    expect(installed?.unavailable).toBeUndefined();
+    expect(installed?.ineligible).toBeUndefined();
+    expect(pinned?.models.find(({ id }) => id === "claude-latest")?.ineligible).toMatch(/outside/);
+    const selection = [{ provider: "claude", model: "claude-latest", effort: "high" }];
+    const chosen = await edit({ modelSelection: selection }, automatic);
+    const chosenText = await readFile(chosen.draft, "utf8");
+    const chosenFile = parseProjectFileWithLaunch(chosenText, defaults);
+    if (!chosenFile.ok) expect.unreachable(JSON.stringify(chosenFile));
+    for (const role of ["lead", "validator", "researcher"]) {
+      const chain = chosenFile.value.project.bindings[role]?.chain ?? [];
+      expect(chain.map((id) => chosenFile.value.project.profiles[id])).toEqual([
+        expect.objectContaining(selection[0] ?? {}),
+      ]);
+    }
+    const selected = await readProjectModelChoices(env, discover)(chosenText, projectId);
+    expect(selected?.models.find(({ id }) => id === "claude-latest")?.selectedEffort).toBe("high");
+    expect(selected?.models.find(({ id }) => id === "claude-fast")?.ineligible).toMatch(/outside/);
+    const reset = await edit({ modelSelection: null }, chosenText);
+    expect(await readFile(reset.draft, "utf8")).toEqual(automatic);
+    const incomplete = await edit(
+      {
+        modelSelection: [{ provider: "claude", model: "claude-fast", effort: "low" }],
+      },
+      automatic,
+    );
+    expect(JSON.parse(await readFile(incomplete.found, "utf8"))).toEqual({
+      ok: false,
+      code: "model_choice_unavailable",
+      missingRoles: ["lead", "validator", "researcher"],
+    });
+    await expect(readFile(incomplete.draft, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
     for (const change of [
+      { modelSelection: [{ provider: "codex", model: "gpt-6-sol", effort: "high" }] },
+      { modelSelection: [{ provider: "claude", model: "claude-extra", effort: "high" }] },
       { model: "claude-typo", effort: "high" },
       { model: "claude-latest", effort: "unknown" },
       { model: "claude-extra", effort: "high" },

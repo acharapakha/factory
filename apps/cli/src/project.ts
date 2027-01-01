@@ -12,7 +12,7 @@ const ADD = " <owner>/<repository> --team <team> [--provider <id>]... [--name <n
 const fields = ["image", "dockerfile", "devcontainer", "instructions", "tools"];
 const steps = ["install", "build", "test"];
 const CHANGE =
-  "[--team <team>]... [--model <model>] [--effort <effort>] [--work-type <type>] [--image <image> | --dockerfile <path> | --devcontainer <path>] [--tools <description> | --approve-setup <digest>] [--instructions <text>] [--install <command>] [--build <command>] [--test <command>] [--environment <JSON> | --remove-environment]";
+  "[--team <team>]... [--model <model>] [--effort <effort>] [--pool-model <provider/model/effort>]... [--reset-model-pool] [--work-type <type>] [--image <image> | --dockerfile <path> | --devcontainer <path>] [--tools <description> | --approve-setup <digest>] [--instructions <text>] [--install <command>] [--build <command>] [--test <command>] [--environment <JSON> | --remove-environment]";
 
 /** What is done with whole projects. Each further action is a case here, once the server offers it. */
 export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
@@ -26,6 +26,8 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
       "request-id": string,
       model: string,
       effort: string,
+      "pool-model": { type: "string", multiple: true },
+      "reset-model-pool": { type: "boolean" },
       "work-type": string,
       ...Object.fromEntries([...fields, ...steps, "environment"].map((key) => [key, string])),
       "approve-setup": string,
@@ -59,6 +61,8 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
           "team",
           "model",
           "effort",
+          "pool-model",
+          "reset-model-pool",
           "work-type",
           ...fields,
           ...steps,
@@ -83,6 +87,16 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
           };
         const [environment] = replacements;
         const [model, effort, workType] = [text(options.model), text(options.effort), text(options["work-type"])];
+        const pool = options["pool-model"];
+        const reset = Boolean(options["reset-model-pool"]);
+        if ((pool || reset) && given.length !== 1)
+          return {
+            status: "usage",
+            message: "Use --pool-model or --reset-model-pool separately from other changes.",
+          };
+        const selection = Array.isArray(pool) ? pool.map((entry) => String(entry).split("/")) : [];
+        if (selection.some((parts) => parts.length !== 3 || parts.some((part) => !part)))
+          return { status: "usage", message: "Use --pool-model provider/model/effort for each model." };
         return commands.changeProject(
           target,
           project,
@@ -91,6 +105,14 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
             ...(teams.length && { linearTeams: teams }),
             ...(model !== undefined && { model }),
             ...(effort !== undefined && { effort }),
+            ...(reset && { modelSelection: null }),
+            ...(selection.length && {
+              modelSelection: selection.map(([provider = "", model = "", effort = ""]) => ({
+                provider,
+                model,
+                effort,
+              })),
+            }),
             ...(workType !== undefined && { workType }),
           },
           text(options["approve-setup"]),

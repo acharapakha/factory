@@ -3,6 +3,7 @@ import { digest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import type { ResolutionInputs } from "@acharapakha/factory-domain/settings";
 import { currentProposal, manualInstructions, type ProjectEnvironment } from "../environment.ts";
+import type { WorkerProfiles } from "../profiles.ts";
 import { readProjectYaml } from "../project-yaml.ts";
 import type { parseProjectFileWithLaunch } from "./index.ts";
 
@@ -13,6 +14,7 @@ export interface ProjectFileChange {
   readonly teamIds?: readonly string[];
   readonly model?: string;
   readonly effort?: string;
+  readonly modelPool?: WorkerProfiles | null;
   readonly workType?: string;
 }
 
@@ -79,6 +81,7 @@ function workingProfile({ project: { provider, bindings, profiles, explicit } }:
 }
 
 export function editableModel({ project }: Pick<Read, "project">) {
+  if (project.modelPool) return;
   const lead = project.bindings.lead?.chain[0];
   return generatedModel(project) && lead ? project.profiles[lead] : workingProfile({ project });
 }
@@ -91,7 +94,7 @@ export function editableModel({ project }: Pick<Read, "project">) {
 export function changeFile(
   parse: Parse,
   text: string,
-  { teamIds, model, effort, workType, environment, approveSetup }: ProjectFileChange,
+  { teamIds, model, effort, modelPool, workType, environment, approveSetup }: ProjectFileChange,
   taken: readonly string[],
   defaults: ResolutionInputs,
 ) {
@@ -155,7 +158,7 @@ export function changeFile(
   const working = editableModel(before.value);
   const wanted = { model: model ?? working?.model, effort: effort ?? working?.effort };
   const other = wanted.model !== working?.model || wanted.effort !== working?.effort;
-  if (!project.model && !other) doc.set("workType", type);
+  if (modelPool !== undefined || project.modelPool || (!project.model && !other)) doc.set("workType", type);
   else if (other || type !== project.workType) {
     if (!working) return err({ code: "custom_profiles" });
     doc.set("workType", type);
@@ -190,6 +193,9 @@ export function changeFile(
       }
     }
   }
+
+  if (modelPool === null) doc.delete("modelPool");
+  else if (modelPool) doc.set("modelPool", doc.createNode(modelPool));
 
   const next = doc.toString({ lineWidth: 0 });
   const after = parse(next, defaults);

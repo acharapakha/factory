@@ -14,7 +14,7 @@ const UNKNOWN_PROBLEM =
 /** What came of a request, or why it was refused, as one or two sentences that say who has to act. */
 function problemText(
   { name, repository, linearTeam, changeOf, state }: Row,
-  { code, step, subject, ticket, matches = [], missingHosts = [] }: Problem,
+  { code, step, subject, ticket, matches = [], missingHosts = [], missingRoles = [] }: Problem,
 ): string {
   // A change names no team in its answer, because it can ask for several.
   const team = linearTeam === undefined ? "that was asked for" : JSON.stringify(linearTeam);
@@ -75,8 +75,12 @@ function problemText(
       return `${ticket ? `The ticket ${ticket} is` : "A ticket is"} still open. Ask again when it has ended.`;
     case "project_stopped":
       return "The project is stopped. Start it, then ask again.";
+    case "model_selection_replaced":
+      return "A later model selection replaced this request.";
     case "model_choice_unavailable":
-      return "Choose an available model and effort from the project's model list and try again.";
+      return missingRoles.length
+        ? `The selection needs a usable model for ${missingRoles.join(", ")}. Choose one from the project's model list and try again.`
+        : "Choose available models and efforts from the project's model list and try again.";
     case "custom_profiles":
       return "The project's roles use several models or another program, so one new model or effort doesn't fit. The owner has to edit its file.";
     case "setup_failed":
@@ -119,6 +123,7 @@ function stateText(row: Row, closedBecause?: Closed): string {
   const change = row.changeOf !== undefined;
   switch (row.state) {
     case "checking":
+      if (row.modelPoolWaiting) return "The model change is saved and will apply after the open tickets finish.";
       if (change) return "The factory checks the change. The project takes no new ticket meanwhile.";
       return "The factory checks the repository and ticket source.";
     case "setting_up":

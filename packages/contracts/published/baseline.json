@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:90a4e69da985c28cc142cd2d5f03e28f296287fbfe2e1373a86443203488be0a",
-    "http/v1/openapi.instance.v1.json": "sha256:24aa73312bcf622c9060147de262b19193e639955e1a7d3def6994e5ddfc573f",
-    "compat/v1/openapi.compat.v1.json": "sha256:4988f5df36a9fe11bc752e250f73df5fb38c210ae01c965bdf165b8a7c8f07ca"
+    "http/v1/openapi.instance.v1.json": "sha256:0b5e20a8c0a3b26e0e49a4cf7ef0384670a53ca076f6b88835d0da45a8b0031a",
+    "compat/v1/openapi.compat.v1.json": "sha256:63e82ab9d0062ff22a00793e496d6545644c4faa6f7619057b4550fb1992b6c8"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:0a55e9b42dceb913714035906a8666634c61362a669b58e1053e483df6481d30",
+          "digest": "sha256:29e505f7dc81205b68c54308849f20c5dea700896b0a456513276598813f1168",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9343,7 +9343,14 @@
                           "pattern": "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$"
                         },
                         "matches": { "type": "array", "items": { "$ref": "urn:factory:projects:ProjectTeamMatch:1" } },
-                        "missingHosts": { "$ref": "urn:factory:projects:ProjectNetworkHosts:1" }
+                        "missingHosts": { "$ref": "urn:factory:projects:ProjectNetworkHosts:1" },
+                        "missingRoles": {
+                          "description": "Kinds of work for which a model selection leaves no candidate.",
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 32,
+                          "items": { "$ref": "urn:factory:common:Id:1" }
+                        }
                       }
                     },
                     "environment": {
@@ -9448,7 +9455,21 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 200
-                              }
+                              },
+                              "selectedEffort": { "$ref": "urn:factory:common:Id:1" },
+                              "ineligible": {
+                                "description": "Why this model is outside the project's current pool.",
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200
+                              },
+                              "discoveryNotice": {
+                                "description": "A discovery issue for a model in the project's current pool.",
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200
+                              },
+                              "waitingEffort": { "$ref": "urn:factory:common:Id:1" }
                             }
                           }
                         },
@@ -9463,10 +9484,18 @@
                               "reason": { "type": "string", "minLength": 1, "maxLength": 200 }
                             }
                           }
+                        },
+                        "legacyNotice": {
+                          "type": "string",
+                          "description": "Why a legacy model or effort has no effect."
                         }
                       }
                     },
-                    "environmentBuild": { "$ref": "urn:factory:projects:EnvironmentBuildStatus:1" }
+                    "environmentBuild": { "$ref": "urn:factory:projects:EnvironmentBuildStatus:1" },
+                    "modelPoolWaiting": {
+                      "type": "boolean",
+                      "description": "The project has a validated model change awaiting the end of open tickets."
+                    }
                   }
                 }
               }

@@ -39,12 +39,18 @@ properties:
         linearTeam: { $ref: "urn:factory:projects:ProjectTeamName:1" }
         state: { $ref: "urn:factory:projects:InstanceProjectState:1" }
         since: { $ref: "urn:factory:common:Instant:1" }
+        modelPoolWaiting:
+          type: boolean
+          description: The project has a validated model change awaiting the end of open tickets.
         modelChoices:
           description: Model and effort pairs for this project, with availability at discovery time. Only the verified owner gets this field.
           type: object
           x-factory-open: true
           required: [models, providerProblems]
           properties:
+            legacyNotice:
+              type: string
+              description: Why a legacy model or effort has no effect.
             models:
               type: array
               items:
@@ -60,6 +66,20 @@ properties:
                     minItems: 1
                     uniqueItems: true
                     items: { $ref: "urn:factory:common:Id:1" }
+                  waitingEffort:
+                    $ref: "urn:factory:common:Id:1"
+                  selectedEffort:
+                    $ref: "urn:factory:common:Id:1"
+                  discoveryNotice:
+                    description: A discovery issue for a model in the project's current pool.
+                    type: string
+                    minLength: 1
+                    maxLength: 200
+                  ineligible:
+                    description: Why this model is outside the project's current pool.
+                    type: string
+                    minLength: 1
+                    maxLength: 200
                   unavailable:
                     description: Why this model cannot be selected.
                     type: string
@@ -137,6 +157,12 @@ properties:
               type: string
               pattern: "^[A-Z][A-Z0-9]{0,15}-[1-9][0-9]{0,9}$"
             missingHosts: { $ref: "urn:factory:projects:ProjectNetworkHosts:1" }
+            missingRoles:
+              description: Kinds of work for which a model selection leaves no candidate.
+              type: array
+              minItems: 1
+              maxItems: 32
+              items: { $ref: "urn:factory:common:Id:1" }
             matches:
               type: array
               items: { $ref: "urn:factory:projects:ProjectTeamMatch:1" }

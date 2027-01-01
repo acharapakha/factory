@@ -1,5 +1,10 @@
 # Client contract changes
 
+## 1.14.0
+
+- Owners can send `modelSelection` to `changeProject()` with a list of provider, model and effort triples. Send null to restore the previous model settings. Send this field on its own. The request waits for open tickets to finish before applying. The project list shows `modelPoolWaiting`, and models in the waiting selection carry `waitingEffort`. A later selection can replace one that is waiting.
+- The model list includes the selected effort, pool eligibility and, when applicable, notices about discovery and legacy model settings. A refused selection can name the roles that still need a usable model.
+
 ## 1.13.0
 
 - A project row from `listInstanceProjects()` can include `modelChoices` for the verified owner. It lists model IDs, names, providers, supported efforts and any reasons they are unavailable. `providerProblems` gives the reasons for providers whose models could not be read. Released clients already pass through the field at runtime.

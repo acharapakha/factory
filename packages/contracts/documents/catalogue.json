@@ -1535,7 +1535,7 @@
       "family": "projects",
       "name": "ChangeProjectCommand",
       "major": 1,
-      "digest": "sha256:78dad54150416a896802d08a3c3104ed9f9096c0dc2b4b330fc16cb63f388597"
+      "digest": "sha256:00542e70b359b41fec68864e01741d4f856e483fdf17ade776963937ed9fb459"
     },
     "urn:factory:projects:CreateProjectRequest:1": {
       "family": "projects",
@@ -1559,7 +1559,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:0e8107b81abb45c3b3ab01ce0554f0e14b22b2466e7391466f0fc5ce1df0f6ed"
+      "digest": "sha256:5bff98cd96811669c9a132fac95c83bbed5011fbd3862cdad8a270418518d7fc"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -1613,7 +1613,7 @@
       "family": "projects",
       "name": "ProjectRequestProblemCode",
       "major": 1,
-      "digest": "sha256:c742f73355bb8dd35d9a80d1b4855557f83850fb8bd12d1e0d52e89e1631571e"
+      "digest": "sha256:a5b92cfc8d36d0f19a9a01e18e5a3db660301be97e821c9f95d67696728969b8"
     },
     "urn:factory:projects:ProjectTeamMatch:1": {
       "family": "projects",
@@ -7137,7 +7137,7 @@
       "requiresRevision": true,
       "inputSchemaId": "urn:factory:projects:ChangeProjectCommand:1",
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
-      "inputDigest": "sha256:78dad54150416a896802d08a3c3104ed9f9096c0dc2b4b330fc16cb63f388597",
+      "inputDigest": "sha256:00542e70b359b41fec68864e01741d4f856e483fdf17ade776963937ed9fb459",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
@@ -8550,7 +8550,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:0e8107b81abb45c3b3ab01ce0554f0e14b22b2466e7391466f0fc5ce1df0f6ed"
+      "outputDigest": "sha256:5bff98cd96811669c9a132fac95c83bbed5011fbd3862cdad8a270418518d7fc"
     },
     {
       "operationId": "ListLeases",
