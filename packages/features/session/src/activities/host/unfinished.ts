@@ -45,6 +45,7 @@ interface Conversation {
   ticketDigest?: string | undefined;
   bindingParts?: BindingParts;
   objections?: string | undefined;
+  skillsDigest?: string | undefined;
   yieldedForRemark?: true;
   ref: Resume;
   directory?: string;
@@ -104,7 +105,7 @@ export function conversationParts(
   workspaceTools: readonly string[],
 ): BindingParts {
   const { projectId, assignmentId, runId, provider, authorityCeilingRef } = binding.receipt;
-  const { rules: _rules, objections: _objections, workspace, ...setup } = content;
+  const { rules: _rules, objections: _objections, skills, workspace, ...setup } = content;
   const { objection: _objection, ...earlier } = workspace?.earlier ?? {};
   return {
     permissions_changed: hash(
@@ -138,7 +139,7 @@ export function conversationParts(
           projectId,
           assignmentId,
           runId,
-          setup,
+          { ...setup, skills: skills.map(({ skillId }) => skillId) },
           workspace && { ...workspace, earlier: workspace.earlier && earlier },
         ]),
       ),
@@ -171,6 +172,7 @@ export async function readConversation(host: SessionHostOptions, receipt: Assemb
       typeof saved.objective === "string" &&
       (saved.ticketDigest === undefined || validateDigest(saved.ticketDigest)) &&
       (saved.objections === undefined || validateDigest(saved.objections)) &&
+      (saved.skillsDigest === undefined || validateDigest(saved.skillsDigest)) &&
       (saved.bindingParts === undefined ||
         (saved.bindingParts && bindingReasons.every((reason) => validateDigest(saved.bindingParts?.[reason])))) &&
       (saved.yieldedForRemark === undefined || saved.yieldedForRemark === true) &&

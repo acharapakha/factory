@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { QuotaObservation, TurnContent, TurnExecution, TurnLoss } from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { CONVERSATION_REPORTS } from "@acharapakha/factory-contracts/words";
 import {
   REASON_CODE,
@@ -143,6 +144,8 @@ export async function execute(
   let restored = sameTicket(restart, objective, text.ticketDigest) ? restart : undefined;
   // A started event can precede delivery to the model. Keep the prior digests until a restored turn finishes.
   let pendingUpdate = restored;
+  const skillsDigest = content.skills.length ? digest(content.skills) : undefined;
+  const skillsChanged = restored && restored.skillsDigest !== skillsDigest;
   const promptChanged = restored && restored.ref.promptDigest !== hash(spec.prompt) ? true : undefined;
   const objectionsChanged = restored?.objections !== undefined && restored.objections !== p.objections;
   const assignmentChanged = restored && (restored.objective !== objective || objectionsChanged);
@@ -203,6 +206,11 @@ export async function execute(
           restored &&
             promptChanged &&
             `The factory updated the rules for this run. Follow these current rules:\n${spec.prompt}`,
+          restored && skillsChanged && "The factory updated the assigned skills.",
+          restored &&
+            skillsChanged &&
+            skillPrompt.folders.length > 0 &&
+            `Reread the SKILL.md in each of these folders: ${skillPrompt.folders.join(", ")}.`,
           text.objective,
           (!restored || objectionsChanged) && preparationNote,
           restored && assignmentChanged && "The assignment has been updated. Use the current assignment above.",
@@ -227,6 +235,7 @@ export async function execute(
         objective: pendingUpdate?.objective ?? objective,
         ticketDigest: text.ticketDigest ?? pendingUpdate?.ticketDigest,
         objections: pendingUpdate ? pendingUpdate.objections : p.objections,
+        skillsDigest: pendingUpdate ? pendingUpdate.skillsDigest : skillsDigest,
         ...(yieldedForRemark && { yieldedForRemark }),
         ref: pendingUpdate ? { ...ref, promptDigest: pendingUpdate.ref.promptDigest } : ref,
         ...(p.directory && { directory: p.directory }),

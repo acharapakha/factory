@@ -5,7 +5,7 @@ import fs, * as fsPromises from "node:fs/promises";
 import { Server } from "node:http";
 import { dirname, join } from "node:path";
 import { validateFence, validateLogicalTurn } from "@acharapakha/factory-contracts";
-import { canonicalJson } from "@acharapakha/factory-contracts/digest";
+import { canonicalJson, skillDigest } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
 import type { SandboxCreateSpec } from "@acharapakha/factory-ports/container-runtime";
@@ -335,6 +335,7 @@ describe("unfinished writer work", () => {
     "conversation too long",
     "refused",
     "changed rules and assignment",
+    "changed skill wording",
     "changed rules with an older checkpoint",
     "changed permissions",
     "changed objective",
@@ -344,6 +345,13 @@ describe("unfinished writer work", () => {
   ] as const) {
     it(`recovers a checkpointed conversation after ${scenario}`, async () => {
       const first = writer();
+      const skillChanged = scenario === "changed skill wording";
+      const setSkill = (f: ReturnType<typeof writer>, wording: string) => {
+        const files = [{ path: "SKILL.md", bytes: Buffer.from(wording), executable: false }];
+        f.launch.skills = [{ skillId: "least-change", digest: skillDigest(files) }];
+        f.options.skill = async () => files;
+      };
+      if (skillChanged) setSkill(first, "Keep changes focused.");
       const ticketDigest = hash("original ticket");
       const originalText = { ...text, ticketDigest };
       first.options.readTurn = async (input) => ({ execution: input, content: originalText });
@@ -424,6 +432,11 @@ describe("unfinished writer work", () => {
           if (output?.state === "report") status.publish({ logicalTurn, fence, ...output });
         },
       });
+      if (skillChanged) {
+        // The real workspace connector removes staged skills before preparing new folders.
+        rmSync(join(next.root, "skills"), { recursive: true, force: true });
+        setSkill(next, "Keep changes focused on the request.");
+      }
       const changed = scenario === "changed rules and assignment";
       const older = scenario === "changed rules with an older checkpoint";
       if (changed) {
@@ -479,6 +492,7 @@ describe("unfinished writer work", () => {
       const continued =
         changed ||
         older ||
+        skillChanged ||
         ["crash", "stop", "program exit", "failed preparation", "unreadable workspace"].includes(scenario);
       if (scenario !== "missing files") {
         expect(readFileSync(next.file, "utf8")).toBe("committed");
@@ -506,6 +520,10 @@ describe("unfinished writer work", () => {
         expect(next.inputs[0]?.objective.text).toContain("New rules for the task.");
         expect(next.inputs[0]?.objective.text).toContain("The owner added a remark.");
         expect(next.inputs[0]?.objective.text).toContain("Check the restart path.");
+      }
+      if (skillChanged) {
+        expect(next.specs[0]?.prompt).toBe(first.specs[0]?.prompt);
+        expect(next.inputs[0]?.objective.text).toContain("Reread the SKILL.md");
       }
       if (older) expect(next.inputs[0]?.objective.text).toContain("The factory updated the rules");
       if (scenario === "changed permissions") expect(status.report(retry)?.line).toContain("permissions changed");
