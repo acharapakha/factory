@@ -122,9 +122,10 @@ describe("work retry reads", () => {
     const same = simultaneous.items[0];
     const sameTime = statusSentence(
       { work: same.status, reason: same.reason, progress: same.progress, openApprovals: 0 },
-      Date.parse("2099-01-02T05:23:10.000Z"),
+      Date.parse("2099-01-02T05:23:03.000Z"),
     );
-    expect(sameTime.now.match(/05:03 UTC, 20 min ago/g)).toHaveLength(1);
+    expect(sameTime.now.match(/05:03 UTC/g)).toHaveLength(1);
+    expect(sameTime.now).toContain("since 05:03 UTC, 20 min ago");
     expect(sameTime.now).not.toContain("Latest at");
 
     item.status = "paused";
