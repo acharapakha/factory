@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateProjectId, validateWorkList, validateWorkReason } from "@acharapakha/factory-contracts";
-import { readRoundRetry } from "@acharapakha/factory-contracts/words";
+import { readRoundFailure, readRoundRetry, statusSentence } from "@acharapakha/factory-contracts/words";
 import * as broker from "@acharapakha/factory-features/broker/api";
 import * as db from "@acharapakha/factory-platform-db";
 import { JsonWithHeaders } from "../src/bindings/http.ts";
@@ -30,7 +30,16 @@ describe("work retry reads", () => {
       endReason: null,
       ciWaitUntil: null,
     };
-    let traversal = { ...stage, roundRetry } as typeof stage & { roundRetry?: typeof roundRetry };
+    const roundFailure = {
+      reason: roundRetry.reason,
+      count: 69,
+      firstAt: "2099-01-01T18:03:05.000Z",
+      latestAt: "2099-01-02T05:03:05.000Z",
+    };
+    let traversal: typeof stage & { roundRetry?: typeof roundRetry; roundFailure?: typeof roundFailure } = {
+      ...stage,
+      roundRetry,
+    };
     const work = () => ({
       item,
       traversal,
@@ -79,6 +88,38 @@ describe("work retry reads", () => {
     const page = listBody(await list(caller, {}, params));
     if (!validateWorkList(page)) expect.unreachable();
     expect(page.items[0]?.reason).toEqual(reason);
+
+    traversal = { ...stage, roundRetry, roundFailure };
+    const repeated = await getReason(caller, {}, params);
+    if (!validateWorkReason(repeated)) expect.unreachable();
+    expect(readRoundFailure(repeated)).toEqual({ ...roundFailure, at: roundRetry.at });
+    expect(readRoundRetry(repeated)).toEqual(roundRetry);
+    const repeatedPage = listBody(await list(caller, {}, params));
+    if (!validateWorkList(repeatedPage) || !repeatedPage.items[0]) expect.unreachable();
+    const row = repeatedPage.items[0];
+    expect(row.reason).toEqual(repeated);
+    const sentence = statusSentence(
+      { work: row.status, reason: row.reason, progress: row.progress, openApprovals: 0 },
+      0,
+    );
+    expect(sentence.now).toContain(
+      `69 consecutive failures. First at ${roundFailure.firstAt}. Latest at ${roundFailure.latestAt}.`,
+    );
+    expect(sentence.next).toContain(roundRetry.at);
+
+    item.status = "paused";
+    traversal = { ...stage, roundFailure };
+    const paused = await getReason(caller, {}, params);
+    if (!validateWorkReason(paused)) expect.unreachable();
+    expect(readRoundFailure(paused)).toEqual(roundFailure);
+    expect(readRoundRetry(paused)).toBeUndefined();
+
+    traversal = { ...stage, roundFailure: { ...roundFailure, reason: "change_unscannable:decode-depth:private" } };
+    const filtered = await getReason(caller, {}, params);
+    if (!validateWorkReason(filtered)) expect.unreachable();
+    expect(readRoundFailure(filtered)?.reason).toBe("change_unscannable:decode-depth");
+
+    item.status = "running";
     traversal = { ...stage, traversalSeq: 5 };
     expect(await getReason(caller, {}, params)).toEqual({ projectId, itemId });
 

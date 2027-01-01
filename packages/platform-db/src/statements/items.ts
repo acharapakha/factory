@@ -4,6 +4,7 @@ import {
   type ItemId,
   type ItemLink,
   type ItemState,
+  type RoundFailure,
   type RoundHistory,
   type RunId,
   type TransitionRecordRequest,
@@ -15,6 +16,7 @@ import {
   validateItemId,
   validateItemLink,
   validateItemState,
+  validateRoundFailure,
   validateRoundHistory,
   validateRunId,
   validateUntrustedReproduction,
@@ -32,6 +34,7 @@ export interface Traversal {
   /** Pinned for the writer even after the route has dropped the preceding pass. */
   round?: { traversalId: string; baseRevision: string; headRevision?: string; reason: string };
   roundHistory?: RoundHistory;
+  roundFailure?: RoundFailure;
   roundRetry?: NonNullable<TransitionRecordRequest["roundRetry"]>;
 }
 export interface Item {
@@ -73,6 +76,7 @@ export function traversal(v: unknown): v is Traversal {
         validateId(v.round.baseRevision) &&
         (!("headRevision" in v.round) || validateId(v.round.headRevision)))) &&
     (!("roundHistory" in v) || validateRoundHistory(v.roundHistory)) &&
+    (!("roundFailure" in v) || validateRoundFailure(v.roundFailure)) &&
     (!("roundRetry" in v) ||
       (!!v.roundRetry &&
         typeof v.roundRetry === "object" &&

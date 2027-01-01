@@ -14,6 +14,7 @@ import type {
   OwnerCommandDisposition,
   PipelineApprovalResolved,
   RecordAcceptedInput,
+  RoundFailure,
   RoundHistory,
   RunStart,
   StageBinding,
@@ -164,6 +165,7 @@ export interface WorkItemState extends ItemConfig {
     failures?: number;
   };
   roundRetry?: { at: string; reason: EndReason };
+  roundFailure?: { step: string; failure: RoundFailure };
   settlingRoundReason?: EndReason;
   behind?: true;
   merge?: {

@@ -4,6 +4,7 @@ import type { Instant } from "../common/Instant.ts";
 import type { ItemId } from "../common/ItemId.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 import type { ItemState } from "../pipeline/ItemState.ts";
+import type { RoundFailure } from "../pipeline/RoundFailure.ts";
 import type { RoundHistory } from "../pipeline/RoundHistory.ts";
 import type { StageEvidence } from "../pipeline/StageEvidence.ts";
 
@@ -35,6 +36,7 @@ export interface TransitionRecordRequest {
   };
   reasonRef?: Id;
   ciWaitUntil?: Instant;
+  roundFailure?: RoundFailure;
   /**
    * When the next round starts and why, while two consecutive rounds ended alike.
    */

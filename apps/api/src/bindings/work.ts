@@ -32,6 +32,7 @@ import {
   readRoundRetry,
   resumeTakenOverConversation,
   returnReason,
+  roundFailureReason,
   roundRetryReason,
   statusSentence,
   TAKEOVER_ACTORS_HEADER,
@@ -256,7 +257,9 @@ export function reasonOf(
   { returned }: Pick<Outside, "returned">,
 ): WorkReason {
   if (work.item?.takenOverAt) return { projectId, itemId };
-  const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
+  const status = work.item?.status;
+  const retry = status === "running" ? work.traversal?.roundRetry : undefined;
+  const failure = status === "running" || status === "paused" ? work.traversal?.roundFailure : undefined;
   const stored = work.item?.endReason;
   const stoppedScan = stored?.split(":")[0];
   let endReason = retry
@@ -268,6 +271,12 @@ export function reasonOf(
           stoppedScan === "scan_unavailable")
       ? stored
       : (returned ?? stored ?? neverBegan(work));
+  if (failure && (!retry || retry.reason === failure.reason)) {
+    // Count the workflow's reason, without details from a later return or filenames that could be truncated.
+    const code = retryReason(failure.reason, undefined);
+    const reason = code.replace(/^((?:returned:round:)?(?:secret_detected|change_unscannable):[^:]+):.+$/, "$1");
+    endReason = roundFailureReason({ ...failure, reason }, retry?.at);
+  }
   if (!work.item && !endReason && work.intake) {
     const { record, delayed } = work.intake;
     endReason = record.rejectionRef ?? (delayed ? START_NOT_DELIVERED : undefined);

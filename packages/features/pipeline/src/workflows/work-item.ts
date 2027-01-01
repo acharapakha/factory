@@ -47,6 +47,7 @@ import { countsAsTry, type EndReason, reported } from "./reasons.ts";
 import {
   itemEndEnabled,
   progressBackoffEnabled,
+  roundFailureEnabled,
   roundsEnabled,
   roundThinkingEnabled,
   unlimitedReturnsEnabled,
@@ -285,6 +286,7 @@ async function restart(run: ItemRun, reason: EndReason, retry = false): Promise<
           delay = retryDelay(delay);
           if ((state.merge || state.behind) && itemEndEnabled() && !isOver(state.item)) {
             if (state.merge) state.merge.delay = delay;
+            noteRoundFailure(state, reason, `reconcile:${state.merge?.operationId ?? state.nextStageId}`);
             await pauseForRetry(run, reason, delay).catch(() => legacyPauseBeforeRound(run, delay, 0));
           } else await legacyPauseBeforeRound(run, delay, 0);
         } else {
@@ -487,6 +489,7 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
     (refusedAt === "review" || (isUnprepared(reason) && state.stage?.traversal.stageId === "review"));
   if (!reviewAgain) state.enteringRound = true;
   if (refusedAt !== undefined) state.refreshTicket = true;
+  const failedStage = state.stage?.traversal.stageId ?? state.nextStageId;
   state.nextStageId = reviewAgain
     ? "review"
     : stored.implemented
@@ -513,7 +516,13 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   const scanReason = reason.split(":")[0];
   const scanRefused = scanReason === "change_unscannable";
   if (progressBackoff || scanRefused || scanReason === "scan_unavailable")
-    await waitForRound(run, reason, stored.finishedRevision, scanRefused ? "change_unscannable" : refusedAt);
+    await waitForRound(
+      run,
+      reason,
+      stored.finishedRevision,
+      scanRefused ? "change_unscannable" : refusedAt,
+      failedStage,
+    );
   else if (!waited || stored.headRevision !== state.round?.headRevision)
     await legacyWaitForRound(run, reason, stored.headRevision, count);
   else if (count >= 3) await legacyPauseBeforeRound(run, 0, count);
@@ -527,7 +536,13 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
  * A failed preparation in between says nothing about the task, so the refusal still counts. The same failed preparation
  * can pass by itself, so the item stands still only once it came `MAX_FAILED_PREPARATIONS` times in a row.
  */
-async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: string, refusedAt?: string) {
+async function waitForRound(
+  run: ItemRun,
+  reason: EndReason,
+  headRevision?: string,
+  refusedAt?: string,
+  failedStage = run.state.stage?.traversal.stageId ?? run.state.nextStageId,
+) {
   const { state } = run;
   const last = state.round;
   const again =
@@ -545,10 +560,32 @@ async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: stri
     ...(failures !== undefined && { failures }),
   };
   state.round = round;
+  noteRoundFailure(
+    state,
+    reason,
+    `stage:${failedStage}`,
+    headRevision !== undefined && headRevision !== last?.headRevision,
+  );
   if (!again && reason.split(":")[0] !== "scan_unavailable" && (failures ?? 0) < MAX_FAILED_PREPARATIONS)
     return pauseForRetry(run, reason, round.delayMs);
   if (state.item.tag === "running") await run.item({ type: "human_pause" }, undefined, undefined, reason);
   await run.settle(allHandlersFinished);
+}
+
+function noteRoundFailure(state: WorkItemState, reason: EndReason, step: string, progressed = false) {
+  if (!roundFailureEnabled()) return;
+  const previous = state.roundFailure;
+  const same = !progressed && previous?.step === step && previous.failure.reason === reason;
+  const latestAt = new Date(Date.now()).toISOString();
+  state.roundFailure = {
+    step,
+    failure: {
+      reason,
+      count: same ? previous.failure.count + 1 : 1,
+      firstAt: same ? previous.failure.firstAt : latestAt,
+      latestAt,
+    },
+  };
 }
 
 async function pauseForRetry(run: ItemRun, reason: EndReason, delayMs: number) {
@@ -671,8 +708,12 @@ async function refreshTicket(run: ItemRun) {
     const answer = await run.during(orNull(run.call.refreshTicket({ projectId, itemId })));
     if (!answer) {
       delay = retryDelay(delay);
+      noteRoundFailure(state, "ticket_unread", "refreshTicket");
       await pauseForRetry(run, "ticket_unread", delay);
-    } else if (run.pauses === pauses) delete state.refreshTicket;
+    } else if (run.pauses === pauses) {
+      delete state.refreshTicket;
+      if (state.roundFailure?.step === "refreshTicket") delete state.roundFailure;
+    }
   }
 }
 

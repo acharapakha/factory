@@ -1,5 +1,9 @@
 # Client contract changes
 
+## Unreleased
+
+- `getWorkReason()` and the work lists can report a failure streak in `endReason`. The code is `round_failure:<count>:<first>:<latest>:<reason>`, optionally inside the existing `round_retry:<next>:` prefix. The count is decimal, first and latest are Unix milliseconds in base 36, and next is Unix milliseconds in decimal. The shared `readRoundFailure` helper returns ISO timestamps and the reason. An older response can still carry a scheduled retry without a streak.
+
 ## 1.15.0
 
 - The owner's project list includes `settings.teams` with installed and pending team IDs and readable names. A notice explains ID-only entries. Send either list as `teams` in `changeProject()` and use `linearTeams` to include additional teams by name.

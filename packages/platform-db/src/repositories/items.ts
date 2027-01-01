@@ -382,6 +382,8 @@ export const itemArea = (tx: Tx, project: string) => ({
       if (request.roundRetry && fromState === "running" && toState === "running" && !enter)
         active.roundRetry = request.roundRetry;
       else delete active.roundRetry;
+      if (enter || (toState !== "running" && toState !== "paused")) delete active.roundFailure;
+      else if (request.roundFailure) active.roundFailure = request.roundFailure;
     }
     const { turnKind } = change;
     if (turnKind !== undefined && (!enter || (turnKind !== "agent" && turnKind !== "delivery")))
