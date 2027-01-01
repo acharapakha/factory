@@ -11,6 +11,7 @@ import type {
   RequestIdentity,
   SessionProbeRequest,
   SessionProbeResult,
+  ShortQuestionOutcome,
   TurnExecution,
 } from "@acharapakha/factory-contracts";
 import type { ContainerRuntime } from "@acharapakha/factory-ports/container-runtime";
@@ -33,7 +34,7 @@ import type { Sandbox } from "./workspace-tools/container.ts";
 export interface ShortQuestion {
   readonly rules: string;
   readonly text: string;
-  readonly name?: "lean_look" | "round_design" | "round_scope";
+  readonly name?: ShortQuestionOutcome["name"];
   /** Validate before accepting an attempt. Return the verdict without including any model text. */
   readonly accept?: (answer: string) => Promise<"yes" | "no" | "answered">;
   readonly onFailure?: (kind: QuestionFailure) => void;

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { Digest, HandoffResult, HandoffWork, TurnExecution, TurnHandoffs } from "@acharapakha/factory-contracts";
+import type { Digest, HandoffResult, HandoffWork, ShortQuestionOutcome, TurnExecution, TurnHandoffs } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { changeSize } from "@acharapakha/factory-domain/work";
 import type { QuestionFailure } from "@acharapakha/factory-ports/worker-runtime";
@@ -73,6 +73,8 @@ export function noting(
       const conversation: NonNullable<ShortQuestion["conversation"]> = {};
       const began = performance.now();
       let result: HandoffResult = "failed";
+      let outcome: ShortQuestionOutcome["outcome"] = "interrupted";
+      const fact = () => (name ? { question: { name, outcome } } : {});
       const failure: { kind?: QuestionFailure } = {};
       let accepted: { answer: string; verdict: "yes" | "no" | "answered" } | undefined;
       const validate = async (answer: string) => {
@@ -81,7 +83,7 @@ export function noting(
         accepted = { answer, verdict };
         return verdict;
       };
-      await keep({ ...about, result: "interrupted", durationMs: 0 }, true);
+      await keep({ ...about, ...fact(), result: "interrupted", durationMs: 0 }, true);
       async function handoffOf() {
         const { goOn } = conversation;
         if (result !== "done" || !goOn) return undefined;
@@ -93,7 +95,7 @@ export function noting(
       }
       async function note(durationMs: number) {
         const handoff = await handoffOf();
-        const question = { ...about, result, durationMs, ...(handoff && { handoff }) };
+        const question = { ...about, ...fact(), result, durationMs, ...(handoff && { handoff }) };
         questions.push(question);
         await keep(question);
       }
@@ -117,6 +119,7 @@ export function noting(
         const verdict = accepted?.answer === answer ? accepted.verdict : await validate(answer);
         if (signal.aborted) return undefined;
         result = "done";
+        outcome = verdict;
         if (name) host.report(`short_question_answered ${name} ${verdict}`);
         return answer;
       } catch {
@@ -127,6 +130,7 @@ export function noting(
           if (turn.aborted) result = "interrupted";
           const kind =
             failure.kind === "cleanup_failed" ? failure.kind : turn.aborted ? "aborted" : (failure.kind ?? "no_answer");
+          outcome = kind;
           if (name)
             host.report(
               `short_question_unanswered ${name} ${kind}`,

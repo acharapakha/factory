@@ -1667,17 +1667,23 @@ describe("repository change checks", () => {
     it(`the finished commit goes on unchanged when the quick look ${name}`, async () => {
       const w = writer(objective("Set the value to 2."), {});
       const first = w.f.state.head;
+      const kept: unknown[] = [];
+      w.f.options.keepQuestion = async ({ question, running }) => {
+        if (!running) kept.push(question);
+        return true;
+      };
       w.f.options.ask = async () => {
         if (said instanceof Error) throw said;
         return said;
       };
       if ((await w.finish()).head !== first) expect.unreachable();
       if (w.f.inputs.length !== 1) expect.unreachable();
-      const outcome =
-        name === "says no"
-          ? "answered lean_look no"
-          : `unanswered lean_look ${said instanceof Error ? "unexpected" : said ? "invalid_answer" : "no_answer"}`;
-      expect(w.f.errors).toContain(`short_question_${outcome}`);
+      const answered = name === "says no";
+      const outcome = answered ? "no" : said instanceof Error ? "unexpected" : said ? "invalid_answer" : "no_answer";
+      expect(w.f.errors).toContain(`short_question_${answered ? "answered" : "unanswered"} lean_look ${outcome}`);
+      expect(kept).toMatchObject([
+        { result: answered ? "done" : "failed", question: { name: "lean_look", outcome } },
+      ]);
     });
 
   it("records a failed check on the first of two writers without asking for a retry or look", async () => {

@@ -483,11 +483,19 @@ describe("questions", () => {
     const kept = mock(async (_: object) => true as const);
     const asked = mock(async (_: object) => []);
     const { live, url } = await open(cleanups, { keepQuestion: kept, handoffs: asked });
-    const question = { programStart: "start", typeOfWork: "decision", result: "done", durationMs: 1 } as const;
-    expect(await live.keepQuestion({ execution, question, running: true })).toBe(true);
+    const question = {
+      programStart: "start",
+      typeOfWork: "decision",
+      result: "failed",
+      durationMs: 1,
+      question: { name: "round_design", outcome: "timeout" },
+    } as const;
+    expect(await live.keepQuestion({ execution, question })).toBe(true);
+    expect(kept.mock.calls).toEqual([[{ execution, question }]]);
     expect(await live.handoffs({ execution, handoffIds: ["one"] })).toStrictEqual([]);
     for (const [name, body] of [
       ["keepQuestion", { execution, question: { ...question, result: "great" } }],
+      ["keepQuestion", { execution, question: { ...question, question: { name: "round_design", outcome: "raw error" } } }],
       ["keepQuestion", { execution, question, running: false }],
       ["handoffs", { execution, handoffIds: [""] }],
     ] as const)

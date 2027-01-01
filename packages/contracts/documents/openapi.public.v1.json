@@ -14116,6 +14116,7 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
+              "question": { "$ref": "#/components/schemas/ShortQuestionOutcome_v1" },
               "runState": { "$ref": "#/components/schemas/Id_v1" },
               "change": {
                 "type": "object",
@@ -14433,6 +14434,40 @@
                 "cut": { "type": "boolean", "description": "Only the beginning fits in 16 KiB." }
               }
             }
+          }
+        }
+      },
+      "ShortQuestionOutcome_v1": {
+        "title": "ShortQuestionOutcome",
+        "$comment": "lifecycle: draft.",
+        "description": "The factory's own account of a short question, with a fixed verdict or error kind.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "outcome"],
+        "properties": {
+          "name": { "type": "string", "enum": ["lean_look", "round_design", "round_scope"] },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "yes",
+              "no",
+              "answered",
+              "interrupted",
+              "auth",
+              "transient",
+              "adapter_incompatible",
+              "fatal",
+              "timeout",
+              "aborted",
+              "output_limit",
+              "program_exit",
+              "provider_error",
+              "provider_unavailable",
+              "invalid_answer",
+              "no_answer",
+              "cleanup_failed",
+              "unexpected"
+            ]
           }
         }
       },

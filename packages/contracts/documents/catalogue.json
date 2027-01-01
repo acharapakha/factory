@@ -2393,7 +2393,7 @@
       "family": "session",
       "name": "HandoffRecord",
       "major": 1,
-      "digest": "sha256:2a9bdf7499e898745c0d507185f09cb3e0a9d1578f9b9723c11902cea7f00dc3"
+      "digest": "sha256:df8a0300bd7109a60129cd182f94242982bf7c4cedfcfbeae21d5955eb6d0795"
     },
     "urn:factory:session:HandoffResult:1": {
       "family": "session",
@@ -2581,6 +2581,12 @@
       "major": 1,
       "digest": "sha256:77a8b327010219fed8b0412c9195a8deefbe79c6edf96a1f11cf69ca8a8698a8"
     },
+    "urn:factory:session:ShortQuestionOutcome:1": {
+      "family": "session",
+      "name": "ShortQuestionOutcome",
+      "major": 1,
+      "digest": "sha256:f846d3e144edc32f103bbaf9fd5f45b76157b9104f6df9105dc029d6a1ca0aa1"
+    },
     "urn:factory:session:SpawnResolvedSignal:1": {
       "family": "session",
       "name": "SpawnResolvedSignal",
@@ -2645,7 +2651,7 @@
       "family": "session",
       "name": "TurnHandoffs",
       "major": 1,
-      "digest": "sha256:74abf09c07af387275d60f096506354d57e060a9808c57dac083d9c36cc77ca9"
+      "digest": "sha256:b07489f0dfc86dd05870263ad0b221f1655b002549e2d20fec1ac2ed1814c1f3"
     },
     "urn:factory:session:TurnLoss:1": {
       "family": "session",

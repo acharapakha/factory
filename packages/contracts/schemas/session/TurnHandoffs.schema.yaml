@@ -22,6 +22,7 @@ properties:
         programStart: { $ref: "urn:factory:common:Id:1" }
         typeOfWork: { $ref: "urn:factory:session:HandoffWork:1" }
         result: { $ref: "urn:factory:session:HandoffResult:1" }
+        question: { $ref: "urn:factory:session:ShortQuestionOutcome:1" }
         revision:
           description: The commit that the question was about.
           type: string

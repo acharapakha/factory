@@ -298,7 +298,7 @@ A turn that nobody stopped can be lost with its host, for example when that cras
   `session.commitTurn.v1` stores them with the result.
   A missing handoff never fails a turn: the storage writes one with the result or when the run ends.
 - The agent of a short question has no tools, so it is asked once more in the same conversation for its handoff, which the host checks the same way.
-  The host logs the question name and its accepted verdict or final error kind, without model or program text.
+  The host logs and keeps the question name and its accepted verdict or final error kind as factory facts, without model or program text.
   Its answer counts at once: the host goes on with it, and only the end of the turn waits for the handoff, half a minute at most.
   If the program keeps no conversation, the factory writes the handoff.
   `keepQuestion` stores the record at once, since the turn can still be stopped.
