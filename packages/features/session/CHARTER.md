@@ -604,6 +604,9 @@ The read-only researcher can also return a triage finding or a single test for t
   A provider that ended well with `answer_missing` gets the same second go.
   Without a second go, without a valid answer to it, or when it doesn't come to an end, the host reports `review_unanswered`, and the run still completes.
   The other reviewer of a big change has a run of its own and isn't asked again.
+- A writer that reports a workspace access blocker and finishes without a commit gets one retry within the turn's spending and time limits.
+  If that retry also finishes without a commit, the host keeps the writer's checked final words in the item's handoff when the writer leaves no reason there.
+  It can fall back to the first report if the retry has no words that can be kept.
 - Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request.
   The host saves running snapshot counts durably and keeps the connector's opaque recovery checkpoint until the invocation ends.
   The host reads the native record when the invocation ends without usable counts or when recovering its checkpoint on startup.

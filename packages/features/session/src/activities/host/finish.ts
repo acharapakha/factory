@@ -309,21 +309,44 @@ async function freeze(
 type Events = Awaited<ReturnType<typeof execute>>;
 
 // Only a reported workspace access problem qualifies. A missing commit alone can mean many things.
-const blockedAccess = /\bread[ -]only\b|\bpermission denied\b/i;
 const workspaceAccess = /\b(?:workspace|sandbox|file ?system|edit|write|commit)\b/i;
+const readOnlyContext = /\b(?:session|run|environment|file system)\b/i;
+const cannotWrite = /\b(?:cannot|can['’]t|could not|couldn['’]t|unable to)\s+(?:edit|write|commit)\b/i;
 const missingWorkspaceTools =
   /\b(?:workspace|sandbox|mcp) tools?\b[^\n]{0,80}\b(?:missing|unavailable|disabled|not available)\b|\b(?:no|missing|unavailable)\s+(?:workspace|sandbox|mcp) tools?\b/i;
 
+function describesWorkspaceBlocker(text: string) {
+  return (
+    missingWorkspaceTools.test(text) ||
+    cannotWrite.test(text) ||
+    (/\bread[ -]only\b/i.test(text) && (workspaceAccess.test(text) || readOnlyContext.test(text))) ||
+    (/\bpermission denied\b/i.test(text) && workspaceAccess.test(text))
+  );
+}
+
 function blockedOnWorkspace(handoff: Handoff | undefined, message: string) {
-  const stated = handoff?.heldUp;
-  if (stated && (missingWorkspaceTools.test(stated) || blockedAccess.test(stated))) return stated;
-  return message
-    .split(/(?<=[.!?])\s+|\n/)
-    .map((sentence) => sentence.trim())
-    .find(
-      (sentence) =>
-        missingWorkspaceTools.test(sentence) || (workspaceAccess.test(sentence) && blockedAccess.test(sentence)),
-    );
+  return (
+    describesWorkspaceBlocker(handoff?.heldUp ?? "") ||
+    message.split(/(?<=[.!?])\s+|\n/).some(describesWorkspaceBlocker)
+  );
+}
+
+async function blockerHandoff(output: Prepared["output"], words: string, signal: AbortSignal, handoff?: Handoff) {
+  const excerpt = Array.from(words.trim()).slice(0, 300).join("");
+  if (!excerpt) return undefined;
+  const read = readHandoff({
+    typeOfWork: "implementation",
+    result: "blocked",
+    smooth: "no",
+    ...handoff,
+    heldUp: excerpt,
+  });
+  if (
+    typeof read !== "string" &&
+    !(await findingIn(output, [words, read.searched].join("\n"), signal).catch(() => "unavailable"))
+  )
+    return read.handoff;
+  return undefined;
 }
 
 const WORKSPACE_AGAIN =
@@ -428,19 +451,18 @@ export async function finish(
     writer ? (await workspaceChanges(box, signal)).filter(({ path, added }) => added || p.carriedPaths?.has(path)) : [];
   let preserveWork = false;
   const firstHandoff = p.tools.handoff();
+  const firstMessage = lastMessage;
   let handoffOverride: Handoff | undefined;
   let retriedWorkspace = false;
-  if (
+  const firstBlocker =
     writer &&
     now.final &&
     !now.isHelper &&
     !now.delegating &&
     !now.wipCommit &&
     !now.adoptedHead &&
-    blockedOnWorkspace(firstHandoff, lastMessage) &&
-    !extra.aborted &&
-    (await allowance()) === "allow"
-  ) {
+    blockedOnWorkspace(firstHandoff, firstMessage);
+  if (firstBlocker && !extra.aborted && (await allowance()) === "allow") {
     host.report("workspace_tools_asked_again");
     p.tools.beginTurn();
     const second = await again(WORKSPACE_AGAIN);
@@ -631,22 +653,15 @@ export async function finish(
     }
   }
   const { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, adoptedHead, helperStartHead } = now;
-  if (retriedWorkspace && !wipCommit && !adoptedHead && !delegating) {
+  if (firstBlocker && final && !wipCommit && !adoptedHead && !delegating) {
     const handoff = p.tools.handoff();
-    const reason = blockedOnWorkspace(handoff, lastMessage);
-    if (reason) {
-      host.report("workspace_tools_still_blocked");
-      if (reason !== handoff?.heldUp) {
-        const read = readHandoff({
-          typeOfWork: "implementation",
-          result: "blocked",
-          smooth: "no",
-          ...handoff,
-          heldUp: Array.from(reason).slice(0, 300).join(""),
-        });
-        if (typeof read !== "string" && !(await findingIn(output, read.searched, signal).catch(() => "unavailable")))
-          handoffOverride = read.handoff;
-      }
+    if (retriedWorkspace && blockedOnWorkspace(handoff, lastMessage)) host.report("workspace_tools_still_blocked");
+    if (!handoff?.heldUp) {
+      handoffOverride =
+        (retriedWorkspace ? await blockerHandoff(output, lastMessage, signal, handoff) : undefined) ??
+        (firstHandoff?.heldUp
+          ? firstHandoff
+          : await blockerHandoff(output, firstMessage, signal, handoff ?? firstHandoff));
     }
   }
   let summaryDigest: Digest | undefined;
