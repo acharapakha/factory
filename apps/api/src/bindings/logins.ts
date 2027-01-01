@@ -6,7 +6,7 @@ export const loginsFor = (env: NodeJS.ProcessEnv) => deviceLogins(env.FACTORY_LO
 export const logins = loginsFor(process.env);
 export const clientAuth = logins.clientAuth;
 
-const messages: Record<LoginError["code"], string> = {
+export const loginErrorMessages: Readonly<Record<LoginError["code"], string>> = {
   locked:
     "Login store locked by another command. Remove the .writer folder in FACTORY_LOGIN_ROOT only if no login command is running.",
   folder: "FACTORY_LOGIN_ROOT must be an absolute folder of this user with mode 0700, without links.",
@@ -23,6 +23,8 @@ const messages: Record<LoginError["code"], string> = {
   takeover: "Use --takeover only to create, renew or revoke a takeover login. Choose an unused name for a new grant.",
 };
 
+export const loginCommandFailed = "Login command failed.";
+
 class InvalidCommand extends Error {}
 class OwnerOnly extends Error {}
 class NoValidLogin extends Error {}
@@ -32,9 +34,9 @@ export function operatorError(error: unknown) {
   if (error instanceof OwnerOnly) return "Only the owner can do this. Set FACTORY_TOKEN to the owner's own login.";
   if (error instanceof NoValidLogin)
     return "FACTORY_TOKEN holds no valid login. If you are the owner, run: unset FACTORY_TOKEN. Then make a new login with: login create <device>";
-  if (error instanceof LoginError) return messages[error.code];
+  if (error instanceof LoginError) return loginErrorMessages[error.code];
   if (error instanceof StepUpSetupError) return stepUpError(error);
-  return "Login command failed.";
+  return loginCommandFailed;
 }
 
 /**

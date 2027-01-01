@@ -48,9 +48,30 @@ export const forStack = (env: NodeJS.ProcessEnv): Env => ({
   ]),
 });
 
-export function ask(file: string, args: readonly string[], env: Env, raw = false): Promise<string | undefined> {
+export type CommandResult =
+  { kind: "ok"; stdout: string } | { kind: "timeout" } | { kind: "refused"; stderr: string; detail?: string };
+
+export function askResult(file: string, args: readonly string[], env: Env, raw = false): Promise<CommandResult> {
   return new Promise((done) => {
     const options = { env, cwd: import.meta.dirname, timeout: 30_000, maxBuffer: 1 << 24 };
-    execFile(file, args, options, (error, out) => done(error ? undefined : raw ? out : out.trim()));
+    execFile(file, args, options, (error, out, stderr) => {
+      if (!error) done({ kind: "ok", stdout: raw ? out : out.trim() });
+      // execFile sets killed when it sends the timeout signal. A buffer overflow has its own error code.
+      else if (error.killed && error.signal === "SIGTERM" && error.code == null) done({ kind: "timeout" });
+      else {
+        const { code, signal } = error;
+        // The execution error's message embeds command arguments and stderr.
+        let detail = "no process status available";
+        if (typeof code === "string") detail = code;
+        else if (signal) detail = `signal ${signal}`;
+        else if (typeof code === "number") detail = `exit status ${code}`;
+        done({ kind: "refused", stderr, detail });
+      }
+    });
   });
+}
+
+export async function ask(file: string, args: readonly string[], env: Env, raw = false): Promise<string | undefined> {
+  const result = await askResult(file, args, env, raw);
+  return result.kind === "ok" ? result.stdout : undefined;
 }

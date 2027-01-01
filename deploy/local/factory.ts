@@ -27,6 +27,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
 import { loadCodeHosts } from "../../apps/api/src/bindings/code-hosts.ts";
+import { loginCommandFailed, loginErrorMessages } from "../../apps/api/src/bindings/logins.ts";
 import { readVersion, replaceVersion, transition } from "../../apps/api/src/bindings/new-version.ts";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { trackers } from "../../apps/api/src/bindings/trackers.ts";
@@ -65,7 +66,17 @@ import {
 } from "./board.ts";
 import { hasReleaseManifest, readBuild, sameBuild } from "./build.ts";
 import { writeClientFile } from "./client.ts";
-import { ask, type Env, forDocker, forProgram, forStack, PLAIN, pick } from "./command.ts";
+import {
+  ask,
+  askResult,
+  type CommandResult,
+  type Env,
+  forDocker,
+  forProgram,
+  forStack,
+  PLAIN,
+  pick,
+} from "./command.ts";
 import { connectorCommand, machineConnectors } from "./connectors.ts";
 import { machineProxy } from "./gate.ts";
 import { imageProgram, sandboxImage } from "./images.ts";
@@ -1286,9 +1297,21 @@ async function problems(
   for (const path of [at.secrets, at.logins]) found.push(...openEntries(path));
   // The first start makes it.
   if (lstatSync(apiSecrets(at), { throwIfNoEntry: false })) found.push(...openEntries(apiSecrets(at)));
-  const lock = join(at.logins, ".writer");
-  if (existsSync(lock))
-    found.push(`Another login command runs, or one was stopped half-way. If none runs, run: rmdir '${lock}'`);
+  if (mode === "update" && !folderProblem(at.logins)) {
+    // The candidate check still has the previous version running.
+    const lock = join(at.logins, ".writer");
+    const until = performance.now() + LOGIN_RETRY_MS;
+    while (lstatSync(lock, { throwIfNoEntry: false })) {
+      const left = until - performance.now();
+      if (left <= 0) {
+        found.push(
+          `Login store locked by another command. Remove ${lock} only if no login command is running, then retry the update.`,
+        );
+        break;
+      }
+      await pause(Math.min(left, LOGIN_RETRY_PAUSE_MS));
+    }
+  }
   const prior =
     recover && !system.previousStart
       ? await checkPreviousStart(
@@ -1434,29 +1457,69 @@ export function onlyStart({ home }: Places): DatabaseSync {
   return lock;
 }
 
+const LOGIN_RETRY_MS = 2_000;
+const LOGIN_RETRY_PAUSE_MS = 200;
+const safeLoginErrors = new Set([...Object.values(loginErrorMessages), loginCommandFailed]);
+
 /** Issue this start's logins one at a time. Only one command may write to the store. */
 export async function startLogins(
   { home, logins }: Places,
   env: NodeJS.ProcessEnv,
   say: (line: string) => void,
   setup = true,
-  run: typeof ask = ask,
+  run: (...args: Parameters<typeof ask>) => Promise<CommandResult | string | undefined> = askResult,
   contractFile?: string,
 ) {
   const settings = { ...pick(env, PLAIN), FACTORY_LOGIN_ROOT: logins };
+  const failed = (reason: string) => new Refused(`No login can be made in ${logins}. ${reason}`);
   async function login(...args: string[]) {
     const command = [join(REPOSITORY, "apps/api/src/main.ts"), "login", ...args];
-    const output = await run(process.execPath, command, settings);
-    if (output === undefined || (!output && args[0] !== "revoke"))
-      throw new Error(
-        `No login can be made in ${logins}. Run this to see why: FACTORY_LOGIN_ROOT='${logins}' node apps/api/src/main.ts login list`,
-      );
-    return output;
+    let retryUntil: number | undefined;
+    while (true) {
+      const result = await run(process.execPath, command, settings);
+      const output =
+        typeof result === "string" ? result.trim() : result?.kind === "ok" ? result.stdout.trim() : undefined;
+      if (output !== undefined) {
+        if (!output && args[0] !== "revoke")
+          throw failed("The login command returned an empty answer. Check the local API installation.");
+        return output;
+      }
+      if (typeof result === "object" && result.kind === "timeout")
+        throw failed("The login command timed out. Check that the login store is accessible and try again.");
+
+      const refusal = typeof result === "object" && result.kind === "refused" ? result : undefined;
+      const stderr = refusal?.stderr.trim() ?? "";
+      if (stderr !== loginErrorMessages.locked) {
+        if (safeLoginErrors.has(stderr)) throw failed(`The login command was refused. ${stderr}`);
+        // Only recognize fixed Node error codes. A loader error can include private paths or source text.
+        const bootstrapError =
+          /^Error \[(ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_UNKNOWN_FILE_EXTENSION)\]:/m.exec(
+            stderr,
+          )?.[1];
+        const detail = [bootstrapError, refusal?.detail].filter(Boolean).join(", ");
+        const status = detail ? ` (${detail})` : "";
+        throw failed(
+          `The login command was refused${status}. Command output was withheld. Check the local API installation.`,
+        );
+      }
+      retryUntil ??= performance.now() + LOGIN_RETRY_MS;
+      const left = retryUntil - performance.now();
+      if (left > 0) await pause(Math.min(left, LOGIN_RETRY_PAUSE_MS));
+      if (performance.now() >= retryUntil) throw failed(stderr);
+    }
   }
 
   const token = setup ? await login("create", "factory-up") : "";
   // Older starts used the default API channel. Renewal cannot change a device's channel.
-  const devices = JSON.parse(await login("list")) as { device: string; channel?: string; revoked: boolean }[];
+  const list = await login("list");
+  let devices: { device: string; channel?: string; revoked: boolean }[];
+  try {
+    devices = JSON.parse(list);
+    if (!Array.isArray(devices) || devices.some((device) => !device || typeof device !== "object")) throw new Error();
+  } catch {
+    // A parse error can quote the command's output.
+    throw failed("The login list returned an invalid answer. Check the local API installation.");
+  }
   if (devices.some(({ device, channel, revoked }) => device === "web" && channel === "api" && !revoked)) {
     await login("revoke", "web");
     say("Revoked the old board login web on channel api.");

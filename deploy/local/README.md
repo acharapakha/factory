@@ -253,7 +253,6 @@ After a crash, `pnpm factory:up` stops surviving programs recorded by the earlie
 | `The factory runs from its Git repository …`                                              | Clone with Git or install a release with its `build.json`.                           |
 | `Release file … was added`                                                                | Move that file out of the release's folder.                                          |
 | `Release file/folder …`, `The release's node_modules …` or an error about `build.json`    | Install the same release again.                                                      |
-| `Another login command runs …`                                                            | Wait for it. If none runs, run the `rmdir` command in the line.                      |
 | `Another program uses port …`                                                             | Stop that program, or see `FACTORY_PORT` below.                                      |
 
 Other messages before anything starts:
@@ -262,7 +261,7 @@ Other messages before anything starts:
 - **`The target branch requires a merge queue …`** The factory uses the queue for approved changes.
 - **`Another start of the factory runs …`** Use the terminal where it runs, or stop it there.
 - **`The local stack runs only in part …`** Run `pnpm stack:down`, then start again.
-- **`No login can be made in …`** Run the command in the line. It says what is wrong with that folder.
+- **`No login can be made in …`** Read the reason in the message. Startup and the update check briefly wait for a busy login store. If the lock remains after every login command has ended, remove the empty `.writer` directory in the login store and try again.
 - **`… differs from the local stack's own setting`** The stack's password was changed after the first start. Set it back.
 
 ## When it stops by itself
