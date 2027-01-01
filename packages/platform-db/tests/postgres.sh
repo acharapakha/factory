@@ -106,12 +106,22 @@ cleanup() {
   for log in "$scratch"/*.log; do
     if [[ -f $log ]]; then cat "$log"; fi
   done
-  rm -rf -- "$scratch"
+  # A proof process can leave its private scanner executable in a directory with mode 0500.
+  local engine scratch_status=0
+  if [[ ! -L $scratch/tmp ]]; then
+    for engine in "$scratch"/tmp/platform-engine-*; do
+      if [[ -d $engine && ! -L $engine && -O $engine ]]; then
+        chmod u+w -- "$engine" || scratch_status=$?
+      fi
+    done
+  fi
+  rm -rf -- "$scratch" || scratch_status=$?
   # A caller only learns that it may repeat its call. The server says which lock it waited for, or who blocked whom.
   if [[ $part == races ]]; then
     "${compose[@]}" logs --no-color --no-log-prefix postgres | grep -A 8 -E 'lock timeout|deadlock detected' || true
   fi
   "${compose[@]}" down --volumes --remove-orphans
+  if (( scratch_status != 0 )); then exit "$scratch_status"; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
