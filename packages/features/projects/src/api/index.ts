@@ -59,7 +59,11 @@ export function ticketSettingsOfFile(text: string, projectId: string) {
     !validateId(workType)
   )
     return;
-  return { allowedTeamIds, workType };
+  const { configuration } = input;
+  const tracker = validateProjectConfiguration(configuration)
+    ? configuration.connectors.find(({ port }) => port === "work-source")
+    : undefined;
+  return { allowedTeamIds, workType, tracker };
 }
 
 export { environmentOfFile } from "../environment-file.ts";

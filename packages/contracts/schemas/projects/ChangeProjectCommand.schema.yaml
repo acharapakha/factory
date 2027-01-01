@@ -9,8 +9,20 @@ description: >-
 type: object
 additionalProperties: false
 properties:
+  teams:
+    description: Teams of the project from now on, specified by ID. Send a listed team as returned. To include more teams by name, also supply linearTeams.
+    type: array
+    minItems: 1
+    uniqueItems: true
+    items:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: { $ref: "urn:factory:common:Id:1" }
+        name: { $ref: "urn:factory:projects:ProjectTeamName:1" }
   linearTeams:
-    description: All Linear teams of the project from now on.
+    description: Teams of the project from now on, specified by name. When teams is also supplied, both lists make up the replacement.
     type: array
     minItems: 1
     maxItems: 20

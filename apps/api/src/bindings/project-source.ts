@@ -200,6 +200,8 @@ interface ActiveReaders {
   readonly publishers: Map<string, TicketReader>;
 }
 
+type ConnectedTracker = { entry: TrackerEntry; open: OpenTracker; current?: ActiveReaders };
+
 function allReaders(current: ActiveReaders | undefined): TicketReader[] {
   return current ? [current.reader, ...current.publishers.values()] : [];
 }
@@ -221,8 +223,24 @@ export async function projectSource(
   );
   const workTypes = [...packs.workTypes, ...entries];
   const ownWorkTypes = new Set(entries.map(({ definition }) => definition.typeId));
-  const readers = new Map<string, { entry: TrackerEntry; open: OpenTracker; current?: ActiveReaders }>();
+  const readers = new Map<string, ConnectedTracker>();
   let stopping = false;
+  const teamReads = new AbortController();
+  const connect = (projectId: string, entry: TrackerEntry): ConnectedTracker => {
+    const known = readers.get(projectId);
+    if (known?.entry === entry) return known;
+    const open = entry.connect(
+      // The cached reader outlives the caller who first asked for tickets.
+      trackerQuota(async () => {
+        const scope = await db.resolveScope(principal, projectId);
+        if (!scope.ok) throw new Error("Cannot open the tracker account");
+        return scope.value;
+      }),
+    );
+    const connected = { entry, open };
+    readers.set(projectId, connected);
+    return connected;
+  };
   let loading: Promise<readonly TrackerEntry[]> | undefined;
   const source = async (context: ProjectContext): Promise<ProjectSourceItem | undefined> => {
     const stored = await readProjectSetup(context);
@@ -253,20 +271,11 @@ export async function projectSource(
     const { connectorInstanceId } = connector;
     const { digest } = stored;
     // What the tracker shares between its readers stays when the file changes, but not when it names another tracker.
-    const same = known?.entry === entry ? known : undefined;
-    const open =
-      same?.open ??
-      entry.connect(
-        // The cached reader outlives the caller who first asked for tickets.
-        trackerQuota(async () => {
-          const scope = await db.resolveScope(principal, projectId);
-          if (!scope.ok) throw new Error("Cannot open the tracker account");
-          return scope.value;
-        }),
-      );
-    const reader = same?.current?.reader ?? open({ connectorInstanceId, allowedTeamIds });
+    const connected = connect(projectId, entry);
+    const { open } = connected;
+    const reader = connected.current?.reader ?? open({ connectorInstanceId, allowedTeamIds });
     if (!reader) return undefined;
-    const current: ActiveReaders = same?.current ?? {
+    const current: ActiveReaders = connected.current ?? {
       digest,
       reader,
       takeover: takeoverTracker(reader, async () => {
@@ -277,7 +286,7 @@ export async function projectSource(
       }),
       publishers: new Map(),
     };
-    readers.set(projectId, { entry, open, current });
+    connected.current = current;
     return {
       reader,
       queueReader: current.takeover,
@@ -325,6 +334,13 @@ export async function projectSource(
     };
   };
   return Object.assign(source, {
+    teamReader(projectId: string, entry: TrackerEntry): TrackerEntry["readTeams"] {
+      if (stopping) return async () => undefined;
+      // Trackers with their own name reader do not need a ticket reader or its quota.
+      if (entry.readTeams || entry.id !== "connector-linear") return entry.readTeams;
+      const read = connect(projectId, entry).open.readTeams;
+      return read && ((tracker, signal) => read(tracker, AbortSignal.any([signal, teamReads.signal])));
+    },
     async takeoverStatus(context: ProjectContext) {
       const current = readers.get(context.projectId)?.current;
       if (stopping || !current) return undefined;
@@ -339,6 +355,7 @@ export async function projectSource(
     },
     stopReads() {
       stopping = true;
+      teamReads.abort();
       for (const { current } of readers.values()) {
         for (const active of allReaders(current)) active.stopReads?.();
       }

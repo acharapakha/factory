@@ -5,9 +5,10 @@ import {
   linearAgentCalls,
   linearAgentRequirements,
   linearAgentWorkSource,
+  listLinearTeams,
 } from "@acharapakha/factory-connectors/linear-agent";
 import { StartError } from "./database.ts";
-import type { TrackerEntry } from "./trackers.ts";
+import type { OpenTracker, TrackerEntry } from "./trackers.ts";
 
 /** The owner's workspace: `linear:agent:<organization ID>:<name in Linear's addresses>`. */
 const LINEAR = /^linear:agent:([A-Za-z0-9_-]{1,64}):([A-Za-z0-9_-]{1,64})$/;
@@ -37,46 +38,72 @@ const reasons: Record<string, string> = {
 };
 
 /** Linear through the installed Claude program. The plugin is read only when a project uses it. */
-export const linearTracker = (env: NodeJS.ProcessEnv): TrackerEntry => ({
-  id: "connector-linear",
-  title: "Linear",
-  async find(query) {
-    try {
+export function linearTracker(env: NodeJS.ProcessEnv, listTeams = listLinearTeams): TrackerEntry {
+  // One installed plugin has one login. Share the in-flight and completed list across all its projects.
+  let names: { result: ReturnType<typeof listLinearTeams>; expiresAt: number } | undefined;
+  return {
+    id: "connector-linear",
+    title: "Linear",
+    async find(query) {
+      try {
+        const agent = linearAgentSettings(env);
+        if (agent) return await findLinearTeam(query, { agent });
+      } catch {
+        // The local plugin may be absent or unreadable.
+      }
+      return { ok: false, code: "linear_login" };
+    },
+    requirements: linearAgentRequirements,
+    connect(quota) {
       const agent = linearAgentSettings(env);
-      if (agent) return await findLinearTeam(query, { agent });
-    } catch {
-      // The local plugin may be absent or unreadable.
-    }
-    return { ok: false, code: "linear_login" };
-  },
-  requirements: linearAgentRequirements,
-  connect(quota) {
-    const agent = linearAgentSettings(env);
-    if (!agent) return () => undefined;
-    const calls = quota && linearAgentCalls(quota);
-    return ({ connectorInstanceId, allowedTeamIds }) => {
-      const [, id, slug] = LINEAR.exec(connectorInstanceId) ?? [];
-      if (!id || !slug) return undefined;
-      return linearAgentWorkSource({
-        instanceId: connectorInstanceId,
-        organization: { id, slug },
-        allowedTeamIds,
-        agent,
-        ...(calls && { calls }),
-      });
-    };
-  },
-  refuseId: (connectorInstanceId) =>
-    LINEAR.test(connectorInstanceId)
-      ? undefined
-      : "The work-source connector needs connectorInstanceId linear:agent:<organization ID>:<organization name>, " +
-        "with the name as it stands in Linear's addresses.",
-  advice(reason) {
-    if (reason === undefined) return "Set FACTORY_LINEAR_PLUGIN to the folder of the Claude plugin with Linear.";
-    // The connector lets only letters, digits, dashes and underscores through.
-    const [, found] = /^other_organization:([\w-]+:[\w-]+)$/.exec(reason) ?? [];
-    if (found)
-      return `The login of the Linear plugin belongs to another organization. If that is the right one, set connectorInstanceId to linear:agent:${found}.`;
-    return reasons[reason];
-  },
-});
+      const calls = quota && linearAgentCalls(quota);
+      const open: OpenTracker = ({ connectorInstanceId, allowedTeamIds }) => {
+        if (!agent) return;
+        const [, id, slug] = LINEAR.exec(connectorInstanceId) ?? [];
+        if (!id || !slug) return undefined;
+        return linearAgentWorkSource({
+          instanceId: connectorInstanceId,
+          organization: { id, slug },
+          allowedTeamIds,
+          agent,
+          ...(calls && { calls }),
+        });
+      };
+      open.readTeams = async ({ connectorInstanceId, allowedTeamIds }, signal) => {
+        if (!agent || !calls || signal.aborted) return;
+        if (!names || names.expiresAt <= Date.now()) {
+          const lookup = {
+            expiresAt: Infinity,
+            result: listTeams({ agent, calls, signal }),
+          };
+          names = lookup;
+          void lookup.result.then(
+            ({ ok }) => {
+              lookup.expiresAt = Date.now() + (ok ? 300_000 : 30_000);
+            },
+            () => {
+              lookup.expiresAt = Date.now() + 30_000;
+            },
+          );
+        }
+        const found = await names.result;
+        if (found.ok && found.connectorInstanceId === connectorInstanceId)
+          return found.teams.filter(({ id }) => allowedTeamIds.includes(id));
+      };
+      return open;
+    },
+    refuseId: (connectorInstanceId) =>
+      LINEAR.test(connectorInstanceId)
+        ? undefined
+        : "The work-source connector needs connectorInstanceId linear:agent:<organization ID>:<organization name>, " +
+          "with the name as it stands in Linear's addresses.",
+    advice(reason) {
+      if (reason === undefined) return "Set FACTORY_LINEAR_PLUGIN to the folder of the Claude plugin with Linear.";
+      // The connector lets only letters, digits, dashes and underscores through.
+      const [, found] = /^other_organization:([\w-]+:[\w-]+)$/.exec(reason) ?? [];
+      if (found)
+        return `The login of the Linear plugin belongs to another organization. If that is the right one, set connectorInstanceId to linear:agent:${found}.`;
+      return reasons[reason];
+    },
+  };
+}

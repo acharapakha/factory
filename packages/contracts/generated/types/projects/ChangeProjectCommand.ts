@@ -6,7 +6,16 @@ import type { ProjectTeamName } from "../projects/ProjectTeamName.ts";
  */
 export interface ChangeProjectCommand {
   /**
-   * All Linear teams of the project from now on.
+   * Teams of the project from now on, specified by ID. Send a listed team as returned. To include more teams by name, also supply linearTeams.
+   *
+   * @minItems 1
+   */
+  teams?: {
+    id: Id;
+    name?: ProjectTeamName;
+  }[];
+  /**
+   * Teams of the project from now on, specified by name. When teams is also supplied, both lists make up the replacement.
    *
    * @minItems 1
    * @maxItems 20

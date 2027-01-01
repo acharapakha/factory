@@ -1,5 +1,9 @@
 # Client contract changes
 
+## 1.15.0
+
+- The owner's project list includes `settings.teams` with installed and pending team IDs and readable names. A notice explains ID-only entries. Send either list as `teams` in `changeProject()` and use `linearTeams` to include additional teams by name.
+
 ## 1.14.0
 
 - Owners can send `modelSelection` to `changeProject()` with a list of provider, model and effort triples. Send null to restore the previous model settings. Send this field on its own. The request waits for open tickets to finish before applying. The project list shows `modelPoolWaiting`, and models in the waiting selection carry `waitingEffort`. A later selection can replace one that is waiting.

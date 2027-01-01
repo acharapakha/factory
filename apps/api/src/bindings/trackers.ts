@@ -30,7 +30,9 @@ export type TicketReader = IntakeSource["reader"] &
     dispose?(): Promise<void>;
   };
 /** The reader of a project's tickets, or undefined when nothing on this machine can read them. */
-export type OpenTracker = (tracker: Tracker) => TicketReader | undefined;
+export type OpenTracker = ((tracker: Tracker) => TicketReader | undefined) & {
+  readTeams?: TrackerEntry["readTeams"];
+};
 
 export type TrackerLookup = TrackerFindResult | { readonly ok: false; readonly code: "tracker_unreadable" };
 
@@ -42,6 +44,7 @@ export interface TrackerEntry {
   /** A query for an unnamed tracker must never depend on this source. */
   readonly qualifiedOnly?: true;
   find?(query: string): Promise<TrackerLookup | undefined>;
+  readTeams?(tracker: Tracker, signal: AbortSignal): ReturnType<NonNullable<WorkSourceConnector["readTeams"]>>;
   /** Prepares the readers of one project. What they share, such as a queue of calls, belongs in here. */
   connect(quota?: AgentQuota): OpenTracker;
   /** Checks local prerequisites and supplies settings for setup and the API. */
@@ -67,8 +70,15 @@ function readConnector(value: unknown): WorkSourceConnector | undefined {
   const title: unknown = fields.title?.value;
   const open: unknown = fields.open?.value;
   const find: unknown = fields.find?.value;
+  const readTeams: unknown = fields.readTeams?.value;
   if (typeof id === "string" && typeof title === "string" && typeof open === "function")
-    return { id, title, open: open.bind(value), ...(typeof find === "function" && { find: find.bind(value) }) };
+    return {
+      id,
+      title,
+      open: open.bind(value),
+      ...(typeof find === "function" && { find: find.bind(value) }),
+      ...(typeof readTeams === "function" && { readTeams: readTeams.bind(value) }),
+    };
 }
 
 const SECRET_NAME = /^[a-z0-9][a-z0-9-]{0,127}$/;
@@ -95,7 +105,7 @@ export async function loadTrackers(
   );
   const titles = new Set([...builtIn, ...(previous ?? [])].map(({ title }) => title.toLowerCase()));
   const own: TrackerEntry[] = [];
-  for (const { id, title, open, find } of entries) {
+  for (const { id, title, open, find, readTeams } of entries) {
     const taken = title.toLowerCase();
     if ([...title].length > 34 || title.includes(": ") || !validateProjectTeamName(title)) {
       problems.set(id, `Own connector ${id} has an invalid tracker title.`);
@@ -117,6 +127,7 @@ export async function loadTrackers(
       id,
       title,
       ...(find && { find: (query: string) => find(query, { secret }) }),
+      ...(readTeams && { readTeams: (tracker: Tracker) => readTeams({ ...tracker, secret }) }),
       advice: () => `Own connector ${id} gave no usable answer.`,
       connect:
         () =>

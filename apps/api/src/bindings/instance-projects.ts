@@ -56,8 +56,14 @@ import {
   storeControl,
   uuid,
 } from "./project-requests.ts";
-import { describeTicketSettings, readTicketSettingsChange } from "./project-ticket-settings.ts";
+import {
+  describeProjectTeams,
+  describeTicketSettings,
+  readTicketSettingsChange,
+  sameTracker,
+} from "./project-ticket-settings.ts";
 import type { ProjectReadiness, Publication } from "./readiness.ts";
+import type { TrackerEntry } from "./trackers.ts";
 
 const MAX_UNFINISHED = 10;
 const requestFile = /^([0-9a-f]{64})\.request\.json$/;
@@ -238,7 +244,11 @@ export function instanceProjects({
   db,
   bootId,
   modelChoices,
+  trackers = [],
+  teamReader,
 }: {
+  readonly trackers?: readonly TrackerEntry[];
+  readonly teamReader?: (projectId: string, entry: TrackerEntry) => TrackerEntry["readTeams"];
   readonly modelChoices?: (
     text: string,
     projectId: ProjectId,
@@ -570,6 +580,7 @@ export function instanceProjects({
         if (own || visible.includes(entry.request.change.projectId)) projects.push(changeRow(caller, entry, visible));
       }
     const closed = new Set<Row>();
+    const teamSettings: Promise<void>[] = [];
     for (const project of projects) {
       if (!project.projectId || !current.served.includes(project.projectId)) continue;
       const { projectId } = project;
@@ -660,10 +671,50 @@ export function instanceProjects({
             Object.assign(origins, readTicketSettingsChange(settings, state.draftDigest));
           }
         }
-        const installed = describeTicketSettings(setup.setup, undefined, origins);
+        const tracker = setup.setup.configuration.connectors.find(({ port }) => port === "work-source");
+        const values = { ...setup.setup, tracker };
+        const installed = describeTicketSettings(values, undefined, origins);
         if (await clean?.(installed)) {
-          project.settings =
-            next && (await clean?.(next)) ? describeTicketSettings(setup.setup, next, origins) : installed;
+          const pending =
+            next && (await clean?.({ allowedTeamIds: next.allowedTeamIds, workType: next.workType }))
+              ? next
+              : undefined;
+          const settings = pending ? describeTicketSettings(values, pending, origins) : installed;
+          const {
+            current: { value: ids },
+            next: nextIds,
+          } = settings.allowedTeamIds;
+          const scanName = async (name: string) => clean?.(name);
+          const shared = nextIds && sameTracker(tracker, pending?.tracker);
+          const reader = (entry: TrackerEntry) => teamReader?.(projectId, entry);
+          teamSettings.push(
+            Promise.all([
+              describeProjectTeams(
+                trackers,
+                tracker,
+                shared ? [...new Set([...ids, ...nextIds])] : ids,
+                scanName,
+                reader,
+              ),
+              nextIds && !shared
+                ? describeProjectTeams(trackers, pending?.tracker, nextIds, scanName, reader)
+                : undefined,
+            ]).then(([currentTeams, separateNext]) => {
+              const byId = new Map(currentTeams.map((team) => [team.id, team]));
+              const ordered = (ids: string[]) => ids.map((id) => byId.get(id) ?? { id });
+              const current = ordered(ids);
+              const nextTeams = nextIds && (separateNext ?? ordered(nextIds));
+              const missing = [...current, ...(nextTeams ?? [])].some(({ name }) => name === undefined);
+              project.settings = {
+                ...settings,
+                teams: {
+                  current,
+                  ...(nextTeams && { next: nextTeams }),
+                  ...(missing && { notice: "Some team names could not be read. Those teams are shown by ID." }),
+                },
+              };
+            }),
+          );
         }
       }
       if (text && modelChoices && project.state !== "paused") {
@@ -744,7 +795,8 @@ export function instanceProjects({
         console.error(`Could not read the environment or target branch of project ${projectId}.`);
       }
     }
-    if (projects.some(({ modelChoices }) => modelChoices)) await checkLogin?.();
+    await Promise.all(teamSettings);
+    if (projects.some(({ modelChoices, settings }) => modelChoices || settings?.teams)) await checkLogin?.();
     return {
       acceptsProjects: because === undefined,
       ...(because && { closedBecause: because }),

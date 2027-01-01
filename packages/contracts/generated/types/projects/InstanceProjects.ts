@@ -156,6 +156,29 @@ export interface InstanceProjects {
          */
         next?: Id[];
       };
+      /**
+       * The installed and pending teams in the form accepted by ChangeProject.
+       */
+      teams?: {
+        /**
+         * @minItems 1
+         */
+        current: {
+          id: Id;
+          name?: ProjectTeamName;
+        }[];
+        /**
+         * @minItems 1
+         */
+        next?: {
+          id: Id;
+          name?: ProjectTeamName;
+        }[];
+        /**
+         * Why one or more teams are shown by ID alone.
+         */
+        notice?: string;
+      };
       workType: {
         current: {
           value: Id;

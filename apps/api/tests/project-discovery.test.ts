@@ -17,10 +17,12 @@ import {
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { TrackerFindResult } from "@acharapakha/factory-ports/work-source";
 import { folderTracker } from "../src/bindings/folder-tracker.ts";
+import { linearTracker } from "../src/bindings/linear-tracker.ts";
 import { changeTeamLookup, editProject } from "../src/bindings/project-edit.ts";
 import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
 import { modelDiscovery, readProjectModelChoices } from "../src/bindings/project-models.ts";
 import { type ProjectSettingsChange, requestKey, requestPaths } from "../src/bindings/project-requests.ts";
+import { describeProjectTeams } from "../src/bindings/project-ticket-settings.ts";
 import type { TrackerEntry } from "../src/bindings/trackers.ts";
 
 type Match = Extract<TrackerFindResult, { ok: true }>;
@@ -42,6 +44,158 @@ const entry = (match: Match, title: string, find: TrackerEntry["find"]): Tracker
   title,
   connect: () => () => undefined,
   ...(find && { find }),
+});
+
+it("shares a slow Linear team read between projects and later lists", async () => {
+  const plugin = await mkdtemp(join(tmpdir(), "factory-linear-teams-"));
+  try {
+    await mkdir(join(plugin, ".claude-plugin"));
+    await writeFile(join(plugin, ".claude-plugin/plugin.json"), JSON.stringify({ name: "test" }));
+    await writeFile(
+      join(plugin, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: { linear: { url: "https://mcp.linear.app/mcp" } },
+      }),
+    );
+    let lookups = 0;
+    let quotaReads = 0;
+    const tracker = linearTracker(
+      { FACTORY_CLAUDE_PROGRAM: "claude", FACTORY_LINEAR_PLUGIN: plugin },
+      async ({ calls, signal }) => {
+        if (!calls || !signal) expect.unreachable("The lookup needs a quota queue and a deadline");
+        await calls.schedule(Date.now, signal, async () => {
+          lookups++;
+          await Bun.sleep(5100);
+        });
+        return {
+          ok: true,
+          organization: { id: "org", slug: "example" },
+          connectorInstanceId: linearSettings.connectorInstanceId,
+          teams: [website, { id: "team-docs", key: "DOC", name: "Docs" }],
+          complete: true,
+        };
+      },
+    );
+    const quota = {
+      async read() {
+        quotaReads++;
+        return { limit: 0, outage: 0 };
+      },
+      async reject() {},
+    };
+    const first = tracker.connect(quota);
+    const second = tracker.connect(quota);
+    const describe = (open: typeof first, id: string, connection = linearSettings) =>
+      describeProjectTeams(
+        [tracker],
+        connection,
+        [id],
+        async () => true,
+        () => open.readTeams,
+      );
+    expect(await Promise.all([describe(first, website.id), describe(second, "team-docs")])).toEqual([
+      [{ id: website.id, name: website.name }],
+      [{ id: "team-docs", name: "Docs" }],
+    ]);
+    expect(await describe(second, website.id)).toEqual([{ id: website.id, name: website.name }]);
+    expect(
+      await describe(second, website.id, {
+        ...linearSettings,
+        connectorInstanceId: "linear:agent:other:elsewhere",
+      }),
+    ).toEqual([{ id: website.id }]);
+    expect(lookups).toBe(1);
+    expect(quotaReads).toBe(1);
+  } finally {
+    await rm(plugin, { recursive: true, force: true });
+  }
+});
+
+it("round-trips listed teams and adds another by name", async () => {
+  const folder = await mkdtemp(join(await realpath(tmpdir()), "factory-team-settings-"));
+  try {
+    const logins = deviceLogins(folder, fileSecretStore);
+    const token = (await logins.create("desk"))();
+    const login = await logins.clientAuth(token).authenticate();
+    if (!login.ok) expect.unreachable();
+    const env = { FACTORY_TOKEN: token, FACTORY_LOGIN_ROOT: folder };
+    const projectId = crypto.randomUUID();
+    const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+    const source = newProjectFile(
+      {
+        projectId,
+        codeHost: {
+          connector: "connector-github",
+          connectorInstanceId: "github:gh:github.com:octo",
+          externalRepoId: "octo:docs",
+          baseRef: "main",
+        },
+        tracker: own.settings,
+      },
+      defaults,
+    );
+    const extra = { id: "project-2", key: "OPS", name: "Operations" };
+    const tracker = entry(own, "Vikunja", async (query) => {
+      const team = [own.team, extra].find(({ id, name }) => id === query || name === query);
+      return team ? { ok: true, team, settings: { ...own.settings, allowedTeamIds: [team.id] } } : miss;
+    });
+    const describe = (ids: readonly string[], entries: readonly TrackerEntry[] = [tracker]) =>
+      describeProjectTeams(entries, own.settings, ids, async () => true);
+    const current = await describe(own.settings.allowedTeamIds);
+    expect(current).toEqual([{ id: own.team.id, name: own.team.name }]);
+    const identity = {
+      instanceId: login.value.actor.instanceId,
+      principalScopeId: login.value.principalScopeId,
+      requestId: crypto.randomUUID(),
+    };
+    const paths = requestPaths(folder, requestKey(identity));
+    await writeFile(
+      paths.request,
+      JSON.stringify({
+        ...identity,
+        name: "docs",
+        since: new Date().toISOString(),
+        change: { projectId, teams: current, linearTeams: [extra.name] },
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(paths.earlier, source, { mode: 0o600 });
+    await editProject([paths.request], env, (path) => readFile(path, "utf8"), { trackers: [tracker] });
+    const edited = parseProjectFileWithLaunch(await readFile(paths.draft, "utf8"), defaults);
+    if (!edited.ok) expect.unreachable();
+    expect(await describe(edited.value.project.allowedTeamIds)).toEqual([
+      ...current,
+      { id: extra.id, name: extra.name },
+    ]);
+    const offline = [
+      entry(own, "Vikunja", async () => {
+        throw new Error("Tracker unavailable");
+      }),
+    ];
+    const idsOnly = await describe(edited.value.project.allowedTeamIds, offline);
+    expect(idsOnly).toEqual([{ id: own.team.id }, { id: extra.id }]);
+
+    // The file still names just the original team, while the list reflects the two installed teams.
+    const retry = { ...identity, requestId: crypto.randomUUID() };
+    const next = requestPaths(folder, requestKey(retry));
+    await writeFile(
+      next.request,
+      JSON.stringify({
+        ...retry,
+        name: "docs",
+        since: new Date().toISOString(),
+        change: { projectId, teams: idsOnly },
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(next.earlier, source, { mode: 0o600 });
+    await editProject([next.request], env, (path) => readFile(path, "utf8"), { trackers: offline });
+    expect(JSON.parse(await readFile(next.found, "utf8"))).toEqual({ ok: true });
+    const retained = parseProjectFileWithLaunch(await readFile(next.draft, "utf8"), defaults);
+    expect(retained.ok && retained.value.project.allowedTeamIds).toEqual([own.team.id, extra.id]);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });
 
 it("writes every offered model and effort and leaves no draft for an unlisted pair", async () => {

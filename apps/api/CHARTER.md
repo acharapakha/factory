@@ -553,7 +553,13 @@ For a live addition it asks project setup to initialize automatic admission at f
 An ambiguous search reports qualified choices only when matches come from multiple trackers.
 Each qualified choice uses a full name or key that resolves to its team on that tracker.
 An own tracker's team is displayed with its tracker title and its full name, or with its key when the full name is too long.
-A change reads the project's file first and asks only its existing tracker for each key or full name.
+The owner's own login sees the installed and pending teams as team IDs with readable names.
+Names come from the corresponding tracker instance, and an unavailable name leaves the ID and a notice.
+For Linear, projects share one workspace lookup per plugin login through the ticket quota queue.
+The API keeps the names in memory for five minutes and waits thirty seconds before retrying a failed lookup.
+The project list gives the lookup up to twenty-four seconds and cancels it at the deadline or at shutdown.
+A change reads the project's file first and asks only its existing tracker to resolve supplied names or keys.
+Supplied IDs go directly into the draft and the new setup checks the tracker with that allowlist.
 A team must belong to the project's existing tracker instance.
 
 `project check <file>` says whether the file is well formed and names a work type that can run. It needs no login, no database and no network. It checks the model and effort syntax of every profile with its connector. An optional `profiles` map adds named Claude, Codex or Antigravity (`agy`) profiles with `provider`, `model`, `effort` and `modelClass`. A choice in `settings` under `project.bindings.{role}` needs a nonempty `chain` for each active role.

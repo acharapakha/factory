@@ -112,15 +112,20 @@ const teamName = (name: string) =>
 const TEAM_PAGE_SIZE = 50;
 const MAX_TEAM_PAGES = 5;
 
-type DiscoveryOptions = Pick<LinearAgentOptions, "agent" | "run">;
+type DiscoveryOptions = Pick<LinearAgentOptions, "agent" | "run" | "calls"> & { signal?: AbortSignal };
 const DISCOVERY_FAILED = { ok: false, code: "linear_login" } as const;
 
 /** The login's workspace and the teams that Linear returns, with or without a search word. Nothing if unclear. */
-async function discoverTeams(query: string | undefined, { agent: settings, run = runAgentProcess }: DiscoveryOptions) {
-  if (!ID.test(settings.plugin) || !ID.test(settings.server)) return;
-  const agent = linearAgent({ ...settings }, 60_000, Date.now, run);
+async function discoverTeams(
+  query: string | undefined,
+  { agent: settings, run = runAgentProcess, calls, signal }: DiscoveryOptions,
+) {
+  if (signal?.aborted || !ID.test(settings.plugin) || !ID.test(settings.server)) return;
+  const agent = linearAgent({ ...settings }, 60_000, Date.now, run, calls);
+  signal?.addEventListener("abort", agent.stopReads, { once: true });
+  const mode = calls ? "status" : undefined;
   try {
-    const { organization } = decodeUser(await agent.read("GetCurrentUser", { select: USER_FIELDS }));
+    const { organization } = decodeUser(await agent.read("GetCurrentUser", { select: USER_FIELDS }, mode));
     const connectorInstanceId = `linear:agent:${organization.id}:${organization.slug}`;
     if (!ID.test(organization.id) || !ID.test(organization.slug) || !validateId(connectorInstanceId)) return;
     const candidates = new Map<string, { id: string; key: string; name: string }>();
@@ -149,11 +154,15 @@ async function discoverTeams(query: string | undefined, { agent: settings, run =
     let hasMore = true;
     for (let pages = 0; hasMore && pages < MAX_TEAM_PAGES; pages += 1) {
       const { page, teams, totalsDiffer } = decodeTeamSearch(
-        await agent.read("ListTeams", {
-          ...(query !== undefined && { query }),
-          ...(offset > 0 && { limit: TEAM_PAGE_SIZE, skip: offset }),
-          select: TEAM_SEARCH_FIELDS,
-        }),
+        await agent.read(
+          "ListTeams",
+          {
+            ...(query !== undefined && { query }),
+            ...(offset > 0 && { limit: TEAM_PAGE_SIZE, skip: offset }),
+            select: TEAM_SEARCH_FIELDS,
+          },
+          mode,
+        ),
       );
       if (page.offset !== offset || page.count > TEAM_PAGE_SIZE || (page.hasMore && page.count === 0)) return;
       // A list without a search word is taken as the whole workspace, so it refuses more than a search does.
@@ -173,6 +182,7 @@ async function discoverTeams(query: string | undefined, { agent: settings, run =
   } catch {
     return;
   } finally {
+    signal?.removeEventListener("abort", agent.stopReads);
     await agent.dispose();
   }
 }

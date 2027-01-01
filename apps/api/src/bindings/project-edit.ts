@@ -50,7 +50,8 @@ export async function editProject(
     return "Project edit complete.";
   };
 
-  const { linearTeams, projectId: _, expectedRevision: _seen, modelSelection, ...change } = request.change;
+  const { linearTeams, teams, projectId: _, expectedRevision: _seen, modelSelection, ...change } = request.change;
+  const changingTeams = teams !== undefined || linearTeams !== undefined;
   const defaults = await projectEditDefaults(env);
   const text = await readFile(earlier);
   if (change.model !== undefined || change.effort !== undefined) {
@@ -70,7 +71,7 @@ export async function editProject(
   }
   const teamIds = new Set<string>();
   let differentWorkspace = false;
-  if (linearTeams) {
+  if (changingTeams) {
     const parsed = parseProjectFile(text, defaults);
     if (!parsed.ok) {
       console.error(`The project file can't take this change: ${parsed.error.code}`);
@@ -78,26 +79,28 @@ export async function editProject(
     }
     const tracker = parsed.value.configuration.connectors.find(({ port }) => port === "work-source");
     if (!tracker) return answer({ ok: false, code: "team_not_found" });
-    const findTeam = await changeTeamLookup(tracker.connector, env, outside);
-    for (const name of linearTeams) {
-      const team = await findTeam(name);
-      if (!team.ok) {
-        const { code } = team;
-        const problem = { code, ...("matches" in team && { matches: [...team.matches] }) };
-        return answer({
-          ok: false,
-          ...(isProjectRequestProblem({ step: "checking", ...problem }) ? problem : { code }),
-        });
+    for (const { id } of teams ?? []) teamIds.add(id);
+    const findTeam = linearTeams && (await changeTeamLookup(tracker.connector, env, outside));
+    if (findTeam)
+      for (const name of linearTeams) {
+        const team = await findTeam(name);
+        if (!team.ok) {
+          const { code } = team;
+          const problem = { code, ...("matches" in team && { matches: [...team.matches] }) };
+          return answer({
+            ok: false,
+            ...(isProjectRequestProblem({ step: "checking", ...problem }) ? problem : { code }),
+          });
+        }
+        differentWorkspace ||=
+          team.settings.connector !== tracker.connector ||
+          team.settings.connectorInstanceId !== tracker.connectorInstanceId;
+        for (const id of team.settings.allowedTeamIds) teamIds.add(id);
       }
-      differentWorkspace ||=
-        team.settings.connector !== tracker.connector ||
-        team.settings.connectorInstanceId !== tracker.connectorInstanceId;
-      for (const id of team.settings.allowedTeamIds) teamIds.add(id);
-    }
   }
   const result = changeProjectFile(
     text,
-    { ...change, ...(modelPool !== undefined && { modelPool }), ...(linearTeams && { teamIds: [...teamIds] }) },
+    { ...change, ...(modelPool !== undefined && { modelPool }), ...(changingTeams && { teamIds: [...teamIds] }) },
     taken,
     defaults,
   );

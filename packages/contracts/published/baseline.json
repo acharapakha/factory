@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:93bc926103089d0368e951d28ee6508c9065b554c46b68e936961267db5e9c7e",
-    "http/v1/openapi.instance.v1.json": "sha256:0b5e20a8c0a3b26e0e49a4cf7ef0384670a53ca076f6b88835d0da45a8b0031a",
-    "compat/v1/openapi.compat.v1.json": "sha256:513cf917b04783d450bd29eb6dd3917dd86e0cc5a4a209e691c71c11e96fe09b"
+    "http/v1/openapi.instance.v1.json": "sha256:5ca631cbacb93ff048f7fbe26b78688dc1479c9932ef8d2b8f84ec094025f263",
+    "compat/v1/openapi.compat.v1.json": "sha256:a4310399509d5bebc0b9699aa89b26b3ea9db787287ea5c950f89a535489cb65"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:29e505f7dc81205b68c54308849f20c5dea700896b0a456513276598813f1168",
+          "digest": "sha256:883f740dd5bf71c2692a4f872fd9a517bf8c26620cb390d8f4988ab651e3e3ea",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9424,6 +9424,44 @@
                               }
                             },
                             "next": { "$ref": "urn:factory:common:Id:1" }
+                          }
+                        },
+                        "teams": {
+                          "description": "The installed and pending teams in the form accepted by ChangeProject.",
+                          "type": "object",
+                          "x-factory-open": true,
+                          "required": ["current"],
+                          "properties": {
+                            "current": {
+                              "type": "array",
+                              "minItems": 1,
+                              "items": {
+                                "type": "object",
+                                "x-factory-open": true,
+                                "required": ["id"],
+                                "properties": {
+                                  "id": { "$ref": "urn:factory:common:Id:1" },
+                                  "name": { "$ref": "urn:factory:projects:ProjectTeamName:1" }
+                                }
+                              }
+                            },
+                            "next": {
+                              "type": "array",
+                              "minItems": 1,
+                              "items": {
+                                "type": "object",
+                                "x-factory-open": true,
+                                "required": ["id"],
+                                "properties": {
+                                  "id": { "$ref": "urn:factory:common:Id:1" },
+                                  "name": { "$ref": "urn:factory:projects:ProjectTeamName:1" }
+                                }
+                              }
+                            },
+                            "notice": {
+                              "description": "Why one or more teams are shown by ID alone.",
+                              "type": "string"
+                            }
                           }
                         }
                       }

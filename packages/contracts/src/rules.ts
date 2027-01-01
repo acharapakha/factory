@@ -3257,6 +3257,7 @@ const GROWING_ANSWERS = {
       proposedDevcontainer: true,
       settings: {
         allowedTeamIds: { current: { value: true, source: true }, next: true },
+        teams: { current: { id: true, name: true }, next: { id: true, name: true }, notice: true },
         workType: { current: { value: true, source: true }, next: true },
       },
       state: true,
