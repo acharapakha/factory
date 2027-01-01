@@ -7,6 +7,7 @@ import {
   loadOwnProviders,
   type ModelDiscoveryProblem,
   PROVIDERS,
+  providerSearchEnv,
 } from "@acharapakha/factory-connectors/providers";
 import { type InstanceProjects, type SettingsValues, validateId } from "@acharapakha/factory-contracts";
 import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
@@ -20,14 +21,15 @@ import {
 } from "@acharapakha/factory-features/projects/api";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import type { PoolModel } from "@acharapakha/factory-ports/worker-runtime";
+import type { PoolModel, ProviderConnector } from "@acharapakha/factory-ports/worker-runtime";
 import type { Env } from "./project-operator.ts";
 
 type Project = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"];
 type Choices = NonNullable<InstanceProjects["projects"][number]["modelChoices"]>;
 type Choice = Choices["models"][number];
 
-type Discovery = Choices & { offered: Awaited<ReturnType<typeof findModels>> };
+type Discovery = Choices & { offered: Awaited<ReturnType<typeof findModels>>; retryOnRead: boolean };
+type LoadOwnProviders = () => Promise<readonly ProviderConnector<unknown>[]>;
 type Installed = Pick<SettingsValues, "user.model_profiles.{id}" | "project.bindings.{role}">;
 
 const problemText: Record<ModelDiscoveryProblem, string> = {
@@ -46,12 +48,18 @@ export async function projectEditDefaults(env: Env) {
 const nameOf = (id: string) =>
   id.replace(/(^|[-_])([a-z])/g, (_, boundary, letter) => (boundary ? " " : "") + letter.toUpperCase());
 
-export function modelDiscovery(env: Env, find = findModels, stop?: AbortSignal) {
+export function modelDiscovery(
+  env: Env,
+  find = findModels,
+  stop?: AbortSignal,
+  loadOwn: LoadOwnProviders = () => loadOwnProviders(env.FACTORY_OWN_ROOT, console.error),
+) {
   const known = new Map<string, Choice[]>();
   let last: { until: number; choices: Discovery } | undefined;
   let reading: Promise<Discovery> | undefined;
   async function discover(): Promise<Discovery> {
-    const providers = [...PROVIDERS, ...(await loadOwnProviders(env.FACTORY_OWN_ROOT, console.error))];
+    const providers = [...PROVIDERS, ...(await loadOwn())];
+    let retryOnRead = false;
     const problems = new Map<string, string>();
     const offeredByProvider = new Map<string, readonly PoolModel[]>();
     const deadline = AbortSignal.timeout(20_000);
@@ -62,6 +70,7 @@ export function modelDiscovery(env: Env, find = findModels, stop?: AbortSignal) 
       report: () => {},
       unavailable: (id, reason, models) => {
         if (!validateId(id)) return;
+        if (reason === "unreadable" || reason === "not_signed_in") retryOnRead = true;
         problems.set(id, problemText[reason]);
         if (models) offeredByProvider.set(id, models);
       },
@@ -92,8 +101,9 @@ export function modelDiscovery(env: Env, find = findModels, stop?: AbortSignal) 
           ...(!free.size && { unavailable: "This model costs extra beyond the subscription." }),
         }),
       );
-      if (choices.length) known.set(id, choices);
-      else if (!problems.has(id)) problems.set(id, problemText.no_models);
+      if (choices.length) {
+        if (!problems.has(id) || !known.has(id)) known.set(id, choices);
+      } else if (!problems.has(id)) problems.set(id, problemText.no_models);
       if (!problems.has(id)) models.push(...choices);
     }
     for (const [provider, unavailable] of problems)
@@ -101,6 +111,7 @@ export function modelDiscovery(env: Env, find = findModels, stop?: AbortSignal) 
     return {
       models,
       offered: found,
+      retryOnRead,
       providerProblems: Array.from(problems, ([provider, reason]) => ({ provider, reason })),
     };
   }
@@ -132,81 +143,95 @@ function fileStamp(path: string | undefined) {
   }
 }
 
-/** Observe local login storage without opening credentials or starting the provider. */
-function providerInputs(env: Env) {
+/** Observe dedicated login files without opening credentials or starting the provider. */
+function loginInputs(env: Env) {
   const home = env.HOME || homedir();
   const claude = env.CLAUDE_CONFIG_DIR || join(home, ".claude");
   const codex = env.CODEX_HOME || join(home, ".codex");
   const gemini = join(home, ".gemini");
-  const programs = PROVIDERS.map((provider) => {
-    try {
-      return fileStamp(provider.find(env));
-    } catch {
-      return undefined;
-    }
-  });
-  return JSON.stringify([
-    ...programs,
-    ...[
+  return JSON.stringify(
+    [
       join(claude, ".credentials.json"),
-      join(home, ".claude.json"),
-      join(claude, ".claude.json"),
       join(codex, "auth.json"),
-      join(codex, "config.toml"),
-      join(home, "Library", "Keychains", "login.keychain-db"),
       join(gemini, "oauth_creds.json"),
       join(gemini, "google_accounts.json"),
-      join(gemini, "antigravity-cli"),
     ].map(fileStamp),
-  ]);
+  );
+}
+
+function programInputs(env: Env, own: readonly ProviderConnector<unknown>[]) {
+  const search = (providers: readonly ProviderConnector<unknown>[], settings: Env) =>
+    providers.map((provider) => {
+      try {
+        return fileStamp(provider.find(settings));
+      } catch {
+        return undefined;
+      }
+    });
+  return JSON.stringify([...search(PROVIDERS, env), ...search(own, providerSearchEnv(env))]);
 }
 
 /** One snapshot and one lookup for the installation. Reads only schedule the lookup. */
 export function backgroundModelDiscovery(
   env: Env,
   stop: AbortSignal,
-  discover = modelDiscovery(env, findModels, stop),
+  {
+    find = findModels,
+    loadOwn = () => loadOwnProviders(env.FACTORY_OWN_ROOT, console.error),
+  }: { find?: typeof findModels; loadOwn?: LoadOwnProviders } = {},
 ) {
+  let own: readonly ProviderConnector<unknown>[] = [];
+  let programs: string | undefined;
+  let logins: string | undefined;
+  const discover = modelDiscovery(env, find, stop, async () => {
+    own = await loadOwn();
+    // A program installed or replaced during a lookup must still be noticed.
+    programs = programInputs(env, own);
+    return own;
+  });
   let snapshot: Discovery | undefined;
   let checked = 0;
   let retryAfter = 0;
   let reading = false;
-  let changed = false;
-  let previous: string | undefined;
+
   function refresh() {
-    if (stop.aborted || reading || Date.now() < retryAfter) return;
+    if (stop.aborted || reading) return;
     reading = true;
-    changed = false;
     void defer()
       .then(async () => {
         if (stop.aborted) return;
-        previous ??= providerInputs(env);
         const choices = await discover(true);
         if (stop.aborted) return;
+        // Discovery can renew credentials itself. Start watching from the resulting state.
+        logins = loginInputs(env);
         checked = Date.now();
+        retryAfter = choices.retryOnRead ? checked + providerChangeInterval : 0;
         snapshot = { ...choices, checkedAt: new Date(checked).toISOString() };
       })
       .catch(() => {
         retryAfter = Date.now() + providerChangeInterval;
-        changed = true;
       })
       .finally(() => {
         reading = false;
-        if (changed) refresh();
       });
   }
   refresh();
   if (!stop.aborted) {
     const timer = setInterval(() => {
-      const current = providerInputs(env);
-      if (previous !== undefined && current !== previous) changed = true;
-      previous = current;
+      if (reading) return;
+      const nextPrograms = programInputs(env, own);
+      const nextLogins = loginInputs(env);
+      const changed =
+        (programs !== undefined && nextPrograms !== programs) || (logins !== undefined && nextLogins !== logins);
+      programs = nextPrograms;
+      logins = nextLogins;
       if (changed) refresh();
     }, providerChangeInterval).unref();
     stop.addEventListener("abort", () => clearInterval(timer), { once: true });
   }
   return () => {
-    if (!snapshot || Date.now() - checked >= maxDiscoveryAge) refresh();
+    const now = Date.now();
+    if (retryAfter ? now >= retryAfter : !snapshot || now - checked >= maxDiscoveryAge) refresh();
     return snapshot;
   };
 }

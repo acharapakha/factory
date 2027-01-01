@@ -342,10 +342,13 @@ configuration:
     let lookups = 0;
     const complete = Promise.withResolvers<void>();
     const stop = new AbortController();
-    const discover = backgroundModelDiscovery({}, stop.signal, async () => {
-      lookups++;
-      await complete.promise;
-      return { models: [], providerProblems: [{ provider: "codex", reason: "Sign in." }], offered: [] };
+    const discover = backgroundModelDiscovery({}, stop.signal, {
+      find: async ({ unavailable }) => {
+        lookups++;
+        await complete.promise;
+        unavailable?.("codex", "not_signed_in");
+        return [];
+      },
     });
     const readChoices = readProjectModelChoices({}, discover);
     const { as, folder, publish, scans } = await setup({ SLOW_SCAN: "1" }, readChoices);
@@ -405,7 +408,7 @@ configuration:
     stop.abort();
     expect(ready.value.projects[0]?.modelChoices).toMatchObject({
       checkedAt: expect.any(String),
-      providerProblems: [{ provider: "codex", reason: "Sign in." }],
+      providerProblems: [{ provider: "codex", reason: "Sign in to the provider with a subscription." }],
     });
     expect(lookups).toBe(1);
     const before = scans();
@@ -439,9 +442,15 @@ configuration:
       models: [{ id: "claude-opus-4", name: "Claude Opus 4", provider: "claude", efforts: ["medium"] }],
       providerProblems: [],
     };
-    const { as, folder } = await setup({}, async () => choices);
+    let checkedAt = since;
+    const { as, folder, scans } = await setup({}, async () => ({ ...choices, checkedAt }));
     writeFileSync(join(dirname(folder), "project.yaml"), base, { mode: 0o600 });
-    expect((await as("owner").listInstanceProjects()).projects[0]?.modelChoices).toEqual(choices);
+    const readChoices = async () => (await as("owner").listInstanceProjects()).projects[0]?.modelChoices;
+    expect(await readChoices()).toEqual({ ...choices, checkedAt });
+    expect(scans()).toBe(1);
+    checkedAt = "2026-01-03T03:04:05.000Z";
+    expect(await readChoices()).toEqual({ ...choices, checkedAt });
+    expect(scans()).toBe(1);
     expect((await as("chat").listInstanceProjects()).projects[0]).not.toHaveProperty("modelChoices");
     await expect(as("leaving").listInstanceProjects()).rejects.toMatchObject({
       problem: { code: "unauthenticated" },

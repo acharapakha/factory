@@ -1,8 +1,10 @@
 import { describe, expect, it, jest } from "bun:test";
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
+import { PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { projectText } from "@acharapakha/factory-contracts/words";
@@ -64,16 +66,26 @@ it("refreshes model discovery on startup, provider file changes and a read after
     let calls = 0;
     const pending = Promise.withResolvers<void>();
     const program = join(HOME, "codex");
-    const lookup = backgroundModelDiscovery({ HOME, FACTORY_CODEX_PROGRAM: program }, stop.signal, async () => {
-      if (++calls === 4) await pending.promise;
-      return { models: [], providerProblems: [], offered: [] };
+    await mkdir(join(HOME, ".codex"));
+    const auth = join(HOME, ".codex", "auth.json");
+    const lookup = backgroundModelDiscovery({ HOME, FACTORY_CODEX_PROGRAM: program }, stop.signal, {
+      find: async () => {
+        if (++calls === 1) writeFileSync(auth, "{}");
+        if (calls === 4) await pending.promise;
+        return [];
+      },
     });
     await flush();
     expect(calls).toBe(1);
     expect(lookup()?.checkedAt).toBeDefined();
 
-    await mkdir(join(HOME, ".codex"));
-    await writeFile(join(HOME, ".codex", "auth.json"), "{}");
+    await writeFile(join(HOME, ".claude.json"), "{}");
+    await mkdir(join(HOME, ".gemini", "antigravity-cli"), { recursive: true });
+    jest.advanceTimersByTime(30_000);
+    await flush();
+    expect(calls).toBe(1);
+
+    await writeFile(auth, '{"signedIn":true}');
     jest.advanceTimersByTime(30_000);
     await flush();
     expect(calls).toBe(2);
@@ -93,6 +105,93 @@ it("refreshes model discovery on startup, provider file changes and a read after
     pending.resolve();
     await flush();
     expect(lookup()?.checkedAt).not.toBe(previous?.checkedAt);
+  } finally {
+    stop.abort();
+    jest.useRealTimers();
+    await rm(HOME, { recursive: true, force: true });
+  }
+});
+
+it("observes an own provider's program and retries transient failures only when read", async () => {
+  const HOME = await mkdtemp(join(tmpdir(), "factory-own-models-"));
+  const stop = new AbortController();
+  jest.useFakeTimers({ doNotFake: ["setImmediate"] });
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  try {
+    const path = join(HOME, "own-provider");
+    const ownProvider = {
+      ...PROVIDERS[0],
+      id: "own-provider",
+      find: (env: Readonly<Record<string, string | undefined>>) => {
+        expect(env).toEqual({ HOME, PATH: undefined });
+        return existsSync(path) ? path : undefined;
+      },
+    };
+    let calls = 0;
+    const lookup = backgroundModelDiscovery({ HOME, FACTORY_OWN_ROOT: HOME }, stop.signal, {
+      loadOwn: async () => [ownProvider],
+      find: async ({ providers, unavailable }) => {
+        expect(providers).toContain(ownProvider);
+        switch (++calls) {
+          case 1:
+            unavailable?.(ownProvider.id, "not_installed");
+            return [];
+          case 3:
+            unavailable?.(ownProvider.id, "unreadable");
+            return [];
+          case 4:
+            unavailable?.(ownProvider.id, "not_signed_in");
+            return [];
+          default:
+            return [
+              {
+                id: ownProvider.id,
+                title: ownProvider.title,
+                program: path,
+                models: [
+                  {
+                    model: "example",
+                    effort: "medium",
+                    tier: "strong",
+                    strengths: [],
+                    description: "",
+                    beyondPlan: false,
+                  },
+                ],
+              },
+            ];
+        }
+      },
+    });
+    await flush();
+    expect(lookup()?.models).toEqual([]);
+    await writeFile(path, "installed");
+    jest.advanceTimersByTime(30_000);
+    await flush();
+    expect(calls).toBe(2);
+    expect(lookup()?.models[0]?.unavailable).toBeUndefined();
+
+    await writeFile(path, "updated");
+    jest.advanceTimersByTime(30_000);
+    await flush();
+    expect(calls).toBe(3);
+    const previous = lookup();
+    expect(previous?.models[0]).toMatchObject({ id: "example", unavailable: expect.any(String) });
+
+    jest.advanceTimersByTime(30_000);
+    await flush();
+    expect(calls).toBe(3);
+    expect(lookup()).toBe(previous);
+    expect(lookup()).toBe(previous);
+    await flush();
+    expect(calls).toBe(4);
+    expect(lookup()?.models[0]?.unavailable).toMatch(/Sign in/);
+
+    jest.advanceTimersByTime(30_000);
+    lookup();
+    await flush();
+    expect(calls).toBe(5);
+    expect(lookup()?.models[0]?.unavailable).toBeUndefined();
   } finally {
     stop.abort();
     jest.useRealTimers();

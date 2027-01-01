@@ -744,7 +744,9 @@ export function instanceProjects({
                       })),
                   ],
                 };
-          if (await clean?.(pending)) project.modelChoices = pending;
+          // Discovery supplies a factory-generated timestamp. Scan the provider and project text.
+          const { checkedAt, ...modelText } = pending;
+          if (await clean?.(modelText)) project.modelChoices = { ...modelText, ...(checkedAt && { checkedAt }) };
         }
       }
       try {
