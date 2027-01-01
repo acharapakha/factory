@@ -24,7 +24,7 @@ import { reportCause } from "./check-cause.ts";
 import { attemptPath, type Resources, recover, retryCleanup } from "./cleanup.ts";
 import { execute, interrupted, RuntimeLoss, WORKSPACE_TOOLS } from "./execute.ts";
 import { failed, failure, kindOf, lossOf } from "./failures.ts";
-import { finish, keepMirror } from "./finish.ts";
+import { finish, keepCommitInstruction, keepMirror } from "./finish.ts";
 import { freshStarts } from "./fresh-start.ts";
 import { journal, readJournal } from "./journal.ts";
 import { noting, roundDesign } from "./lean-look.ts";
@@ -295,7 +295,10 @@ export async function createSessionHost(options: SessionHostOptions) {
       }
       p.tools.beginTurn();
       const questions: TurnHandoffs["questions"] = [];
-      const withHandoffs = async () => [text.objective, await earlierHandoffs()].filter(Boolean).join("\n\n");
+      const start = p.content.workspace?.start;
+      const keepCommit = text.reviewReturnWithOwnerInput && p.content.writer && start && start.adoptable === undefined;
+      const withHandoffs = async () =>
+        [text.objective, await earlierHandoffs(), keepCommit && keepCommitInstruction].filter(Boolean).join("\n\n");
       const decision = await roundDesign(
         noting(host, p, request, questions, handIns, "decision", signal),
         p,
@@ -394,6 +397,7 @@ export async function createSessionHost(options: SessionHostOptions) {
           again,
           allowance,
           signal,
+          text.reviewReturnWithOwnerInput,
         );
       const {
         result,

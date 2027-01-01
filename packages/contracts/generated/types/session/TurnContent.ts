@@ -8,6 +8,10 @@ import type { Labels } from "../common/Labels.ts";
 export interface TurnContent {
   objective: string;
   ticketDigest?: Digest;
+  /**
+   * A returned writer's objective includes visible owner input and an earlier review objection.
+   */
+  reviewReturnWithOwnerInput?: true;
   messages: {
     deliveryId: Id;
     body: string;

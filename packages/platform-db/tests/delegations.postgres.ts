@@ -25,7 +25,7 @@ const plan = {
 const accepted = { reason: "accepted", provider: "local", reviewer: null, timeLimitMs: 1200 } as const;
 const refused = { reason: "helper_limit", limit: 1 } as const;
 
-interface Change extends Pick<Parameters<typeof db.commitTurn>[2], "report" | "research"> {
+interface Change extends Pick<Parameters<typeof db.commitTurn>[2], "report" | "research" | "handoffs"> {
   readonly fail?: boolean;
   readonly labels?: Labels;
   readonly turnLabels?: Labels;
@@ -68,7 +68,16 @@ async function writer(
   const commit = (
     stagedRequests: RequestIdentity[],
     change = false,
-    { fail = false, labels = clean, turnLabels = clean, diff = "diff", exitCode, report, research }: Change = {},
+    {
+      fail = false,
+      labels = clean,
+      turnLabels = clean,
+      diff = "diff",
+      exitCode,
+      report,
+      research,
+      handoffs,
+    }: Change = {},
   ) => {
     const command = aTurnCommit({
       ...input,
@@ -84,6 +93,7 @@ async function writer(
         labels: turnLabels,
         ...(report && { report }),
         ...(research && { research }),
+        ...(handoffs && { handoffs }),
         resultRef: journalId,
         completion: {
           ...input,
@@ -420,6 +430,49 @@ describe("delegations", () => {
     expect((await db.readChangeSummary(project.context, itemId, headRevision))?.labels).toStrictEqual(
       untrusted("first"),
     );
+  });
+
+  it("a returned writer checkpoints the same change with its own turn labels", async () => {
+    const project = await openProject();
+    const { context: ctx } = project;
+    const first = await writer(project, "first");
+    await first.commit([], true, { exitCode: 0 });
+    await first.complete();
+    const { itemId, journalId } = first.final;
+    const original = await db.readChangeSummary(ctx, itemId, headRevision);
+    expect(original?.checks?.[0]?.end).toEqual({ variant: "exited", exitCode: 0 });
+
+    const returned = await writer(project, "returned", headRevision, "returned", {
+      writing: baseRevision,
+      startingChange: { headRevision, journalId },
+    });
+    const labels = untrusted("review-and-decision");
+    const result = {
+      labels,
+      turnLabels: labels,
+      handoffs: {
+        programStart: "returned-start",
+        questions: [],
+        handoff: {
+          typeOfWork: "repair",
+          result: "done",
+          smooth: "yes",
+          decisions: [{ what: "Keep the commit unchanged", why: "The owner deferred the missing export." }],
+        },
+      },
+    } satisfies Change;
+    await expect(returned.commit([], true, { ...result, diff: "different patch" })).rejects.toThrow(
+      /IDEMPOTENCY_CONFLICT/,
+    );
+    const saved = await returned.commit([], true, result);
+    expect(saved.labels).toEqual(labels);
+    expect(await returned.commit([], true, result)).toEqual(saved);
+    expect(await db.readChangeSummary(ctx, itemId, headRevision)).toEqual(original);
+    await returned.complete();
+    expect(await db.readTogether(ctx, (read) => read.runResult(returned.final.runId))).toBe(returned.final.journalId);
+    expect(await db.readTogether(ctx, (read) => read.traversalRuns(itemId, returned.final.traversalId))).toMatchObject([
+      { runId: returned.final.runId, headRevision, phase: "completed" },
+    ]);
   });
 
   it("a later traversal or a late checkpoint cannot relabel a stored change", async () => {

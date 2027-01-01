@@ -1,6 +1,13 @@
 // After changing shared words, run node scripts/apple-generate.ts <folder of the apps' checkout>.
+import type { Handoff } from "../../generated/types/session/Handoff.ts";
 import type { WorkProgress } from "../../generated/types/work/WorkProgress.ts";
 import type { WorkReview } from "../../generated/types/work/WorkReview.ts";
+
+export const KEEP_STARTING_COMMIT = "Keep the commit unchanged";
+
+export function keepsStartingCommit(handoff: Handoff | undefined): boolean {
+  return handoff?.result === "done" && handoff.decisions?.some(({ what }) => what === KEEP_STARTING_COMMIT) === true;
+}
 
 export {
   AGENT_REPORTS_HEADER,

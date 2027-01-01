@@ -2,6 +2,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 import * as C from "@acharapakha/factory-contracts";
 import { canonicalJson, digest, sortSet, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import type { Result } from "@acharapakha/factory-contracts/kernel";
+import { keepsStartingCommit } from "@acharapakha/factory-contracts/words";
 import type { ProjectContext } from "../bindings.ts";
 import { result as assemblyOf, currentTraversal, launchOf } from "../statements/assemblies.ts";
 import * as sql from "../statements/channel.ts";
@@ -626,10 +627,21 @@ async function checkpoint(
       const { resultRef: _, ...rest } = outcome;
       outcome = { ...rest, turnOutcome: "continue", restart: true };
     }
-    if (data.summary)
+    if (data.summary) {
+      const start = launch?.workspace?.start;
+      const retained =
+        launch?.writer === true &&
+        !launch.delegation &&
+        !launch.review &&
+        !launch.research &&
+        start !== undefined &&
+        start.adoptable === undefined &&
+        start.headRevision === data.summary.headRevision &&
+        keepsStartingCommit(data.handoffs?.handoff);
       summaryDigest = outcome.restart
         ? digest(json(data.summary))
-        : await saveChangeSummary(tx, t.projectId, row.lineage, data.summary, channel);
+        : await saveChangeSummary(tx, t.projectId, row.lineage, data.summary, channel, retained);
+    }
     if (outcome.turnOutcome === "result" && messages.length < command.stagedRequestIds.length) {
       if (!launch?.writer || !launch.workspace || launch.review || launch.research || data.review || data.research)
         invalid("Only a writer can delegate");

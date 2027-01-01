@@ -221,7 +221,12 @@ export function shipping(
         [first, last].map((step) => changeIn(itemId, item, [step.traversalId], read, entry)),
       );
       if (!prior) return null;
-      if (change) return prior.headRevision !== change.headRevision ? change : null;
+      if (change) {
+        if (prior.headRevision !== change.headRevision) return change;
+        // A returned second writer may seal the same head it previously adopted from the first writer.
+        const start = await read.runStart(change.runId);
+        return start && start.adoptable === undefined && start.headRevision === change.headRevision ? change : null;
+      }
       return keptChange(prior, last.traversalId, read);
     }
     const before = item.route.slice(0, Math.max(at, 0)).reverse();
