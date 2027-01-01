@@ -338,9 +338,10 @@ A stage of the validator reviews the finished change that `reviewed(itemId, trav
 For a `big` one each of the two reviewers gets a `focus` and its own task.
 A reviewer returning alone to an objection keeps that assignment and checks both concerns on the entire correction.
 Its launch content has `review`, its workspace is the commit under review, its rules ask for one JSON object as the last message, and it gets no tool of the factory.
-Through one it could read what the writer said about its own work.
-The first reviewer of a version reads only what the writers' handoffs call different, open or done.
-It gets none of their reasons.
+The host quotes a scanned pull request brief from the change's commit messages and reports any omissions.
+The initial review quotes brief writer handoffs.
+A correction review quotes the writers' responses and earlier review handoffs, accounts for missing or shortened material, and verifies the effects of the correction across the change.
+A rewrite gets a full review.
 With `ownText`, the user's text for the role and stage stands at the end of all these rules, under a sentence that says it can't lift any rule.
 It is read once for each session.
 If it can't be used, the assembly is refused, so the run ends before it starts and a finished change stays.

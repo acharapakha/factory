@@ -291,6 +291,46 @@ describe("host review", () => {
     await expect(a.read()).rejects.toMatchObject({ type: "journal_invalid" });
   });
 
+  it.each([false, true])(
+    "a correction review gets a scanned brief from the whole change, secret=%s",
+    async (secret) => {
+      const f = reviewing(JSON.stringify(approve));
+      const target = "4".repeat(40);
+      f.launch.review = { ...review, fullBaseRevision: target };
+      const output = f.options.output;
+      const brief = secret
+        ? `Mention ${secondEmail}`
+        : "Keep the original draft\n\nCheck the caller before replacing it.";
+      f.options.output = (receipt) => {
+        const sink = output(receipt);
+        return {
+          ...sink,
+          runGit(request, done) {
+            if (request.args.includes("--format=%B")) {
+              expect(request.args).toContain(`${target}..${head}`);
+              return done(null, Buffer.from(`${"x".repeat(6_001)}\0${brief}\0`), Buffer.alloc(0));
+            }
+            return sink.runGit?.(request, done);
+          },
+        };
+      };
+      const agent = await f.open();
+      await agent.ready();
+      expect((await agent.run(execution)).variant).toBe("completed");
+      const objective = f.inputs[0]?.objective.text ?? "";
+      if (secret) {
+        expect(objective).toContain("The pull request brief was withheld");
+        expect(objective).not.toContain(secondEmail);
+      } else {
+        expect(objective).toContain(JSON.stringify({ commitMessages: [brief] }));
+        expect(objective).toContain(
+          `messages were omitted. The owner can inspect the commit messages in ${target}..${head}`,
+        );
+      }
+      await agent.end();
+    },
+  );
+
   it("reviews a plan at its original revision and seals an answer bound to the report", async () => {
     const diffDigest = hash("plan report");
     const answer = { ...approve, diffDigest };

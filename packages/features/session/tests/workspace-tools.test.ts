@@ -515,8 +515,9 @@ describe("workspace tools", () => {
     expect(rules).toContain(
       `Object that the change does more than the ticket asks (outside_ticket) only to something in the change's own difference to the target branch, shown by ${own}. An earlier objection of this kind to anything else, such as an edit that came from the target branch, is settled.`,
     );
-    // The correction stays the only subject of everything else.
-    expect(rules.join("\n")).toContain(`since ${reviewed}. Check only what the correction fixed and what it broke.`);
+    expect(rules.join("\n")).toContain("trace each correction through the rest of the change");
+    expect(rules.join("\n")).toContain("Use them to trace the effects of the correction across the change");
+    expect(rules.join("\n")).toContain("Reopen a settled point only if the correction affected it");
   });
 
   // The checkout can't show removed lines, including those beyond both ends kept by the host.

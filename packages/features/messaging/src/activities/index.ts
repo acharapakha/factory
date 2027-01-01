@@ -33,6 +33,7 @@ import {
   objectiveDerivation,
   returnReason,
   returnWords,
+  reviewHistory,
 } from "../objective.ts";
 
 export interface MessagingOptions {
@@ -318,7 +319,41 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
       return { question, selected };
     };
     const remarks = found.remarks.map(quote);
-    const handoffs = found.handoffs.filter(({ labels }) => !withheld(found.evidence, labels));
+    const hidesHandoff = (labels: Labels) => (found.codeReview && labels.sensitive) || withheld(found.evidence, labels);
+    const eligibleHandoffs = found.handoffs.filter(({ labels }) => !hidesHandoff(labels));
+    const handoffs = eligibleHandoffs.slice(-20); // TurnContent accepts at most twenty references.
+    if (found.codeReview) {
+      const earlier = await readTogether(context, async (read) => {
+        const reviews = await read.reviews(run.itemId);
+        return Promise.all(
+          reviews
+            .filter(({ traversalId }) => traversalId !== item.route.at(-1)?.traversalId)
+            .map(async ({ runId, answer }) => {
+              const labels = await read.reviewLabels(runId);
+              if (
+                !labels ||
+                labels.sensitive ||
+                answer.reasons.some(({ code }) => code === "private_text" || code === "instructions_in_data")
+              )
+                return { runId };
+              return { runId, answer, labels };
+            }),
+        );
+      });
+      for (const { runId, labels } of earlier) {
+        if (labels)
+          received.push({ ...labels, untrusted: true, uSources: [...new Set([...labels.uSources, runId])].sort() });
+      }
+      const included = new Set(handoffs);
+      const omitted = found.handoffs
+        .filter((one) => !included.has(one))
+        .map(({ handoffId, labels }) => ({
+          handoffId,
+          reason: hidesHandoff(labels) ? "Handoff withheld" : "Handoff exceeded the reference limit",
+        }));
+      const history = reviewHistory(earlier, omitted, decisions.length - visible.length);
+      if (history) work += `\n\n${history}`;
+    }
     received.push(...handoffs.map(({ labels }) => labels));
     const decided = visible.map(quote);
     const messages = found.deliveries.map(({ delivery, message }) => {

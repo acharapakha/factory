@@ -2346,9 +2346,7 @@ describe("objective", () => {
       if (!result.resultRef) expect.unreachable();
     });
 
-  // Why: an agent that starts without what the earlier ones left repeats their mistakes, and a first reviewer that reads
-  // the writer's reasons no longer judges for itself.
-  it("a repair round passes on each handoff, and the first reviewer of each version gets no reasons", async () => {
+  it("correction reviewers see earlier review answers and the repair writer's full handoff", async () => {
     const s = await setup();
     const handoff = { typeOfWork: "other", result: "done", smooth: "yes" } as const;
     const step = async (name: string, { reviews, makes }: { reviews?: string; makes?: string }) => {
@@ -2401,30 +2399,41 @@ describe("objective", () => {
               headRevision: reviews,
               diffDigest: digest("diff"),
               answer: "approve",
-              summary: "Ready",
+              summary: `Review from ${name}`,
               reasons: [],
-              lookedAt: [],
+              lookedAt: [`Checked by ${name}`],
             },
           }),
         },
         testChannelRules,
       );
+      if (reviews)
+        await s.asOwner('update public.run_fences set run_state=\'{"tag":"completed"}\' where run_id=$1', [run.runId]);
       const rows = await s.asOwner("select handoff_id,program_start from public.handoffs");
       const names = new Map(rows.map(({ handoff_id, program_start }) => [handoff_id, program_start]));
-      return (content.handoffs ?? []).map(({ handoffId, brief }) => [names.get(handoffId), brief]);
+      return {
+        objective: content.objective,
+        handoffs: (content.handoffs ?? []).map(({ handoffId, brief }) => [names.get(handoffId), brief]),
+      };
     };
     const second = "d".repeat(40);
-    expect(await step("writer-1", { makes: headRevision })).toStrictEqual([]);
-    expect(await step("review-1", { reviews: headRevision })).toStrictEqual([["start-writer-1", true]]);
-    expect(await step("writer-2", { makes: second })).toStrictEqual([
-      ["start-writer-1", false],
-      ["start-review-1", false],
-    ]);
-    expect(await step("review-2", { reviews: second })).toStrictEqual([
+    const third = "e".repeat(40);
+    expect((await step("writer-1", { makes: headRevision })).handoffs).toStrictEqual([]);
+    const first = await step("review-1", { reviews: headRevision });
+    expect(first.handoffs).toStrictEqual([["start-writer-1", true]]);
+    expect(first.objective).not.toContain("Earlier review answers");
+    await step("writer-2", { makes: second });
+    const correction = await step("review-2", { reviews: second });
+    expect(correction.handoffs).toStrictEqual([
       ["start-writer-1", true],
       ["start-review-1", false],
-      ["start-writer-2", true],
+      ["start-writer-2", false],
     ]);
+    expect(correction.objective).toContain("Checked by review-1");
+    await step("writer-3", { makes: third });
+    const last = await step("review-3", { reviews: third });
+    expect(last.objective).toContain("Checked by review-1");
+    expect(last.objective).toContain("Checked by review-2");
   });
 
   // Why: messaging must read published delegations and helper reports through each helper's producing checkpoint and

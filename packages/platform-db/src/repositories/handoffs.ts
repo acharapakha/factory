@@ -82,8 +82,8 @@ export const agentWords = (labels: C.Labels, source: string) =>
 
 /**
  * Which handoffs of earlier runs this one gets, the oldest first. Of the runs that left nothing, only a last one of the
- * same assignment matters: this run takes its place. A reviewer never gets what the one beside it says. For the first
- * reviewer of a version those of its makers are `brief`: it gets none of their reasons.
+ * same assignment matters in ordinary runs. A reviewer never gets what the one beside it says. A correction also
+ * includes prior reviewers and writers, with full writer handoffs for the repairs.
  */
 export function handoffsFor(
   all: readonly StoredHandoff[],
@@ -91,6 +91,7 @@ export function handoffsFor(
   traversalId: string | undefined,
   /** The commit under review. */
   reviewed: string | undefined,
+  correction = false,
 ) {
   const isReview = ({ record }: StoredHandoff) => record.role === "reviewer";
   const others = all.filter(
@@ -99,7 +100,12 @@ export function handoffsFor(
       !(reviewed && isReview(one) && one.assignmentId !== assignmentId && one.traversalId === traversalId),
   );
   const replaced = others.findLast((one) => one.assignmentId === assignmentId);
-  const agents = others.filter(({ record }) => record.claims).slice(-6);
+  const isEarlierReview = (one: StoredHandoff) => isReview(one) && one.traversalId !== traversalId;
+  const previousReviews = correction ? others.filter(isEarlierReview) : [];
+  const isWriter = ({ record }: StoredHandoff) => record.role === "writer";
+  const writers = correction ? others.filter(isWriter) : [];
+  const repairs = new Set(correction ? others.slice(others.findIndex(isEarlierReview) + 1).filter(isWriter) : []);
+  const selected = new Set([...others.filter(({ record }) => record.claims).slice(-6), ...previousReviews, ...writers]);
   // The versions of a plan share one commit, so a review counts only if nobody worked after it.
   const lastMade = others.findLastIndex((one) => !isReview(one));
   const first = !others.some(
@@ -110,10 +116,10 @@ export function handoffsFor(
       (one.record.claims || one.record.result === "done"),
   );
   return others
-    .filter((one) => agents.includes(one) || (one === replaced && one.record.author === "factory"))
+    .filter((one) => selected.has(one) || (one === replaced && one.record.author === "factory"))
     .map((one) => ({
       handoffId: one.record.handoffId,
-      brief: reviewed !== undefined && first && !isReview(one),
+      brief: reviewed !== undefined && first && !isReview(one) && !repairs.has(one),
       labels: one.labels ?? { untrusted: false, sensitive: false, uSources: [], sSources: [] },
     }));
 }
