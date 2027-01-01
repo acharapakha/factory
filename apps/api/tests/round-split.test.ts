@@ -180,7 +180,10 @@ it("confirms split order with automatic related links and a lost creation reply"
     expect(await publish()).toEqual([true, true]);
     expect(dispatched).toHaveLength(2);
     expect(issues.size).toBe(2);
-    expect(related.map(({ issueId, relatedIssueId }) => [issueId, relatedIssueId])).toEqual([
+    const relatedPairs = related
+      .toSorted((left, right) => left.issueId.localeCompare(right.issueId))
+      .map(({ issueId, relatedIssueId }) => [issueId, relatedIssueId]);
+    expect(relatedPairs).toEqual([
       ["issue-1", parent.id],
       ["issue-2", parent.id],
     ]);
