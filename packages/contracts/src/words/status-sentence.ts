@@ -370,7 +370,7 @@ export function statusSentence(facts: Facts, at: number): Sentence {
   ].filter(Boolean);
   if (failure) {
     const { count, firstAt, latestAt } = failure;
-    const explanation = reasonText(failure.reason);
+    const explanation = failure.reason === "sent_back" ? now.roundReturned : reasonText(failure.reason);
     if (!retry && !returned && !sentence.now.includes(explanation)) context.push(explanation);
     context.push(
       `${count} consecutive ${count === 1 ? "failure" : "failures"}. First at ${firstAt}. Latest at ${latestAt}.`,

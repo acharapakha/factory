@@ -29,6 +29,7 @@ import {
   isFailedPreparation,
   isTaskRefusal,
   notMoving,
+  readRoundFailure,
   readRoundRetry,
   resumeTakenOverConversation,
   returnReason,
@@ -235,9 +236,13 @@ function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Pa
       return { ...reason, endReason: held[1] };
     if (!check?.names.length || !returned || !endReason?.endsWith(returned)) return reason;
     if (!(isOwnerLogin || check.isPublic) || !(await clean?.([check.names, check.hostNames]))) return reason;
+    const named = returnReason(checkKind(check), check.names, repairRound);
+    const failure = readRoundFailure(reason);
     return {
       ...reason,
-      endReason: endReason.slice(0, -returned.length) + returnReason(checkKind(check), check.names, repairRound),
+      endReason: failure
+        ? roundFailureReason({ ...failure, reason: named }, failure.at)
+        : endReason.slice(0, -returned.length) + named,
     };
   };
 }
@@ -272,8 +277,8 @@ export function reasonOf(
       ? stored
       : (returned ?? stored ?? neverBegan(work));
   if (failure && (!retry || retry.reason === failure.reason)) {
-    // Count the workflow's reason, without details from a later return or filenames that could be truncated.
-    const code = retryReason(failure.reason, undefined);
+    // Resolve return codes as for a scheduled retry. Keep scan filenames out of the compact reason.
+    const code = retryReason(failure.reason, returned);
     const reason = code.replace(/^((?:returned:round:)?(?:secret_detected|change_unscannable):[^:]+):.+$/, "$1");
     endReason = roundFailureReason({ ...failure, reason }, retry?.at);
   }

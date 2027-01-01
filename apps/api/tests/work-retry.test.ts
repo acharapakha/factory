@@ -258,7 +258,58 @@ describe("work retry reads", () => {
     expect(failed).toHaveBeenLastCalledWith({}, "try-1");
     expect(scanned[0]).toEqual([check.names, check.hostNames]);
 
+    missing.delete(itemId);
+    still.delete(itemId);
+    const returnFailure = { ...roundFailure, reason: "sent_back", count: 1 };
+    const namedReturn = `${unnamed}:unit`;
+    owns = true;
+    failed.mockReturnValue({ ...check, isPublic: false });
+    for (const waiting of [false, true]) {
+      traversal = {
+        ...stage,
+        roundFailure: returnFailure,
+        ...(waiting && { roundRetry: { ...roundRetry, reason: returnFailure.reason } }),
+      };
+      const detail = await getReason(owner, {}, params, undefined, undefined, scan(true));
+      if (!validateWorkReason(detail)) expect.unreachable();
+      expect(readRoundFailure(detail)).toEqual({
+        ...returnFailure,
+        reason: namedReturn,
+        ...(waiting && { at: roundRetry.at }),
+      });
+      const page = listBody(await list(owner, {}, params, undefined, undefined, scan(true)));
+      if (!validateWorkList(page) || !page.items[0]) expect.unreachable();
+      const { status, reason, progress } = page.items[0];
+      expect(reason).toEqual(detail);
+      const sentence = statusSentence({ work: status, reason, progress, openApprovals: 0 }, 0);
+      expect(sentence.now).toContain("a check failed there: unit.");
+      expect(sentence.now).toContain("1 consecutive failure.");
+      expect(sentence.now).not.toContain("more often");
+      owns = false;
+      const restricted = await getReason(member, {}, params, undefined, undefined, scan(true));
+      if (!validateWorkReason(restricted)) expect.unreachable();
+      expect(readRoundFailure(restricted)?.reason).toBe(unnamed);
+      owns = true;
+    }
+
     failed.mockRestore();
+    last = undefined;
+    traversal = { ...stage, roundFailure: returnFailure };
+    const withoutReturn = listBody(await list(owner, {}, params));
+    if (!validateWorkList(withoutReturn) || !withoutReturn.items[0]) expect.unreachable();
+    const fallback = withoutReturn.items[0];
+    const fallbackSentence = statusSentence(
+      { work: fallback.status, reason: fallback.reason, progress: fallback.progress, openApprovals: 0 },
+      0,
+    );
+    expect(fallbackSentence.now).toContain("The change was sent back");
+    expect(fallbackSentence.now).not.toContain("more often");
+
+    traversal = { ...stage, roundFailure: { ...roundFailure, reason: "review_objection" } };
+    const reviewed = await code({ kind: "review_return", body: { objections: ["weaker_test"] } });
+    expect(readRoundFailure({ endReason: reviewed ?? "" })?.reason).toBe("returned:review:weaker_test");
+
+    traversal = { ...stage };
     const scanReason = "change_unscannable:decode-depth-exceeded";
     last = { itemId, kind: "round", body: {}, reason: `${scanReason}:src~file.ts`, operation: null };
     expect(await getReason(owner, {}, params, undefined, undefined, scan(true))).toMatchObject({
