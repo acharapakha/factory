@@ -127,6 +127,8 @@ describe("session", () => {
         said("b", "Done.", "final_answer"),
         said("c", "Old."),
         said("d", ""),
+        // The host must see a blank last message, or it would take the one before it for the answer.
+        said("e", " "),
       ];
       const events = await play({ scenario: "frames", list });
       expect(events.filter((event) => event.type === "assistant.text")).toStrictEqual([
@@ -134,6 +136,7 @@ describe("session", () => {
         { type: "assistant.text", text: "Done." },
         { type: "assistant.text", text: "Old." },
         { type: "assistant.text", text: "" },
+        { type: "assistant.text", text: " " },
       ]);
     });
 
