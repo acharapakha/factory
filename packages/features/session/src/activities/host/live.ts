@@ -80,6 +80,7 @@ export function liveAnswers(options: {
     timing: (question) => call("timing", question, answers.accepted),
     allowance: (question) => call("allowance", question, answers.allowance),
     split: (question) => call("split", question, answers.split),
+    pendingSplit: (question) => call("pendingSplit", question, answers.pendingSplit),
     roundScope: (question) => call("roundScope", question, answers.roundScope),
     ticket: (question) => call("ticket", question, answers.ticket),
     used: (question) => call("used", question, answers.accepted),

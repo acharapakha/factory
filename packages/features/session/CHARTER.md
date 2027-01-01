@@ -508,11 +508,14 @@ The read-only researcher can also return a triage finding or a single test for t
   Helpers receive their assigned work without these instructions.
   The option to ask the user appears only when the question tool is available.
   When the host has a tool-free model, it asks for a diagnosis and next step before starting that writer.
-  A split decision includes the work for the writer and the title and scope of each follow-up.
+  The model may propose a split when recent rounds show evidence of a change and the diagnosis establishes that size is the cause.
+  A split decision assigns requirements and acceptance criteria to the original and the follow-ups, keeping tests with their implementation.
+  The original keeps anything the follow-ups do not explicitly cover.
   The host keeps the scanned split privately before asking the API to publish the follow-ups for the live turn.
   It keeps other advice, too, so an interrupted round gets the same decision again.
   A conversation that began without a decision goes on without one.
-  The writer receives the decision and the titles of any follow-ups whose creation could not be confirmed.
+  The host stops before starting a writer or reviewer if a split remains unconfirmed and reports the missing titles after scanning them.
+  The writer and reviewer receive the scope of the confirmed follow-ups alongside the original ticket.
   The model gets the ticket, the retained round ends with their elapsed time and the recorded writer patches when the launch carries their digests and their labels allow it.
   The host also compares consecutive recorded target bases through the incoming base and includes the resulting diffs and the current changes in the workspace.
   The host scans these patches before sharing them with the model.

@@ -200,6 +200,7 @@ export interface SessionHostOptions {
   /** One short turn of a small model without tools. Nothing comes back if it failed. Without this no such look is taken. */
   ask?(question: ShortQuestion, timeoutMs: number, signal: AbortSignal): Promise<string | undefined>;
   split?: HostQuestions["split"];
+  pendingSplit?: HostQuestions["pendingSplit"];
   roundScope?: HostQuestions["roundScope"];
   /** Keeps a checked review or research result in the project's file store. The journal covers its digest. */
   keepArtifact(bytes: Uint8Array): Promise<void>;

@@ -124,6 +124,8 @@ interface AllowanceQuestion {
 }
 type Allowance = "allow" | "spend_limit" | "spend_unknown";
 
+export type SplitStatus = { missing: string[] } | { parts: readonly SplitPart[] } | null;
+
 interface RoundSplit {
   readonly execution: TurnExecution;
   readonly round: number;
@@ -179,6 +181,8 @@ export interface HostQuestions {
   /** Whether the live turn may start its program once more after it used this much. */
   allowance?(question: AllowanceQuestion): Promise<Allowance>;
   split?(question: RoundSplit): Promise<boolean[]>;
+  /** Remaining unconfirmed titles or the scope of a confirmed split. */
+  pendingSplit?(question: { execution: TurnExecution }): Promise<SplitStatus>;
   roundScope?(question: { execution: TurnExecution; decision?: string }): Promise<string | null>;
   /** The task text of the item's ticket as its tracker has it now, or null for work without a ticket. */
   ticket?(question: ItemQuestion): Promise<CurrentTicket | null>;
@@ -202,7 +206,8 @@ export const hostProjectPath = (projectId: string) => `${HOST_PATH}projects/${pr
 export const MAX_BYTES = 256 * 1024;
 export const SPLIT_ANSWER_MS = 110_000;
 /** These wait for the tracker. */
-export const asksTracker = (name: string) => name === "split" || name === "roundScope" || name === "ticket";
+export const asksTracker = (name: string) =>
+  name === "split" || name === "pendingSplit" || name === "roundScope" || name === "ticket";
 
 /** The JSON of a body, or `undefined` when it is too long, no UTF-8 or no JSON. */
 export async function readJson(body: AsyncIterable<unknown>): Promise<unknown> {
@@ -310,6 +315,21 @@ export const answers = {
   allowance: (value: unknown): value is Allowance =>
     value === "allow" || value === "spend_limit" || value === "spend_unknown",
   split: (value: unknown): value is boolean[] => isList(value) && value.every((part) => typeof part === "boolean"),
+  pendingSplit: (value: unknown): value is SplitStatus =>
+    value === null ||
+    (isObject(value) &&
+      Object.keys(value).length === 1 &&
+      (("parts" in value && areSplitParts(value.parts)) ||
+        ("missing" in value &&
+          isList(value.missing) &&
+          value.missing.every(
+            (title) =>
+              typeof title === "string" &&
+              title.trim().length > 0 &&
+              title.length <= 200 &&
+              title.isWellFormed() &&
+              !/\p{Cc}/u.test(title),
+          )))),
   roundScope: (value: unknown): value is string | null => value === null || isRoundScopeDecision(value),
   ticket: (value: unknown): value is CurrentTicket | null =>
     value === null ||
@@ -445,6 +465,14 @@ export function ask(
       "parts" in question &&
       areSplitParts(question.parts)
       ? host.split?.({ execution: question.execution, round: question.round, parts: question.parts })
+      : undefined;
+  if (name === "pendingSplit")
+    return isObject(question) &&
+      Object.keys(question).length === 1 &&
+      "execution" in question &&
+      validateTurnExecution(question.execution) &&
+      matches(question.execution.logicalTurn.projectId)
+      ? host.pendingSplit?.({ execution: question.execution })
       : undefined;
   if (name === "roundScope") {
     if (

@@ -102,6 +102,7 @@ Owns host-runner process startup, the check of its environment, and binding host
   With a different shipped adapter version, the host uses the freshly checked configuration for the same model and effort.
   The runner does not poll while idle, so a ticket can be admitted before the host detects a CLI self-update.
 - **Round design.** The host sends scanned scope decisions and split follow-ups to the API through the runner's private loopback connection.
+  The host checks whether a split is confirmed before starting a writer or reviewer.
 - **Short questions.** The session host draws one provider from the project's checked profiles with a configured program and short-question support.
   A failure can be retried once within the same deadline, with a different checked provider when one is available.
   Unconfirmed cleanup ends the question immediately.

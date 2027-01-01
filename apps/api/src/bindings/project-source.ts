@@ -23,6 +23,7 @@ type PlanCapable = TicketReader &
     | "createComment"
     | "createBlockingRelation"
     | "updateIssueStatus"
+    | "probe"
   >;
 
 function isPlanCapable(reader: TicketReader): reader is PlanCapable {
@@ -52,6 +53,28 @@ const unsupported = (capability: string) => async (): Promise<WorkSourceResult<n
 
 /** Locks a plan publisher to the plan's own team and checks both ends of every blocking link before it is made. */
 export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
+  async function checkRelation(issueId: string, relatedIssueId: string): Promise<WorkSourceResult<true>> {
+    if (typeof raw.getIssueFacts === "function") {
+      const facts = await raw.getIssueFacts([issueId, relatedIssueId]);
+      if (!facts.ok) return facts;
+      const from = facts.value.find((item) => item.id === issueId);
+      const to = facts.value.find((item) => item.id === relatedIssueId);
+      return from?.teamId === teamId && to?.teamId === teamId ? { ok: true, value: true } : teamDenied();
+    }
+    const [from, to] = await Promise.all([
+      raw.getIssue({ kind: "id", id: issueId }),
+      raw.getIssue({ kind: "id", id: relatedIssueId }),
+    ]);
+    if (!from.ok) return from;
+    if (!to.ok) return to;
+    return from.value.id === issueId &&
+      from.value.teamId === teamId &&
+      to.value.id === relatedIssueId &&
+      to.value.teamId === teamId
+      ? { ok: true, value: true }
+      : teamDenied();
+  }
+
   return {
     capabilities: () => {
       const { connector, clientSuppliedIds } = raw.capabilities();
@@ -138,28 +161,29 @@ export function teamPublisher(raw: PlanCapable, teamId: string): WorkSource {
       if (issueId === relatedIssueId) {
         return { ok: false, error: { kind: "invalid_input", field: "relatedIssueId", reason: "is the same ticket" } };
       }
-      if (typeof raw.getIssueFacts === "function") {
-        const facts = await raw.getIssueFacts([issueId, relatedIssueId]);
-        if (!facts.ok) return facts;
-        const from = facts.value.find((item) => item.id === issueId);
-        const to = facts.value.find((item) => item.id === relatedIssueId);
-        if (!from || !to || from.teamId !== teamId || to.teamId !== teamId) return teamDenied();
-      } else {
-        const [from, to] = await Promise.all([
-          raw.getIssue({ kind: "id", id: issueId }),
-          raw.getIssue({ kind: "id", id: relatedIssueId }),
-        ]);
-        if (!from.ok) return from;
-        if (!to.ok) return to;
-        if (from.value.teamId !== teamId || to.value.teamId !== teamId) return teamDenied();
-      }
+      const allowed = await checkRelation(issueId, relatedIssueId);
+      if (!allowed.ok) return allowed;
       return raw.createBlockingRelation({
         issueId,
         relatedIssueId,
         ...(clientRelationId === undefined ? {} : { clientRelationId }),
       });
     },
-    probe: unsupported("probe"),
+    async probe(query) {
+      if (!raw.probe) return unsupported("probe")();
+      if (query.kind === "issue" && query.teamId === teamId && query.markerKey && !query.mappedExternalId)
+        return raw.probe(query);
+      if (query.kind === "comment") {
+        const issue = await raw.getIssue({ kind: "id", id: query.issueId });
+        if (!issue.ok) return issue;
+        return issue.value.id === query.issueId && issue.value.teamId === teamId ? raw.probe(query) : teamDenied();
+      }
+      if (query.kind === "blocking_relation") {
+        const allowed = await checkRelation(query.issueId, query.relatedIssueId);
+        return allowed.ok ? raw.probe(query) : allowed;
+      }
+      return teamDenied();
+    },
   };
 }
 
