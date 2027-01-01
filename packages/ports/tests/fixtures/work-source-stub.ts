@@ -1744,7 +1744,7 @@ export async function openInMemoryWorkSource(
       const exactBlocks = betweenPair.find(
         (rel) => rel.issueId === input.issueId && rel.relatedIssueId === input.relatedIssueId && rel.type === "blocks",
       );
-      const conflicting = betweenPair.find((rel) => rel !== exactBlocks);
+      const conflicting = betweenPair.find((rel) => rel !== exactBlocks && rel.type !== "related");
       if (conflicting !== undefined) {
         return err({
           kind: "conflict",
@@ -1993,7 +1993,7 @@ export async function openInMemoryWorkSource(
       const exact = between.find(
         (rel) => rel.issueId === query.issueId && rel.relatedIssueId === query.relatedIssueId && rel.type === "blocks",
       );
-      const other = between.find((rel) => rel !== exact);
+      const other = between.find((rel) => rel !== exact && rel.type !== "related");
       if (other !== undefined) {
         return ok({
           variant: "present_conflicting",

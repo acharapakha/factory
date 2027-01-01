@@ -2631,25 +2631,20 @@ function cases(
         );
 
         await harness.seedRelation({ issueId: first.id, relatedIssueId: third.id, type: "related" });
+        const query = { kind: "blocking_relation", issueId: first.id, relatedIssueId: third.id } as const;
         compare(
-          failed(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: third.id })).kind,
+          succeeded(await harness.source.probe(query)).variant,
           "===",
-          "conflict",
-          "blocking relation conflicting with a related edge",
+          "absent",
+          "blocking relation probe with only a related edge",
         );
-
-        const afterConflict = succeeded(await getIssue(harness, { kind: "id", id: first.id }));
-        if (
-          !afterConflict.relations.some(
-            (rel) => rel.relatedIssueId === third.id && rel.type === "related" && rel.direction === "forward",
-          )
-        )
-          mismatch(
-            "conflicting related edge",
-            { relatedIssueId: third.id, type: "related", direction: "forward" },
-            afterConflict.relations,
-            "containing ",
-          );
+        succeeded(await harness.source.createBlockingRelation({ issueId: first.id, relatedIssueId: third.id }));
+        compare(
+          succeeded(await harness.source.probe(query)).variant,
+          "===",
+          "present_matching",
+          "blocking relation probe after writing over a related edge",
+        );
       },
     ),
 
