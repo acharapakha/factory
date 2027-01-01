@@ -537,6 +537,22 @@ async function reviewHistoryOf(
   for (const { runId, answer, revoked } of runs)
     if (answer && !revoked && !sensitive.has(runId) && (await clean?.(answer))) visible.add(runId);
 
+  // A pair covers the whole change only once both focused reviewers have answered for the same diff.
+  const companions = new Map<RunId, NonNullable<(typeof runs)[number]["answer"]>>();
+  for (const round of Map.groupBy(runs, ({ traversalId }) => traversalId).values()) {
+    const last = round.findLast(({ focus }) => focus === "correctness" || focus === "design");
+    if (!last?.answer || !visible.has(last.runId)) continue;
+    const otherFocus = last.focus === "correctness" ? "design" : "correctness";
+    const other = round.findLast(({ focus }) => focus === otherFocus);
+    if (
+      other?.answer &&
+      visible.has(other.runId) &&
+      other.headRevision === last.headRevision &&
+      other.answer.diffDigest === last.answer.diffDigest
+    )
+      companions.set(last.runId, other.answer);
+  }
+
   const reviews: WorkReviewHistory["reviews"] = runs.map((run, index) => {
     const { runId, headRevision, traversalId, phase, answer } = run;
     const identity = { runId, headRevision };
@@ -552,7 +568,7 @@ async function reviewHistoryOf(
           .filter(
             (next) =>
               next.traversalId !== traversalId &&
-              (next.focus === null || next.focus === run.focus) &&
+              (next.focus === null || next.focus === run.focus || (run.focus === null && companions.has(next.runId))) &&
               visible.has(next.runId),
           )
       : [];
@@ -562,7 +578,13 @@ async function reviewHistoryOf(
       variant: "answered",
       reasons: reasons.map((reason) => {
         // Reviewers carry open objections forward. A reused code may still represent the same objection.
-        const settledBy = later.find((next) => next.answer?.reasons.every(({ code }) => code !== reason.code))?.runId;
+        const settledBy = later.find((next) => {
+          const companion = run.focus === null ? companions.get(next.runId) : undefined;
+          return (
+            next.answer?.reasons.every(({ code }) => code !== reason.code) &&
+            !companion?.reasons.some(({ code }) => code === reason.code)
+          );
+        })?.runId;
         return { ...reason, ...(settledBy && { settledBy }) };
       }),
     };
