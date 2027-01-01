@@ -5783,6 +5783,21 @@
           }
         }
       }
+    },
+    "/schemas/pipeline/RoundFailure/v1": {
+      "post": {
+        "operationId": "RoundFailure_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RoundFailure_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RoundFailure_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -9539,6 +9554,19 @@
               }
             }
           }
+        }
+      },
+      "RoundFailure_v1": {
+        "title": "RoundFailure",
+        "description": "Consecutive attempts that ended at the same step for the same reason.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reason", "count", "firstAt", "latestAt"],
+        "properties": {
+          "reason": { "$ref": "#/components/schemas/Id_v1" },
+          "count": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "firstAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "latestAt": { "$ref": "#/components/schemas/Instant_v1" }
         }
       },
       "Capabilities_v1": {

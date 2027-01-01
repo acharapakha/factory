@@ -348,6 +348,8 @@ export class ItemRun {
   ): Promise<void> {
     const { state } = this;
     const { projectId, itemId, item, ciWaitUntil, roundRetry } = state;
+    const failure = state.roundFailure?.failure;
+    const showFailure = failure && (to.tag === "running" || to.tag === "paused");
     this.pendingMove = to;
     const receipt = await this.call.recordTransition({
       projectId,
@@ -358,6 +360,7 @@ export class ItemRun {
       ...what,
       ...(ciWaitUntil === null || isOver(to) ? {} : { ciWaitUntil: new Date(ciWaitUntil).toISOString() }),
       ...(roundRetry && item.tag === "running" && to.tag === "running" && { roundRetry }),
+      ...(showFailure && { roundFailure: failure }),
     });
     delete this.pendingMove;
     state.revision = receipt.revision;

@@ -29,9 +29,11 @@ import {
   isFailedPreparation,
   isTaskRefusal,
   notMoving,
+  readRoundFailure,
   readRoundRetry,
   resumeTakenOverConversation,
   returnReason,
+  roundFailureReason,
   roundRetryReason,
   statusSentence,
   TAKEOVER_ACTORS_HEADER,
@@ -234,9 +236,13 @@ function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Pa
       return { ...reason, endReason: held[1] };
     if (!check?.names.length || !returned || !endReason?.endsWith(returned)) return reason;
     if (!(isOwnerLogin || check.isPublic) || !(await clean?.([check.names, check.hostNames]))) return reason;
+    const named = returnReason(checkKind(check), check.names, repairRound);
+    const failure = readRoundFailure(reason);
     return {
       ...reason,
-      endReason: endReason.slice(0, -returned.length) + returnReason(checkKind(check), check.names, repairRound),
+      endReason: failure
+        ? roundFailureReason({ ...failure, reason: named }, failure.at)
+        : endReason.slice(0, -returned.length) + named,
     };
   };
 }
@@ -256,7 +262,9 @@ export function reasonOf(
   { returned }: Pick<Outside, "returned">,
 ): WorkReason {
   if (work.item?.takenOverAt) return { projectId, itemId };
-  const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
+  const status = work.item?.status;
+  const retry = status === "running" ? work.traversal?.roundRetry : undefined;
+  const failure = status === "running" || status === "paused" ? work.traversal?.roundFailure : undefined;
   const stored = work.item?.endReason;
   const stoppedScan = stored?.split(":")[0];
   let endReason = retry
@@ -268,6 +276,12 @@ export function reasonOf(
           stoppedScan === "scan_unavailable")
       ? stored
       : (returned ?? stored ?? neverBegan(work));
+  if (failure && (!retry || retry.reason === failure.reason)) {
+    // Resolve return codes as for a scheduled retry. Keep scan filenames out of the compact reason.
+    const code = retryReason(failure.reason, returned);
+    const reason = code.replace(/^((?:returned:round:)?(?:secret_detected|change_unscannable):[^:]+):.+$/, "$1");
+    endReason = roundFailureReason({ ...failure, reason }, retry?.at);
+  }
   if (!work.item && !endReason && work.intake) {
     const { record, delayed } = work.intake;
     endReason = record.rejectionRef ?? (delayed ? START_NOT_DELIVERED : undefined);

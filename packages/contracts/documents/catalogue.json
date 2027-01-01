@@ -1441,6 +1441,12 @@
       "major": 1,
       "digest": "sha256:ef8b55a4dd27c21fd23987002bf42e7c4b5e0e0ba3acd2796deba31acf2b2091"
     },
+    "urn:factory:pipeline:RoundFailure:1": {
+      "family": "pipeline",
+      "name": "RoundFailure",
+      "major": 1,
+      "digest": "sha256:a580dfb4c5f40d95547047c6eb4abf522dc0d965b247a6c3dd3770736ad61637"
+    },
     "urn:factory:pipeline:RoundHistory:1": {
       "family": "pipeline",
       "name": "RoundHistory",
@@ -1523,7 +1529,7 @@
       "family": "pipeline",
       "name": "TransitionRecordRequest",
       "major": 1,
-      "digest": "sha256:4dcb2bf6a21dc282e25c23413549583761309310a0a49fd962030976e5175317"
+      "digest": "sha256:1953ed53925fae4b1f261cd7cc278e5129f682b69a23f9fe925797649ccfe5b5"
     },
     "urn:factory:projects:Capabilities:1": {
       "family": "projects",
@@ -5017,7 +5023,7 @@
       "callers": ["pipeline.WorkItemWorkflow"],
       "receivers": [],
       "input": "urn:factory:pipeline:TransitionRecordRequest:1",
-      "inputDigest": "sha256:4dcb2bf6a21dc282e25c23413549583761309310a0a49fd962030976e5175317",
+      "inputDigest": "sha256:1953ed53925fae4b1f261cd7cc278e5129f682b69a23f9fe925797649ccfe5b5",
       "output": ["urn:factory:pipeline:TransitionRecordReceipt:1"],
       "outputDigests": {
         "urn:factory:pipeline:TransitionRecordReceipt:1": "sha256:fbef09b266bf68a252c90c2e0c327bfcbb862f75654cc550a30409f355b94318"

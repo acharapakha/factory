@@ -2,6 +2,7 @@ import type {
   DeliveryOrder,
   WorkProgress as Progress,
   WorkReason as Reason,
+  RoundFailure,
   WorkStatus as Work,
 } from "../../generated/index.ts";
 import { type AgentReport, agentNotes } from "./agent-report.ts";
@@ -43,10 +44,43 @@ export function roundRetryReason({ at, reason }: { at: string; reason: string })
   return `round_retry:${Date.parse(at)}:${reason}`.slice(0, 128);
 }
 
-export function readRoundRetry({ endReason }: Partial<Reason>) {
+/** Keep the scheduled-retry prefix for readers of the original reason code. */
+export function roundFailureReason({ count, firstAt, latestAt, reason }: RoundFailure, at?: string): string {
+  const code = `round_failure:${count}:${Date.parse(firstAt).toString(36)}:${Date.parse(latestAt).toString(36)}:${reason}`;
+  return at ? roundRetryReason({ at, reason: code }) : code.slice(0, 128);
+}
+
+function retryCode(endReason: string | undefined) {
   const match = endReason?.match(/^round_retry:(\d{1,15}):(.+)$/);
   if (!match?.[1] || !match[2]) return undefined;
   return { at: new Date(Number(match[1])).toISOString(), reason: match[2] };
+}
+
+function failureCode(code: string | undefined): RoundFailure | undefined {
+  const match = code?.match(/^round_failure:([1-9]\d{0,15}):(-?[0-9a-z]{1,10}):(-?[0-9a-z]{1,10}):(.+)$/);
+  if (!match?.[1] || !match[2] || !match[3] || !match[4]) return undefined;
+  const count = Number(match[1]);
+  const first = new Date(Number.parseInt(match[2], 36));
+  const latest = new Date(Number.parseInt(match[3], 36));
+  if (
+    !Number.isSafeInteger(count) ||
+    !Number.isFinite(first.getTime()) ||
+    !Number.isFinite(latest.getTime()) ||
+    first.getTime() > latest.getTime()
+  )
+    return undefined;
+  return { count, firstAt: first.toISOString(), latestAt: latest.toISOString(), reason: match[4] };
+}
+
+export function readRoundFailure({ endReason }: Partial<Reason>) {
+  const retry = retryCode(endReason);
+  const failure = failureCode(retry?.reason ?? endReason);
+  return failure && { ...failure, ...(retry && { at: retry.at }) };
+}
+
+export function readRoundRetry({ endReason }: Partial<Reason>) {
+  const retry = retryCode(endReason);
+  return retry && { ...retry, reason: failureCode(retry.reason)?.reason ?? retry.reason };
 }
 
 /** The text of a task was refused before its agent began. */
@@ -318,18 +352,30 @@ export function notMovingLine({ since, waitingFor }: { since: string; waitingFor
  * On a return, put the item's stage and reason ahead of the current turn.
  */
 export function statusSentence(facts: Facts, at: number): Sentence {
-  const sentence = present(facts, at);
+  const failure = readRoundFailure(facts.reason);
+  const sentence = present(
+    failure && !failure.at ? { ...facts, reason: { ...facts.reason, endReason: failure.reason } } : facts,
+    at,
+  );
   const retry = facts.work.status === "running" ? readRoundRetry(facts.reason) : undefined;
-  const code = retry?.reason ?? facts.reason.endReason;
+  const code = retry?.reason ?? failure?.reason ?? facts.reason.endReason;
   const returned = returnText(code);
   const number = numberedReturn(code)?.[1];
-  if (!returned && !retry) return sentence;
+  if (!returned && !retry && !failure) return sentence;
   const stage = facts.work.stage?.stageId;
   const context = [
     stage && fill(words.status.repairStage, { stage }),
     number && fill(words.status.repairRound, { number }),
     !retry && returned,
   ].filter(Boolean);
+  if (failure) {
+    const { count, firstAt, latestAt } = failure;
+    const explanation = failure.reason === "sent_back" ? now.roundReturned : reasonText(failure.reason);
+    if (!retry && !returned && !sentence.now.includes(explanation)) context.push(explanation);
+    context.push(
+      `${count} consecutive ${count === 1 ? "failure" : "failures"}. First at ${firstAt}. Latest at ${latestAt}.`,
+    );
+  }
   return { ...sentence, now: [...context, sentence.now].join(" ") };
 }
 
@@ -377,6 +423,7 @@ function present(facts: Facts, at: number): Sentence {
   if (status === "received" && endReason) return { now: reasonText(endReason), next: next.receivedLate };
   const retry = status === "running" && readRoundRetry(facts.reason);
   if (retry) {
+    const failure = readRoundFailure(facts.reason);
     const reason =
       retry.reason === "review_objected"
         ? now.roundReview
@@ -387,10 +434,12 @@ function present(facts: Facts, at: number): Sentence {
       now:
         retry.reason.split(":")[0] === "change_unscannable"
           ? fill(now.scanCorrection, { reason })
-          : retry.reason.startsWith("main_")
+          : failure || retry.reason.startsWith("main_")
             ? reason
             : fill(now.roundRetry, { reason }),
-      next: fill(isTaskRefusal(retry.reason) ? next.taskRetry : next.roundRetry, { time: minute(retry.at) }),
+      next: fill(isTaskRefusal(retry.reason) ? next.taskRetry : next.roundRetry, {
+        time: failure ? retry.at : minute(retry.at),
+      }),
       action: "resume",
     };
   }

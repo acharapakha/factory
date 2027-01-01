@@ -720,6 +720,14 @@ describe("ticket rounds", () => {
       },
       async (item) => {
         await item.until("open approval", approvalPending);
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        const entries = records.filter(({ enteredStage }) => enteredStage);
+        expect(entries.findLast(({ enteredStage }) => enteredStage?.stageId === "implement")).toHaveProperty(
+          "roundFailure",
+        );
+        const shipEntry = entries.findLast(({ enteredStage }) => enteredStage?.stageId === "ship");
+        expect(shipEntry).toBeDefined();
+        expect(shipEntry).not.toHaveProperty("roundFailure");
         expect((await item.state()).roundHistory?.count).toBe(3);
         expect((await item.command({ variant: "pause" })).variant).toBe("declined");
         if (failedPauseAt === undefined) expect.unreachable();
@@ -756,6 +764,68 @@ describe("ticket rounds", () => {
       ]);
       expect(item.inputs("pipeline.recordTransition.v1").at(-1)).not.toHaveProperty("roundRetry");
     });
+  });
+
+  it("reports consecutive failures across workflow runs and resets on a different reason", async () => {
+    const times: number[] = [];
+    const fakes = changingHeads(9, times, true);
+    const assess = fakes["pipeline.assessStage.v1"];
+    const read = fakes["pipeline.readRound.v1"];
+    if (!assess || !read) expect.unreachable();
+    await lab.item(
+      { stagePlans: { implement: writer }, historySoftLimit: 1 },
+      {
+        ...fakes,
+        "pipeline.readRound.v1": async (input) => ({
+          ...(await read(input)),
+          ...(times.length >= 7 && { finishedRevision: "new-writer-commit" }),
+        }),
+        "pipeline.assessStage.v1": async (input) => {
+          const result = await assess(input);
+          return result.variant === "finding"
+            ? { ...result, reasonRef: times.length <= 4 ? "host_unreadable" : "change_checks_failed" }
+            : result;
+        },
+      },
+      async (item) => {
+        const { roundRetry, continuedRuns } = await item.until("persisted retry after restart", (s) => !!s.roundRetry);
+        expect(continuedRuns).toBeGreaterThan(0);
+        const firstAt = new Date(times[0] ?? NaN).toISOString();
+        const latestAt = new Date(times[2] ?? NaN).toISOString();
+        expect(roundRetry?.at).toBe(new Date(Date.parse(latestAt) + 60_000).toISOString());
+        expect(item.inputs("pipeline.recordTransition.v1").at(-1)).toMatchObject({
+          roundRetry,
+          roundFailure: { reason: "host_unreadable", count: 3, firstAt, latestAt },
+        });
+        expect((await item.result()).item.tag).toBe("closed");
+        const laterAt = new Date(times[3] ?? NaN).toISOString();
+        expect(Date.parse(laterAt)).toBeGreaterThan(Date.parse(firstAt));
+        const changedAt = new Date(times[4] ?? NaN).toISOString();
+        const latestChangedAt = new Date(times[5] ?? NaN).toISOString();
+        const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+        const entries = records.filter((record) => record.enteredStage);
+        expect(entries[2]).toMatchObject({
+          roundFailure: { reason: "host_unreadable", count: 2, firstAt, latestAt: firstAt },
+        });
+        expect(entries[3]).toMatchObject({
+          roundFailure: { reason: "host_unreadable", count: 3, firstAt, latestAt },
+        });
+        expect(entries[3]).not.toHaveProperty("roundRetry");
+        expect(records.at(-1)).not.toHaveProperty("roundFailure");
+        const failures = records.filter((record) => record.roundRetry).map((record) => record.roundFailure);
+        expect(failures.slice(1)).toEqual([
+          { reason: "host_unreadable", count: 4, firstAt, latestAt: laterAt },
+          { reason: "change_checks_failed", count: 1, firstAt: changedAt, latestAt: changedAt },
+          { reason: "change_checks_failed", count: 2, firstAt: changedAt, latestAt: latestChangedAt },
+          {
+            reason: "change_checks_failed",
+            count: 3,
+            firstAt: new Date(times[6] ?? NaN).toISOString(),
+            latestAt: new Date(times[8] ?? NaN).toISOString(),
+          },
+        ]);
+      },
+    );
   });
 
   it("an item resume starts the scheduled round without waiting for the timer", async () => {
@@ -835,7 +905,12 @@ describe("ticket rounds", () => {
       expect((await item.until("retry", (s) => s.roundRetry !== undefined)).roundRetry?.reason).toBe(reason);
       await item.sleep("3 hours");
       await item.until("standstill", (s) => s.item.tag === "paused");
-      expect(records().at(-1)).toMatchObject({ toState: "paused", reasonRef: reason });
+      expect(records().at(-1)).toMatchObject({
+        toState: "paused",
+        reasonRef: reason,
+        roundFailure: { reason, count: 5 },
+      });
+      expect(records().at(-1)).not.toHaveProperty("roundRetry");
       expect(entered()).toBe(5);
       await item.sleep("2 days");
       expect(entered()).toBe(5);
