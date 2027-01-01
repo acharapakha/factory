@@ -338,6 +338,26 @@ type TokenRates = readonly [
   output: string,
 ];
 
+export type QuestionFailure =
+  | RuntimeErrorClass
+  | "timeout"
+  | "aborted"
+  | "output_limit"
+  | "program_exit"
+  | "provider_error"
+  | "provider_unavailable"
+  | "invalid_answer"
+  | "no_answer"
+  | "cleanup_failed"
+  | "unexpected";
+
+interface ProviderQuestion {
+  readonly rules: string;
+  readonly text: string;
+  /** Optional diagnostics carry a fixed kind only, even when the program printed an error. */
+  readonly onFailure?: (kind: QuestionFailure) => void;
+}
+
 /**
  * What a provider's package gives the factory. The `id` is plain data: no list of names has to know it. `Open` makes the
  * provider's {@link WorkerRuntime}. Project setup supplies only {@link ProviderProgramOptions} to an own connector.
@@ -375,16 +395,14 @@ export interface ProviderConnector<
   /** One short model turn with no tools, run token or saved session. Undefined means it failed. */
   ask?(
     program: string,
-    question: { readonly rules: string; readonly text: string },
+    question: ProviderQuestion,
     timeoutMs: number,
     signal: AbortSignal,
   ): Promise<string | undefined>;
   /** A closed turn, without a model on the one that `ask` takes. Only pass a continuation saved for this ticket. A refusal may still report usage. */
   chat?(
     program: string,
-    question: {
-      readonly rules: string;
-      readonly text: string;
+    question: ProviderQuestion & {
       readonly model?: string;
       readonly continuation?: string;
     },

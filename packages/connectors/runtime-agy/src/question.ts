@@ -1,7 +1,13 @@
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isLeftBehind, removeFolder, runBounded } from "@acharapakha/factory-platform/host-program";
+import {
+  HostProblem,
+  isLeftBehind,
+  OutputProblem,
+  removeFolder,
+  runBounded,
+} from "@acharapakha/factory-platform/host-program";
 import type { ProviderConnector } from "@acharapakha/factory-ports/worker-runtime";
 import { readFrames } from "./frames.ts";
 import type { AgyHost } from "./host.ts";
@@ -13,11 +19,14 @@ const OUTPUT_BYTES = 64 * 1024;
 
 export const askAgy =
   (host?: AgyHost): NonNullable<ProviderConnector["ask"]> =>
-  async (path, { rules, text }, timeoutMs, stop) => {
+  async (path, { rules, text, onFailure }, timeoutMs, stop) => {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(timeoutMs)]);
     try {
       const profile = (await checkedModels(path, timeoutMs, signal, host)).find(({ tier }) => tier === "fast");
-      if (!profile) return undefined;
+      if (!profile) {
+        onFailure?.("adapter_incompatible");
+        return;
+      }
       const root = await mkdtemp(join(tmpdir(), "agy-question-"));
       try {
         await checkAbove(root, host);
@@ -33,15 +42,31 @@ export const askAgy =
           OUTPUT_BYTES,
           signal,
         );
-        if (end.code !== 0) return undefined;
-        const frames = end.stdout.trimEnd().split("\n").flatMap(readFrames);
+        if (end.stopped) {
+          onFailure?.(end.stopped);
+          return;
+        }
+        const frames = end.stdout.trimEnd().split("\n").filter(Boolean).flatMap(readFrames);
         const final = frames.at(-1);
-        return final?.kind === "completed" ? final.response : undefined;
+        if (final?.kind === "failed") {
+          onFailure?.(final.cause === "login" ? "auth" : "provider_error");
+          return;
+        }
+        if (end.code !== 0 || final?.kind !== "completed") {
+          onFailure?.(end.code !== 0 ? "program_exit" : "invalid_answer");
+          return;
+        }
+        if (!final.response.trim()) onFailure?.("no_answer");
+        return final.response || undefined;
       } finally {
         await removeFolder({ root });
       }
     } catch (error) {
-      if (isLeftBehind(error)) throw error;
+      if (isLeftBehind(error)) {
+        onFailure?.("cleanup_failed");
+        throw error;
+      }
+      onFailure?.(error instanceof HostProblem || error instanceof OutputProblem ? error.errorClass : "unexpected");
       return undefined;
     }
   };

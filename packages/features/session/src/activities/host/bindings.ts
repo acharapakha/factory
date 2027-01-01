@@ -21,6 +21,7 @@ import type {
   HostRuntime as PortHostRuntime,
   Resume as PortResume,
   ProviderOpenOptions,
+  QuestionFailure,
   SessionProfile,
 } from "@acharapakha/factory-ports/worker-runtime";
 import type { Workspace } from "@acharapakha/factory-ports/workspace";
@@ -32,6 +33,10 @@ import type { Sandbox } from "./workspace-tools/container.ts";
 export interface ShortQuestion {
   readonly rules: string;
   readonly text: string;
+  readonly name?: "lean_look" | "round_design" | "round_scope";
+  /** Validate before accepting an attempt. Return the verdict without including any model text. */
+  readonly accept?: (answer: string) => Promise<"yes" | "no" | "answered">;
+  readonly onFailure?: (kind: QuestionFailure) => void;
   /** The commit that the question is about. */
   readonly revision?: string | undefined;
   /** Takes `goOn` once the question is answered, if its agent can be told more in the same conversation. */

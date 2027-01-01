@@ -55,7 +55,7 @@ async function filesDigest(path: string, signal?: AbortSignal): Promise<Digest> 
  * Takes our model out of the program's own list and removes the tools that the list gives it, in ways that no
  * switch covers. A list of another form could bring tools in by a field that nobody knows, so it is refused.
  */
-export function closeCatalogue(text: string, model: string, effort: string) {
+export function closeCatalogue(text: string, model: string, effort: string, question = false) {
   const refuse = (reason: string) => new HostProblem("adapter_incompatible", reason);
   let list: unknown;
   try {
@@ -79,6 +79,8 @@ export function closeCatalogue(text: string, model: string, effort: string) {
   if (!levels.some((level) => isFields(level) && level.effort === effort)) throw refuse("effort_unsupported");
   const closed = {
     ...entry,
+    // Code Mode-only catalogues ask the CLI to start its script runner even with no tool servers.
+    ...(question && { tool_mode: "none" }),
     apply_patch_tool_type: null,
     experimental_supported_tools: [],
     input_modalities: ["text"],

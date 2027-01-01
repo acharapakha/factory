@@ -30,7 +30,13 @@ import {
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
 import { readSkill } from "@acharapakha/factory-platform/skills";
-import type { ProviderConnector, ProviderOpen } from "@acharapakha/factory-ports/worker-runtime";
+import {
+  type ProviderConnector,
+  type ProviderOpen,
+  type QuestionFailure,
+  RUNTIME_ERROR_CLASSES,
+  RuntimeFault,
+} from "@acharapakha/factory-ports/worker-runtime";
 import { projectImages } from "./environment.ts";
 import { type MachineHost, machineHost } from "./machine.ts";
 import { sandboxNetwork } from "./network.ts";
@@ -53,12 +59,13 @@ type Asked = Pick<ProviderConnector<unknown>, "ask" | "chat">;
 /** One short question. With `conversation` its agent can be told more, if its program can take the conversation up. */
 export async function askShortly(
   { program, ask, chat }: { program: string; ask: NonNullable<Asked["ask"]>; chat?: Asked["chat"] },
-  { rules, text, conversation }: ShortQuestion,
+  { rules, text, conversation, onFailure }: ShortQuestion,
   timeoutMs: number,
   signal: AbortSignal,
 ) {
-  if (!conversation || !chat) return ask(program, { rules, text }, timeoutMs, signal);
-  let said = await chat(program, { rules, text }, timeoutMs, signal);
+  const input = { rules, text, ...(onFailure && { onFailure }) };
+  if (!conversation || !chat) return ask(program, input, timeoutMs, signal);
+  let said = await chat(program, input, timeoutMs, signal);
   conversation.goOn = async (text, timeoutMs, signal) => {
     // Without it the program would start a new conversation, and another agent would answer.
     const continuation = said?.continuation;
@@ -67,6 +74,77 @@ export async function askShortly(
     return said?.text;
   };
   return said?.text;
+}
+
+type QuestionProgram = Parameters<typeof askShortly>[0] & { id: string };
+
+const failureKinds: readonly QuestionFailure[] = [
+  ...RUNTIME_ERROR_CLASSES,
+  "timeout",
+  "aborted",
+  "output_limit",
+  "program_exit",
+  "provider_error",
+  "provider_unavailable",
+  "invalid_answer",
+  "no_answer",
+  "cleanup_failed",
+  "unexpected",
+];
+
+export async function askWithRetry(
+  programs: readonly QuestionProgram[],
+  question: ShortQuestion,
+  timeoutMs: number,
+  signal: AbortSignal,
+  first = programs.length ? randomInt(programs.length) : 0,
+) {
+  const preferred = programs[first];
+  const alternate = programs.find(({ id }) => id !== preferred?.id);
+  const started = performance.now();
+  let kind: QuestionFailure = programs.length ? "timeout" : "provider_unavailable";
+  for (const [attempt, program] of [preferred, alternate ?? preferred].entries()) {
+    const remaining = Math.floor(timeoutMs - (performance.now() - started));
+    if (!program || signal.aborted || remaining <= 0) break;
+    const budget = Math.max(1, attempt === 0 ? Math.floor(remaining / 2) : remaining);
+    const late = AbortSignal.timeout(budget);
+    const deadline = AbortSignal.any([signal, late]);
+    const conversation: ShortQuestion["conversation"] = question.conversation && {};
+    const failure: { kind?: QuestionFailure } = {};
+    try {
+      const answer = await askShortly(
+        program,
+        {
+          ...question,
+          ...(conversation && { conversation }),
+          onFailure: (reported) => {
+            if (failureKinds.includes(reported)) failure.kind = reported;
+          },
+        },
+        budget,
+        deadline,
+      );
+      if (!deadline.aborted && answer?.trim()) {
+        failure.kind = "invalid_answer";
+        await question.accept?.(answer);
+        if (!deadline.aborted) {
+          if (question.conversation && conversation?.goOn) question.conversation.goOn = conversation.goOn;
+          return answer;
+        }
+      }
+    } catch (error) {
+      if (!failure.kind)
+        failure.kind =
+          error instanceof RuntimeFault && RUNTIME_ERROR_CLASSES.includes(error.errorClass)
+            ? error.errorClass
+            : "unexpected";
+    }
+    kind = failure.kind ?? "no_answer";
+    if (kind === "cleanup_failed") break;
+    if (late.aborted) kind = "timeout";
+  }
+  question.onFailure?.(signal.aborted && kind !== "cleanup_failed" ? "aborted" : kind);
+  return undefined;
 }
 
 export class ProgramCheckFailed extends Error {}
@@ -328,7 +406,7 @@ export async function openSessionHost(
   const questions = configured.flatMap(({ connector, program }) => {
     const ask = connector.ask?.bind(connector);
     const chat = connector.chat?.bind(connector);
-    return program && ask && providers.has(connector.id) ? [{ program, ask, chat }] : [];
+    return program && ask && providers.has(connector.id) ? [{ id: connector.id, program, ask, chat }] : [];
   });
   // When no profile is available, the last line must also tell the owner what to do.
   let advice: string[] | undefined = [];
@@ -430,10 +508,17 @@ export async function openSessionHost(
     keepArtifact: put,
     ...(questions.length > 0 && {
       async ask(question, timeoutMs, signal) {
-        const one = questions[randomInt(questions.length)];
-        const answer = one && (await askShortly(one, question, timeoutMs, signal));
-        if (!answer?.trim()) throw new Error("No answer to the short question");
-        return answer;
+        const ready = new Set(
+          Object.entries(profiles)
+            .filter(([id]) => passed.has(id))
+            .map(([, profile]) => profile.provider),
+        );
+        return askWithRetry(
+          questions.filter(({ id }) => ready.has(id)),
+          question,
+          timeoutMs,
+          signal,
+        );
       },
     }),
     reproduction: {

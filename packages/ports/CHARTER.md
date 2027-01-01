@@ -111,6 +111,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
 - `ProviderConnector.prices` optionally supplies published model rates, their source and the date they were checked.
 - `ProviderConnector.ask` optionally asks a fast model once and returns its answer or nothing on failure.
   The question runs without tools, a run token or a stored session, and its text travels outside process arguments.
+  Both `ask` and `chat` can report a fixed failure kind through the question's optional callback.
 - `ProviderConnector.chat` optionally continues a closed question and reports the model and counts for this invocation.
   Without a model it takes the one of `ask`.
   Only the server keeps its opaque continuation, or the runner until the turn ends.

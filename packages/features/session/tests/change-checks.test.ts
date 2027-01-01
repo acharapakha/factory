@@ -192,7 +192,11 @@ function findingIn({ f }: ReturnType<typeof writer>, matches: (text: string) => 
   f.options.output = () => ({ ...sink, scanner: { scan } });
 }
 
-const point = { file: "added.mjs", what: "The new file. The value can be changed in place." };
+const point = {
+  file: "added.mjs",
+  requirement: "Set the value to 2.",
+  what: "The new file. The value can be changed in place.",
+};
 const more = JSON.stringify({ extra: true, leaveOut: [{ ...point, line: null }] });
 
 describe("repository change checks", () => {
@@ -1655,6 +1659,7 @@ describe("repository change checks", () => {
   for (const [name, said] of Object.entries({
     "says no": '{"extra":false}',
     "says something else": "Yes, a lot.",
+    "names no ticket requirement": more.replace("Set the value to 2.", "An invented requirement"),
     "gives nothing": undefined,
     fails: new Error("no program"),
     "names a protected value": more.replace("The new file", "previous-bearer"),
@@ -1668,6 +1673,11 @@ describe("repository change checks", () => {
       };
       if ((await w.finish()).head !== first) expect.unreachable();
       if (w.f.inputs.length !== 1) expect.unreachable();
+      const outcome =
+        name === "says no"
+          ? "answered lean_look no"
+          : `unanswered lean_look ${said instanceof Error ? "unexpected" : said ? "invalid_answer" : "no_answer"}`;
+      expect(w.f.errors).toContain(`short_question_${outcome}`);
     });
 
   it("records a failed check on the first of two writers without asking for a retry or look", async () => {

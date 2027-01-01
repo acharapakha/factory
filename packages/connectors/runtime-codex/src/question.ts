@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   chatSession,
+  HostProblem,
   isLeftBehind,
+  OutputProblem,
   programEnvironment,
   removeFolder,
   runBounded,
@@ -29,18 +31,20 @@ export const askCodex = async (
 ): ReturnType<NonNullable<ProviderConnector["chat"]>> => {
   const signal = AbortSignal.any([stop, AbortSignal.timeout(timeoutMs)]);
   try {
-    const { rules, text } = question;
+    const { rules, text, onFailure } = question;
     const { path, list, digest, version } = await reviewerProgram(program, timeoutMs, signal, host.run);
     const profile = fastModel(list);
-    if (!profile) return undefined;
-    const { catalogue, base } = closeCatalogue(list, profile.model, profile.effort);
+    if (!profile || (question.model && question.model !== profile.model)) {
+      onFailure?.("adapter_incompatible");
+      return;
+    }
+    const { catalogue, base } = closeCatalogue(list, profile.model, profile.effort, true);
     const root = await mkdtemp(join(tmpdir(), "codex-question-"));
     try {
       const files = { catalogue: join(root, "models.json"), instructions: join(root, "instructions.md") };
       const own = { mode: 0o600, flag: "wx" };
       await writeFile(files.catalogue, catalogue, own);
       await writeFile(files.instructions, `${base}\n\n${rules}`, own);
-      if (question.model && question.model !== profile.model) return;
       const chat = keeps
         ? chatSession([digest, version, ADAPTER_VERSION, profile, catalogue, rules], question.continuation)
         : undefined;
@@ -52,25 +56,44 @@ export const askCodex = async (
         OUTPUT_BYTES,
         signal,
       );
-      const frames = end.stdout.trimEnd().split("\n").flatMap(readFrames);
+      if (end.stopped) {
+        onFailure?.(end.stopped);
+        return;
+      }
+      const frames = end.stdout.trimEnd().split("\n").filter(Boolean).flatMap(readFrames);
       const final = frames.at(-1);
-      if (final?.kind !== "completed" && final?.kind !== "failed") return;
+      if (final?.kind !== "completed" && final?.kind !== "failed") {
+        onFailure?.(end.code !== 0 ? "program_exit" : "invalid_answer");
+        return;
+      }
       const meter = { model: profile.model, usage: added(final.usage, chat?.used ?? {}) };
-      if (
-        end.code !== 0 ||
-        final.kind === "failed" ||
-        frames.some(({ kind }) => kind === "call" || kind === "answer" || kind === "failed")
-      )
+      if (final.kind === "failed") {
+        onFailure?.(final.cause === "login" ? "auth" : "provider_error");
         return meter;
+      }
+      if (end.code !== 0 || frames.some(({ kind }) => kind === "call" || kind === "answer" || kind === "failed")) {
+        onFailure?.(end.code !== 0 ? "program_exit" : "invalid_answer");
+        return meter;
+      }
       const id = frames.find((f) => f.kind === "session")?.id;
-      const answer = frames.findLast((f) => f.kind === "text")?.text;
-      if (!answer || (chat && !id)) return meter;
+      const message = frames.findLast((f) => f.kind === "text" && !f.commentary);
+      const answer = message?.kind === "text" ? message.text : undefined;
+      if (!answer?.trim()) {
+        onFailure?.("no_answer");
+        return meter;
+      }
       return { ...meter, text: answer, ...(chat && id && { continuation: chat.save(id, final.usage) }) };
     } finally {
       await removeFolder({ root });
     }
   } catch (error) {
-    if (isLeftBehind(error)) throw error;
+    if (isLeftBehind(error)) {
+      question.onFailure?.("cleanup_failed");
+      throw error;
+    }
+    question.onFailure?.(
+      error instanceof HostProblem || error instanceof OutputProblem ? error.errorClass : "unexpected",
+    );
     return undefined;
   }
 };
