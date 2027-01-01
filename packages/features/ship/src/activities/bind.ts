@@ -197,18 +197,27 @@ function reviewOf(
   summary: ChangeSummary,
   bundle: ApprovalEvidenceBundle,
   projectId: GateAssessmentInput["scope"]["projectId"],
-): Pick<AssessmentFacts, "reviewedChange" | "review" | "reviewReasons"> {
+): Pick<AssessmentFacts, "reviewedChange" | "review" | "reviewReasons" | "reviewsUnanswered"> {
   const { headRevision, diffDigest } = original ?? summary;
   const current = run?.traversalId === traversalId ? run : null;
   const reviewedChange = { traversalId, runId: current?.runId ?? null, headRevision, diffDigest };
+  const unanswered = current?.unanswered && { reviewsUnanswered: current.unanswered };
   if (!current) return { reviewedChange, review: "not_started" };
   const { answer, phase, refusal, runId } = current;
   if ((current.coveredHead ?? current.headRevision) !== headRevision) {
     // An unproved join keeps the warning about the earlier commit.
     const objected =
       phase === "completed" && answer?.answer === "ask_owner" && answer.headRevision === current.headRevision;
-    if (objected) return { reviewedChange, review: "ask_owner", reviewReasons: answer.reasons.map(({ code }) => code) };
-    return { reviewedChange, review: refusal?.decision ?? "joined" };
+    if (objected)
+      return {
+        reviewedChange,
+        review: "ask_owner",
+        reviewReasons: answer.reasons.map(({ code }) => code),
+        ...unanswered,
+      };
+    // A change with one reviewer names no focus. The join must not hide that its only review is missing.
+    const silent = phase === "completed" && !answer && !refusal && { reviewsUnanswered: ["change"] };
+    return { reviewedChange, review: refusal?.decision ?? "joined", ...(unanswered ?? silent) };
   }
   if (
     phase === "completed" &&
@@ -244,9 +253,10 @@ function reviewOf(
         },
       });
     const reviewReasons = answer.reasons.map(({ code }) => code);
-    return { reviewedChange, review: answer.answer, ...(reviewReasons.length && { reviewReasons }) };
+    return { reviewedChange, review: answer.answer, ...(reviewReasons.length && { reviewReasons }), ...unanswered };
   }
-  return { reviewedChange, review: refusal?.diffDigest === diffDigest ? refusal.decision : "unanswered" };
+  const review = refusal?.diffDigest === diffDigest ? refusal.decision : "unanswered";
+  return { reviewedChange, review, ...unanswered };
 }
 
 /** A named source is returned instead of a partial set of facts. */

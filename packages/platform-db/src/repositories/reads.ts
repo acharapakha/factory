@@ -82,6 +82,13 @@ export function reviewDigest(rows: readonly ReviewRow[]) {
   );
 }
 
+function withUnanswered(review: StoredReview, found: readonly ReviewRow[]): StoredReview {
+  const unanswered = found.flatMap(({ phase, answer, refusal, focus }) =>
+    phase === "completed" && !answer && !refusal && focus ? [focus] : [],
+  );
+  return unanswered.length ? { ...review, unanswered } : review;
+}
+
 /**
  * Both reviews of a big change as one. An objection counts even without the other answer. A missing answer comes next.
  * Only two approvals of the same commit approve, and `whole` says that both reviewers are there.
@@ -394,11 +401,11 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
           !companion.refusal &&
           companion.answer?.diffDigest === first.answer?.diffDigest;
         const review = pair
-          ? bothReviews(found, whole)
+          ? withUnanswered(bothReviews(found, whole), found)
           : there && !others.length
             ? single.refusal && single.answer?.answer === "approve"
               ? { ...single, answer: null }
-              : single
+              : withUnanswered(single, found)
             : null;
         if (id) return review;
         const [saved] = await tx.query(reviewPlan, itemId, null);

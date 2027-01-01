@@ -216,6 +216,7 @@ export function bindGateFacts(input: GateFacts): BindResult {
       oneOf(value, "approve", "ask_owner", "unanswered", "joined", "not_started", "spend_limit", "spend_unknown"),
     ),
     reviewReasons: raw.reviewReasons === undefined ? EMPTY : readArray(raw.reviewReasons, readNonBlank),
+    reviewsUnanswered: raw.reviewsUnanswered === undefined ? EMPTY : readArray(raw.reviewsUnanswered, readNonBlank),
     validation: readSource(raw.validation, "present", (rec, refs) => {
       const headRevision = readNonBlank(rec.headRevision);
       return typeof rec.passed === "boolean" && headRevision

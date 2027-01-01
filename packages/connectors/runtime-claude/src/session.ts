@@ -209,7 +209,12 @@ async function* readTurn(
       switch (frame.kind) {
         case "text":
           worked = true;
-          if (frame.text !== "") yield { type: "assistant.text", text: frame.text };
+          if (frame.text !== "")
+            yield {
+              type: "assistant.text",
+              text: frame.text,
+              ...(frame.message !== undefined && { message: frame.message }),
+            };
           break;
         case "call":
           if (seen.has(frame.id)) throw new OutputProblem("adapter_incompatible", "call_repeated");
@@ -217,7 +222,12 @@ async function* readTurn(
           seen.add(frame.id);
           open.set(frame.id, frame.tool);
           if (!plan.tools.includes(frame.tool)) foreign.set(frame.id, frame.tool);
-          yield { type: "tool.requested", tool: frame.tool, callId: frame.id };
+          yield {
+            type: "tool.requested",
+            tool: frame.tool,
+            callId: frame.id,
+            ...(frame.message !== undefined && { message: frame.message }),
+          };
           break;
         case "answer": {
           const tool = open.get(frame.id);

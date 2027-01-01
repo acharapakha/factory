@@ -282,6 +282,8 @@ export interface StoredReview {
   readonly refusal?: { decision: "spend_limit" | "spend_unknown"; diffDigest: C.Digest };
   /** The other reviewer of a big change, with its own answer. The one above then speaks for both. */
   readonly other?: { readonly runId: C.RunId; readonly answer: C.ReviewAnswer | null };
+  /** The focus of each reviewer of a big change that completed without a valid answer. Left out when there is none. */
+  readonly unanswered?: readonly string[];
 }
 export type ReviewRow = StoredReview & {
   readonly revoked: boolean;

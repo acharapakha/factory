@@ -263,8 +263,12 @@ export async function execute(
     );
   }
   signal.addEventListener("abort", stop, { once: true });
+  // Pieces that name no message can't be told apart, so they count as one.
+  const unnamed = content.review && host.fragmentedText?.(receipt.provider) ? "" : undefined;
   /** What the agent said since its last tool call. */
-  let said: string[] = [];
+  let said: { readonly text: string; readonly message: string | undefined }[] = [];
+  /** The message that made the last tool call. A reviewer goes on after it, so none of its texts is the answer. */
+  let calling: string | undefined;
   const observed: {
     end?: Extract<Event, { type: "turn.completed" | "turn.limit" | "error" }>;
     quota?: QuotaObservation;
@@ -273,7 +277,11 @@ export async function execute(
   async function* events() {
     if (handle.processInfo) resources.program = () => handle.processInfo?.();
     try {
-      for await (const event of turnEvents()) {
+      for await (const given of turnEvents()) {
+        // The provider ended well and only the answer is missing, so the review can be asked for again.
+        const silent = content.review && given.type === "error" && given.detail === "answer_missing";
+        const event: Event = silent ? { type: "turn.completed", stopReason: "end" } : given;
+        if (silent) said = [];
         if (event.type === "working") {
           progress.observe(event);
           continue;
@@ -295,10 +303,21 @@ export async function execute(
             break;
           }
           case "assistant.text":
-            if (!event.dropped) said.push(event.text);
+            if (event.dropped) break;
+            // The reviewer was still at work here, so what it said before was no final answer either.
+            if (content.review && (event.commentary || (event.message !== undefined && event.message === calling))) {
+              said = [];
+              break;
+            }
+            said.push({ text: event.text, message: event.message ?? unnamed });
             break;
           case "tool.requested":
             said = [];
+            calling = event.message;
+            break;
+          case "tool.completed":
+            // What a reviewer said while the call ran came before its result.
+            if (content.review) said = [];
             break;
           case "usage":
             if (event.quality !== "exact") break;
@@ -359,7 +378,7 @@ export async function execute(
     }
     if (end?.type === "error") throw new RuntimeLoss(end.errorClass, end.detail);
     requireHost(gate.ok && end, "output_withheld");
-    return { end, quota, lastMessage: said.join("") };
+    return { end, quota, said, lastMessage: said.map(({ text }) => text).join("") };
   } finally {
     live.stop();
     observation?.interrupt();

@@ -145,8 +145,16 @@ export type RuntimeEvent<V extends RuntimeValues> =
   /** Model activity without content. Only resets the silence timer. */
   | { readonly type: "working" }
   /** `dropped`: no part of the answer. The host only searches it for protected values, and shows it to nobody. */
-  | { readonly type: "assistant.text"; readonly text: string; readonly dropped?: true }
-  | { readonly type: "tool.requested"; readonly tool: string; readonly callId: string }
+  // `message`: the texts and calls with the same one belong to one message. Without it a text is a whole message.
+  // `commentary`: the provider marks the text as said during the work, so it is no final answer.
+  | {
+      readonly type: "assistant.text";
+      readonly text: string;
+      readonly dropped?: true;
+      readonly message?: string;
+      readonly commentary?: true;
+    }
+  | { readonly type: "tool.requested"; readonly tool: string; readonly callId: string; readonly message?: string }
   | {
       readonly type: "tool.completed";
       readonly tool: string;

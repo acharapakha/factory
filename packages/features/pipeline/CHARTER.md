@@ -350,7 +350,8 @@ with fixed kinds and carry no turn content or decision evidence.
 - **A stage whose failure leads to another stage doesn't end the round.**
   A review that failed, cannot switch providers or met an unknown program leads on to shipping, if its run showed that.
 - When the selected runtime says `bigChange`, the review stage gets a second assignment, `secondReviewer`, for security and design beside the first one for correctness.
-  If one of them ends without an answer, the stage fails like any review, and the owner decides.
+  If one of them fails, the stage fails like any review, and the owner decides.
+  The session host asks once more for an answer that it can't read, so the stage repeats no review for that.
   An objection of either uses one return.
   The `review-judgement` patch lets the stage run only the objecting assignment or finish without a run for a proved identical change.
   The gate still verifies the review before approval.

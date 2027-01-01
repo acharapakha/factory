@@ -77,6 +77,8 @@ A tool call outside the tools of the two servers ends the turn with `host_tool_a
 
 During an open turn, reasoning items yield `working` without their content. With the settings here the program prints none, so nothing shows that the model thinks. The runtime therefore names 30 minutes as its `quietMs`. In 1,245 runs, nearly all at medium or high effort, the longest stretch without a visible event or an open tool was 544 seconds. Measure again before a higher effort becomes usual. Warnings and provider retries give no activity.
 
+An agent message that the program gives the phase `commentary` becomes an `assistant.text` with `commentary`.
+
 ## Tokens
 
 The JSON stream gives counts with its terminal line only.

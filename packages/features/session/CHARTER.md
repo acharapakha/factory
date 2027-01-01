@@ -562,7 +562,20 @@ The read-only researcher can also return a triage finding or a single test for t
   A refusal before a session opens is handled in the same activity, after the old program has closed and its tool calls have ended.
   If the refused program's output could not be read in full, or one of its tool calls could not be searched, a writer's turn ends instead, and its files are not continued.
   The runner log and live work status say which choice was made and why.
-- Supply private output sinks, the list of rotated secrets and a scanner. `facts` returns trusted failures, staged requests and outstanding waits. A normal end without a wait is a result. What a reviewer says after its last tool call is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff. The host scans it, gives it to `keepArtifact` and seals its digest in the journal. Anything else is no answer: the host reports `review_unanswered`, and the run still completes.
+- Supply private output sinks, the list of rotated secrets and a scanner.
+  `facts` returns trusted failures, staged requests and outstanding waits.
+  A normal end without a wait is a result.
+  The last message of a reviewer is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff.
+  Progress lines in front of it and earlier messages are never part of it, whether or not a tool call stands between them, and this holds for every provider.
+  A message that also calls a tool, a text said while a call runs and a text that the connector marks as `commentary` are no answer.
+  A progress line after the object, or such a message or text after it, says that the work went on, so that object is no answer either.
+  A block that begins with a progress line inside the object makes the answer unreadable, and the host doesn't cut it out.
+  Texts that the connector gives the same `message` are one message, and so are all pieces of a `fragmentedText` provider that names none.
+  The host scans the answer, gives it to `keepArtifact` and seals its digest in the journal.
+  Anything else is no answer: the host reports `review_asked_again` and asks this reviewer once more in the same turn, about the same commit.
+  A provider that ended well with `answer_missing` gets the same second go.
+  Without a valid answer to the second go either, or when that go doesn't come to an end, it reports `review_unanswered`, and the run still completes.
+  The other reviewer of a big change has a run of its own and isn't asked again.
 - Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request.
   The host saves running snapshot counts durably and keeps the connector's opaque recovery checkpoint until the invocation ends.
   The host reads the native record when the invocation ends without usable counts or when recovering its checkpoint on startup.

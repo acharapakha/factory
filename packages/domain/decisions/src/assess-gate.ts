@@ -211,7 +211,11 @@ export function assessBoundGate(facts: BoundGateFacts): GateFinding {
   }
 
   if (facts.review === "ask_owner") addOwner("O9", "unfavourable", [...new Set(facts.reviewReasons)], topRefs);
-  else if (facts.review && facts.review !== "approve") addOwner("O9", "abstention", [facts.review], topRefs);
+  else if (facts.review && facts.review !== "approve" && facts.review !== "unanswered")
+    addOwner("O9", "abstention", [facts.review], topRefs);
+  // One review can object, be refused or be joined with a newer target while the other gave no answer.
+  if (facts.review === "unanswered" || facts.reviewsUnanswered.length > 0)
+    addOwner("O9", "abstention", ["unanswered", ...facts.reviewsUnanswered], topRefs);
 
   const questions = shipQuestions(o4, o5);
   if (firstBlockingCode !== undefined) {

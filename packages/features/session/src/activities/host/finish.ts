@@ -11,7 +11,7 @@ import {
   validateResearchReport,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
-import { isFailedCheck } from "@acharapakha/factory-contracts/words";
+import { isFailedCheck, progressLine } from "@acharapakha/factory-contracts/words";
 import type { SessionHostOptions } from "./bindings.ts";
 import { type ChangeChecks, runChangeChecks } from "./change-checks.ts";
 import type { execute } from "./execute.ts";
@@ -169,9 +169,36 @@ async function scanHelperReport({ output }: Prepared, lastMessage: string, requi
   return report;
 }
 
-async function keepAnswer(host: SessionHostOptions, { content, output }: Prepared, lastMessage: string) {
-  const value = lastObject(lastMessage);
-  const answer = verifyReviewAnswer(content, value);
+/**
+ * The object that a reviewer ended with. Only its last message counts, and only progress lines may stand in front of the
+ * object. The message is joined first, because a block can end inside a line or inside the object. A progress line after
+ * an object says that the work went on, so that object was a draft. A block that begins with a progress line inside the
+ * object makes it unreadable: cutting it out would guess what the reviewer wrote.
+ */
+function lastAnswer({ content }: Prepared, said: Events["said"]) {
+  const last = said.findLast(({ text }) => text.trim());
+  if (!last) return undefined;
+  const blocks = last.message === undefined ? [last] : said.filter(({ message }) => message === last.message);
+  const whole = blocks.map(({ text }) => text).join("");
+  const start = whole.indexOf("{");
+  if (start < 0) return undefined;
+  // A block may end without a line end, so the next progress line or the object can follow directly.
+  const lines = whole.slice(0, start).split(/\n|(?=Progress: )/);
+  if (!lines.every((line) => !line.trim() || progressLine(line.trim()))) return undefined;
+  let at = 0;
+  for (const { text } of blocks) {
+    // The line can go on in the next block, so it is looked for in the joined text.
+    const line = at > start && /^\s*(Progress: .*?\| \d+ min)/.exec(whole.slice(at))?.[1];
+    if (line && progressLine(line)) return undefined;
+    at += text.length;
+  }
+  return verifyReviewAnswer(content, lastObject(whole.slice(start)));
+}
+
+const REVIEW_AGAIN =
+  "The factory could not read the answer of your review. Review the same commit once more. You can use what you already checked. End with a message that holds exactly one JSON object in the required form and nothing else.";
+
+async function keepAnswer(host: SessionHostOptions, { output }: Prepared, answer: ReturnType<typeof lastAnswer>) {
   if (!answer) {
     host.report("review_unanswered");
     return undefined;
@@ -516,6 +543,19 @@ export async function finish(
     // Let stage assessment take its existing no-summary route for the writer who will close the stage.
     if (!now.isHelper) now = { ...now, wipCommit: undefined, adoptedHead: undefined };
   }
+  let answer = content.review && lastAnswer(p, first.said);
+  // Only this review is asked for again, once, on the same commit. After that its approval says that it is missing.
+  if (content.review && now.final && !answer) {
+    host.report("review_asked_again");
+    const second = await again(REVIEW_AGAIN);
+    quota = second?.quota ?? quota;
+    const next =
+      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
+    if (second && next?.final) {
+      now = next;
+      answer = lastAnswer(p, second.said);
+    }
+  }
   const { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, adoptedHead, helperStartHead } = now;
   let summaryDigest: Digest | undefined;
   let answerDigest: Digest | undefined;
@@ -547,7 +587,7 @@ export async function finish(
         checks,
         signal,
       );
-    if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
+    if (content.review) answerDigest = await keepAnswer(host, p, answer);
   }
   const common = { logicalTurn, fence, ...(wipCommit && { wipCommit }), ...(quota && { quotaObservation: quota }) };
   let result: TurnExecutionResult;

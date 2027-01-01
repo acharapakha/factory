@@ -961,6 +961,29 @@ describe("session", () => {
     expect(last).toStrictEqual({ type: "error", errorClass: "adapter_incompatible", detail: "frame_after_result" });
   });
 
+  // Why: the program prints each block on a line of its own, and the host must not take one block for the whole answer.
+  it("the blocks of one message carry its name", async () => {
+    const own = { parent_tool_use_id: null, session_id: "{{session}}" };
+    const line = (id: string, block: object) => ({ type: "assistant", ...own, message: { id, content: [block] } });
+    const said = (id: string, text: string) => line(id, { type: "text", text });
+    const tool = "mcp__factory__record_evidence";
+    const result = { type: "tool_result", tool_use_id: "call", content: "ok" };
+    const frames = [
+      said("one", "Not done."),
+      line("one", { type: "tool_use", id: "call", name: tool, input: {} }),
+      { type: "user", ...own, message: { content: [result] } },
+      said("one", "{}"),
+      said("two", "Done."),
+    ];
+    const events = await play({ scenario: "result_override", frames });
+    expect(events.find((event) => event.type === "tool.requested")).toMatchObject({ callId: "call", message: "one" });
+    expect(events.filter((event) => event.type === "assistant.text")).toStrictEqual([
+      { type: "assistant.text", text: "Not done.", message: "one" },
+      { type: "assistant.text", text: "{}", message: "one" },
+      { type: "assistant.text", text: "Done.", message: "two" },
+    ]);
+  });
+
   // Why: an answer may begin with an empty part. It says nothing, and is no sign of a changed program.
   it("an empty text gives no event and doesn't end the turn", async () => {
     const events = await play({ scenario: "deceptive_text", text: "" });
