@@ -114,6 +114,21 @@ describe("auto start", () => {
     expect(lines).toStrictEqual([started("EX-1")]);
   });
 
+  it("starts after a completed cross-team blocker and reports an unreadable blocker in the API queue", async () => {
+    const complete = await run("cross-team-blocker");
+    expect(complete.events).toContain("submit EX-1");
+    expect(complete.lines).toStrictEqual([started("EX-1")]);
+
+    const unreadable = await run("unreadable-blocker");
+    expect(unreadable.events).toContain(
+      JSON.stringify({
+        ready: false,
+        dependsOn: [{ key: "OTHER-9", state: "unknown" }],
+      }),
+    );
+    expect(unreadable.events).not.toContain("submit EX-1");
+  });
+
   // Why: the factory never writes into the folder, so the file of a delivered ticket still says that it is ready.
   it("a ready file of a folder starts by itself, and once it is delivered it doesn't start again", async () => {
     const { events, lines } = await run("folder", [first], true);

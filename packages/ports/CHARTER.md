@@ -154,6 +154,8 @@ The typed contracts the factory uses for any product a user might swap: trackers
     `labels` holds the names of all the ticket's labels as untrusted text.
     It is absent if the tracker doesn't give them or cut the list.
   - For automatic choice, `QueueReader` names its instance, includes each ticket's source revision in the queue and supplies `getIssueFacts(ids)` in one tracker answer without ticket text or comments. A missing or out-of-scope issue refuses the batch.
+    An optional `getBlockerStates(ids)` reads only identity and completion for accessible blockers in that instance, including other teams.
+    It omits inaccessible blockers and gives no authorization to read their content or start them.
   - Optional inbound synchronization separates raw-byte HMAC webhook authentication (`authenticateWebhook`, deduplicated by signed bytes) from async team-scope resolution (`resolveWebhookScope`), alongside bounded-window Relay polling (`pollChanges`).
   - Optional `syncIssueStatus` reads scoped ticket status and asks for a committed claim before sending a status-only write.
     It writes once and reads the status back even after a lost reply.

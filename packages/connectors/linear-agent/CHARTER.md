@@ -36,6 +36,9 @@ Implements the `work-source` port without a Linear app or key. Each call starts 
   - `run` is the test seam for the process. The default uses `platform-host-program` to start a watched process group and ends the whole group on a deadline, too much output or `dispose()`.
 
   - `getIssueFacts(ids)` reads identity, team, state, revision and relations in one tracker call without text or comments. Missing or out-of-team tickets refuse the batch.
+  - `getBlockerStates(ids)` checks the workspace of each readable blocker and returns only its identity and whether Linear marks it completed.
+    Missing and trashed blockers give no completion evidence.
+    The lookup is read-only and can confirm blockers in other teams of the same workspace.
   - With observation IDs, queue reads alternate refreshing the backlog count and looking up the requested tickets by ID, up to 50 at a time.
     The lookup uses the last backlog count and can return a state for a ticket outside the open queue.
     A new reader counts the backlog first.

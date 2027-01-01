@@ -83,6 +83,9 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
     dependsOn: blocked ? [{ key: "EX-9", sourceId: "id-EX-9", state: "open" }] : [],
   });
   let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
+  const crossTeam = mode === "cross-team-blocker" || mode === "unreadable-blocker";
+  if (crossTeam)
+    tickets = [{ ...queued("EX-1", 1), dependsOn: [{ key: "OTHER-9", sourceId: "id-OTHER-9", state: "closed" }] }];
   const retroMode = mode?.startsWith("retro") === true;
   if (retroMode) tickets = [queued("EX-1", 1)];
   // The last retro is of the day before, and no ticket has ended since.
@@ -488,7 +491,17 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
       teamId,
       archived: false,
       sourceRevision: "1",
-      relations: [],
+      relations: crossTeam
+        ? [
+            {
+              id: "dependency",
+              direction: "inverse" as const,
+              type: "blocks" as const,
+              issueId: "id-OTHER-9",
+              relatedIssueId: "id-EX-1",
+            },
+          ]
+        : [],
       category: "unstarted" as const,
     };
   };
@@ -511,7 +524,16 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
             value: { tickets, complete: mode !== "incomplete", backlog: { count: 0, complete: true } },
           };
         },
-        getIssueFacts: async (ids: readonly string[]) => ({ ok: true, value: ids.map(issue) }),
+        getIssueFacts: async (ids: readonly string[]) => ({
+          ok: true,
+          value: ids.filter((id) => !crossTeam || id !== "id-OTHER-9").map(issue),
+        }),
+        ...(crossTeam && {
+          getBlockerStates: async () => ({
+            ok: true,
+            value: mode === "cross-team-blocker" ? [{ id: "id-OTHER-9", identifier: "OTHER-9", completed: true }] : [],
+          }),
+        }),
         async getIssue(ref: Parameters<WorkSource["getIssue"]>[0]) {
           const facts = issue(ref.kind === "identifier" ? ref.identifier : ref.id);
           const { id, sourceRevision } = facts;
@@ -562,7 +584,13 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
   }
 
   async function play(baseUrl: string) {
-    if (queueLabels) {
+    if (mode === "unreadable-blocker") {
+      const client = createClient({ baseUrl, token: "synthetic-owner", projectId: first });
+      const { answer } = await client.getTicketQueue({ refresh: "now" });
+      const ticket = answer?.list.tickets[0];
+      record(JSON.stringify({ ready: ticket?.ready, dependsOn: ticket?.dependsOn }));
+      await minutes(1);
+    } else if (queueLabels) {
       const response = await fetch(`${baseUrl}/v1/projects/${first}/tickets`, {
         headers: { Authorization: "Bearer synthetic-owner" },
       });

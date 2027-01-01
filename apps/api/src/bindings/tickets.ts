@@ -23,6 +23,7 @@ interface Tracker {
   readonly working: (sourceIds: readonly string[]) => ReturnType<typeof ownWork>;
   readonly reader: Parameters<typeof readQueue>[0];
   readonly labelRefusal?: Parameters<typeof readQueue>[1];
+  readonly readiness?: Parameters<typeof readQueue>[2];
 }
 interface Known {
   readonly reader: Tracker["reader"];
@@ -54,10 +55,10 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
   const sinceAsked = ({ asked }: Known) =>
     asked ? Math.max(now() - asked.wall, steady() - asked.steady) : Number.POSITIVE_INFINITY;
 
-  async function ask(known: Known, labelRefusal: Tracker["labelRefusal"]) {
+  async function ask(known: Known, { labelRefusal, readiness }: Tracker) {
     known.asked = { wall: now(), steady: steady() };
     // A reader that throws is broken, and the caller learns no more than that nothing came.
-    const result = await readQueue(known.reader, labelRefusal).catch(
+    const result = await readQueue(known.reader, labelRefusal, readiness).catch(
       () => ({ ok: false, error: "unavailable" }) as const,
     );
     const at = now();
@@ -76,7 +77,7 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
     // A failed question counts too: a tracker that is down must not be asked again by every caller.
     const since = sinceAsked(known);
     const tooEarly = askNow && !known.running && since < GAP_MS;
-    if (!known.running && since >= (askNow ? GAP_MS : QUEUE_FRESH_MS)) known.running = ask(known, tracker.labelRefusal);
+    if (!known.running && since >= (askNow ? GAP_MS : QUEUE_FRESH_MS)) known.running = ask(known, tracker);
     if (known.running) {
       const patience = Promise.withResolvers<void>();
       const timer = setTimeout(patience.resolve, patienceMs);
@@ -109,9 +110,13 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
 
 type Source = (context: ProjectContext) => Promise<
   | {
-      readonly reader: Tracker["reader"];
+      readonly reader: Tracker["reader"] & Partial<NonNullable<Tracker["readiness"]>["reader"]>;
       readonly queueReader?: Tracker["reader"];
-      readonly project: { readonly connectorInstanceId: string; readonly workType?: string };
+      readonly project: {
+        readonly connectorInstanceId: string;
+        readonly workType?: string;
+        readonly allowedTeamIds?: readonly string[];
+      };
       readonly workTypes?: readonly WorkTypePackEntry[];
       readonly refusedWorkTypes?: ReadonlyMap<string, string>;
     }
@@ -162,6 +167,18 @@ export function ticketBindings(db: Repositories, source: Source, queue = ticketQ
             : undefined;
         const tracker = setup && {
           labelRefusal,
+          readiness:
+            setup.reader.instanceId !== undefined && setup.reader.getIssueFacts && setup.project.allowedTeamIds
+              ? {
+                  reader: {
+                    instanceId: setup.reader.instanceId,
+                    getIssueFacts: setup.reader.getIssueFacts,
+                    ...(setup.reader.getBlockerStates && { getBlockerStates: setup.reader.getBlockerStates }),
+                    listQueue: setup.reader.listQueue,
+                  },
+                  project: { ...setup.project, allowedTeamIds: setup.project.allowedTeamIds },
+                }
+              : undefined,
           name,
           reader: setup.queueReader ?? setup.reader,
           working: (ids: readonly string[]) => ownWork(context, setup.project.connectorInstanceId, ids),

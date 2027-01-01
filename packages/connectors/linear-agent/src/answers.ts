@@ -150,6 +150,8 @@ export const FACT_FIELDS = {
   relations: { limit: LIMIT, select: { relationType: true, direction: true, issue: REF_FIELDS } },
 };
 
+export const BLOCKER_FIELDS = { url: true, trashed: true, identifier: true, statusType: true };
+
 export const ISSUE_FIELDS = {
   ...SCOPE_FIELDS,
   identifier: true,
@@ -250,6 +252,13 @@ const page = <S extends Record<string, Decode<unknown>>>(shape: S) => {
   };
 };
 
+export const decodeBlockerStates = entities("Issue", {
+  id: text,
+  url: text,
+  trashed: flag,
+  identifier: text,
+  statusType: text,
+});
 export const decodeFacts = entities("Issue", {
   ...SCOPE,
   identifier: text,

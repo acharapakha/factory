@@ -45,7 +45,11 @@ function ticketLines(
         ]
       : []),
     ...(labelRefusal ? [`    ${labelRefusal}`] : []),
-    ...(open.length ? [`    Waits for: ${open.map(({ key, state }) => `${key} (${state})`).join(", ")}`] : []),
+    ...(open.length
+      ? [
+          `    Waits for: ${open.map(({ key, state }) => `${key} (${state === "unknown" ? "completion unconfirmed" : state})`).join(", ")}`,
+        ]
+      : []),
     ...(cancelled.length
       ? [
           `    Cancelled, so never done: ${cancelled.join(", ")}. Somebody should look whether this ticket still needs it.`,

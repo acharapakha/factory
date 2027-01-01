@@ -217,7 +217,7 @@ export async function listLinearTeams(options: DiscoveryOptions) {
 /** Creates a work source bound to one workspace and its allowed teams. */
 export function linearAgentWorkSource(
   given: LinearAgentOptions,
-): Required<WorkSource> & QueueReader & { stopReads(): void; dispose(): Promise<void> } {
+): Required<WorkSource> & Required<QueueReader> & { stopReads(): void; dispose(): Promise<void> } {
   // Everything a caller hands in is copied once at the entry, so changing it later changes nothing here.
   const { now = Date.now, run = runAgentProcess, calls, ...settings } = given;
   const options = structuredClone(settings);
@@ -324,6 +324,7 @@ export function linearAgentWorkSource(
 
     instanceId: options.instanceId,
     getIssueFacts: (ids) => attempt(() => reader.readFacts(ids)),
+    getBlockerStates: (ids) => attempt(() => reader.readBlockerStates(ids)),
 
     listIssues: (given) =>
       attempt(async () => {

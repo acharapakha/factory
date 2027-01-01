@@ -25,7 +25,7 @@ export interface Tracker {
 export type TicketReader = IntakeSource["reader"] &
   Partial<Pick<WorkSource, "listWorkflowStates" | "syncIssueStatus">> &
   Pick<WorkSource, "health" | "listQueue"> &
-  Partial<Pick<QueueReader, "instanceId" | "getIssueFacts">> & {
+  Partial<Pick<QueueReader, "instanceId" | "getIssueFacts" | "getBlockerStates">> & {
     stopReads?(): void;
     dispose?(): Promise<void>;
   };

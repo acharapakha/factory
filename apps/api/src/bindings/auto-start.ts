@@ -150,7 +150,12 @@ export function autoStarts(env: NodeJS.ProcessEnv, db: Repositories, source: Sou
       ? await setup.queueReader.listQueue([...takenOver.keys()])
       : await reader.listQueue();
     known.asked = { wall: Date.now(), steady: performance.now() };
-    const kept = { instanceId, getIssueFacts, listQueue: async () => queue };
+    const kept = {
+      instanceId,
+      getIssueFacts,
+      ...(reader.getBlockerStates && { getBlockerStates: reader.getBlockerStates }),
+      listQueue: async () => queue,
+    };
 
     let queueExhausted = false;
     while (!stopped && (places > 0 || machine)) {

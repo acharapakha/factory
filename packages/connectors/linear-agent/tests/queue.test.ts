@@ -241,6 +241,24 @@ describe("queue", () => {
     expect(batch.value[0]?.relations[0]?.issueId).toBe(blocker.id);
   });
 
+  it("reads only completion evidence across teams in the same workspace", async () => {
+    const { fake, source } = open(0);
+    const blocker = fake.addIssue({ teamId: TEAM, title: "Private title", stateId: state("completed") });
+    blocker.teamId = "outside";
+    expect(await source.getBlockerStates([blocker.id, "missing"])).toStrictEqual({
+      ok: true,
+      value: [{ id: blocker.id, identifier: blocker.identifier, completed: true }],
+    });
+    expect(fake.commands[0]?.input ?? "").not.toMatch(/"comments"|"title"|"description"|"relations"|"team"/);
+    fake.tamper = ({ answer }) => ({
+      answer: rewrite(answer, "https://linear.app/example/", "https://linear.app/else/"),
+    });
+    expect(await source.getBlockerStates([blocker.id])).toMatchObject({
+      ok: false,
+      error: { kind: "scope_violation" },
+    });
+  });
+
   it("the queue refuses malformed source IDs on tickets and their dependencies", async () => {
     const {
       fake,

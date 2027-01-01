@@ -1,7 +1,8 @@
 import { type TicketList, validateTicketList } from "@acharapakha/factory-contracts";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { assessCandidate, type LocalCandidateState, orderCandidates } from "@acharapakha/factory-domain/work";
-import type { WorkSource } from "@acharapakha/factory-ports/work-source";
+import type { QueueReader, WorkSource } from "@acharapakha/factory-ports/work-source";
+import { type ReadinessScope, verifyCandidate } from "./readiness.ts";
 
 type Ticket = TicketList["tickets"][number];
 /** By the tracker's number: 1 is the most urgent, and 0 is none. */
@@ -25,28 +26,41 @@ export async function readCandidates(reader: Pick<WorkSource, "listQueue">, auto
 export async function readQueue(
   reader: Pick<WorkSource, "listQueue">,
   labelRefusal?: (labels: readonly string[] | undefined) => "c" | "d" | "-",
+  readiness?: { readonly reader: QueueReader; readonly project: ReadinessScope },
 ) {
   const read = await readCandidates(reader, false);
   if (!read.ok) return read;
   const { ordered, ids, complete, backlog } = read.value;
-  const list = {
-    tickets: ordered.map((ticket) => {
-      const { key, title, url, state, priority, createdAtMs } = ticket;
-      const { ready, dependsOn } = assessCandidate(ticket);
-      return {
-        key,
-        title: title.length > 500 ? `${title.slice(0, 499).toWellFormed()}…` : title,
-        url,
-        state,
-        priority,
-        createdAt: Math.abs(createdAtMs) <= 8_640_000_000_000_000 ? new Date(createdAtMs).toISOString() : undefined,
-        ready,
-        dependsOn,
-      };
-    }),
-    complete,
-    backlog,
-  };
+  const tickets = [];
+  let verificationFailed = false;
+  for (const ticket of ordered) {
+    const { key, title, url, state, priority, createdAtMs } = ticket;
+    let { ready, dependsOn } = assessCandidate(ticket);
+    if (readiness && ready && state === "unstarted" && dependsOn.length) {
+      const checked = verificationFailed
+        ? undefined
+        : await verifyCandidate(readiness.reader, readiness.project, ticket);
+      if (!checked?.ok || checked.value.variant === "unconfirmed") {
+        ready = false;
+        if (checked && !checked.ok) verificationFailed = true;
+        const waiting = checked?.ok && checked.value.variant === "unconfirmed" ? checked.value.waiting : [];
+        dependsOn = dependsOn.map((dep) =>
+          !waiting.length || waiting.includes(dep.key) ? { ...dep, state: "unknown" } : dep,
+        );
+      }
+    }
+    tickets.push({
+      key,
+      title: title.length > 500 ? `${title.slice(0, 499).toWellFormed()}…` : title,
+      url,
+      state,
+      priority,
+      createdAt: Math.abs(createdAtMs) <= 8_640_000_000_000_000 ? new Date(createdAtMs).toISOString() : undefined,
+      ready,
+      dependsOn,
+    });
+  }
+  const list = { tickets, complete, backlog };
   if (!validateTicketList(list)) return err("malformed_payload");
   const refusals =
     labelRefusal && ordered.map(({ labels, state }) => (state === "unstarted" ? labelRefusal(labels) : "-")).join("");
