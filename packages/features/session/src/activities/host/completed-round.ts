@@ -37,7 +37,7 @@ export function completedRounds(
   const file = join(host.root, `round-${hash(JSON.stringify([projectId, itemId, role, assignmentId])).slice(7)}.json`);
   const pins = {
     ...parts,
-    setup_changed: hash(JSON.stringify([host.hostId, content.workspace?.repository, content.review?.focus])),
+    setup_changed: hash(JSON.stringify([host.hostId, content.workspace?.repository])),
   };
   async function retire(execution: TurnExecution, reason?: "quota" | "too_long") {
     await replace(file, JSON.stringify({ runId, sequence: execution.logicalTurn.logicalTurnSeq, reason }));
@@ -141,7 +141,6 @@ const lists = new Set([
   "omittedReviews",
   "owner",
   "programs",
-  "remarks",
   "reviews",
 ]);
 
@@ -175,16 +174,32 @@ export function roundText(text: string, before: readonly string[], deliveries: r
         // Locally composed objectives can use another format.
       }
     }
-    if (frame.includes("untrusted") || frame.startsWith("The owner adds the following remarks,")) {
+    // These parts describe this batch, so identical words can still be a new input.
+    if (
+      frame.startsWith("The owner adds the following remarks,") ||
+      frame.startsWith("Correct the change that failed the check.")
+    )
+      return [part];
+    if (
+      frame.includes("untrusted") ||
+      frame.startsWith("The owner of this work read your finished change and sent it back.") ||
+      frame.startsWith("The following JSON quotes the owner's decisions on this ticket,")
+    ) {
       try {
         const value = JSON.parse(part.slice(newline + 1));
         if (value && typeof value === "object" && !Array.isArray(value)) {
           const entries = Object.entries(value);
           if (entries.length && entries.every(([name, list]) => lists.has(name) && Array.isArray(list))) {
-            const updated = entries.map(
-              ([name, list]) =>
-                [name, (list as unknown[]).filter((entry) => remember(hash(JSON.stringify([name, entry]))))] as const,
-            );
+            const updated = entries.map(([name, list]) => {
+              const counts = new Map<string, number>();
+              const added = (list as unknown[]).filter((entry) => {
+                const key = hash(JSON.stringify([name, entry]));
+                const occurrence = (counts.get(key) ?? 0) + 1;
+                counts.set(key, occurrence);
+                return remember(occurrence === 1 ? key : hash(JSON.stringify([key, occurrence])));
+              });
+              return [name, added] as const;
+            });
             return updated.some(([, list]) => list.length)
               ? [`${frame}\n${JSON.stringify(Object.fromEntries(updated))}`]
               : [];
