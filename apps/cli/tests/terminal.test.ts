@@ -706,8 +706,10 @@ describe("terminal", () => {
   it("talk names the run that received a remark and says which one waits", async () => {
     const { run } = await setup("asks");
     const { stdout } = await run("talk", "item-2");
-    expect(stdout).toContain('You  "Keep it"  Received by run-0\n');
-    expect(stdout).toContain('You  "Keep it"  Waiting for the next writer turn\n');
+    expect(stdout).toContain('You  "Keep it"  Reached the agent on run run-0.\n');
+    expect(stdout).toContain(
+      'You  "Keep it"  Waiting for the next writer turn. The writer has yet to confirm receipt.\n',
+    );
   });
 
   // A numbered answer is meaningful only beside the quoted labels and the exact question revision.
