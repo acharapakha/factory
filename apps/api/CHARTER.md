@@ -559,7 +559,7 @@ For Linear, projects share one workspace lookup per plugin login through the tic
 The project list returns known team names immediately, including stale names, and schedules a shared background lookup for missing names or names at least an hour old.
 The API waits thirty seconds before retrying a failed lookup and retains the last known names.
 It scans names before saving them in private files under `FACTORY_DATA_ROOT/team-names` and again before returning them to the caller.
-Background lookups have a deadline of twenty-four seconds for Linear and five seconds for other trackers, and shutdown cancels reads that accept cancellation.
+Background lookups have a deadline of twenty-four seconds for every tracker, and shutdown cancels reads that accept cancellation.
 A change reads the project's file first and asks only its existing tracker to resolve supplied names or keys.
 Supplied IDs go directly into the draft and the new setup checks the tracker with that allowlist.
 A team must belong to the project's existing tracker instance.

@@ -129,6 +129,24 @@ it("shares a slow Linear team read between projects and later lists", async () =
   }
 });
 
+it("shows a slow own tracker's team name on a later read", async () => {
+  const replied = Promise.withResolvers<void>();
+  const tracker: TrackerEntry = {
+    ...entry(own, "Vikunja", undefined),
+    async readTeams() {
+      await Bun.sleep(5500);
+      replied.resolve();
+      return [own.team];
+    },
+  };
+  const read = projectTeamNames();
+  const list = () => read([tracker], own.settings, own.settings.allowedTeamIds, async () => true);
+
+  expect(await Promise.race([list(), Bun.sleep(500).then(() => "still waiting")])).toEqual([{ id: own.team.id }]);
+  await replied.promise;
+  expect(await namedTeams(list)).toEqual([{ id: own.team.id, name: own.team.name }]);
+});
+
 it("loads saved names on the first read after restart and keeps them when refresh fails", async () => {
   const data = await mkdtemp(join(await realpath(tmpdir()), "factory-team-names-"));
   const clean = async () => true;

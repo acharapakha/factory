@@ -11,6 +11,7 @@ import { type TrackerEntry, trackerNamed } from "./trackers.ts";
 
 const FRESH_MS = 60 * 60 * 1000;
 const RETRY_MS = 30_000;
+const LOOKUP_MS = 24_000;
 const FILE_LIMIT = 256 * 1024;
 
 type Name = { name: string; checkedAt: number };
@@ -106,8 +107,7 @@ async function lookupNames(
   };
 
   try {
-    const waitMs = entry.id === "connector-linear" ? 24_000 : 5_000;
-    await Promise.race([read(), pause(waitMs, undefined, { signal, ref: false })]);
+    await Promise.race([read(), pause(LOOKUP_MS, undefined, { signal, ref: false })]);
     return names;
   } catch {
     return new Map<string, string>();
