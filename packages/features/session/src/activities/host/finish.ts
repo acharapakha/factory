@@ -170,33 +170,27 @@ async function scanHelperReport({ output }: Prepared, lastMessage: string, requi
 }
 
 /**
- * The object that a reviewer ended with. Only its last message counts, and only progress lines may stand in front of the
- * object. The message is joined first, because a block can end inside a line or inside the object. A progress line after
- * an object says that the work went on, so that object was a draft. A block that begins with a progress line inside the
- * object makes it unreadable: cutting it out would guess what the reviewer wrote.
+ * The answer that a reviewer ended with. Only its last message counts, and that has to be the answer and nothing else.
+ * Nothing is cut out of it: a progress line before, after or inside the object makes it unreadable. The blocks of the
+ * message are joined, and JSON could hide such a line in a text, so each block is looked at for one at its start.
  */
 function lastAnswer({ content }: Prepared, said: Events["said"]) {
   const last = said.findLast(({ text }) => text.trim());
   if (!last) return undefined;
   const blocks = last.message === undefined ? [last] : said.filter(({ message }) => message === last.message);
   const whole = blocks.map(({ text }) => text).join("");
-  const start = whole.indexOf("{");
-  if (start < 0) return undefined;
-  // A block may end without a line end, so the next progress line or the object can follow directly.
-  const lines = whole.slice(0, start).split(/\n|(?=Progress: )/);
-  if (!lines.every((line) => !line.trim() || progressLine(line.trim()))) return undefined;
   let at = 0;
   for (const { text } of blocks) {
     // The line can go on in the next block, so it is looked for in the joined text.
-    const line = at > start && /^\s*(Progress: .*?\| \d+ min)/.exec(whole.slice(at))?.[1];
+    const line = /^\s*(Progress: .*?\| \d+ min)/.exec(whole.slice(at))?.[1];
     if (line && progressLine(line)) return undefined;
     at += text.length;
   }
-  return verifyReviewAnswer(content, lastObject(whole.slice(start)));
+  return verifyReviewAnswer(content, lastObject(whole));
 }
 
 const REVIEW_AGAIN =
-  "The factory could not read the answer of your review. Review the same commit once more. You can use what you already checked. End with a message that holds exactly one JSON object in the required form and nothing else.";
+  "The factory could not read the answer of your review. Review the same commit once more. You can use what you already checked. End with a message that holds exactly one JSON object in the required form and nothing else. Write no progress line after your last tool call.";
 
 async function keepAnswer(host: SessionHostOptions, { output }: Prepared, answer: ReturnType<typeof lastAnswer>) {
   if (!answer) {
@@ -362,6 +356,8 @@ export async function finish(
   extra: AbortSignal,
   /** Gives the turn to the writer once more, with this added to its objective. Nothing comes back if that failed. */
   again: (note: string) => Promise<Events | undefined>,
+  /** Whether the spending limit allows one more go after what this turn has used. */
+  allowance: () => ReturnType<SessionHostOptions["allowance"]>,
   /** Ends the turn. */
   signal: AbortSignal,
 ) {
@@ -545,7 +541,16 @@ export async function finish(
   }
   let answer = content.review && lastAnswer(p, first.said);
   // Only this review is asked for again, once, on the same commit. After that its approval says that it is missing.
-  if (content.review && now.final && !answer) {
+  // The turn was admitted for one go, so the spending limit has to allow the second one too.
+  const allowed = content.review && now.final && !answer ? await allowance() : undefined;
+  if (allowed && allowed !== "allow")
+    host.report(
+      "review_not_repeated",
+      allowed === "spend_limit"
+        ? "The review gave no valid answer. It was not repeated because the spending limit is reached. Read the change yourself or raise the limit"
+        : "The review gave no valid answer. It was not repeated because the factory could not check the spending limit. Read the change yourself",
+    );
+  if (allowed === "allow") {
     host.report("review_asked_again");
     const second = await again(REVIEW_AGAIN);
     quota = second?.quota ?? quota;

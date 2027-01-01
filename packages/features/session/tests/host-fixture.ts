@@ -340,6 +340,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
     }),
     facts: async () => ({ stagedRequests: [], failureObservations: [] }),
     used: async () => true,
+    allowance: async () => "allow",
     policy: async () => ({
       branch: "task",
       labels: { sensitive: false, sSources: [], untrusted: true, uSources: ["run"] },

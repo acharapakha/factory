@@ -4,6 +4,7 @@ import type { SettingsValues } from "@acharapakha/factory-contracts";
 import { decideTurnSpend } from "@acharapakha/factory-domain/usage";
 import {
   abandonTurn,
+  readTurnAllowance,
   recordSnapshot,
   recordTurnAdmission,
   recordTurnUsage,
@@ -66,6 +67,13 @@ async function turn(
     replace,
     snapshot,
     admit: () => recordTurnAdmission(context, request, decide),
+    allowance: (newInputTokens?: number) =>
+      readTurnAllowance(
+        context,
+        request,
+        newInputTokens === undefined ? null : { newInputTokens, cachedInputTokens: 2, outputTokens: 1 },
+        decide,
+      ),
     report: (newInputTokens: number, cacheWriteTokens?: number) =>
       recordTurnUsage(context, {
         runId: fence.runId,
@@ -121,6 +129,28 @@ describe("meter", () => {
     if ((await review.admit()).decision !== "spend_limit") expect.unreachable();
     const restart = await turn(project, "restart", tokens(1), model, "two");
     if ((await restart.admit()).decision !== "allow") expect.unreachable();
+  });
+
+  // Why: a review can be repeated inside its turn, and storage gets the usage of that turn only at its end.
+  it("a live turn may go on only while its own usage and that of the item stay under the limit", async () => {
+    const project = await openProject();
+    const prior = await turn(project, "prior", tokens(20));
+    if ((await prior.admit()).decision !== "allow") expect.unreachable();
+    await prior.report(7); // Ten tokens with the cached input and the output.
+    const review = await turn(project, "review", tokens(20));
+    if ((await review.admit()).decision !== "allow") expect.unreachable();
+    expect(await review.allowance(6)).toBe("allow");
+    expect(await review.allowance(7)).toBe("spend_limit");
+    expect(await review.allowance()).toBe("spend_unknown");
+    // The question stores nothing, so the turn can still report its whole usage.
+    await review.report(1);
+    const sibling = await turn(project, "sibling", tokens(30));
+    if ((await sibling.admit()).decision !== "allow") expect.unreachable();
+    expect(await review.allowance(1)).toBe("spend_unknown");
+    await review.replace();
+    await expect(review.allowance(1)).rejects.toMatchObject({ code: "attempt_superseded" });
+    const free = await turn(project, "free", { variant: "off" }, model, "two");
+    expect(await free.allowance()).toBe("allow");
   });
 
   // A provider switch starts another run on the same assignment. It cannot reset the item's spending.

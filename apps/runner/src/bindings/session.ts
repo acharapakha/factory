@@ -381,6 +381,7 @@ export async function openSessionHost(
     ...observe({ url: live.url, key, projectId }, opening, dependencies.observer ?? startObserver),
     ...tracing?.(key, accountEmails),
     used: answers.used,
+    allowance: answers.allowance,
     split: answers.split,
     roundScope: answers.roundScope,
     async facts(execution) {

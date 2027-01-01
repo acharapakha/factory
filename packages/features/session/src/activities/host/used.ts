@@ -314,6 +314,8 @@ export function attemptUsage(
       else await discard();
       reported = true;
     },
+    /** What the turn used so far, unless an invocation gave no usable numbers. */
+    known: () => (reported ? total : undefined),
     publish() {
       if (reported && total) published = send(file, total, checkpointed);
     },

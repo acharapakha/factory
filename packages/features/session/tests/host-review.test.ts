@@ -341,16 +341,10 @@ describe("host review", () => {
   const text = JSON.stringify(asks);
   for (const [name, ...last] of [
     ["a progress message", progress, text],
-    ["a progress line in the same message", `${progress}\n\n${text}`],
+
     ["other words in a message of their own", "I have read every file.", text],
     ["an earlier answer", JSON.stringify(approve), text],
     ["a progress message, and the answer comes in pieces", progress, ...blocks(text.slice(0, 30), text.slice(30))],
-    ["a progress line in a block of the same message", ...blocks(progress, text)],
-    [
-      "a progress line in two blocks of the same message",
-      ...blocks("Progress: checking", " tests | 95% | 1 min\n", text),
-    ],
-    ["two progress lines without line ends", ...blocks(progress, progress, text)],
   ] as [string, ...Said[]][])
     it(`an answer is read with ${name} in front of it`, async () => {
       const f = reviewing(...last);
@@ -390,6 +384,58 @@ describe("host review", () => {
     expect(f.errors).not.toContain("review_unanswered");
   });
 
+  // Why: the turn was admitted for one go, and a second one that nobody allowed is money the owner didn't release.
+  const counts = { inputTokens: 90, cachedTokens: 30, cacheWriteTokens: 10, outputTokens: 5 };
+  const used = { newInputTokens: 60, cacheWriteTokens: 10, cachedInputTokens: 30, outputTokens: 5 };
+  for (const [name, decision, reported] of [
+    ["at the spending limit", "spend_limit", true],
+    ["with unknown usage", "spend_unknown", false],
+    ["when nobody answers about the limit", undefined, true],
+    ["under the limit", "allow", true],
+  ] as const)
+    it(`an unreadable review ${name} is ${decision === "allow" ? "" : "not "}repeated`, async () => {
+      const f = reviewing("APPROVED");
+      const first = f.state.turn;
+      const second = reviewing(text).state.turn;
+      if (!first || !second) expect.unreachable();
+      f.state.turn = async function* (input) {
+        for await (const event of f.inputs.length === 1 ? first(input) : second(input)) {
+          if (event.type === "turn.completed" && reported) yield { type: "usage", quality: "exact", ...counts };
+          yield event;
+        }
+      };
+      const asked: unknown[] = [];
+      f.options.allowance = async (question) => {
+        // The first go has ended and is counted, and the second has not begun.
+        expect(f.inputs).toHaveLength(1);
+        asked.push(question.used);
+        if (!decision) throw new Error("no_live_answer");
+        return decision;
+      };
+      const a = await f.open();
+      await a.ready();
+      expect((await a.run(execution)).variant).toBe("completed");
+      const { runId, generation } = execution.fence;
+      const turn = execution.logicalTurn.logicalTurnSeq;
+      expect(asked).toStrictEqual([reported ? { runId, generation, turn, ...used } : undefined]);
+      const repeated = decision === "allow";
+      expect(f.inputs).toHaveLength(repeated ? 2 : 1);
+      expect(f.kept.map((kept) => JSON.parse(kept))).toStrictEqual(repeated ? [asks] : []);
+      expect(f.errors.includes("review_unanswered")).toBe(!repeated);
+      expect(f.errors.includes("review_not_repeated")).toBe(!repeated);
+      if (!repeated)
+        expect(f.advice.join()).toContain(decision === "spend_limit" ? "limit is reached" : "could not check the");
+    });
+
+  it("a readable review asks nobody about the spending limit", async () => {
+    const f = reviewing(text);
+    f.options.allowance = async () => expect.unreachable();
+    const a = await f.open();
+    await a.ready();
+    expect((await a.run(execution)).variant).toBe("completed");
+    expect(f.kept).toHaveLength(1);
+  });
+
   // Why: a draft is no answer, and joining or splitting messages would make an approval that nobody gave.
   const draft = JSON.stringify(approve);
   const [before = "", after = ""] = text.split("way?");
@@ -399,6 +445,8 @@ describe("host review", () => {
     ["words before a draft in the same message", ...blocks("The review is incomplete.", draft)],
     ["words after an answer in a message of their own", draft, "I still have to check the tests."],
     ["a draft with a progress message after it", draft, progress],
+    ["an answer with a progress line in the same message", `${progress}\n\n${text}`],
+    ["an answer with a progress line in a block of the same message", ...blocks(progress, text)],
     [
       "a decision that a progress block cuts in two",
       ...blocks(...draft.replace("approve", "app#rove").split("#")).toSpliced(1, 0, ...blocks(progress)),

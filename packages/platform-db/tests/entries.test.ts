@@ -123,6 +123,7 @@ describe("entries", () => {
       "readTogether",
       "readTrackerVersion",
       "readTurn",
+      "readTurnAllowance",
       "readTurnOrigin",
       "readTurnSeal",
       "readTurnSources",

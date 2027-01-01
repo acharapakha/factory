@@ -112,6 +112,13 @@ export function areSplitParts(value: unknown): value is SplitPart[] {
   );
 }
 
+/** `used` is left out if the program gave no usable numbers. */
+interface AllowanceQuestion {
+  readonly execution: TurnExecution;
+  readonly used?: TurnUsed;
+}
+type Allowance = "allow" | "spend_limit" | "spend_unknown";
+
 interface RoundSplit {
   readonly execution: TurnExecution;
   readonly round: number;
@@ -146,6 +153,8 @@ export interface HostQuestions {
   turn(execution: TurnExecution): Promise<TurnExecution>;
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[] | { question: RequestIdentity }>;
+  /** Whether the live turn may start its program once more after it used this much. */
+  allowance?(question: AllowanceQuestion): Promise<Allowance>;
   split?(question: RoundSplit): Promise<boolean[]>;
   roundScope?(question: { execution: TurnExecution; decision?: string }): Promise<string | null>;
   /** The task text of the item's ticket as its tracker has it now, or null for work without a ticket. */
@@ -274,6 +283,8 @@ export const answers = {
     (isObject(value) && "question" in value && isIdentity(value.question)),
   ended: areRuns,
   open: (value: unknown): value is boolean => typeof value === "boolean",
+  allowance: (value: unknown): value is Allowance =>
+    value === "allow" || value === "spend_limit" || value === "spend_unknown",
   split: (value: unknown): value is boolean[] => isList(value) && value.every((part) => typeof part === "boolean"),
   roundScope: (value: unknown): value is string | null => value === null || isRoundScopeDecision(value),
   ticket: (value: unknown): value is CurrentTicket | null =>
@@ -316,6 +327,25 @@ export function ask(
     return isActivity(question) && matches(question.logicalTurn.projectId) ? host.activity?.(question) : undefined;
   if (name === "timing")
     return isTiming(question) && matches(question.logicalTurn.projectId) ? host.timing?.(question) : undefined;
+  if (name === "allowance") {
+    if (
+      !isObject(question) ||
+      !("execution" in question) ||
+      !validateTurnExecution(question.execution) ||
+      !matches(question.execution.logicalTurn.projectId)
+    )
+      return undefined;
+    const { execution } = question;
+    if (!("used" in question)) return Object.keys(question).length === 1 ? host.allowance?.({ execution }) : undefined;
+    const { used } = question;
+    return Object.keys(question).length === 2 &&
+      isUsage(used) &&
+      used.runId === execution.fence.runId &&
+      used.generation === execution.fence.generation &&
+      used.turn === execution.logicalTurn.logicalTurnSeq
+      ? host.allowance?.({ execution, used })
+      : undefined;
+  }
   if (name === "split")
     return isObject(question) &&
       Object.keys(question).length === 3 &&

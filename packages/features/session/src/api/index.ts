@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { type ActorRef, validateProjectId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { compile } from "@acharapakha/factory-domain/policy";
+import { decideTurnSpend, type ModelPrice } from "@acharapakha/factory-domain/usage";
 import {
   checkRunTokenBinding,
   hasOpenItems,
@@ -15,6 +16,7 @@ import {
   readRunSettings,
   readRunState,
   readSettingsLayer,
+  readTurnAllowance,
   readTurnOrigin,
   recordTurnTiming,
   recordTurnUsage,
@@ -71,6 +73,8 @@ export interface HostStoreOptions {
   readonly principal: ActorRef;
   /** The runner's project. A question about another one is refused. */
   readonly projectId: string;
+  /** The registered prices. Without them the store doesn't answer whether a turn may go on spending. */
+  readonly modelPrices?: readonly ModelPrice[];
   readonly split?: (
     context: ProjectContext,
     itemId: string,
@@ -90,6 +94,7 @@ export function hostStore({
   principal,
   projectId: served,
   checked,
+  modelPrices,
   split,
   roundScope,
   ticket,
@@ -139,6 +144,14 @@ export function hostStore({
       if (question) return { question };
       return staged.map(({ requestIdentity }) => requestIdentity);
     },
+    ...(modelPrices && {
+      async allowance({ execution: { logicalTurn, fence }, used }) {
+        const context = await scopeOf(logicalTurn.projectId);
+        return readTurnAllowance(context, { logicalTurn, fence }, used ?? null, (proposal, spent) =>
+          decideTurnSpend(proposal, spent, modelPrices),
+        );
+      },
+    }),
     ...(checked && {
       async checked(question) {
         await scopeOf(question.projectId);

@@ -72,6 +72,7 @@ export function liveAnswers(options: {
     output: (question) => call("output", question, answers.accepted),
     activity: (question) => call("activity", question, answers.accepted),
     timing: (question) => call("timing", question, answers.accepted),
+    allowance: (question) => call("allowance", question, answers.allowance),
     split: (question) => call("split", question, answers.split),
     roundScope: (question) => call("roundScope", question, answers.roundScope),
     ticket: (question) => call("ticket", question, answers.ticket),
