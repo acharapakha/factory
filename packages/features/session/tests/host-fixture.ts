@@ -199,7 +199,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
           nativeSessionId,
           project: scope.projectId,
           assignment: scope.assignmentId,
-          promptDigest: hash("prompt"),
+          promptDigest: hash(specs.at(-1)?.prompt ?? ""),
           ...pins,
         }),
         pins: async () => {

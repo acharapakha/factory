@@ -198,7 +198,13 @@ describe("runtime", () => {
     const next = await read((await runtime.restore(ref, spec)).turn(input));
     expect(next[0]).toMatchObject({ type: "session.started", nativeSessionId: ID });
     expect(next.at(-1)).toMatchObject({ type: "turn.completed" });
-    await expect(runtime.restore(ref, { ...spec, prompt: "New rules" })).rejects.toMatchObject(
+    const updated = { ...spec, prompt: "New rules" };
+    await expect(runtime.restore(ref, updated)).rejects.toMatchObject(refusal("session_changed"));
+    expect((await read((await runtime.restore(ref, updated, true)).turn(input)))[0]).toMatchObject({
+      type: "session.started",
+      nativeSessionId: ref.nativeSessionId,
+    });
+    await expect(runtime.restore({ ...ref, cliVersion: "1.0.0" }, updated, true)).rejects.toMatchObject(
       refusal("session_changed"),
     );
   });

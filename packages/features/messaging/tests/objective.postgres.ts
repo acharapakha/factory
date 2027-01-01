@@ -462,7 +462,8 @@ describe("objective", () => {
   it("a turn gets the stored ticket text, still untrusted, and a retry gets the same content", async () => {
     const s = await setup();
     const run = await startRun(s, "one");
-    await s.save("ticket_objective", run, "Fix the login page", untrusted("tracker"));
+    const ticket = "Fix the login page";
+    await s.save("ticket_objective", run, ticket, untrusted("tracker"));
     const { logicalTurn, fence } = run;
     expect(await s.activities["messaging.scanMailbox.v1"]({ variant: "turn_start", logicalTurn, fence })).toStrictEqual(
       {
@@ -472,7 +473,11 @@ describe("objective", () => {
       },
     );
     const first = await present(s, run);
-    expect(first.content).toStrictEqual({ objective: "Fix the login page", messages: [] });
+    expect(first.content).toStrictEqual({
+      objective: ticket,
+      messages: [],
+      ticketDigest: digest(["stored", ticket]),
+    });
     expect(await s.received(run.runId)).toStrictEqual(["tracker"]);
     await s.save("ticket_objective", run, "Something else", untrusted("tracker"));
     expect(await present(s, run)).toStrictEqual(first);

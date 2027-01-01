@@ -4,12 +4,14 @@ title: TurnContent
 $comment: "lifecycle: draft."
 description: >-
   Text approved for presentation, pinned by TurnExecution.turnContentDigest. Messages correspond
-  to deliveryIds in order. An objective-only turn has an empty list.
+  to deliveryIds in order. An objective-only turn has an empty list. When present, ticketDigest identifies
+  the ticket request independently of comments and added assignment context.
 type: object
 additionalProperties: false
 required: [objective, messages]
 properties:
   objective: { type: string, minLength: 1 }
+  ticketDigest: { $ref: "urn:factory:common:Digest:1" }
   messages:
     type: array
     items:

@@ -103,7 +103,7 @@ export function agyRuntime(options: AgyRuntimeOptions, host?: AgyHost): AgyRunti
     return ref;
   };
 
-  const prepare = async (given: SessionSpec<AgyValues>, ref?: AgySessionRef) => {
+  const prepare = async (given: SessionSpec<AgyValues>, ref?: AgySessionRef, updatePrompt?: true) => {
     // The caller keeps its object, so the turn works on a copy.
     const spec = structuredClone(given);
     if (spec.profile.model !== profile.model || spec.profile.effort !== profile.effort)
@@ -125,7 +125,9 @@ export function agyRuntime(options: AgyRuntimeOptions, host?: AgyHost): AgyRunti
     };
     if (
       ref !== undefined &&
-      !(Object.keys(binding) as (keyof typeof binding)[]).every((key) => ref[key] === binding[key])
+      !(Object.keys(binding) as (keyof typeof binding)[]).every(
+        (key) => (updatePrompt && key === "promptDigest") || ref[key] === binding[key],
+      )
     )
       throw new HostProblem("fatal", "session_changed");
     return faults.handle(
@@ -185,10 +187,10 @@ export function agyRuntime(options: AgyRuntimeOptions, host?: AgyHost): AgyRunti
     },
     readUsage: (checkpoint) => readAgyUsage(host?.home ?? userHome(), checkpoint),
     start: (spec) => faults.outward(() => prepare(spec)),
-    restore: (ref, spec) =>
+    restore: (ref, spec, updatePrompt) =>
       faults.outward(() => {
         if (!isConversationId(ref.nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");
-        return prepare(spec, ref);
+        return prepare(spec, ref, updatePrompt);
       }),
     resume: (ref, spec) =>
       faults.outward(() => {

@@ -203,13 +203,14 @@ export function codexRuntime(options: CodexRuntimeOptions, host: CodexHost = {})
           throw new HostProblem("fatal", "session_changed");
         return prepare(thread, spec, program);
       }),
-    restore: (ref, spec) =>
+    restore: (ref, spec, updatePrompt) =>
       faults.outward(async () => {
         const { nativeSessionId, usage, ...binding } = ref;
         if (!isThreadId(nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");
         const program = await readProgram();
         const { nativeSessionId: _, ...current } = refOf(nativeSessionId, spec, program);
-        if (!isDeepStrictEqual(binding, current)) throw new HostProblem("fatal", "session_changed");
+        if (!isDeepStrictEqual(updatePrompt ? { ...binding, promptDigest: current.promptDigest } : binding, current))
+          throw new HostProblem("fatal", "session_changed");
         return prepare({ id: nativeSessionId, used: { ...usage } }, spec, program);
       }),
     pollQuota: (account) =>

@@ -1,9 +1,16 @@
 import { randomUUID } from "node:crypto";
 import fs, { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { type AssemblyReceipt, type RunId, validateRunId } from "@acharapakha/factory-contracts";
+import {
+  type AssemblyReceipt,
+  type LaunchContent,
+  type RunId,
+  validateDigest,
+  validateRunId,
+} from "@acharapakha/factory-contracts";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { MAX_RUNS } from "../../questions.ts";
-import type { LaunchBinding, Resume, SessionHostOptions } from "./bindings.ts";
+import type { LaunchBinding, NpmRegistry, Resume, SandboxHosts, SessionHostOptions } from "./bindings.ts";
 import { hash, read, replace, requireHost } from "./private.ts";
 
 type Usage = NonNullable<Resume["usage"]>;
@@ -22,10 +29,23 @@ function isCounters(value: unknown): value is Usage {
   );
 }
 
+const bindingReasons = [
+  "permissions_changed",
+  "account_changed",
+  "tools_changed",
+  "program_changed",
+  "setup_changed",
+] as const;
+type BindingParts = Record<(typeof bindingReasons)[number], string>;
+
 interface Conversation {
   generation: number;
   binding: string;
   objective: string;
+  ticketDigest?: string | undefined;
+  bindingParts?: BindingParts;
+  objections?: string | undefined;
+  skillsDigest?: string | undefined;
   yieldedForRemark?: true;
   ref: Resume;
   directory?: string;
@@ -76,6 +96,68 @@ export function conversationBinding(host: SessionHostOptions, binding: LaunchBin
   );
 }
 
+export function conversationParts(
+  host: SessionHostOptions,
+  binding: LaunchBinding,
+  account: string,
+  content: LaunchContent,
+  source: { hosts: SandboxHosts; npmRegistry?: NpmRegistry | undefined },
+  workspaceTools: readonly string[],
+): BindingParts {
+  const { projectId, assignmentId, runId, provider, authorityCeilingRef } = binding.receipt;
+  const { rules: _rules, objections: _objections, skills, workspace, ...setup } = content;
+  const { objection: _objection, ...earlier } = workspace?.earlier ?? {};
+  return {
+    permissions_changed: hash(
+      JSON.stringify([
+        authorityCeilingRef,
+        source.hosts === "any" ? "any" : [...source.hosts].sort(),
+        source.npmRegistry?.url,
+        source.npmRegistry?.privateNetwork,
+        !!host.machine,
+      ]),
+    ),
+    account_changed: hash(JSON.stringify([provider, account, host.accountKind, [...host.accountEmails].sort()])),
+    tools_changed: hash(JSON.stringify([[...binding.factoryTools].sort(), [...workspaceTools].sort()])),
+    program_changed: hash(
+      JSON.stringify([
+        binding.profileId,
+        binding.adapterVersion,
+        binding.cliVersion,
+        binding.cliDigest,
+        binding.configDigest,
+        content.model,
+        content.effort,
+        content.sandboxImageDigest,
+        host.image,
+      ]),
+    ),
+    setup_changed: digest(
+      JSON.parse(
+        JSON.stringify([
+          host.hostId,
+          projectId,
+          assignmentId,
+          runId,
+          { ...setup, skills: skills.map(({ skillId }) => skillId) },
+          workspace && { ...workspace, earlier: workspace.earlier && earlier },
+        ]),
+      ),
+    ),
+  };
+}
+
+export function changedBinding(saved: Conversation, legacy: string, parts: BindingParts) {
+  if (saved.bindingParts) return bindingReasons.find((reason) => saved.bindingParts?.[reason] !== parts[reason]);
+  if (saved.binding !== legacy) return "binding_changed";
+}
+
+export function sameTicket(saved: Conversation | undefined, objective: string, ticketDigest?: string) {
+  if (!saved) return false;
+  if (saved.ticketDigest && ticketDigest) return saved.ticketDigest === ticketDigest;
+  return saved.objective === objective;
+}
+
 export async function readConversation(host: SessionHostOptions, receipt: AssemblyReceipt) {
   try {
     const raw = await read(conversationFile(host, receipt.runId));
@@ -88,6 +170,11 @@ export async function readConversation(host: SessionHostOptions, receipt: Assemb
       saved.generation < receipt.generation &&
       typeof saved.binding === "string" &&
       typeof saved.objective === "string" &&
+      (saved.ticketDigest === undefined || validateDigest(saved.ticketDigest)) &&
+      (saved.objections === undefined || validateDigest(saved.objections)) &&
+      (saved.skillsDigest === undefined || validateDigest(saved.skillsDigest)) &&
+      (saved.bindingParts === undefined ||
+        (saved.bindingParts && bindingReasons.every((reason) => validateDigest(saved.bindingParts?.[reason])))) &&
       (saved.yieldedForRemark === undefined || saved.yieldedForRemark === true) &&
       (saved.directory === undefined || /^\d+:\d+$/.test(saved.directory)) &&
       ref &&

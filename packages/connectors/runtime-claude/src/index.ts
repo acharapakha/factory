@@ -195,12 +195,13 @@ export function claudeRuntime(options: ClaudeRuntimeOptions, host?: ClaudeHost):
       ),
     readUsage: readClaudeUsage,
     start: (spec) => faults.outward(() => prepare({ mode: "start", id: randomUUID() }, spec)),
-    restore: (ref, spec) =>
+    restore: (ref, spec, updatePrompt) =>
       faults.outward(async () => {
         if (!isSessionId(ref.nativeSessionId)) throw new HostProblem("fatal", "session_id_invalid");
         const program = await readProgram();
         const wanted = refOf(ref.nativeSessionId, spec, program);
-        if (!isDeepStrictEqual(ref, wanted)) throw new HostProblem("fatal", "session_changed");
+        const binding = updatePrompt ? { ...ref, promptDigest: wanted.promptDigest } : ref;
+        if (!isDeepStrictEqual(binding, wanted)) throw new HostProblem("fatal", "session_changed");
         return prepare({ mode: "resume", id: ref.nativeSessionId }, spec, program);
       }),
     resume: (ref, spec) =>

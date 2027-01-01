@@ -1,11 +1,13 @@
+import type { Digest } from "../common/Digest.ts";
 import type { Id } from "../common/Id.ts";
 import type { Labels } from "../common/Labels.ts";
 
 /**
- * Text approved for presentation, pinned by TurnExecution.turnContentDigest. Messages correspond to deliveryIds in order. An objective-only turn has an empty list.
+ * Text approved for presentation, pinned by TurnExecution.turnContentDigest. Messages correspond to deliveryIds in order. An objective-only turn has an empty list. When present, ticketDigest identifies the ticket request independently of comments and added assignment context.
  */
 export interface TurnContent {
   objective: string;
+  ticketDigest?: Digest;
   messages: {
     deliveryId: Id;
     body: string;
