@@ -38,9 +38,11 @@ export function differences(issue: WorkSourceIssue, wanted: Wanted): string[] {
   return Object.keys(same).filter((field) => same[field] === false);
 }
 
-/** The edges between two tickets. Any edge besides the wanted one conflicts with it. */
+/** Classify the edges between two tickets for a blocking write. */
 export function between(issue: Pick<WorkSourceIssue, "id" | "relations">, relatedIssueId: string) {
-  const all = issue.relations.filter((edge) => [edge.issueId, edge.relatedIssueId].includes(relatedIssueId));
+  const all = issue.relations.filter(
+    (edge) => edge.type !== "related" && [edge.issueId, edge.relatedIssueId].includes(relatedIssueId),
+  );
   const isWanted = (edge: (typeof all)[number]) =>
     edge.type === "blocks" && edge.issueId === issue.id && edge.relatedIssueId === relatedIssueId;
   return { wanted: all.find(isWanted), other: all.find((edge) => !isWanted(edge)) };

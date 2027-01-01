@@ -3,7 +3,12 @@ import { mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { linearAgentWorkSource } from "@acharapakha/factory-connectors/linear-agent";
-import type { QueueReader, WorkSource, WorkSourceRenderPayload } from "@acharapakha/factory-ports/work-source";
+import type {
+  QueueReader,
+  WorkSource,
+  WorkSourceRelation,
+  WorkSourceRenderPayload,
+} from "@acharapakha/factory-ports/work-source";
 import { teamPublisher } from "../src/bindings/project-source.ts";
 import { publishRoundSplit } from "../src/bindings/round-split.ts";
 
@@ -19,6 +24,7 @@ const parts = [
 function fixture(root: string, outcome: "reply lost" | "creation failed" = "creation failed") {
   const issues = new Map<string, string>();
   const edges = new Map<string, string>();
+  const related: WorkSourceRelation[] = [];
   const comments = new Map<string, string>();
   let failed = false;
   const dispatched: WorkSourceRenderPayload[] = [];
@@ -38,7 +44,9 @@ function fixture(root: string, outcome: "reply lost" | "creation failed" = "crea
           id,
           archived: false,
           sourceRevision: "new",
-          relations: [],
+          relations: related
+            .filter((edge) => edge.issueId === id || edge.relatedIssueId === id)
+            .map((edge) => ({ ...edge, direction: edge.issueId === id ? "forward" : "inverse" })),
           category: "backlog",
         })),
       };
@@ -114,6 +122,15 @@ function fixture(root: string, outcome: "reply lost" | "creation failed" = "crea
       expect(issues.has(fields.markerKey)).toBe(false);
       const issueId = fields.title === parts[0]?.title ? "issue-1" : "issue-2";
       issues.set(fields.markerKey, issueId);
+      if (fields.description.includes(`/issue/${parent.identifier})`)) {
+        related.push({
+          id: `${issueId}-related`,
+          issueId,
+          relatedIssueId: parent.id,
+          direction: "forward",
+          type: "related",
+        });
+      }
       if (shouldFail) throw new Error("reply lost");
       return {
         ok: true,
@@ -124,6 +141,7 @@ function fixture(root: string, outcome: "reply lost" | "creation failed" = "crea
   return {
     issues,
     edges,
+    related,
     dispatched,
     comments,
     publish: () =>
@@ -154,14 +172,21 @@ it("creates linked backlog tickets and identifies an unconfirmed follow-up", asy
   }
 });
 
-it("confirms a lost creation reply by finding the issue without creating it again", async () => {
+it("confirms split order with automatic related links and a lost creation reply", async () => {
   const root = await mkdtemp(join(tmpdir(), "round-split-"));
   try {
-    const { dispatched, edges, issues, publish } = fixture(root, "reply lost");
+    const { dispatched, edges, issues, related, publish } = fixture(root, "reply lost");
     expect(await publish()).toEqual([true, true]);
     expect(await publish()).toEqual([true, true]);
     expect(dispatched).toHaveLength(2);
     expect(issues.size).toBe(2);
+    const relatedPairs = related
+      .toSorted((left, right) => left.issueId.localeCompare(right.issueId))
+      .map(({ issueId, relatedIssueId }) => [issueId, relatedIssueId]);
+    expect(relatedPairs).toEqual([
+      ["issue-1", parent.id],
+      ["issue-2", parent.id],
+    ]);
     expect(edges).toEqual(
       new Map([
         [parent.id, "issue-1"],

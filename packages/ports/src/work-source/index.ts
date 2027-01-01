@@ -742,6 +742,8 @@ export interface WorkSource {
     writeFailed?: (error: WorkSourceError) => void,
   ): Promise<WorkSourceResult<IssueStatus | undefined>>;
   createComment?(input: CreateCommentInput): Promise<WorkSourceResult<CommentMutationReceipt>>;
+  /** Establish the requested blocking direction even when the pair has an informational `related` link. */
   createBlockingRelation(input: CreateBlockingRelationInput): Promise<WorkSourceResult<RelationMutationReceipt>>;
+  /** A blocking relation probe ignores informational `related` links and reports opposing dependencies as conflicts. */
   probe?(query: WorkSourceProbeQuery): Promise<WorkSourceResult<WorkSourceProbeResult>>;
 }
