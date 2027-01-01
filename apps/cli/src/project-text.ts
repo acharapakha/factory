@@ -44,14 +44,19 @@ export function shownProject(
       : projectText({ ...shown, ...(found && { found }) }, closedBecause),
   ];
   if (row.settings) {
-    const { allowedTeamIds, workType } = row.settings;
+    const { allowedTeamIds, teams, workType } = row.settings;
+    const names = (ids: string[], choices: NonNullable<typeof teams>["current"] | undefined) => {
+      const byId = new Map(choices?.map(({ id, name }) => [id, name]));
+      return ids.map((id) => byId.get(id) ?? id);
+    };
     const source = (value: string) =>
       value === "file" ? "project file" : value === "change" ? "project change" : JSON.stringify(value);
     now.push(
-      `Teams: ${JSON.stringify(allowedTeamIds.current.value)} (${source(allowedTeamIds.current.source)}).`,
+      `Teams: ${JSON.stringify(names(allowedTeamIds.current.value, teams?.current))} (${source(allowedTeamIds.current.source)}).`,
       `Work type: ${JSON.stringify(workType.current.value)} (${source(workType.current.source)}).`,
     );
-    if (allowedTeamIds.next) now.push(`Teams after setup: ${JSON.stringify(allowedTeamIds.next)} (project file).`);
+    if (allowedTeamIds.next)
+      now.push(`Teams after setup: ${JSON.stringify(names(allowedTeamIds.next, teams?.next))} (project file).`);
     if (workType.next) now.push(`Work type after setup: ${JSON.stringify(workType.next)} (project file).`);
   }
   const { environment, environmentBuild, proposedDevcontainer: path } = row;

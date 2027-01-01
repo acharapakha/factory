@@ -1,3 +1,7 @@
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setImmediate as defer } from "node:timers/promises";
 import {
   findModels,
   loadOwnProviders,
@@ -42,7 +46,7 @@ export async function projectEditDefaults(env: Env) {
 const nameOf = (id: string) =>
   id.replace(/(^|[-_])([a-z])/g, (_, boundary, letter) => (boundary ? " " : "") + letter.toUpperCase());
 
-export function modelDiscovery(env: Env, find = findModels) {
+export function modelDiscovery(env: Env, find = findModels, stop?: AbortSignal) {
   const known = new Map<string, Choice[]>();
   let last: { until: number; choices: Discovery } | undefined;
   let reading: Promise<Discovery> | undefined;
@@ -50,9 +54,10 @@ export function modelDiscovery(env: Env, find = findModels) {
     const providers = [...PROVIDERS, ...(await loadOwnProviders(env.FACTORY_OWN_ROOT, console.error))];
     const problems = new Map<string, string>();
     const offeredByProvider = new Map<string, readonly PoolModel[]>();
+    const deadline = AbortSignal.timeout(20_000);
     const found = await find({
       env,
-      signal: AbortSignal.timeout(20_000),
+      signal: stop ? AbortSignal.any([deadline, stop]) : deadline,
       providers,
       report: () => {},
       unavailable: (id, reason, models) => {
@@ -99,8 +104,8 @@ export function modelDiscovery(env: Env, find = findModels) {
       providerProblems: Array.from(problems, ([provider, reason]) => ({ provider, reason })),
     };
   }
-  return () => {
-    if (last && last.until > Date.now()) return Promise.resolve(last.choices);
+  return (fresh = false) => {
+    if (!fresh && last && last.until > Date.now()) return Promise.resolve(last.choices);
     // The board polls projects even while discovery is still in progress.
     reading ??= discover()
       .then((choices) => {
@@ -111,6 +116,98 @@ export function modelDiscovery(env: Env, find = findModels) {
         reading = undefined;
       });
     return reading;
+  };
+}
+
+const maxDiscoveryAge = 60 * 60 * 1_000;
+const providerChangeInterval = 30_000;
+
+function fileStamp(path: string | undefined) {
+  if (!path) return;
+  try {
+    const stat = statSync(path, { bigint: true });
+    return `${path}:${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}`;
+  } catch {
+    return;
+  }
+}
+
+/** Observe local login storage without opening credentials or starting the provider. */
+function providerInputs(env: Env) {
+  const home = env.HOME || homedir();
+  const claude = env.CLAUDE_CONFIG_DIR || join(home, ".claude");
+  const codex = env.CODEX_HOME || join(home, ".codex");
+  const gemini = join(home, ".gemini");
+  const programs = PROVIDERS.map((provider) => {
+    try {
+      return fileStamp(provider.find(env));
+    } catch {
+      return undefined;
+    }
+  });
+  return JSON.stringify([
+    ...programs,
+    ...[
+      join(claude, ".credentials.json"),
+      join(home, ".claude.json"),
+      join(claude, ".claude.json"),
+      join(codex, "auth.json"),
+      join(codex, "config.toml"),
+      join(home, "Library", "Keychains", "login.keychain-db"),
+      join(gemini, "oauth_creds.json"),
+      join(gemini, "google_accounts.json"),
+      join(gemini, "antigravity-cli"),
+    ].map(fileStamp),
+  ]);
+}
+
+/** One snapshot and one lookup for the installation. Reads only schedule the lookup. */
+export function backgroundModelDiscovery(
+  env: Env,
+  stop: AbortSignal,
+  discover = modelDiscovery(env, findModels, stop),
+) {
+  let snapshot: Discovery | undefined;
+  let checked = 0;
+  let retryAfter = 0;
+  let reading = false;
+  let changed = false;
+  let previous: string | undefined;
+  function refresh() {
+    if (stop.aborted || reading || Date.now() < retryAfter) return;
+    reading = true;
+    changed = false;
+    void defer()
+      .then(async () => {
+        if (stop.aborted) return;
+        previous ??= providerInputs(env);
+        const choices = await discover(true);
+        if (stop.aborted) return;
+        checked = Date.now();
+        snapshot = { ...choices, checkedAt: new Date(checked).toISOString() };
+      })
+      .catch(() => {
+        retryAfter = Date.now() + providerChangeInterval;
+        changed = true;
+      })
+      .finally(() => {
+        reading = false;
+        if (changed) refresh();
+      });
+  }
+  refresh();
+  if (!stop.aborted) {
+    const timer = setInterval(() => {
+      const current = providerInputs(env);
+      if (previous !== undefined && current !== previous) changed = true;
+      previous = current;
+      if (changed) refresh();
+    }, providerChangeInterval).unref();
+    stop.addEventListener("abort", () => clearInterval(timer), { once: true });
+  }
+  return () => {
+    if (!snapshot || Date.now() - checked >= maxDiscoveryAge) refresh();
+    return snapshot;
   };
 }
 
@@ -174,14 +271,24 @@ export function projectModelChoices(project: Project, discovery: Discovery, inst
       : machinePool
         ? "The model and effort in the project file have no effect while the machine pool is in use."
         : undefined);
-  return { models, providerProblems: discovery.providerProblems, ...(legacyNotice && { legacyNotice }) };
+  return {
+    models,
+    providerProblems: discovery.providerProblems,
+    ...(discovery.checkedAt && { checkedAt: discovery.checkedAt }),
+    ...(legacyNotice && { legacyNotice }),
+  };
 }
 
-export function readProjectModelChoices(env: Env, discover = modelDiscovery(env)) {
+export function readProjectModelChoices(
+  env: Env,
+  discover: () => Discovery | undefined | Promise<Discovery> = modelDiscovery(env),
+) {
   return async (text: string, projectId: string, installed?: Installed): Promise<Choices | undefined> => {
+    const discovery = await discover();
+    if (!discovery) return;
     const parsed = parseProjectFile(text, await projectEditDefaults(env));
     if (parsed.ok && parsed.value.projectId === projectId)
-      return projectModelChoices(parsed.value, await discover(), installed);
+      return projectModelChoices(parsed.value, discovery, installed);
   };
 }
 

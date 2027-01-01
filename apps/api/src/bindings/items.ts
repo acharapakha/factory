@@ -26,7 +26,7 @@ import { openVersions } from "./new-version.ts";
 import { ownBindings } from "./own.ts";
 import { planTickets } from "./plan-tickets.ts";
 import { programReach } from "./program-reach.ts";
-import { readProjectModelChoices } from "./project-models.ts";
+import { backgroundModelDiscovery, readProjectModelChoices } from "./project-models.ts";
 import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
 import { resultBindings } from "./result.ts";
@@ -224,7 +224,7 @@ export async function openItems(
       trackers,
       teamReader: tickets.teamReader,
       teamSignal: tickets.teamSignal,
-      modelChoices: readProjectModelChoices(env),
+      modelChoices: readProjectModelChoices(env, backgroundModelDiscovery(env, tickets.teamSignal)),
       data,
       owner: logins.owner,
       readiness,

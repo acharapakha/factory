@@ -75,6 +75,7 @@ export interface InstanceProjects {
         provider: Id;
         reason: string;
       }[];
+      checkedAt?: Instant;
     };
     /**
      * Why the programs of a project that is down ended, and whether the factory starts them again. It can quote a program's output, so show it as untrusted plain text. Only the owner's own login gets it.

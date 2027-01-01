@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, jest, spyOn } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -10,8 +10,10 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest as digestOf } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
-import { setupHeader } from "@acharapakha/factory-features/projects/api";
+import { machineDefaults, newProjectFile, setupHeader } from "@acharapakha/factory-features/projects/api";
+import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { instanceProjects } from "../src/bindings/instance-projects.ts";
+import { backgroundModelDiscovery, readProjectModelChoices } from "../src/bindings/project-models.ts";
 import { projectReadiness } from "../src/bindings/readiness.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
 import { closeFixtures, privateRoot } from "./fixtures/folder.ts";
@@ -82,6 +84,7 @@ async function setup(
   const elsewhere = { ...chat, actor: { ...chat.actor, instanceId: "elsewhere" } };
   const callers: Record<string, ClientPrincipal> = {
     owner: person,
+    "second-owner": person,
     chat,
     agent: { ...chat, origin: "run" },
     program,
@@ -94,6 +97,7 @@ async function setup(
     unverified: { ...unverified, origin: "connector", verifiedOwnerChannel: false },
   };
   let gone = false;
+  let scans = 0;
   const settings = { FACTORY_PROJECT_REQUESTS: folder, ...extra };
   const readiness = projectReadiness(env);
   // Such a login is withdrawn as soon as its first request has begun.
@@ -108,12 +112,16 @@ async function setup(
       checks: {
         protectedValues: ["protected-value"],
         scanner: {
-          scan: async (bytes) => ({
-            ok: true,
-            value: Buffer.from(bytes).includes("synthetic-secret")
-              ? [{ kind: "rule", rule: "synthetic", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 }]
-              : [],
-          }),
+          scan: async (bytes) => {
+            scans++;
+            if (extra.SLOW_SCAN) await new Promise((resolve) => setTimeout(resolve, 40));
+            return {
+              ok: true,
+              value: Buffer.from(bytes).includes("synthetic-secret")
+                ? [{ kind: "rule", rule: "synthetic", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 }]
+                : [],
+            };
+          },
         },
       },
     },
@@ -147,6 +155,7 @@ async function setup(
   return {
     folder,
     publish,
+    scans: () => scans,
     /** As while the launcher's file can't be read. */
     unpublish: () => rmSync(env.FACTORY_READINESS_FILE),
     as,
@@ -322,6 +331,104 @@ configuration:
       expect(log.mock.calls).toEqual([
         [`Withheld the environment of project ${first} because it did not pass the scan.`],
       ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("lists four projects while discovery runs and scans each changed text once", async () => {
+    const ids = [first, second, randomUUID(), randomUUID()];
+    const names = Object.fromEntries(ids.map((id, index) => [id, `docs-${index}`]));
+    let lookups = 0;
+    const complete = Promise.withResolvers<void>();
+    const stop = new AbortController();
+    const discover = backgroundModelDiscovery({}, stop.signal, async () => {
+      lookups++;
+      await complete.promise;
+      return { models: [], providerProblems: [{ provider: "codex", reason: "Sign in." }], offered: [] };
+    });
+    const readChoices = readProjectModelChoices({}, discover);
+    const { as, folder, publish, scans } = await setup({ SLOW_SCAN: "1" }, readChoices);
+    jest.useRealTimers();
+    publish({ open: true }, { served: ids, names });
+    const projects = join(dirname(folder), "projects");
+    mkdirSync(projects, { mode: 0o700 });
+    const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+    const files = new Map(
+      ids.map((projectId) => [
+        projectId,
+        newProjectFile(
+          {
+            projectId,
+            codeHost: {
+              connector: "connector-github",
+              connectorInstanceId: "github:gh:github.com:octo",
+              externalRepoId: "octo:docs",
+              baseRef: "trunk",
+            },
+            tracker: {
+              connector: "connector-linear",
+              connectorInstanceId: "linear:agent:org:example",
+              allowedTeamIds: ["docs"],
+            },
+          },
+          defaults,
+        ),
+      ]),
+    );
+    const save = (id: string, index: number, version: string) =>
+      writeFileSync(
+        join(projects, `${names[id]}.yaml`),
+        `${files.get(id)}environment: { instructions: "setup ${index} ${version}" }`,
+        { mode: 0o600 },
+      );
+    for (const [index, id] of ids.entries()) save(id, index, "original");
+    const list = () => as("owner").listInstanceProjects();
+    const timed = async (label: string) => {
+      const start = performance.now();
+      const value = await list();
+      const ms = performance.now() - start;
+      if (process.env.MEASURE_PROJECT_LIST) console.info(`${label}: ${ms.toFixed(1)} ms`);
+      return { value, ms };
+    };
+    const cold = await timed("four projects during discovery");
+    const repeated = await timed("four projects unchanged");
+    expect(cold.value.projects).toHaveLength(4);
+    expect(cold.value.projects[0]?.modelChoices).toBeUndefined();
+    expect(repeated.value.projects[0]?.modelChoices).toBeUndefined();
+    expect(cold.ms).toBeLessThan(500);
+    expect(repeated.ms).toBeLessThan(500);
+    expect(scans()).toBe(4);
+    complete.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const ready = await timed("four projects after discovery");
+    stop.abort();
+    expect(ready.value.projects[0]?.modelChoices).toMatchObject({
+      checkedAt: expect.any(String),
+      providerProblems: [{ provider: "codex", reason: "Sign in." }],
+    });
+    expect(lookups).toBe(1);
+    const before = scans();
+    const warm = await timed("four projects unchanged after discovery");
+    expect(warm.ms).toBeLessThan(500);
+    expect(scans()).toBe(before);
+    save(first, 0, "changed");
+    expect((await list()).projects[0]?.environment).toContain("changed");
+    expect(scans()).toBe(before + 1);
+  });
+
+  it("checks a new caller's bearer even when the rule scan is cached", async () => {
+    const { as, publish, scans } = await setup();
+    publish({ open: true }, { ready: [], down: { [first]: { notice: "Stopped", output: "token-second-owner" } } });
+    const list = async (who: string) => (await as(who).listInstanceProjects()).projects[0]?.downReason;
+    expect(await list("owner")).toContain("token-second-owner");
+    expect(scans()).toBe(1);
+
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await list("second-owner")).toContain("withheld");
+      expect(await list("second-owner")).not.toContain("token-second-owner");
+      expect(scans()).toBe(2); // One additional rule scan for the fallback notice.
     } finally {
       log.mockRestore();
     }

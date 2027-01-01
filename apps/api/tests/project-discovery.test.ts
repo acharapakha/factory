@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, jest } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ import { folderTracker } from "../src/bindings/folder-tracker.ts";
 import { linearTracker } from "../src/bindings/linear-tracker.ts";
 import { changeTeamLookup, editProject } from "../src/bindings/project-edit.ts";
 import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
-import { modelDiscovery, readProjectModelChoices } from "../src/bindings/project-models.ts";
+import { backgroundModelDiscovery, modelDiscovery, readProjectModelChoices } from "../src/bindings/project-models.ts";
 import { type ProjectSettingsChange, requestKey, requestPaths } from "../src/bindings/project-requests.ts";
 import { projectTeamNames } from "../src/bindings/project-team-names.ts";
 import type { TrackerEntry } from "../src/bindings/trackers.ts";
@@ -54,6 +54,51 @@ async function namedTeams(read: () => Promise<{ id: string; name?: string }[]>) 
   }
   throw new Error("Background lookup did not supply the team names.");
 }
+
+it("refreshes model discovery on startup, provider file changes and a read after an hour", async () => {
+  const HOME = await mkdtemp(join(tmpdir(), "factory-model-discovery-"));
+  const stop = new AbortController();
+  jest.useFakeTimers({ doNotFake: ["setImmediate"] });
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  try {
+    let calls = 0;
+    const pending = Promise.withResolvers<void>();
+    const program = join(HOME, "codex");
+    const lookup = backgroundModelDiscovery({ HOME, FACTORY_CODEX_PROGRAM: program }, stop.signal, async () => {
+      if (++calls === 4) await pending.promise;
+      return { models: [], providerProblems: [], offered: [] };
+    });
+    await flush();
+    expect(calls).toBe(1);
+    expect(lookup()?.checkedAt).toBeDefined();
+
+    await mkdir(join(HOME, ".codex"));
+    await writeFile(join(HOME, ".codex", "auth.json"), "{}");
+    jest.advanceTimersByTime(30_000);
+    await flush();
+    expect(calls).toBe(2);
+
+    await writeFile(program, "");
+    jest.advanceTimersByTime(30_000);
+    await flush();
+    expect(calls).toBe(3);
+    const previous = lookup();
+
+    jest.setSystemTime(Date.now() + 60 * 60 * 1_000);
+    expect(lookup()).toBe(previous);
+    expect(lookup()).toBe(previous);
+    await flush();
+    expect(calls).toBe(4);
+    expect(lookup()).toBe(previous);
+    pending.resolve();
+    await flush();
+    expect(lookup()?.checkedAt).not.toBe(previous?.checkedAt);
+  } finally {
+    stop.abort();
+    jest.useRealTimers();
+    await rm(HOME, { recursive: true, force: true });
+  }
+});
 
 it("shares a slow Linear team read between projects and later lists", async () => {
   const plugin = await mkdtemp(join(tmpdir(), "factory-linear-teams-"));

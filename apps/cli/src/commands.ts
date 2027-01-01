@@ -572,6 +572,7 @@ export function createCommands(
             sentence: "The factory did not return model choices for this project.",
           };
         const lines = [
+          ...(data.checkedAt ? [`Provider models checked at ${data.checkedAt}.`] : []),
           ...data.models.map(
             ({
               id,

@@ -94,6 +94,8 @@ properties:
                 properties:
                   provider: { $ref: "urn:factory:common:Id:1" }
                   reason: { type: string, minLength: 1, maxLength: 200 }
+            # When the factory last completed discovery for these choices.
+            checkedAt: { $ref: "urn:factory:common:Instant:1" }
         downReason:
           description: >-
             Why the programs of a project that is down ended, and whether the factory starts them again. It can quote a
