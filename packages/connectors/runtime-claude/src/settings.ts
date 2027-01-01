@@ -21,7 +21,7 @@ import {
   type ServerUrls,
 } from "@acharapakha/factory-platform/host-program";
 
-/** Changes when this connector starts or reads the program differently, and when the factory adds or drops a tool. */
+/** Changes when this connector starts or reads the program differently, and when the factory adds a tool. */
 export const ADAPTER_VERSION = "claude-host-6";
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];

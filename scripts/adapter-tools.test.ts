@@ -24,10 +24,11 @@ const factories = [
   },
 ];
 const advice =
-  "The factory's tools or adapter versions changed. If a tool was added or dropped, raise ADAPTER_VERSION in " +
+  "The factory's tools or adapter versions changed. For a new tool, raise ADAPTER_VERSION in " +
   "packages/connectors/runtime-claude, runtime-codex and runtime-agy. Then add an entry with the new versions and the " +
   "new digest to the end of this list, and leave the earlier entries as they are. Without new versions, every project " +
-  "with an open ticket stays stopped after the update.";
+  "with an open ticket stays stopped after the update. To drop or rename a tool, new versions are not enough: an open " +
+  "ticket can still name it, and its next agent then doesn't start. Solve that first.";
 
 const profile = { model: "model", effort: "high", modelClass: "coding" };
 const project = {

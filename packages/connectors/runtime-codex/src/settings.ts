@@ -18,7 +18,7 @@ import {
   type Settings,
 } from "@acharapakha/factory-platform/host-program";
 
-/** Changes when this connector starts or reads the program differently, and when the factory adds or drops a tool. */
+/** Changes when this connector starts or reads the program differently, and when the factory adds a tool. */
 export const ADAPTER_VERSION = "codex-host-7";
 
 /** The program has two more. One hands work to other agents, the other goes on for a day: neither is supported. */
