@@ -56,12 +56,8 @@ import {
   storeControl,
   uuid,
 } from "./project-requests.ts";
-import {
-  describeProjectTeams,
-  describeTicketSettings,
-  readTicketSettingsChange,
-  sameTracker,
-} from "./project-ticket-settings.ts";
+import { projectTeamNames } from "./project-team-names.ts";
+import { describeTicketSettings, readTicketSettingsChange, sameTracker } from "./project-ticket-settings.ts";
 import type { ProjectReadiness, Publication } from "./readiness.ts";
 import type { TrackerEntry } from "./trackers.ts";
 
@@ -246,7 +242,9 @@ export function instanceProjects({
   modelChoices,
   trackers = [],
   teamReader,
+  teamSignal,
 }: {
+  readonly teamSignal?: AbortSignal;
   readonly trackers?: readonly TrackerEntry[];
   readonly teamReader?: (projectId: string, entry: TrackerEntry) => TrackerEntry["readTeams"];
   readonly modelChoices?: (
@@ -267,6 +265,7 @@ export function instanceProjects({
   /** The served projects this caller can open. */
   readonly listProjects: (caller: ClientPrincipal) => Promise<readonly ProjectId[]>;
 }): readonly Binding[] {
+  const describeProjectTeams = projectTeamNames(data, teamSignal);
   const proposal = (projectId: string) =>
     data ? readPrivateText(join(data, projectId, "host", "setup.dockerfile"), 10240) : undefined;
 
@@ -684,7 +683,7 @@ export function instanceProjects({
             current: { value: ids },
             next: nextIds,
           } = settings.allowedTeamIds;
-          const scanName = async (name: string) => clean?.(name);
+          const scanName = async (name: string, background?: boolean) => clean?.(name, background);
           const shared = nextIds && sameTracker(tracker, pending?.tracker);
           const reader = (entry: TrackerEntry) => teamReader?.(projectId, entry);
           teamSettings.push(

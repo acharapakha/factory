@@ -22,7 +22,7 @@ import { changeTeamLookup, editProject } from "../src/bindings/project-edit.ts";
 import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
 import { modelDiscovery, readProjectModelChoices } from "../src/bindings/project-models.ts";
 import { type ProjectSettingsChange, requestKey, requestPaths } from "../src/bindings/project-requests.ts";
-import { describeProjectTeams } from "../src/bindings/project-ticket-settings.ts";
+import { projectTeamNames } from "../src/bindings/project-team-names.ts";
 import type { TrackerEntry } from "../src/bindings/trackers.ts";
 
 type Match = Extract<TrackerFindResult, { ok: true }>;
@@ -46,6 +46,15 @@ const entry = (match: Match, title: string, find: TrackerEntry["find"]): Tracker
   ...(find && { find }),
 });
 
+async function namedTeams(read: () => Promise<{ id: string; name?: string }[]>) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const teams = await read();
+    if (teams.every(({ name }) => name !== undefined)) return teams;
+    await Bun.sleep(5);
+  }
+  throw new Error("Background lookup did not supply the team names.");
+}
+
 it("shares a slow Linear team read between projects and later lists", async () => {
   const plugin = await mkdtemp(join(tmpdir(), "factory-linear-teams-"));
   try {
@@ -59,13 +68,16 @@ it("shares a slow Linear team read between projects and later lists", async () =
     );
     let lookups = 0;
     let quotaReads = 0;
+    const started = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
     const tracker = linearTracker(
       { FACTORY_CLAUDE_PROGRAM: "claude", FACTORY_LINEAR_PLUGIN: plugin },
       async ({ calls, signal }) => {
         if (!calls || !signal) expect.unreachable("The lookup needs a quota queue and a deadline");
         await calls.schedule(Date.now, signal, async () => {
           lookups++;
-          await Bun.sleep(5100);
+          started.resolve();
+          await reply.promise;
         });
         return {
           ok: true,
@@ -85,6 +97,7 @@ it("shares a slow Linear team read between projects and later lists", async () =
     };
     const first = tracker.connect(quota);
     const second = tracker.connect(quota);
+    const describeProjectTeams = projectTeamNames();
     const describe = (open: typeof first, id: string, connection = linearSettings) =>
       describeProjectTeams(
         [tracker],
@@ -93,11 +106,16 @@ it("shares a slow Linear team read between projects and later lists", async () =
         async () => true,
         () => open.readTeams,
       );
-    expect(await Promise.all([describe(first, website.id), describe(second, "team-docs")])).toEqual([
-      [{ id: website.id, name: website.name }],
-      [{ id: "team-docs", name: "Docs" }],
+    const reads = Promise.all([describe(first, website.id), describe(second, "team-docs")]);
+    expect(await Promise.race([reads, Bun.sleep(500).then(() => "still waiting")])).toEqual([
+      [{ id: website.id }],
+      [{ id: "team-docs" }],
     ]);
-    expect(await describe(second, website.id)).toEqual([{ id: website.id, name: website.name }]);
+    await started.promise;
+    expect(await describe(second, website.id)).toEqual([{ id: website.id }]);
+    reply.resolve();
+    expect(await namedTeams(() => describe(second, website.id))).toEqual([{ id: website.id, name: website.name }]);
+    expect(await describe(second, "team-docs")).toEqual([{ id: "team-docs", name: "Docs" }]);
     expect(
       await describe(second, website.id, {
         ...linearSettings,
@@ -108,6 +126,50 @@ it("shares a slow Linear team read between projects and later lists", async () =
     expect(quotaReads).toBe(1);
   } finally {
     await rm(plugin, { recursive: true, force: true });
+  }
+});
+
+it("loads saved names on the first read after restart and keeps them when refresh fails", async () => {
+  const data = await mkdtemp(join(await realpath(tmpdir()), "factory-team-names-"));
+  const clean = async () => true;
+  const ids = own.settings.allowedTeamIds;
+  let time = Date.now();
+  const clock = () => time;
+  const named = [{ id: own.team.id, name: own.team.name }];
+  const online = entry(own, "Vikunja", async () => own);
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let lookups = 0;
+  try {
+    const read = projectTeamNames(data, undefined, clock);
+    expect(await namedTeams(() => read([online], own.settings, ids, clean))).toEqual(named);
+
+    const restarted = projectTeamNames(data, undefined, clock);
+    const offline = entry(own, "Vikunja", async () => {
+      lookups++;
+      started.resolve();
+      await finish.promise;
+      throw new Error("Tracker unavailable");
+    });
+    const list = () => restarted([offline], own.settings, ids, clean);
+    expect(await list()).toEqual(named);
+    await Bun.sleep(0);
+    expect(lookups).toBe(0);
+
+    time += 60 * 60 * 1000;
+    const stale = Promise.all([list(), list()]);
+    expect(await Promise.race([stale, Bun.sleep(500).then(() => "still waiting")])).toEqual([named, named]);
+    await started.promise;
+    expect(lookups).toBe(1);
+    finish.resolve();
+    await Bun.sleep(0);
+    expect(await list()).toEqual(named);
+    const afterFailure = projectTeamNames(data, AbortSignal.abort(), clock);
+    expect(await afterFailure([offline], own.settings, ids, clean)).toEqual(named);
+    expect(lookups).toBe(1);
+  } finally {
+    finish.resolve();
+    await rm(data, { recursive: true, force: true });
   }
 });
 
@@ -139,9 +201,9 @@ it("round-trips listed teams and adds another by name", async () => {
       const team = [own.team, extra].find(({ id, name }) => id === query || name === query);
       return team ? { ok: true, team, settings: { ...own.settings, allowedTeamIds: [team.id] } } : miss;
     });
-    const describe = (ids: readonly string[], entries: readonly TrackerEntry[] = [tracker]) =>
-      describeProjectTeams(entries, own.settings, ids, async () => true);
-    const current = await describe(own.settings.allowedTeamIds);
+    const read = projectTeamNames();
+    const describe = (ids: readonly string[]) => read([tracker], own.settings, ids, async () => true);
+    const current = await namedTeams(() => describe(own.settings.allowedTeamIds));
     expect(current).toEqual([{ id: own.team.id, name: own.team.name }]);
     const identity = {
       instanceId: login.value.actor.instanceId,
@@ -163,7 +225,7 @@ it("round-trips listed teams and adds another by name", async () => {
     await editProject([paths.request], env, (path) => readFile(path, "utf8"), { trackers: [tracker] });
     const edited = parseProjectFileWithLaunch(await readFile(paths.draft, "utf8"), defaults);
     if (!edited.ok) expect.unreachable();
-    expect(await describe(edited.value.project.allowedTeamIds)).toEqual([
+    expect(await namedTeams(() => describe(edited.value.project.allowedTeamIds))).toEqual([
       ...current,
       { id: extra.id, name: extra.name },
     ]);
@@ -172,7 +234,12 @@ it("round-trips listed teams and adds another by name", async () => {
         throw new Error("Tracker unavailable");
       }),
     ];
-    const idsOnly = await describe(edited.value.project.allowedTeamIds, offline);
+    const idsOnly = await projectTeamNames()(
+      offline,
+      own.settings,
+      edited.value.project.allowedTeamIds,
+      async () => true,
+    );
     expect(idsOnly).toEqual([{ id: own.team.id }, { id: extra.id }]);
 
     // The file still names just the original team, while the list reflects the two installed teams.
