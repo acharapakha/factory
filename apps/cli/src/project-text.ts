@@ -59,7 +59,9 @@ export function shownProject(
     const { state, since, untrustedOutput } = environmentBuild;
     now.push(`Environment build: ${state === "not_built" ? "not built yet" : state} since ${since}.`);
     if (state === "failed") {
-      now.push("New tickets cannot start. Check the build output and update the environment or restart the project.");
+      now.push(
+        "New tickets cannot start on this revision. Check the build output and repair the environment or target branch, or restart the project to retry.",
+      );
       if (untrustedOutput)
         now.push("Build output (untrusted)", ...untrustedOutput.split("\n").map((line) => `  ${JSON.stringify(line)}`));
     }

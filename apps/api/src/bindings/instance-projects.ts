@@ -2,7 +2,7 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { branchDevcontainer } from "@acharapakha/factory-connectors/workspace-clone";
+import { branchDevcontainer, branchRevision } from "@acharapakha/factory-connectors/workspace-clone";
 import {
   type ActorRef,
   type ClientPrincipal,
@@ -636,7 +636,16 @@ export function instanceProjects({
           let status: Row["environmentBuild"];
           try {
             const raw = readPrivateText(statusPath, 128 * 1024);
-            if (raw) status = parseEnvironmentBuild(raw, revision);
+            const record = raw && parseEnvironmentBuild(raw, revision);
+            if (record && repository) {
+              const mirror = repositoryPath(data, projectId, repository.repoId);
+              if (
+                !record.baseRevision ||
+                record.baseRevision ===
+                  (await branchRevision(mirror, repository.baseRef, undefined, tree).catch(() => undefined))
+              )
+                status = record.status;
+            }
           } catch {
             console.error(`Could not read the environment build status of project ${projectId}.`);
           }

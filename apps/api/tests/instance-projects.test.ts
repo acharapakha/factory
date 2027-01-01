@@ -122,6 +122,7 @@ async function setup(
       owner: async () => person.actor,
       data: root,
       tree: async (_program, args) => {
+        if (args.includes("refs/heads/trunk^{commit}")) return { stdout: "a".repeat(40) };
         if (!args.includes("refs/heads/trunk")) throw new Error("Wrong branch");
         return { stdout: `100644 blob ${"a".repeat(40)}\t.devcontainer.json\0` };
       },
@@ -261,11 +262,12 @@ configuration:
     expect(await read()).toMatchObject({ environmentBuild: { state: "not_built" } });
 
     const record = join(host, "environment-build.json");
-    const save = (output: string) =>
+    const save = (output: string, baseRevision = "a".repeat(40)) =>
       writeFileSync(
         record,
         JSON.stringify({
           revision: digestOf([{ run: "container", dockerfile: "Dockerfile" }, "main", "trunk"]),
+          baseRevision,
           status: { state: "failed", since, untrustedOutput: output },
         }),
         { mode: 0o600 },
@@ -280,6 +282,10 @@ configuration:
     expect(await read()).toMatchObject({ environmentBuild: { state: "failed", since } });
     expect((await read())?.environmentBuild).not.toHaveProperty("untrustedOutput");
 
+    save("Failure from an older target", "b".repeat(40));
+    expect(await read()).toMatchObject({ environmentBuild: { state: "not_built" } });
+
+    save("Failed step — Step 2/5 : RUN false");
     writeFileSync(file, `${base}environment: { dockerfile: Dockerfile.fixed }`);
     expect(await read()).toMatchObject({ environmentBuild: { state: "not_built" } });
   });

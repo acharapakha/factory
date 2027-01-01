@@ -229,7 +229,7 @@ describe("projects", () => {
     const owner = await api([], { listed: [{ projectId, state: "ready", environmentBuild }] });
     const output = (await owner.run("project", "list")).stdout;
     expect(output).toContain(`Environment build: failed since ${since}.`);
-    expect(output).toContain("New tickets cannot start.");
+    expect(output).toContain("New tickets cannot start on this revision.");
     expect(output).toContain('"Failed step — RUN false"\n  "Exited with status 1."');
     const json = JSON.parse((await owner.run("project", "list", "--json")).stdout);
     expect(json.projects[0].environmentBuild).toEqual(environmentBuild);

@@ -194,8 +194,8 @@ export function workspaceClone({ dataRoot }: WorkspaceCloneOptions, execute: Exe
 }
 
 /** Read the installed target without fetching or checking out repository code. */
-export async function branchRevision(repository: string, branch: string, signal: AbortSignal) {
-  const { stdout } = await run(
+export async function branchRevision(repository: string, branch: string, signal?: AbortSignal, execute: Execute = run) {
+  const { stdout } = await execute(
     "git",
     [...settings, "-C", repository, "rev-parse", "--verify", "--end-of-options", `refs/heads/${branch}^{commit}`],
     { env, timeout: 2000, maxBuffer: 4096, signal },

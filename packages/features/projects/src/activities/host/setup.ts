@@ -63,6 +63,7 @@ function dockerfile(answer: string, environment: ProjectEnvironment, commands: s
 type Refused = { failure: string; proposed?: true };
 type Attempt = {
   signal: AbortSignal;
+  recheck?: boolean;
   safe: (text: string) => Promise<boolean>;
   build: (instructions: string, signal: AbortSignal) => Promise<string | Refused>;
 };
@@ -90,9 +91,14 @@ export function setupProposal(
     .filter((name) => name.startsWith("/") || !name.includes("/"));
   const withheld = "Sandbox setup stopped by the secret check. Check the environment and build output.";
   let pending: Promise<Refused> | undefined;
-  async function propose({ signal, safe, build }: Attempt, input: ProjectEnvironment): Promise<Refused> {
+  async function propose({ signal, safe, build, recheck }: Attempt, input: ProjectEnvironment): Promise<Refused> {
     let state: Phase = "reading";
     let proposal = currentProposal(input, await host.saved());
+    if (proposal && recheck) {
+      if (!(await safe(proposal))) return { failure: withheld };
+      const checked = await build(proposal, AbortSignal.any([signal, AbortSignal.timeout(420_000)]));
+      if (typeof checked !== "string") return checked;
+    }
     state = transition(state, proposal ? "saved" : "request");
     let failure = "";
     let attempt = 0;

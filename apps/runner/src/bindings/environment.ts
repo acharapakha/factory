@@ -194,7 +194,9 @@ export function projectImages(
               if (step >= 0) output[step] = `Failed step — ${output[step]}`;
               return { failure: await log([result.sentence, ...output], advice) };
             }
-            return setup ? setup({ signal: input.signal, safe, build }) : build(choice.instructions, input.signal);
+            return setup
+              ? setup({ signal: input.signal, safe, build, recheck: Boolean(check) })
+              : build(choice.instructions, input.signal);
           },
           check,
         ),
