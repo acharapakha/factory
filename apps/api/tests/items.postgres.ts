@@ -2093,7 +2093,7 @@ describe("items", () => {
     const item = "three-reviews";
     async function recordReview(name: string, index: number) {
       const headRevision = String(index + 1).repeat(40);
-      const { itemId, runId, logicalTurn } = await startRun(project, name, { item, reviews: headRevision });
+      const { runId, logicalTurn } = await startRun(project, name, { item, reviews: headRevision });
       const reasons =
         index === 2
           ? []
@@ -2130,7 +2130,11 @@ describe("items", () => {
       return { variant: "answered", runId, ...said };
     }
     // Deliberately use run IDs that sort differently from their start order.
-    const saved = [await recordReview("z-first", 0), await recordReview("m-second", 1), await recordReview("a-third", 2)];
+    const saved = [
+      await recordReview("z-first", 0),
+      await recordReview("m-second", 1),
+      await recordReview("a-third", 2),
+    ];
     const itemId = `item-${item}`;
     const expected = saved.map(({ reasons, ...review }, index) => ({
       ...review,

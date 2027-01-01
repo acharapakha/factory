@@ -595,52 +595,68 @@ export const saveDirection = declare<[string, string, string, string, string, st
   () => {},
 );
 
-/** Individual review runs, oldest first. Answers must come from completed runs for their own commit and diff. */
-export const itemReviews = declare<
-  [string, boolean],
-  Pick<ReviewRow, "runId" | "traversalId" | "headRevision" | "phase" | "answer" | "focus" | "revoked">
->(
-  "callback",
-  `select * from (select distinct on (r.run_id) public.run_began_at(r.run_id) as began,
- r.run_id,r.traversal_id,v.launch_content->'workspace'->>'baseRevision' as head_revision,
- v.launch_content->'review'->>'diffDigest' as diff_digest,v.launch_content->'review'->>'focus' as focus,
- f.run_state->>'tag' as phase,
+function itemReviewSql(history: boolean): string {
+  const details = history
+    ? `v.launch_content->'review'->>'focus' as focus,f.run_state->>'tag' as phase,
  exists(select from public.runtime_releases l join public.runtime_revocations using(project_id,release_id)
   where l.project_id=r.project_id and l.manifest_id=a.assembly->>'runtimeManifestRef') as revoked,
- (select t.checkpoint->'review' from public.turns t where t.project_id=r.project_id and t.run_id=r.run_id and t.checkpoint->'review' is not null
+ `
+    : "";
+  const completed = history ? "" : " and f.run_state->>'tag'='completed'";
+  return `select * from (select distinct on (r.run_id) public.run_began_at(r.run_id) as began,
+ r.run_id,r.traversal_id,v.launch_content->'workspace'->>'baseRevision' as head_revision,
+ v.launch_content->'review'->>'diffDigest' as diff_digest,
+ ${details}(select t.checkpoint->'review' from public.turns t where t.project_id=r.project_id and t.run_id=r.run_id and t.checkpoint->'review' is not null
   order by t.logical_turn_seq desc limit 1) as answer
  from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
  join public.session_assemblies a on (a.project_id,a.run_id)=(r.project_id,r.run_id)
  join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
- where r.item_id=$1 and ($2 or f.run_state->>'tag'='completed') and v.launch_content->'review' is not null
+ where r.item_id=$1${completed} and v.launch_content->'review' is not null
  order by r.run_id,a.generation desc
- ) reviews order by began nulls last,run_id`,
-  ({
-    run_id: runId,
-    traversal_id: traversalId,
-    head_revision: headRevision,
-    diff_digest: diffDigest,
-    phase,
-    focus,
-    revoked,
-    answer,
-  }) => {
-    if (
-      !C.validateRunId(runId) ||
-      !C.validateId(traversalId) ||
-      !C.validateId(headRevision) ||
-      !C.validateDigest(diffDigest) ||
-      typeof phase !== "string" ||
-      (focus !== null && typeof focus !== "string") ||
-      typeof revoked !== "boolean"
-    )
-      throw new Error("Invalid stored review");
-    const valid =
-      phase === "completed" &&
-      C.validateReviewAnswer(answer) &&
-      answer.headRevision === headRevision &&
-      answer.diffDigest === diffDigest &&
-      (answer.answer === "approve") === (answer.reasons.length === 0);
-    return { runId, traversalId, headRevision, phase, focus, revoked, answer: valid ? answer : null };
+ ) reviews order by began nulls last,run_id`;
+}
+
+function decodeItemReview({
+  run_id: runId,
+  traversal_id: traversalId,
+  head_revision: headRevision,
+  diff_digest: diffDigest,
+  answer,
+}: Readonly<Record<string, unknown>>) {
+  if (
+    !C.validateRunId(runId) ||
+    !C.validateId(traversalId) ||
+    !C.validateId(headRevision) ||
+    !C.validateDigest(diffDigest)
+  )
+    throw new Error("Invalid stored review");
+  const valid =
+    C.validateReviewAnswer(answer) &&
+    answer.headRevision === headRevision &&
+    answer.diffDigest === diffDigest &&
+    (answer.answer === "approve") === (answer.reasons.length === 0);
+  const checkedAnswer = valid ? answer : null;
+  return { runId, traversalId, headRevision, answer: checkedAnswer };
+}
+
+/** Every completed review of the item, oldest first. */
+export const itemReviews = declare<[string], Pick<StoredReview, "runId" | "traversalId" | "answer">>(
+  "callback",
+  itemReviewSql(false),
+  (row) => {
+    const { runId, traversalId, answer } = decodeItemReview(row);
+    return { runId, traversalId, answer };
   },
 );
+
+/** Individual review runs, including those still running or ended without an answer. */
+export const itemReviewHistory = declare<
+  [string],
+  Pick<ReviewRow, "runId" | "traversalId" | "headRevision" | "phase" | "answer" | "focus" | "revoked">
+>("callback", itemReviewSql(true), (row) => {
+  const { phase, focus, revoked } = row;
+  if (typeof phase !== "string" || (focus !== null && typeof focus !== "string") || typeof revoked !== "boolean")
+    throw new Error("Invalid stored review");
+  const review = decodeItemReview(phase === "completed" ? row : { ...row, answer: null });
+  return { ...review, phase, focus, revoked };
+});
