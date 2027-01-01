@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
-import { operator } from "../../../apps/api/src/bindings/logins.ts";
+import { operator, operatorError } from "../../../apps/api/src/bindings/logins.ts";
 import { projectCommand, setupMessage } from "../../../apps/api/src/bindings/projects.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
 import { machineDefaults, parseProjectFile } from "../../../packages/features/projects/src/api/index.ts";
@@ -1461,6 +1461,74 @@ describe("factory", () => {
       expect(() => made({ FACTORY_PORT })).toThrow(/FACTORY_PORT/);
   });
 
+  it.each([true, false])(
+    "startup retries a login writer lock (released: %s)",
+    async (release) => {
+      const at = places(home());
+      mkdirSync(at.logins, { mode: 0o700 });
+      const lock = join(at.logins, ".writer");
+      mkdirSync(lock, { mode: 0o700 });
+      let refused = 0;
+      let unlock: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const start = startLogins(
+          at,
+          BOARD,
+          () => {},
+          true,
+          async (_, args, env) => {
+            let stdout = "";
+            try {
+              await operator(args.slice(1), { env, write: (line) => (stdout += line) });
+              return { kind: "ok" as const, stdout: stdout.trim() };
+            } catch (error) {
+              if (++refused === 1 && release) unlock = setTimeout(() => rmSync(lock, { recursive: true }), 50);
+              return { kind: "refused" as const, stderr: operatorError(error) };
+            }
+          },
+          contractFile,
+        );
+        if (release) {
+          expect((await start).token).toMatch(/^[\w-]{43}$/);
+          expect(refused).toBeGreaterThan(0);
+          expect(existsSync(join(at.home, "client.json"))).toBe(true);
+        } else {
+          await expect(start).rejects.toThrow(/Login store locked by another command/);
+          expect(refused).toBeGreaterThan(1);
+          expect(existsSync(lock)).toBe(true);
+          expect(existsSync(join(at.home, "client.json"))).toBe(false);
+        }
+      } finally {
+        clearTimeout(unlock);
+      }
+    },
+    8_000,
+  );
+
+  it.each([
+    [{ kind: "refused", stderr: "Login store is damaged or missing.\n" }, /Login store is damaged or missing/],
+    [
+      { kind: "refused", stderr: "Login store is damaged or missing.\nsynthetic-secret" },
+      /Check the local API installation/,
+    ],
+    [{ kind: "timeout" }, /timed out/],
+    [{ kind: "ok", stdout: "" }, /empty answer/],
+  ] as const)("startup reports login failure safely and immediately %#", async (result, reason) => {
+    const run = mock(async () => result);
+    const start = startLogins(places(home()), BOARD, () => {}, true, run, contractFile);
+    await expect(start).rejects.toThrow(reason);
+    await expect(start).rejects.not.toThrow(/synthetic-secret/);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("startup reports an invalid login list without quoting its contents", async () => {
+    const run = mock(async () => ({ kind: "ok" as const, stdout: "synthetic-secret" }));
+    const start = startLogins(places(home()), BOARD, () => {}, false, run, contractFile);
+    await expect(start).rejects.toThrow(/login list returned an invalid answer/);
+    await expect(start).rejects.not.toThrow(/synthetic-secret/);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   // Older starts used the default channel for the board. A person can now use its old name on a different channel.
   it("startup revokes only the old board login and reports it once", async () => {
     for (const legacy of [true, false]) {
@@ -2232,10 +2300,9 @@ describe("factory", () => {
     for (const folder of [at.logins, at.secrets]) writeFileSync(join(folder, ".DS_Store"), "", { mode: 0o644 });
     const problems = async () => (await factory("up", user, "/bin:/usr/bin")).stderr.match(/chmod \d+ '[^']+'/g) ?? [];
     expect(await problems()).toStrictEqual([]);
+    // Startup leaves lock contention to the login command.
     mkdirSync(join(at.logins, ".writer"));
-    expect((await factory("up", user, "/bin:/usr/bin")).stderr).toMatch(
-      /login command .* rmdir '.*\/logins\/\.writer'/,
-    );
+    expect((await factory("up", user, "/bin:/usr/bin")).stderr).not.toMatch(/\.writer/);
     const open = [...files, join(at.secrets, "postgres/factory_migrator")];
     const ofApi = join(at.home, "api-secrets/postgres");
     for (const file of open) chmodSync(file, 0o644);
