@@ -194,7 +194,7 @@ describe("ci jobs", () => {
     expect(step).toMatch(/EVENT=queued_pull_request/);
     expect(workflow).toContain("pull_request|queued_pull_request|draft|merge_group)");
     expect(workflow).toContain('postgres.sh "$PART" "$FILES"');
-    expect(workflow).toContain("FILES: ${{ matrix.files }}");
+    expect(workflow).toContain(`FILES: \${{ matrix.files }}`);
   });
 
   // Why: a renamed folder must not silently disable the job that proves it.

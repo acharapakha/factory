@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { workText } from "../apps/cli/src/status-text.ts";
-import { filesNamed, reasonText, warningsIn } from "../packages/contracts/src/words/index.ts";
+import { databaseProofNotice, filesNamed, reasonText, warningsIn } from "../packages/contracts/src/words/index.ts";
 import { NOW, statusFacts } from "./apple-words.ts";
 
 const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
@@ -151,6 +151,7 @@ const LINES: readonly (readonly [source: string | null, example: string, place: 
   ["The factory ran checks on this commit on the Mac, where the agent worked:", "", "box"],
   ["The factory ran checks before the join, on the agent's commit on the Mac, and not again on this one:", "", "box"],
   ["  passed: …", '  passed: "node --test a.test.ts"', "box"],
+  [" — …", `  passed: "pnpm run check:changed" — ${databaseProofNotice}`, "box"],
   ["  FAILED with exit code …: …", '  FAILED with exit code 1: "pnpm run boundaries"', "box"],
   ["    …", '    "Error: assertion failed"', "box"],
   ["    Its output is not shown.", "", "box"],
@@ -218,7 +219,15 @@ describe("board words", () => {
   it("the board puts every warning of an approval's card into its box, also one that is new", () => {
     const code = (name: string) => read(`packages/features/human-desk/src/api/${name}.ts`);
     // These are put into a line and are none of their own.
-    const parts = ["pull request", "time limit", "output limit", "sandbox failed", "commit message", "file name"];
+    const parts = [
+      "pull request",
+      "time limit",
+      "output limit",
+      "sandbox failed",
+      "commit message",
+      "file name",
+      "pnpm run check:changed",
+    ];
     const written = [
       ...textsIn(part(code("card"), "const OTHER_MARKS", "/** As the wire counts")),
       ...textsIn(part(code("card"), "function describe(", "/** All facts of one card")),
