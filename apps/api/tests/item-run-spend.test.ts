@@ -24,6 +24,7 @@ function run(run_id: string, part: string | null, selected = model) {
     model: part ? selected : null,
     state: part ? "completed" : "failed",
     reason: part ? null : "provision_failed",
+    conversation: null,
     started_at: at,
     ended_at: part ? at : null,
   };
@@ -95,8 +96,8 @@ describe("item run spend", () => {
     project.spendRuns.push(
       run("run-1", "wrote"),
       run("run-2", "reviewed"),
-      run("repair", "wrote"),
-      run("again", "reviewed"),
+      { ...run("repair", "wrote"), conversation: "round_resumed" },
+      { ...run("again", "reviewed"), conversation: "refused" },
       run("run-3", "helped", "unknown-model"),
       { ...run("run-4", "planned"), task: "brief", state: "stopped", ended_at: null },
       run("run-5", null),
@@ -138,6 +139,10 @@ describe("item run spend", () => {
     const report = await client("owner").getItemRunSpend(item);
     const costs = await client("owner").getProjectSpend();
     expect(report.starts).toBe(2);
+    expect(report.runs.filter(({ conversation }) => conversation !== null)).toMatchObject([
+      { runId: "repair", conversation: "round_resumed" },
+      { runId: "again", conversation: "refused" },
+    ]);
     expect(costs.tickets[0]?.total).toEqual(report.total);
     expect((await client("owner").getItemRunSpend("restart")).runs).toEqual(report.runs);
     const old = await client("owner").getItemRunSpend("unlinked");

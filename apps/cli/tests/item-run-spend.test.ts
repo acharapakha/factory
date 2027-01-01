@@ -13,6 +13,7 @@ const writer = {
   state: "completed",
   reason: null,
   result: "change ready",
+  conversation: "round_resumed",
   newInputTokens: "500",
   cachedInputTokens: "300",
   outputTokens: "200",
@@ -48,6 +49,7 @@ const report = {
       part: "reviewed",
       purpose: "first review",
       result: "objected",
+      conversation: "refused",
       newInputTokens: null,
       cachedInputTokens: null,
       outputTokens: null,
@@ -64,6 +66,7 @@ const report = {
       state: "failed",
       reason: "provision_failed",
       result: "never started",
+      conversation: null,
       newInputTokens: "0",
       cachedInputTokens: "0",
       outputTokens: "0",
@@ -98,10 +101,12 @@ describe("spend an item", () => {
       /Try .*Start \(UTC\).*Duration .*Role .*Purpose .*Program .*Model .*Result .*New .*Cached .*Out .*USD/,
     );
     expect(stdout).toMatch(
-      /^1 .*10:00:00 .*1m 0s .*wrote .*first version .*"small" .*change ready .*500 .*300 .*200 .*\$0\.01$/m,
+      /^1 .*10:00:00 .*1m 0s .*wrote .*first version .*"small" .*change ready .*500 .*300 .*200 .*\$0\.01 .*same agent continued its conversation from the previous round$/m,
     );
-    expect(stdout).toMatch(/^1 .*reviewed .*first review .*objected .*counts missing$/m);
-    expect(stdout).toMatch(/^2 .*3s .*after a restart .*never started .*0 .*0 .*0 .*\$0\.00$/m);
+    expect(stdout).toMatch(
+      /^1 .*reviewed .*first review .*objected .*counts missing .*new agent took over because the program refused the previous conversation$/m,
+    );
+    expect(stdout).toMatch(/^2 .*3s .*after a restart .*never started .*0 .*0 .*0 .*\$0\.00 .*not recorded$/m);
     expect(stdout).toContain("Total: priced subtotal $0.01, 1,000 tokens, 1 missing report");
     expect(stdout).not.toContain("unpriced");
     const json = await cli(env, ["spend", itemId, "--json"]);

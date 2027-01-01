@@ -29,6 +29,7 @@ import { remarkReach } from "./remark-reach.ts";
 import { remarks } from "./remarks.ts";
 import { reproductions } from "./reproductions.ts";
 import { research } from "./research.ts";
+import { runConversation } from "./run-conversation.ts";
 import { runEnd } from "./run-end.ts";
 import { evidenceInputs, runEvidence } from "./run-evidence.ts";
 import { runOrder } from "./run-order.ts";
@@ -103,4 +104,5 @@ export const migrations: readonly Expansion[] = [
   takeoverResolution,
   remarkReach,
   handoffs,
+  runConversation,
 ];

@@ -1,10 +1,12 @@
 import {
   type ItemId,
   type ItemRunSpend,
+  type RunConversation,
   type SettingsValues,
   validateId,
   validateInstant,
   validateItemId,
+  validateRunConversation,
   validateRunId,
   validateSettingsPatchForProject,
   validateWorkTypePackEntry,
@@ -156,6 +158,7 @@ type RunDetails = Pick<
   "runId" | "part" | "program" | "model" | "startedAt" | "endedAt" | "state" | "reason"
 > & {
   itemId: ItemId;
+  conversation: RunConversation;
   changed: boolean;
   objection: boolean;
   task: string | null;
@@ -178,7 +181,7 @@ export const spendRuns = declare<[readonly string[]], RunDetails>(
   )
   select l.item_id,l.run_id,l.program,l.changed,s.model,s.part,s.task,coalesce(s.objection,false) as objection,
     f.run_state#>>'{interrupt,kind}' as interrupt,f.run_state->>'tag' as state,f.run_state->>'reason' as reason,
-    first.recorded_at as started_at,last.recorded_at as ended_at
+    first.recorded_at as started_at,last.recorded_at as ended_at,c.decision as conversation
   from linked l join public.run_fences f using(project_id,run_id)
   left join lateral (
     select v.launch_content->>'model' as model,
@@ -205,6 +208,11 @@ export const spendRuns = declare<[readonly string[]], RunDetails>(
       and a.result->>'revision'=f.revision::text
     order by a.effect_seq desc limit 1
   ) last on true
+  left join lateral (
+    select decision from public.run_conversations c
+    where (c.project_id,c.run_id)=(l.project_id,l.run_id)
+    order by c.logical_turn_seq desc,c.generation desc limit 1
+  ) c on true
   order by started_at nulls last,public.run_began_at(l.run_id),l.run_id`,
   ({
     item_id: itemId,
@@ -218,6 +226,7 @@ export const spendRuns = declare<[readonly string[]], RunDetails>(
     part,
     started_at: startedAt,
     ended_at: endedAt,
+    conversation = null,
     state,
     reason,
   }) => {
@@ -233,6 +242,7 @@ export const spendRuns = declare<[readonly string[]], RunDetails>(
       (part !== null && part !== "wrote" && part !== "reviewed" && part !== "planned" && part !== "helped") ||
       (startedAt !== null && !validateInstant(startedAt)) ||
       (endedAt !== null && !validateInstant(endedAt)) ||
+      !validateRunConversation(conversation) ||
       !validateId(state) ||
       (reason !== null && !validateId(reason))
     )
@@ -249,6 +259,7 @@ export const spendRuns = declare<[readonly string[]], RunDetails>(
       part,
       startedAt,
       endedAt,
+      conversation,
       state,
       reason,
     };

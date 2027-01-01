@@ -3371,7 +3371,7 @@
       "family": "usage",
       "name": "ItemRunSpend",
       "major": 1,
-      "digest": "sha256:4fbd6b97a6d1a8c6086c2b0f28aff82759393ecf7bcb28a7ae0611e91a77724c"
+      "digest": "sha256:2cae5e86172007af7b07596c2a16590016ab9efd8eea1e9423943815d910a9a5"
     },
     "urn:factory:usage:MeasurementQuality:1": {
       "family": "usage",
@@ -3420,6 +3420,12 @@
       "name": "QuotaWindow",
       "major": 1,
       "digest": "sha256:d2c62465f27ead1b6fc23129762a7bf26b8a5855698e6c0c9274f962f0036a60"
+    },
+    "urn:factory:usage:RunConversation:1": {
+      "family": "usage",
+      "name": "RunConversation",
+      "major": 1,
+      "digest": "sha256:ea5a2bf78f1a0f11baad09019f0c672f72fc112e6f773b7a60fdf2e9cb009058"
     },
     "urn:factory:usage:SpendMonth:1": {
       "family": "usage",
@@ -7806,7 +7812,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:usage:ItemRunSpend:1",
-      "outputDigest": "sha256:4fbd6b97a6d1a8c6086c2b0f28aff82759393ecf7bcb28a7ae0611e91a77724c"
+      "outputDigest": "sha256:2cae5e86172007af7b07596c2a16590016ab9efd8eea1e9423943815d910a9a5"
     },
     {
       "operationId": "GetLeaseQueuePosition",

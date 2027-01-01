@@ -455,6 +455,7 @@ export async function openSessionHost(
     },
     original: answers.original,
     committedRound: answers.committedRound,
+    recordConversation: answers.recordConversation,
     async binding(request) {
       const digest = request.tokenHash.slice("sha256:".length);
       digests.delete(digest);

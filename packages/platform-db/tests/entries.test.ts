@@ -150,6 +150,7 @@ describe("entries", () => {
       "recordItemTransition",
       "recordQuotaActivity",
       "recordReproduction",
+      "recordRunConversation",
       "recordRunEvidence",
       "recordRunOutline",
       "recordRunTransition",

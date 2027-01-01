@@ -171,6 +171,7 @@ export interface SessionHostOptions {
     };
   facts(execution: TurnExecution): Promise<TurnFacts>;
   committedRound?: NonNullable<HostQuestions["committedRound"]>;
+  recordConversation?: NonNullable<HostQuestions["recordConversation"]>;
   /** Whether another direct remark is waiting. Confirm the remarks in this invocation after model activity. */
   checkRemarks?(execution: TurnExecution, reached?: true): Promise<boolean>;
   /** The handoffs among these that can still be shown. */

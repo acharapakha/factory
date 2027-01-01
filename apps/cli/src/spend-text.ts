@@ -1,3 +1,4 @@
+import { CONVERSATION_REPORTS } from "@acharapakha/factory-contracts/words";
 import { chatCost } from "./ask.ts";
 import type { Client } from "./commands.ts";
 import type { MonthlyReport, Report } from "./spend-verb.ts";
@@ -57,9 +58,30 @@ function runPrice(run: Run): string {
   return [price, gap].filter(Boolean).join(" + ") || "not recorded";
 }
 
+function conversationText({ conversation }: Run): string {
+  if (!conversation) return "not recorded";
+  if (conversation === "started") return "A new conversation started";
+  if (conversation === "live_resumed") return "The agent continued its live conversation";
+  return CONVERSATION_REPORTS[conversation];
+}
+
 export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Client["getTicketChat"]>>): string {
   const rows = [
-    ["Try", "Start (UTC)", "Duration", "Role", "Purpose", "Program", "Model", "Result", "New", "Cached", "Out", "USD"],
+    [
+      "Try",
+      "Start (UTC)",
+      "Duration",
+      "Role",
+      "Purpose",
+      "Program",
+      "Model",
+      "Result",
+      "New",
+      "Cached",
+      "Out",
+      "USD",
+      "Conversation",
+    ],
     ...report.runs.map((run) => [
       run.tryNumber?.toString() ?? "—",
       run.startedAt?.slice(0, 19).replace("T", " ") ?? "not recorded",
@@ -73,6 +95,7 @@ export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Clien
       run.cachedInputTokens ?? "—",
       run.outputTokens ?? "—",
       runPrice(run),
+      conversationText(run),
     ]),
   ];
   const widths = (rows[0] ?? []).map((_, column) =>

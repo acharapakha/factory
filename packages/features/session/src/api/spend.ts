@@ -208,6 +208,7 @@ export async function itemRunSpend(
           endedAt,
           state,
           reason,
+          conversation: run.conversation,
           tryNumber: history.tryNumber,
           purpose: purpose(run, history),
           result: result(run, verdict, parts.length === 0),

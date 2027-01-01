@@ -202,6 +202,7 @@ export {
   readTurn,
   readTurnOrigin,
   readTurnSeal,
+  recordRunConversation,
   recordRunTransition,
   recordTurnUsage,
   releaseLostAgent,

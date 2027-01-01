@@ -15048,6 +15048,7 @@
                 },
                 "state": { "$ref": "#/components/schemas/Id_v1" },
                 "reason": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                "conversation": { "$ref": "#/components/schemas/RunConversation_v1" },
                 "newInputTokens": {
                   "description": "Reported fresh input including cache writes. Null when counts are missing and none were reported.",
                   "type": ["string", "null"],
@@ -15116,6 +15117,32 @@
           },
           "unlinked": { "type": "array", "maxItems": 500, "items": { "$ref": "#/components/schemas/SpendStart_v1" } }
         }
+      },
+      "RunConversation_v1": {
+        "title": "RunConversation",
+        "description": "How an opened conversation began. Started is a fresh start, resumed codes continue an existing conversation, and other codes give the reason for replacement. Null means no decision was recorded.",
+        "enum": [
+          null,
+          "started",
+          "live_resumed",
+          "resumed",
+          "round_resumed",
+          "quota",
+          "too_long",
+          "refused",
+          "work_unread",
+          "objective_changed",
+          "permissions_changed",
+          "account_changed",
+          "tools_changed",
+          "program_changed",
+          "setup_changed",
+          "binding_changed",
+          "workspace_missing",
+          "unsupported",
+          "missing",
+          "stalled"
+        ]
       },
       "SpendMonth_v1": {
         "title": "SpendMonth",

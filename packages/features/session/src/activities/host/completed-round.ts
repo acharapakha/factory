@@ -174,10 +174,12 @@ export function roundText(text: string, before: readonly string[], deliveries: r
         // Locally composed objectives can use another format.
       }
     }
-    // These parts describe this batch, so identical words can still be a new input.
+    // Current findings and batch instructions still apply when they repeat word for word.
     if (
       frame.startsWith("The owner adds the following remarks,") ||
-      frame.startsWith("Correct the change that failed the check.")
+      frame.startsWith("Correct the change that failed the check.") ||
+      frame.startsWith("Open since the last review; repair these first\n") ||
+      frame.startsWith("A reviewer read your change and sent it back.")
     )
       return [part];
     if (
