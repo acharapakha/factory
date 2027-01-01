@@ -316,6 +316,8 @@ export type ProviderOpen<V extends HostRuntimeValues = HostRuntimeValues> = (
 export interface PoolModel {
   readonly model: string;
   readonly effort: string;
+  /** The accepted efforts, when the connector knows more than its default. */
+  readonly efforts?: readonly string[];
   /** Models of one tier can stand in for each other, whoever makes them. */
   readonly tier: "deep" | "strong" | "fast";
   readonly strengths: readonly ("coding" | "review" | "research")[];
@@ -389,7 +391,12 @@ export interface ProviderConnector<
   /** Where the installed program is, or undefined. It starts nothing. */
   find(env: Readonly<Record<string, string | undefined>>): string | undefined;
   /** The models of the login, without a model turn. A {@link RuntimeFault} says why there is no answer. */
-  models(program: string, signal: AbortSignal): Promise<readonly PoolModel[]>;
+  models(
+    program: string,
+    signal: AbortSignal,
+    /** Receives models the program identifies before its login can be checked. */
+    onKnownModels?: (models: readonly PoolModel[]) => void,
+  ): Promise<readonly PoolModel[]>;
   /** What is left of the login's plan, without a model turn. */
   quota(program: string, signal: AbortSignal): Promise<PlanReading>;
   /** One short model turn with no tools, run token or saved session. Undefined means it failed. */

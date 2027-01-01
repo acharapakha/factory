@@ -17,7 +17,7 @@ const entry = (slug: string, priority: number, more = {}) => ({
   priority,
   visibility: "list",
   description: `About ${slug}`,
-  supported_reasoning_levels: ["low", "medium", "high"].map((effort) => ({ effort })),
+  supported_reasoning_levels: ["low", "medium", "high", "unsupported"].map((effort) => ({ effort })),
   ...more,
 });
 
@@ -82,6 +82,22 @@ describe("models", () => {
       ["gpt-6-sol", "strong"],
       ["gpt-6-luna", "fast"],
     ]);
+  });
+
+  it("reports bundled models and their supported efforts before a login is available", async () => {
+    const { connector, env, signOut } = installed();
+    signOut();
+    const seen: unknown[] = [];
+    await expect(
+      connector.models(connector.find(env) ?? "", new AbortController().signal, (models) => seen.push(...models)),
+    ).rejects.toMatchObject({ reason: "login_missing" });
+    expect(seen).toContainEqual(
+      expect.objectContaining({
+        model: "gpt-6-sol",
+        effort: "medium",
+        efforts: ["low", "medium", "high"],
+      }),
+    );
   });
 
   // Why: a key bills each token beyond the plan.

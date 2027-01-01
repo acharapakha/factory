@@ -9,6 +9,7 @@ import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/ap
 import { editableModel, machineDefaults, parseProjectFile } from "@acharapakha/factory-features/projects/api";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
+import type { PoolModel } from "@acharapakha/factory-ports/worker-runtime";
 import type { Env } from "./project-operator.ts";
 
 type Project = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"];
@@ -38,24 +39,33 @@ export function modelDiscovery(env: Env, find = findModels) {
   async function discover(): Promise<Choices> {
     const providers = [...PROVIDERS, ...(await loadOwnProviders(env.FACTORY_OWN_ROOT, console.error))];
     const problems = new Map<string, string>();
+    const offeredByProvider = new Map<string, readonly PoolModel[]>();
     const found = await find({
       env,
       signal: AbortSignal.timeout(20_000),
       providers,
       report: () => {},
-      unavailable: (id, reason) => problems.set(id, problemText[reason]),
+      unavailable: (id, reason, models) => {
+        if (!validateId(id)) return;
+        problems.set(id, problemText[reason]);
+        if (models) offeredByProvider.set(id, models);
+      },
     });
+    for (const { id, models } of found) offeredByProvider.set(id, models);
     const models: Choice[] = [];
-    for (const { id, models: offered } of found) {
+    for (const [id, offered] of offeredByProvider) {
       if (!validateId(id)) continue;
       const pairs = new Map<string, { free: Set<string>; paid: Set<string> }>();
       for (const entry of offered) {
         if (!entry || typeof entry !== "object") continue;
-        const { model, effort, beyondPlan } = entry;
-        if (!validateId(model) || !validateId(effort) || !/^[a-z][a-z0-9_-]{0,63}$/.test(effort)) continue;
+        const { model, effort, efforts, beyondPlan } = entry;
+        if (!validateId(model)) continue;
         const pair = pairs.get(model) ?? { free: new Set<string>(), paid: new Set<string>() };
-        (beyondPlan === false ? pair.free : pair.paid).add(effort);
-        pairs.set(model, pair);
+        const target = beyondPlan === false ? pair.free : pair.paid;
+        for (const value of Array.isArray(efforts) ? [...efforts, effort] : [effort]) {
+          if (validateId(value) && /^[a-z][a-z0-9_-]{0,63}$/.test(value)) target.add(value);
+        }
+        if (pair.free.size || pair.paid.size) pairs.set(model, pair);
       }
       const choices = Array.from(
         pairs,
@@ -67,11 +77,9 @@ export function modelDiscovery(env: Env, find = findModels) {
           ...(!free.size && { unavailable: "This model costs extra beyond the subscription." }),
         }),
       );
-      if (!choices.length) problems.set(id, problemText.no_models);
-      else {
-        known.set(id, choices);
-        models.push(...choices);
-      }
+      if (choices.length) known.set(id, choices);
+      else if (!problems.has(id)) problems.set(id, problemText.no_models);
+      if (!problems.has(id)) models.push(...choices);
     }
     for (const [provider, unavailable] of problems)
       models.push(...(known.get(provider) ?? []).map((model) => ({ ...model, unavailable })));

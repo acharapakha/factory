@@ -20,7 +20,7 @@ import {
   type Settings,
   versionOf,
 } from "@acharapakha/factory-platform/host-program";
-import { settingsDigest } from "./settings.ts";
+import { EFFORTS, settingsDigest } from "./settings.ts";
 
 /** Its digest covers the program and the helper programs beside it, which it starts by itself. */
 export interface Program extends InstalledProgram {
@@ -87,7 +87,8 @@ export function closeCatalogue(text: string, model: string, effort: string, ques
     // Otherwise some models start on a faster tier that uses up the plan sooner.
     default_service_tier: null,
   };
-  return { base, catalogue: JSON.stringify({ models: [closed] }) };
+  const efforts = EFFORTS.filter((effort) => levels.some((level) => isFields(level) && level.effort === effort));
+  return { base, catalogue: JSON.stringify({ models: [closed] }), efforts };
 }
 
 export const confirmProgram = (program: Program, signal: AbortSignal) => confirm(program, filesDigest, signal);
@@ -144,14 +145,14 @@ export function newestOf(text: string, family: string, effort: string) {
     if (typeof slug !== "string" || typeof priority !== "number" || typeof description !== "string") return [];
     if (!/^[a-z][a-z0-9.-]{0,63}$/.test(slug) || !slug.endsWith(`-${family}`)) return [];
     try {
-      closeCatalogue(text, slug, effort);
+      const { efforts } = closeCatalogue(text, slug, effort);
+      return [{ model: slug, priority, description, efforts }];
     } catch {
       return [];
     }
-    return [{ model: slug, priority, description }];
   });
   const [first] = offered.sort((a, b) => a.priority - b.priority);
-  return first && { model: first.model, description: first.description };
+  return first && { model: first.model, description: first.description, efforts: first.efforts };
 }
 
 /** Reads the program behind `launcher`. Unchanged files are hashed and asked for their model list once per process. */

@@ -239,7 +239,7 @@ export function createCodexProvider(host: CodexHost = {}): ProviderConnector<typ
     install: "Run npm install -g @openai/codex.",
     signIn: "Run codex login.",
     find: (env) => findProgram("codex", env),
-    models: (program, stop) => readModels(program, stop, host),
+    models: (program, stop, onKnownModels) => readModels(program, stop, host, onKnownModels),
     ask: async (program, question, timeout, stop) =>
       (await askCodex(program, question, timeout, stop, host, false))?.text,
     chat: (program, question, timeout, stop) => askCodex(program, question, timeout, stop, host),
