@@ -1,5 +1,5 @@
 // The factory's start and stop, with small programs in place of the real ones and private folders in a temporary home.
-import "@acharapakha/factory-testkit-processes";
+
 import { afterEach, beforeEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
+import { standInFor } from "@acharapakha/factory-testkit-processes";
 import { operator, operatorError } from "../../../apps/api/src/bindings/logins.ts";
 import { projectCommand, setupMessage } from "../../../apps/api/src/bindings/projects.ts";
 import { parseHostSettings, parseRunnerConfig } from "../../../apps/runner/src/bindings/runner.ts";
@@ -30,6 +31,7 @@ import { git as ownGit } from "../../../packages/platform/own/tests/repository.t
 import { loadPacks } from "../../../packages/platform/packs/src/index.ts";
 import { findBoard, installBoard, installNewestBoard } from "../board.ts";
 import { readBuild } from "../build.ts";
+import { askResult } from "../command.ts";
 import {
   boardCommand,
   type Machine,
@@ -1521,6 +1523,29 @@ describe("factory", () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [{ status: 1, stderr: "Login command failed.\n" }, /Login command failed/],
+    [
+      { status: 1, stderr: "Error [ERR_MODULE_NOT_FOUND]: Cannot find synthetic-secret" },
+      /ERR_MODULE_NOT_FOUND.*exit status 1/,
+    ],
+    [{ status: 7, stderr: "unexpected synthetic-secret" }, /exit status 7.*output was withheld/],
+    [{ signal: "SIGTERM", stderr: "unexpected synthetic-secret" }, /signal SIGTERM/],
+  ] as const)("startup reports child process failures without secrets %#", async (answer, reason) => {
+    const child = mock(() => ({ ...answer, stdout: "synthetic-secret" }));
+    standInFor({ "test-start-login": child });
+    const start = startLogins(
+      places(home()),
+      BOARD,
+      () => {},
+      true,
+      (_, args, env) => askResult("test-start-login", args, env),
+    );
+    await expect(start).rejects.toThrow(reason);
+    await expect(start).rejects.not.toThrow(/synthetic-secret/);
+    expect(child).toHaveBeenCalledTimes(1);
+  });
+
   it("startup reports an invalid login list without quoting its contents", async () => {
     const run = mock(async () => ({ kind: "ok" as const, stdout: "synthetic-secret" }));
     const start = startLogins(places(home()), BOARD, () => {}, false, run, contractFile);
@@ -2161,6 +2186,41 @@ describe("factory", () => {
     });
     expect(inspected).toMatchObject({ config: caller, ps: caller });
   });
+
+  it.each([true, false])(
+    "the update check waits for the login writer (released: %s)",
+    async (release) => {
+      const { at, calls, config, env, healthy, setRunning, system } = startMachine();
+      prepare(at, readStack(config));
+      setRunning(healthy);
+      const lock = join(at.logins, ".writer");
+      mkdirSync(lock, { mode: 0o700 });
+      const run = system.run ?? expect.unreachable();
+      const unlock = release ? setTimeout(() => rmSync(lock, { recursive: true }), 100) : undefined;
+      try {
+        const result = await startCommand(["check"], env, {
+          ...system,
+          async run(file, args, settings, raw) {
+            if (args.includes("pull")) expect(existsSync(lock)).toBe(false);
+            if (args[0]?.endsWith("/apps/migrate/src/main.ts")) return "";
+            return run(file, args, settings, raw);
+          },
+        });
+        if (release) {
+          expect(result.status, result.stderr).toBe(0);
+          expect(calls.some((call) => call.startsWith("compose pull"))).toBe(true);
+        } else {
+          expect(result.status).toBe(1);
+          expect(result.stderr).toMatch(/Login store locked by another command/);
+          expect(existsSync(lock)).toBe(true);
+          expect(calls.some((call) => call.includes("pull"))).toBe(false);
+        }
+      } finally {
+        clearTimeout(unlock);
+      }
+    },
+    8_000,
+  );
 
   // The old build still owns the port. The candidate must check the project and tools without starting anything.
   it("the update check reports missing prerequisites while the installed factory runs", async () => {

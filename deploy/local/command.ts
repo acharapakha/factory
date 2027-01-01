@@ -48,7 +48,8 @@ export const forStack = (env: NodeJS.ProcessEnv): Env => ({
   ]),
 });
 
-export type CommandResult = { kind: "ok"; stdout: string } | { kind: "timeout" } | { kind: "refused"; stderr: string };
+export type CommandResult =
+  { kind: "ok"; stdout: string } | { kind: "timeout" } | { kind: "refused"; stderr: string; detail?: string };
 
 export function askResult(file: string, args: readonly string[], env: Env, raw = false): Promise<CommandResult> {
   return new Promise((done) => {
@@ -57,7 +58,15 @@ export function askResult(file: string, args: readonly string[], env: Env, raw =
       if (!error) done({ kind: "ok", stdout: raw ? out : out.trim() });
       // execFile sets killed when it sends the timeout signal. A buffer overflow has its own error code.
       else if (error.killed && error.signal === "SIGTERM" && error.code == null) done({ kind: "timeout" });
-      else done({ kind: "refused", stderr });
+      else {
+        const { code, signal } = error;
+        // The execution error's message embeds command arguments and stderr.
+        let detail = "no process status available";
+        if (typeof code === "string") detail = code;
+        else if (signal) detail = `signal ${signal}`;
+        else if (typeof code === "number") detail = `exit status ${code}`;
+        done({ kind: "refused", stderr, detail });
+      }
     });
   });
 }

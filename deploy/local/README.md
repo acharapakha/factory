@@ -261,7 +261,7 @@ Other messages before anything starts:
 - **`The target branch requires a merge queue …`** The factory uses the queue for approved changes.
 - **`Another start of the factory runs …`** Use the terminal where it runs, or stop it there.
 - **`The local stack runs only in part …`** Run `pnpm stack:down`, then start again.
-- **`No login can be made in …`** Read the reason in the message. Startup briefly retries a busy login store. If the lock remains after every login command has ended, remove the empty `.writer` directory in the login store and start again.
+- **`No login can be made in …`** Read the reason in the message. Startup and the update check briefly wait for a busy login store. If the lock remains after every login command has ended, remove the empty `.writer` directory in the login store and try again.
 - **`… differs from the local stack's own setting`** The stack's password was changed after the first start. Set it back.
 
 ## When it stops by itself

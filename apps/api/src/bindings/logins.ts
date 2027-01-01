@@ -23,6 +23,8 @@ export const loginErrorMessages: Readonly<Record<LoginError["code"], string>> = 
   takeover: "Use --takeover only to create, renew or revoke a takeover login. Choose an unused name for a new grant.",
 };
 
+export const loginCommandFailed = "Login command failed.";
+
 class InvalidCommand extends Error {}
 class OwnerOnly extends Error {}
 class NoValidLogin extends Error {}
@@ -34,7 +36,7 @@ export function operatorError(error: unknown) {
     return "FACTORY_TOKEN holds no valid login. If you are the owner, run: unset FACTORY_TOKEN. Then make a new login with: login create <device>";
   if (error instanceof LoginError) return loginErrorMessages[error.code];
   if (error instanceof StepUpSetupError) return stepUpError(error);
-  return "Login command failed.";
+  return loginCommandFailed;
 }
 
 /**

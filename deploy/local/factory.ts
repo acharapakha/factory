@@ -27,7 +27,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as pause } from "node:timers/promises";
 import { loadCodeHosts } from "../../apps/api/src/bindings/code-hosts.ts";
-import { loginErrorMessages } from "../../apps/api/src/bindings/logins.ts";
+import { loginCommandFailed, loginErrorMessages } from "../../apps/api/src/bindings/logins.ts";
 import { readVersion, replaceVersion, transition } from "../../apps/api/src/bindings/new-version.ts";
 import type { ProjectAdditions } from "../../apps/api/src/bindings/project-requests.ts";
 import { trackers } from "../../apps/api/src/bindings/trackers.ts";
@@ -1297,6 +1297,21 @@ async function problems(
   for (const path of [at.secrets, at.logins]) found.push(...openEntries(path));
   // The first start makes it.
   if (lstatSync(apiSecrets(at), { throwIfNoEntry: false })) found.push(...openEntries(apiSecrets(at)));
+  if (mode === "update" && !folderProblem(at.logins)) {
+    // The candidate check still has the previous version running.
+    const lock = join(at.logins, ".writer");
+    const until = performance.now() + LOGIN_RETRY_MS;
+    while (lstatSync(lock, { throwIfNoEntry: false })) {
+      const left = until - performance.now();
+      if (left <= 0) {
+        found.push(
+          `Login store locked by another command. Remove ${lock} only if no login command is running, then retry the update.`,
+        );
+        break;
+      }
+      await pause(Math.min(left, LOGIN_RETRY_PAUSE_MS));
+    }
+  }
   const prior =
     recover && !system.previousStart
       ? await checkPreviousStart(
@@ -1444,7 +1459,7 @@ export function onlyStart({ home }: Places): DatabaseSync {
 
 const LOGIN_RETRY_MS = 2_000;
 const LOGIN_RETRY_PAUSE_MS = 200;
-const safeLoginErrors = new Set(Object.values(loginErrorMessages));
+const safeLoginErrors = new Set([...Object.values(loginErrorMessages), loginCommandFailed]);
 
 /** Issue this start's logins one at a time. Only one command may write to the store. */
 export async function startLogins(
@@ -1472,10 +1487,20 @@ export async function startLogins(
       if (typeof result === "object" && result.kind === "timeout")
         throw failed("The login command timed out. Check that the login store is accessible and try again.");
 
-      const stderr = typeof result === "object" && result.kind === "refused" ? result.stderr.trim() : "";
+      const refusal = typeof result === "object" && result.kind === "refused" ? result : undefined;
+      const stderr = refusal?.stderr.trim() ?? "";
       if (stderr !== loginErrorMessages.locked) {
-        const reason = safeLoginErrors.has(stderr) ? stderr : "Check the local API installation.";
-        throw failed(`The login command was refused. ${reason}`);
+        if (safeLoginErrors.has(stderr)) throw failed(`The login command was refused. ${stderr}`);
+        // Only recognize fixed Node error codes. A loader error can include private paths or source text.
+        const bootstrapError =
+          /^Error \[(ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_UNKNOWN_FILE_EXTENSION)\]:/m.exec(
+            stderr,
+          )?.[1];
+        const detail = [bootstrapError, refusal?.detail].filter(Boolean).join(", ");
+        const status = detail ? ` (${detail})` : "";
+        throw failed(
+          `The login command was refused${status}. Command output was withheld. Check the local API installation.`,
+        );
       }
       retryUntil ??= performance.now() + LOGIN_RETRY_MS;
       const left = retryUntil - performance.now();
