@@ -450,4 +450,4 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
   ]);
 }
 
-export { earlierReviews, objectiveContent, returnReason } from "../objective.ts";
+export { earlierReviews, objectiveContent, returnReason, reviewHistory } from "../objective.ts";

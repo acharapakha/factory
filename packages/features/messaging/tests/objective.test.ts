@@ -3,8 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { type Citation, validateItemId, validateTurnContent } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
-import { earlierReviews, objectiveContent, returnReason } from "../src/activities/index.ts";
-import { reviewHistory } from "../src/objective.ts";
+import { earlierReviews, objectiveContent, returnReason, reviewHistory } from "../src/activities/index.ts";
 
 const itemId = "item";
 if (!validateItemId(itemId)) expect.unreachable();
