@@ -26,7 +26,7 @@ export const askClaude = (
 
 export const chatClaude =
   (host?: ClaudeHost): NonNullable<ProviderConnector["chat"]> =>
-  async (path, { rules, text, model, continuation }, timeout, signal) => {
+  async (path, { rules, text, model = "haiku", continuation }, timeout, signal) => {
     const program = await programReader(path, timeout, host?.runBriefly)(signal);
     const session = chatSession([program, ADAPTER_VERSION, rules, model], continuation);
     const args = questionArguments(rules, { model, id: session.id });

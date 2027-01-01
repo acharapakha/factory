@@ -531,6 +531,18 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
   It also gives the output of a failed `pnpm run check:changed` or command of the project's settings stored with the last finished commit of an agent, and of no command that a ticket named.
   `providerReason` is the latest line that `recordWriterChoice(ctx, itemId, reason, chosenAt)` stored for the item.
   It is there before the run has a slot or an assembly.
+- `handoffs` holds what each run left at its end, in rows that only a removal changes.
+  `commitTurn` stores the agent's handoff in the transaction of its result, with the labels of everything the agent had read.
+  If the agent left none, the factory's own is stored with the result, or by each statement that ends a run or takes its attempt away.
+  It holds no claim about the work and never replaces an agent's.
+  A later handoff of the same run replaces the earlier one, and only the last is read.
+  A short question is a row of its own, tied to its run or, for a question about a ticket, to the item.
+  `saveQuestion` stores it at once, also after its run was stopped.
+  Until its end a record dated to its deadline stands in for it.
+- `handoffsFor` picks what the next run gets, also from the item whose returned change it goes on with.
+  For the first reviewer of a version those of its makers are `brief`: only deviations, open points and claims are shown.
+  A reviewer never gets what the one beside it left.
+- `removeHandoff` takes a verified owner's command, clears the text of an agent's handoff and of those it replaced, and hides them from every read.
 - `recordItemText(ctx, identity, text)` registers the ticket text (`ticket_objective`) or the reason a stage was sent back (`stage_finding`, with the assignment as `provenance.sourceObjectId`). The text must carry the `untrusted` label. Put its bytes in the project's file store first.
 - `readTurnSources`, `recordTurnObjective` and `presentObjective` serve the messaging feature. The last one raises the run's labels in the transaction that names the content digest. `withheld` says whether labels keep content from a turn: anything sensitive does, unless every sensitive source belongs to a recorded check or review finding that sent this item’s change back.
 - `countUnreadMail(ctx, fence, check)` counts the mail of the run's assignment that no turn was shown.

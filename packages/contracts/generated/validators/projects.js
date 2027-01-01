@@ -3918,6 +3918,8 @@ const schema72 = {
     "ListSuggestionWork",
     "ListSuggestions",
     "AnswerSuggestion",
+    "ListHandoffs",
+    "RemoveHandoff",
     "SubmitIntake",
     "SubmitSteer",
     "TakeOverWork",

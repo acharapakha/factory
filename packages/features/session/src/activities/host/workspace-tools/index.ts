@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { Handoff } from "@acharapakha/factory-contracts";
 import { err, ok, type Result } from "@acharapakha/factory-contracts/kernel";
 import { objectId } from "../git.ts";
 import { definitions, type ToolOptions, workspaceTools } from "./tools.ts";
@@ -25,6 +26,10 @@ export interface WorkspaceToolsServer {
   /** Consecutive failures of the same call with the same first line. */
   identicalFailures(): number;
   busy(): boolean;
+  /** What the agent left for the next one, if it did. */
+  handoff(): Handoff | undefined;
+  /** Forgets the handoff of the turn before. */
+  beginTurn(): void;
   /** Loopback only. */
   readonly url: string;
   /**
@@ -259,6 +264,8 @@ export async function serveWorkspaceTools(
     url: `http://${host}/mcp`,
     identicalFailures: () => failures,
     busy: () => running.size > 0,
+    handoff: tools.handoff,
+    beginTurn: tools.beginTurn,
     endCalls,
     async close() {
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));

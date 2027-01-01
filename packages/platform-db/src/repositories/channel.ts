@@ -17,6 +17,7 @@ import { TransactionError, type Tx } from "../transaction.ts";
 import { type AfterPositions, priorAnswer, recordActivityWith, rejectNul, repository } from "./activity.ts";
 import { assertSameSummary, saveChangeSummary } from "./assemblies.ts";
 import { type Artifact, type LedgerEntry, labelCursor } from "./evidence.ts";
+import { saveHandoffs } from "./handoffs.ts";
 import type { Intent } from "./outbox.ts";
 import { conflict, invalid, stale, superseded } from "./refusal.ts";
 import type { LabelRules, TurnRules } from "./runs.ts";
@@ -409,6 +410,7 @@ interface Checkpoint {
     resultDigest: C.Digest;
   };
   report?: { digest: C.Digest; size: number };
+  handoffs?: C.TurnHandoffs;
   labels: C.Labels;
   publication?: {
     pipelineId: string;
@@ -435,6 +437,7 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
           "review",
           "research",
           "report",
+          "handoffs",
           "labels",
           "publication",
           "entries",
@@ -453,7 +456,8 @@ function validate(command: C.TurnCommit, data: Checkpoint) {
     command.journalRef !== c.journalRef ||
     !equal(sortSet(command.consumedDeliveryIds), sortSet(c.consumedDeliveryIds)) ||
     !equal(identities(command.stagedRequestIds), identities(c.stagedRequests)) ||
-    !C.validateContract("urn:factory:common:Labels:1", data.labels).ok
+    !C.validateContract("urn:factory:common:Labels:1", data.labels).ok ||
+    (data.handoffs && !C.validateTurnHandoffs(data.handoffs))
   )
     invalid("Invalid checkpoint");
   const { summary } = data;
@@ -764,10 +768,20 @@ async function checkpoint(
         delegationHead,
         resultDigest: data.research?.resultDigest,
         reportDigest: reportContext ? data.report?.digest : undefined,
+        programStart: data.handoffs?.programStart,
         coversThrough,
       }),
     );
     if (!saved) superseded();
+    const [itemId] = data.handoffs ? await locked.query(turns.itemOfRun, fence.runId) : [];
+    if (data.handoffs && itemId)
+      await saveHandoffs(
+        locked,
+        { projectId: t.projectId, itemId, fence: data.completion.fence },
+        data.handoffs,
+        labels,
+        outcome.turnOutcome === "result",
+      );
   });
   for (const request of mutations.value.staged)
     await tx.query(sql.finish, ...key(t), request.requestIdentity.publicationSlot, JSON.stringify(request));

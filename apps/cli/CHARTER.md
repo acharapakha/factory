@@ -38,6 +38,9 @@ On a refused environment build, status quotes the untrusted build output and inc
 - `factory suggestions` lists open retro suggestions, and `factory suggestions --all` includes answered ones.
   It quotes the agent's text, including the full content of a proposed factory file, and prints the `own undo <commit>` command next to measured own-layer outcomes.
   `factory suggestions accept <id>` and `factory suggestions decline <id>` bind the answer to the listed report digest, print any own-layer refusal sentence, and state when an accepted factory entry takes effect or can be built by the user's own agent.
+- `factory handoffs [<item|ticket>]` shows what the agents left at the end of their runs, the newest first, with their text quoted and the facts of the factory on a line of their own.
+  `--words`, `--work`, `--result`, `--smooth`, `--role` and `--author` find them, and `--after` gives the next page.
+  `factory handoffs remove <item> <handoff>` removes the text of one for good.
 - `factory result <item>` checks the brief or report against its digest before showing it to the owner with its source revision. It quotes each agent text on one line and numbers the directions in order. `factory direction <item> <number|decline>` binds the choice to the current visit, digest and item revision.
 - `FACTORY_HOME` names the factory's folder by absolute path and defaults to `~/.factory`.
 - `factory connector guide <kind>` shows how to build a `work-source`, `worker-runtime` or `code-host` connector with the skill `build-connector` and the interface types.

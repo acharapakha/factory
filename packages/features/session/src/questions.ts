@@ -1,6 +1,7 @@
 import {
   type BindRunTokenRequest,
   type Digest,
+  type HandoffRecord,
   type ItemId,
   type JournalRequest,
   type Labels,
@@ -10,15 +11,19 @@ import {
   type RunId,
   type SessionProbeRequest,
   type TurnExecution,
+  type TurnHandoffs,
   validateBindRunTokenRequest,
   validateContract,
   validateDigest,
+  validateHandoffRecord,
+  validateId,
   validateItemId,
   validateJournalRequest,
   validateLabels,
   validateProjectId,
   validateRunId,
   validateTurnExecution,
+  validateTurnHandoffs,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { type ActivityBatch, isActivity, isOutput, isTiming, type OutputSample, type TimingSample } from "./samples.ts";
@@ -140,6 +145,17 @@ export function needsRoundScope(history: { ends: readonly { reason: string }[] }
   return (history?.ends.filter(({ reason }) => reason === "review_objection").length ?? 0) >= 3;
 }
 
+interface HandoffsQuestion {
+  readonly execution: TurnExecution;
+  readonly handoffIds: readonly string[];
+}
+/** `running` comes before the answer. It counts only if nothing else is stored in time. */
+interface KeptQuestion {
+  readonly execution: TurnExecution;
+  readonly question: TurnHandoffs["questions"][number];
+  readonly running?: true;
+}
+
 /** What the session host may ask. */
 export interface HostQuestions {
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
@@ -153,6 +169,10 @@ export interface HostQuestions {
   turn(execution: TurnExecution): Promise<TurnExecution>;
   /** Whether another direct remark waits, and optionally acknowledge the remarks in this invocation. */
   remarks?(question: { execution: TurnExecution; reached?: true }): Promise<boolean>;
+  /** Those of the handoffs that were not removed or replaced since the turn was composed. */
+  handoffs?(question: HandoffsQuestion): Promise<HandoffRecord[]>;
+  /** Stores the handoff of a short question of the turn, also when its run has been stopped since. */
+  keepQuestion?(question: KeptQuestion): Promise<true>;
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[] | { question: RequestIdentity }>;
   /** Whether the live turn may start its program once more after it used this much. */
@@ -284,6 +304,7 @@ export const answers = {
     (isList(value) && value.every(isIdentity)) ||
     (isObject(value) && "question" in value && isIdentity(value.question)),
   ended: areRuns,
+  handoffs: (value: unknown): value is HandoffRecord[] => isList(value) && value.every(validateHandoffRecord),
   open: (value: unknown): value is boolean => typeof value === "boolean",
   allowance: (value: unknown): value is Allowance =>
     value === "allow" || value === "spend_limit" || value === "spend_unknown",
@@ -358,6 +379,40 @@ export function ask(
         : Object.keys(question).length === 1)
       ? host.remarks?.({ execution: question.execution, ...("reached" in question && { reached: true }) })
       : undefined;
+  if (name === "handoffs")
+    return isObject(question) &&
+      Object.keys(question).length === 2 &&
+      "execution" in question &&
+      validateTurnExecution(question.execution) &&
+      matches(question.execution.logicalTurn.projectId) &&
+      "handoffIds" in question &&
+      isList(question.handoffIds) &&
+      question.handoffIds.length <= 20 &&
+      question.handoffIds.every(validateId)
+      ? host.handoffs?.({ execution: question.execution, handoffIds: question.handoffIds })
+      : undefined;
+  if (name === "keepQuestion") {
+    if (
+      !isObject(question) ||
+      !("execution" in question) ||
+      !validateTurnExecution(question.execution) ||
+      !matches(question.execution.logicalTurn.projectId) ||
+      !("question" in question) ||
+      ("running" in question ? question.running !== true : false) ||
+      Object.keys(question).length !== ("running" in question ? 3 : 2)
+    )
+      return undefined;
+    const handoffs: unknown = { programStart: "start", questions: [question.question] };
+    const [kept] = validateTurnHandoffs(handoffs) ? handoffs.questions : [];
+    return (
+      kept &&
+      host.keepQuestion?.({
+        execution: question.execution,
+        question: kept,
+        ...("running" in question && { running: true }),
+      })
+    );
+  }
   if (name === "split")
     return isObject(question) &&
       Object.keys(question).length === 3 &&

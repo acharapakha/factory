@@ -29,6 +29,17 @@ import type { OutputHost } from "./output.ts";
 import type { PushHost, PushInput } from "./push.ts";
 import type { Sandbox } from "./workspace-tools/container.ts";
 
+export interface ShortQuestion {
+  readonly rules: string;
+  readonly text: string;
+  /** The commit that the question is about. */
+  readonly revision?: string | undefined;
+  /** Takes `goOn` once the question is answered, if its agent can be told more in the same conversation. */
+  readonly conversation?: {
+    goOn?: (text: string, timeoutMs: number, signal: AbortSignal) => Promise<string | undefined>;
+  };
+}
+
 export type { Pins };
 export type Resume = PortResume<AssemblyReceipt["projectId"], AssemblyReceipt["assignmentId"]>;
 export interface Values {
@@ -154,6 +165,10 @@ export interface SessionHostOptions {
   facts(execution: TurnExecution): Promise<TurnFacts>;
   /** Whether another direct remark is waiting. Confirm the remarks in this invocation after model activity. */
   checkRemarks?(execution: TurnExecution, reached?: true): Promise<boolean>;
+  /** The handoffs among these that can still be shown. */
+  handoffs: NonNullable<HostQuestions["handoffs"]>;
+  /** Stores what a short question left at once, since its turn can still be lost. */
+  keepQuestion: NonNullable<HostQuestions["keepQuestion"]>;
   used(usage: TurnUsed): Promise<true>;
   /** Asked before a review is repeated in its turn. */
   allowance: NonNullable<HostQuestions["allowance"]>;
@@ -175,11 +190,7 @@ export interface SessionHostOptions {
     open(repository: string, itemId: string): Promise<TestRunner>;
   };
   /** One short turn of a small model without tools. Nothing comes back if it failed. Without this no such look is taken. */
-  ask?(
-    question: { readonly rules: string; readonly text: string },
-    timeoutMs: number,
-    signal: AbortSignal,
-  ): Promise<string | undefined>;
+  ask?(question: ShortQuestion, timeoutMs: number, signal: AbortSignal): Promise<string | undefined>;
   split?: HostQuestions["split"];
   roundScope?: HostQuestions["roundScope"];
   /** Keeps a checked review or research result in the project's file store. The journal covers its digest. */

@@ -14,6 +14,7 @@ import { binding, labelSources, mail } from "../statements/channel.ts";
 import { appendCheckpoint, checkpoints, visits } from "../statements/checkpoints.ts";
 import { byItem } from "../statements/citations.ts";
 import { hasPublication } from "../statements/effects.ts";
+import { itemHandoffs } from "../statements/handoffs.ts";
 import * as items from "../statements/items.ts";
 import { bindRemarks, decisions, pending } from "../statements/remarks.ts";
 import * as sql from "../statements/run-evidence.ts";
@@ -33,6 +34,7 @@ import {
   readBinding,
 } from "./channel.ts";
 import { type Artifact, raise } from "./evidence.ts";
+import { handoffsFor } from "./handoffs.ts";
 import { intakeOf } from "./intakes.ts";
 import { conflict, invalid, superseded } from "./refusal.ts";
 import { assertFence, execution, json, key, reserved } from "./runs.ts";
@@ -639,10 +641,17 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     const decided = reviewing || writes ? await ownerMail(tx, itemId, null, await tx.query(decisions, itemId)) : [];
     const deliveries = await tx.query(mail, logicalTurn.assignmentId, null, fence.runId);
     const expired = await tx.query(fallback, stored.run.itemId, stored.run.assignmentId);
+    const handoffs = handoffsFor(
+      await tx.query(itemHandoffs, itemId),
+      stored.run,
+      stored.item.route.at(-1)?.traversalId,
+      launch.review && launch.workspace?.baseRevision,
+    );
     if (!writes && (expired.length || remarks.length || deliveries.length)) superseded();
     return {
       evidence: stored,
       expired,
+      handoffs,
       remarks,
       decided,
       deliveries,

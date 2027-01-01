@@ -239,7 +239,8 @@ export function createCodexProvider(host: CodexHost = {}): ProviderConnector<typ
     signIn: "Run codex login.",
     find: (env) => findProgram("codex", env),
     models: (program, stop) => readModels(program, stop, host),
-    ask: async (program, question, timeout, stop) => (await askCodex(program, question, timeout, stop, host))?.text,
+    ask: async (program, question, timeout, stop) =>
+      (await askCodex(program, question, timeout, stop, host, false))?.text,
     chat: (program, question, timeout, stop) => askCodex(program, question, timeout, stop, host),
     quota: (program, stop) =>
       faults.outward(() =>

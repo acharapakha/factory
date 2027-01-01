@@ -257,7 +257,7 @@ describe("workspace tools", () => {
       expect(started.result.capabilities).toStrictEqual({ tools: {} });
       if ((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status !== 202) expect.unreachable();
       const names = (await ask("tools/list")).result.tools.map((tool: { readonly name: string }) => tool.name);
-      expect(names).toStrictEqual(["read_file", "write_file", "edit_file", "search", "run"]);
+      expect(names).toStrictEqual(["read_file", "write_file", "edit_file", "search", "run", "handoff"]);
       expect(names).toStrictEqual(WORKSPACE_TOOL_NAMES);
       expect((await ask("resources/list")).error.code).toBe(-32601);
       expect(await call("bash", {})).toMatch(/^-32602/);
@@ -433,7 +433,7 @@ describe("workspace tools", () => {
     });
     const reply = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const { tools } = JSON.parse(await reply.text()).result;
-    expect(tools.map(({ name }: { name: string }) => name)).toStrictEqual(["read_file", "search", "run"]);
+    expect(tools.map(({ name }: { name: string }) => name)).toStrictEqual(["read_file", "search", "run", "handoff"]);
     expect(tools[2].inputSchema.properties.command.description).toContain(`git diff ${fullBaseRevision} ${head}`);
     expect(tools[2].description).toMatch(/binary.*start_byte.*unreadable.*ask_owner.*unsure/);
     expect(await call("write_file", { path: "a", content: "x" })).toMatch(/^-32602/);

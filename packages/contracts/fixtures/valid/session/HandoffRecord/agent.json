@@ -1,0 +1,32 @@
+{
+  "value": {
+    "format": 1,
+    "handoffId": "handoff-2",
+    "itemId": "item-1",
+    "runId": "run-1",
+    "attemptId": "attempt-1",
+    "programStart": "start-2",
+    "author": "agent",
+    "role": "writer",
+    "typeOfWork": "repair",
+    "result": "done",
+    "smooth": "yes",
+    "replaces": "handoff-1",
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "recordedAt": "2026-01-01T00:00:00.000Z",
+    "claims": { "typeOfWork": "repair", "result": "done", "smooth": "yes", "open": ["The docs"] },
+    "facts": {
+      "runState": "completed",
+      "change": {
+        "baseRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "headRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "commits": 1,
+        "changedFiles": 1,
+        "files": ["src/a.ts"],
+        "checks": [{ "command": "test", "end": { "variant": "exited", "exitCode": 0 } }]
+      },
+      "durationMs": 90000,
+      "pricedUsd": "1.25"
+    }
+  }
+}

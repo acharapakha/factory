@@ -9,6 +9,7 @@ import {
   implementActivity,
   type ProvisionDisposition,
   type TurnExecution,
+  type TurnHandoffs,
   validateQuotaObservation,
   validateUntrustedReproduction,
 } from "@acharapakha/factory-contracts";
@@ -16,6 +17,7 @@ import { digestBytes, readStageResult, verifyTurnContent } from "@acharapakha/fa
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { asyncLocalStorage, CancelledFailure } from "@temporalio/activity";
+import { quoteHandoffs } from "../../handoff.ts";
 import { agentFiles, type HostAgent, type HostContainer } from "./agent-comparison.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { reportCause } from "./check-cause.ts";
@@ -25,7 +27,7 @@ import { failed, failure, kindOf, lossOf } from "./failures.ts";
 import { finish, keepMirror } from "./finish.ts";
 import { freshStarts } from "./fresh-start.ts";
 import { journal, readJournal } from "./journal.ts";
-import { roundDesign } from "./lean-look.ts";
+import { noting, roundDesign } from "./lean-look.ts";
 import { liveOutput } from "./live-output.ts";
 import { removeMirrors } from "./mirrors.ts";
 import { observations } from "./observer.ts";
@@ -231,6 +233,8 @@ export async function createSessionHost(options: SessionHostOptions) {
     let started = false;
     let unsent = false;
     let owned = false;
+    /** The handoffs of short questions that are still to come. Each takes half a minute at most. */
+    const handIns: Promise<void>[] = [];
     let endTrace: ((failed: boolean) => void) | undefined;
     async function sealed() {
       // A record without a result, or one that can't be read, doesn't show that nothing was sent.
@@ -275,16 +279,38 @@ export async function createSessionHost(options: SessionHostOptions) {
         tracing.start({ logicalTurn: { ...logicalTurn }, fence: { ...fence } }, p.receipt.provider, p.content.model),
       );
       const live = liveOutput(p.output, host.fragmentedText?.(p.receipt.provider));
-      const decision = await roundDesign(host, p, request, text.objective, signal);
+      const left = text.handoffs ?? [];
+      // Read each time, so a handoff whose text was removed meanwhile is not shown.
+      async function earlierHandoffs() {
+        if (!left.length) return undefined;
+        try {
+          const handoffIds = left.map(({ handoffId }) => handoffId);
+          return quoteHandoffs(left, await host.handoffs({ execution: request, handoffIds }));
+        } catch {
+          host.report("handoffs_unavailable");
+          return "The handoffs of earlier runs could not be read. Go on without them.";
+        }
+      }
+      p.tools.beginTurn();
+      const questions: TurnHandoffs["questions"] = [];
+      const withHandoffs = async () => [text.objective, await earlierHandoffs()].filter(Boolean).join("\n\n");
+      const decision = await roundDesign(
+        noting(host, p, request, questions, handIns, "decision", signal),
+        p,
+        request,
+        withHandoffs,
+        signal,
+      );
       p.designPending = false;
       interrupted(signal);
-      const extended = [text.objective, decision, refusals.get(fence.runId)].filter(Boolean).join("\n\n");
-      const withDecision = { ...text, objective: extended };
       const objective = hash(text.objective);
       if (p.restart?.objective === objective || p.restart?.yieldedForRemark) {
         requireHost(await usageClosed, "usage_checkpoint_close_failed");
         interrupted(signal);
       }
+      // Only now, since an owner can have removed a handoff during the design.
+      const extended = [await withHandoffs(), decision, refusals.get(fence.runId)].filter(Boolean).join("\n\n");
+      const withDecision = { ...text, objective: extended };
       const first = await execute(host, p, request, withDecision, objective, signal, usage, observe, live, () => {
         unsent = true;
       });
@@ -311,7 +337,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       }
       async function again(note: string) {
         requireHost(p && text, "turn_lost");
-        const extraObjective = [text.objective, decision, note].filter(Boolean).join("\n\n");
+        const extraObjective = [await withHandoffs(), decision, note].filter(Boolean).join("\n\n");
         try {
           const input = { ...request, possiblySeen: true };
           const second = await execute(
@@ -343,7 +369,18 @@ export async function createSessionHost(options: SessionHostOptions) {
         }
       }
       const finishTurn = (events: Awaited<ReturnType<typeof execute>>) =>
-        finish(p.resources.host, p, request, record.journalId, events, text.objective, extra, again, allowance, signal);
+        finish(
+          noting(p.resources.host, p, request, questions, handIns, "question", signal),
+          p,
+          request,
+          record.journalId,
+          events,
+          text.objective,
+          extra,
+          again,
+          allowance,
+          signal,
+        );
       const {
         result,
         sealed: files,
@@ -357,7 +394,10 @@ export async function createSessionHost(options: SessionHostOptions) {
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
       if (final && !preserveWork && p.resources.plan.work)
         await p.resources.saveWork({ ...p.resources.plan.work, finalJournal: record.journalId });
-      await record.write(result.variant, { result, ...resumable(p) }, files);
+      await Promise.all(handIns);
+      const handoff = final ? p.tools.handoff() : undefined;
+      const handoffs = { programStart: p.programStart, ...(handoff && { handoff }), questions };
+      await record.write(result.variant, { result, ...resumable(p) }, { ...files, handoffs });
       refusals.delete(fence.runId);
       p.resources.trace(() => endTrace?.(false));
       endTrace = undefined;
@@ -371,6 +411,7 @@ export async function createSessionHost(options: SessionHostOptions) {
     } catch (error) {
       p?.resources.trace(() => endTrace?.(true));
       if (owned && p) await p.tools.endCalls();
+      await Promise.all(handIns);
       if (p && error instanceof RuntimeLoss) reportCause(host.report, p.check.provider, undefined, error.message);
       let loss = lossOf(error, started && !unsent);
       if (loss.reason === "protected_path" && error instanceof Refusal && typeof error.cause === "string") {

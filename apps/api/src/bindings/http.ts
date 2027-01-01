@@ -395,7 +395,8 @@ export function httpHandler(
       route.operationId === "GetWriterTalk" ||
       route.operationId === "GetWriterConversation" ||
       route.operationId === "GetRunOutput" ||
-      route.operationId === "GetWorkPath";
+      route.operationId === "GetWorkPath" ||
+      route.operationId === "ListHandoffs";
     if (privateText && !(await cleanResult(result))) return problem(request, response, "POLICY_STORE_UNAVAILABLE");
     // Tracker text can hold a pasted credential. The owner can read it there, but a chat passes on what it reads.
     let answer: unknown = result;

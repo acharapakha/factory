@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { type ActorRef, validateProjectId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
-import { compile } from "@acharapakha/factory-domain/policy";
+import { compile, joinLabels } from "@acharapakha/factory-domain/policy";
 import { decideTurnSpend, type ModelPrice } from "@acharapakha/factory-domain/usage";
 import {
   checkRunTokenBinding,
@@ -11,6 +11,7 @@ import {
   type openRepositories,
   type ProjectContext,
   readEndedRuns,
+  readHandoffs,
   readMailbox,
   readPresentation,
   readRunEvidence,
@@ -22,6 +23,7 @@ import {
   recordTurnTiming,
   recordTurnUsage,
   StorageRefusal,
+  saveQuestion,
 } from "@acharapakha/factory-platform-db";
 import {
   ask,
@@ -37,6 +39,7 @@ import type { Execution } from "../samples.ts";
 import { type activityBuffer, isCurrent } from "./activity.ts";
 import type { outputBuffer } from "./output.ts";
 
+export { handIn } from "../handoff.ts";
 export {
   checkedProfile,
   type HostQuestions,
@@ -45,6 +48,7 @@ export {
   type StoredPolicy,
 } from "../questions.ts";
 export { activityBuffer, readRunActivity } from "./activity.ts";
+export { findHandoffs } from "./handoffs.ts";
 export { outputBuffer, readAgentStatus, readRunCommand, readRunOutput } from "./output.ts";
 export {
   quoteRetroData,
@@ -142,6 +146,17 @@ export function hostStore({
     },
     async remarks({ execution: { logicalTurn, fence }, reached }) {
       return checkWriterRemarks(await scopeOf(logicalTurn.projectId), { logicalTurn, fence }, reached === true);
+    },
+    async handoffs({ execution: { logicalTurn, fence }, handoffIds }) {
+      const context = await scopeOf(logicalTurn.projectId);
+      await readPresentation(context, { logicalTurn, fence });
+      return (await readHandoffs(context, handoffIds)).map(({ record }) => ({ ...record, facts: {} }));
+    },
+    async keepQuestion({ execution: { logicalTurn, fence }, question, running }) {
+      await saveQuestion(await scopeOf(logicalTurn.projectId), { logicalTurn, fence }, question, running === true, {
+        joinLabels,
+      });
+      return true;
     },
     async staged({ logicalTurn, fence }) {
       const { staged, question } = await readMailbox(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });

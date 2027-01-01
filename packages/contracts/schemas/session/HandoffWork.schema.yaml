@@ -1,0 +1,18 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:HandoffWork:1
+title: HandoffWork
+$comment: "lifecycle: draft."
+description: The kind of work that a handoff speaks about.
+type: string
+enum:
+  - implementation
+  - repair
+  - review
+  - research
+  - plan
+  - decision
+  - triage
+  - reproduction
+  - retrospective
+  - question
+  - other

@@ -1,13 +1,16 @@
-import { type ItemId, type TicketChat, validateAskTicket } from "@acharapakha/factory-contracts";
+import { randomUUID } from "node:crypto";
+import { type Handoff, type ItemId, type TicketChat, validateAskTicket } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import type { ProjectContext } from "../bindings.ts";
 import { byItem } from "../statements/citations.ts";
 import { serialize } from "../statements/effects.ts";
+import { recordQuestion } from "../statements/handoffs.ts";
 import { itemEvidence, maxItemEvidence } from "../statements/run-evidence.ts";
 import { returns } from "../statements/ship.ts";
 import { clock } from "../statements/step-up.ts";
 import { type ChatSession, type ChatTurn, finish, history, insert } from "../statements/ticket-chat.ts";
 import { repository } from "./activity.ts";
+import { agentWords } from "./handoffs.ts";
 import { intakeOf } from "./intakes.ts";
 import { type CommandRequest, disposeCommand } from "./receipts.ts";
 import { invalid } from "./refusal.ts";
@@ -63,6 +66,24 @@ export async function ticketChatStore(ctx: ProjectContext, itemId: ItemId) {
           usage: [],
         };
         await tx.query(insert, projectId, ticket, rows.length + 1, id, now + 30000, JSON.stringify(turn));
+        // Speaks at the deadline if no answer and no failure was stored by then.
+        await tx.query(
+          recordQuestion,
+          projectId,
+          `handoff-${id}`,
+          itemId,
+          null,
+          null,
+          id,
+          "question",
+          "interrupted",
+          "{}",
+          null,
+          now + 30000,
+          null,
+          null,
+          null,
+        );
         started = { turn, prior: rows.map((r) => r.turn), session: last?.session ?? null };
         return {
           variant: "applied",
@@ -78,10 +99,37 @@ export async function ticketChatStore(ctx: ProjectContext, itemId: ItemId) {
       });
       return { receipt, started };
     },
-    async complete({ id, answer, failure, sources, usage }: ChatTurn, session: ChatSession | null) {
-      await run((tx) =>
-        tx.query(finish, ticket, id, JSON.stringify({ answer, failure, sources, usage }), JSON.stringify(session)),
-      );
+    async complete(
+      { id, answer, failure, sources, usage }: ChatTurn,
+      session: ChatSession | null,
+      /** What the agent handed in. It gets no sensitive text. */
+      handoff?: Handoff,
+    ) {
+      await run(async (tx) => {
+        const turn = JSON.stringify({ answer, failure, sources, usage });
+        const [durationMs] = await tx.query(finish, ticket, id, turn, JSON.stringify(session));
+        if (durationMs === undefined) return;
+        const prices = usage.map(({ pricedUsd }) => pricedUsd);
+        const priced =
+          prices.every((price) => price !== null) && prices.reduce((sum, price) => sum + price, 0).toFixed(2);
+        await tx.query(
+          recordQuestion,
+          projectId,
+          `handoff-${randomUUID()}`,
+          itemId,
+          null,
+          null,
+          id,
+          "question",
+          failure ? "failed" : "done",
+          JSON.stringify({ durationMs, ...(priced && { pricedUsd: priced }) }),
+          `handoff-${id}`,
+          null,
+          handoff ? JSON.stringify(handoff) : null,
+          handoff ? agentWords({ untrusted: true, uSources: [], sensitive: false, sSources: [] }, id) : null,
+          null,
+        );
+      });
     },
   };
 }

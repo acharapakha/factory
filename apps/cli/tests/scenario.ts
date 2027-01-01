@@ -826,6 +826,46 @@ function replies(scenario: string) {
           }),
         ] satisfies Binding[])
       : []),
+    ...(scenario === "handoffs"
+      ? ([
+          [
+            "ListHandoffs",
+            (input) => {
+              const { words, itemId } = input as { words?: string; itemId?: string };
+              return {
+                projectId: "proj-1",
+                handoffs:
+                  words === "nothing" || itemId !== "item-1"
+                    ? []
+                    : [
+                        {
+                          format: 1,
+                          handoffId: "handoff-1",
+                          itemId: "item-1",
+                          runId: "run-1",
+                          author: "agent",
+                          role: "writer",
+                          typeOfWork: "implementation",
+                          result: "done",
+                          smooth: "yes",
+                          recordedAt: "2026-01-01T10:00:00.000Z",
+                          claims: {
+                            typeOfWork: "implementation",
+                            result: "done",
+                            smooth: "yes",
+                            decisions: [{ what: "Kept \u001b[2J it", why: "Two callers" }],
+                          },
+                          facts: { runState: "completed", durationMs: 90_000, pricedUsd: "1.25" },
+                        },
+                      ],
+              };
+            },
+          ],
+          write("RemoveHandoff", (_proof, payload) =>
+            "handoffId" in payload && payload.handoffId === "handoff-1" ? undefined : "invalid_request",
+          ),
+        ] satisfies Binding[])
+      : []),
     write("SubmitDirection"),
     [
       "GetTicket",

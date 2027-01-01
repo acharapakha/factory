@@ -20,10 +20,12 @@ const OUTPUT_BYTES = 64 * 1024;
 
 export const askCodex = async (
   program: string,
-  question: Omit<Parameters<NonNullable<ProviderConnector["chat"]>>[1], "model"> & { model?: string },
+  question: Parameters<NonNullable<ProviderConnector["chat"]>>[1],
   timeoutMs: number,
   stop: AbortSignal,
   host: CodexHost,
+  /** Whether the program keeps the conversation for a later turn. */
+  keeps = true,
 ): ReturnType<NonNullable<ProviderConnector["chat"]>> => {
   const signal = AbortSignal.any([stop, AbortSignal.timeout(timeoutMs)]);
   try {
@@ -39,7 +41,7 @@ export const askCodex = async (
       await writeFile(files.catalogue, catalogue, own);
       await writeFile(files.instructions, `${base}\n\n${rules}`, own);
       if (question.model && question.model !== profile.model) return;
-      const chat = question.model
+      const chat = keeps
         ? chatSession([digest, version, ADAPTER_VERSION, profile, catalogue, rules], question.continuation)
         : undefined;
       const args = questionArguments(profile, files, chat);

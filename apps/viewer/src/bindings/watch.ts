@@ -25,6 +25,7 @@ const tools = new Set([
   "edit_file",
   "search",
   "run",
+  "handoff",
   "evidence_read",
   "get_work_context",
   "pipeline_read",

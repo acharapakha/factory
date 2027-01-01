@@ -1,0 +1,10 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:RemoveHandoff:1
+title: RemoveHandoff
+$comment: "lifecycle: draft."
+description: Remove the text of one handoff for good. It is then no longer shown or found.
+type: object
+additionalProperties: false
+required: [handoffId]
+properties:
+  handoffId: { $ref: "urn:factory:common:Id:1" }

@@ -394,6 +394,14 @@ export type { CredentialIsolationEvidence } from "./types/session/CredentialIsol
 export type { EarlierChangeResult } from "./types/session/EarlierChangeResult.ts";
 export type { FailureObservations } from "./types/session/FailureObservations.ts";
 export type { FenceReason } from "./types/session/FenceReason.ts";
+export type { Handoff } from "./types/session/Handoff.ts";
+export type { HandoffList } from "./types/session/HandoffList.ts";
+export type { HandoffRecord } from "./types/session/HandoffRecord.ts";
+export type { HandoffResult } from "./types/session/HandoffResult.ts";
+export type { HandoffRole } from "./types/session/HandoffRole.ts";
+export type { HandoffSearch } from "./types/session/HandoffSearch.ts";
+export type { HandoffSmooth } from "./types/session/HandoffSmooth.ts";
+export type { HandoffWork } from "./types/session/HandoffWork.ts";
 export type { JournalRef } from "./types/session/JournalRef.ts";
 export type { JournalRequest } from "./types/session/JournalRequest.ts";
 export type { LaunchContent } from "./types/session/LaunchContent.ts";
@@ -404,6 +412,7 @@ export type { PrepareCommitRequest } from "./types/session/PrepareCommitRequest.
 export type { ProvisionDisposition } from "./types/session/ProvisionDisposition.ts";
 export type { QuotaPollRequest } from "./types/session/QuotaPollRequest.ts";
 export type { ReadTurnRequest } from "./types/session/ReadTurnRequest.ts";
+export type { RemoveHandoff } from "./types/session/RemoveHandoff.ts";
 export type { ReproductionRequest } from "./types/session/ReproductionRequest.ts";
 export type { ReviewAnswer } from "./types/session/ReviewAnswer.ts";
 export type { RunActions } from "./types/session/RunActions.ts";
@@ -429,6 +438,7 @@ export type { TurnAbandonRequest } from "./types/session/TurnAbandonRequest.ts";
 export type { TurnContent } from "./types/session/TurnContent.ts";
 export type { TurnExecution } from "./types/session/TurnExecution.ts";
 export type { TurnExecutionResult } from "./types/session/TurnExecutionResult.ts";
+export type { TurnHandoffs } from "./types/session/TurnHandoffs.ts";
 export type { TurnLoss } from "./types/session/TurnLoss.ts";
 export type { TurnMeterRequest } from "./types/session/TurnMeterRequest.ts";
 export type { TurnMeterResult } from "./types/session/TurnMeterResult.ts";
@@ -1043,6 +1053,14 @@ export {
   validateEarlierChangeResult,
   validateFailureObservations,
   validateFenceReason,
+  validateHandoff,
+  validateHandoffList,
+  validateHandoffRecord,
+  validateHandoffResult,
+  validateHandoffRole,
+  validateHandoffSearch,
+  validateHandoffSmooth,
+  validateHandoffWork,
   validateJournalRef,
   validateJournalRequest,
   validateLaunchContent,
@@ -1053,6 +1071,7 @@ export {
   validateProvisionDisposition,
   validateQuotaPollRequest,
   validateReadTurnRequest,
+  validateRemoveHandoff,
   validateReproductionRequest,
   validateReviewAnswer,
   validateRunActions,
@@ -1078,6 +1097,7 @@ export {
   validateTurnContent,
   validateTurnExecution,
   validateTurnExecutionResult,
+  validateTurnHandoffs,
   validateTurnLoss,
   validateTurnMeterRequest,
   validateTurnMeterResult,

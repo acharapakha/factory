@@ -318,6 +318,8 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
       return { question, selected };
     };
     const remarks = found.remarks.map(quote);
+    const handoffs = found.handoffs.filter(({ labels }) => !withheld(found.evidence, labels));
+    received.push(...handoffs.map(({ labels }) => labels));
     const decided = visible.map(quote);
     const messages = found.deliveries.map(({ delivery, message }) => {
       const { labels, value } = message.body;
@@ -349,6 +351,7 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
         carryOmitted: found.carryOmitted === true,
         decided,
         earlierFindings,
+        handoffs,
       },
       remarks,
       messages,

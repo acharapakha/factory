@@ -595,7 +595,8 @@ async function assemble(host: AssemblyHost, request: AssemblyRequest): Promise<A
       assignment = { ...allowed, role };
     }
   }
-  // A reviewer gets no tool of the factory: through them it would read what the writer said about its own work.
+  // A reviewer gets no tool of the factory: through them it would read what the writer said about its own work. What it
+  // may know of that stands in its objective.
   const noTools = host.catalogue
     .filter(({ name }) => reviews || (research && name !== "checkpoint"))
     .map(({ name }) => `tool:${name}`);

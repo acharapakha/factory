@@ -53,6 +53,16 @@ const scannerPath = "/started-service-test-scanner";
 type Project = ReturnType<typeof openMemoryProject>;
 type RunRow = NonNullable<ReturnType<Project["runs"]["get"]>>;
 
+/** Hands in after each answer, at no cost, so that a test's own replies are only for what was asked. */
+const handingIn = (choice: ChatChoice): ChatChoice => ({
+  ...choice,
+  async chat(program, question, ...rest) {
+    if (!question.text.startsWith("You have answered a question.")) return choice.chat(program, question, ...rest);
+    const usage = { inputTokens: 0, cachedTokens: 0, outputTokens: 0, cacheWriteTokens: 0 };
+    return { text: '{"typeOfWork":"question","result":"done","smooth":"yes"}', model: question.model, usage };
+  },
+});
+
 export function startedServiceTests(cli: {
   terminal(
     env: NodeJS.ProcessEnv,
@@ -199,7 +209,7 @@ export function startedServiceTests(cli: {
       runner = runnerSettings(env);
       const handle = service(options, [
         ...bindings,
-        ...ticketChatBindings(db, build, async () => choices, files, runner),
+        ...ticketChatBindings(db, build, async () => choices.map(handingIn), files, runner),
         ...workBindings(db, build, runner, { data: home, ownsInstance }),
         ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
       ]);
@@ -1008,7 +1018,7 @@ export function startedServiceTests(cli: {
       expect(JSON.parse(calls[6]?.text ?? "{}").answerRequired).toBe(true);
       const chat = await s.owner.getTicketChat("item");
       expect(chat.pricedUsd).toBeNull();
-      expect(chat.turns.at(-1)?.usage).toHaveLength(4);
+      expect(chat.turns.at(-1)?.usage).toHaveLength(5);
       expect(chat.turns.at(-1)?.usage[0]).toMatchObject({
         provider: "local",
         model: "fast",
@@ -1065,7 +1075,7 @@ export function startedServiceTests(cli: {
         },
       });
       expect((await s.factory("ask", "example", "Why?")).output).toContain("It needs work.");
-      expect((await s.owner.getTicketChat("item")).turns[0]?.usage).toHaveLength(3);
+      expect((await s.owner.getTicketChat("item")).turns[0]?.usage).toHaveLength(4);
       expect((await s.factory("ask", "example", "And now?")).output).toContain("could not answer");
       expect(calls.map((q) => q.continuation)).toEqual([undefined, "saved-1", "saved-2", "saved-3", "saved-4"]);
       expect(JSON.parse(calls[2]?.text ?? "{}").retry).toContain("again");
@@ -1312,7 +1322,7 @@ export function startedServiceTests(cli: {
       expect(s.reads).toEqual([diffDigest, digest]);
       const turn = (await s.owner.getTicketChat("item")).turns[0];
       expect(turn?.sources.map((s) => s.quote)).toEqual(["+patch-47", "details-again-2"]);
-      expect(turn?.usage).toHaveLength(3);
+      expect(turn?.usage).toHaveLength(4);
 
       s.earlierLabels.push({ item_id, head_revision, labels: { ...clean, sensitive: true, sSources: ["private"] } });
       await s.factory("ask", "example", "Show the change again");

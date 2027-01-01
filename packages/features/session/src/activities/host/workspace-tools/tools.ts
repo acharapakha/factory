@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
+import type { Handoff } from "@acharapakha/factory-contracts";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
+import { handoffTool, readHandoff } from "../../../handoff.ts";
 import type { SandboxHosts } from "../bindings.ts";
 import type { ScanReason } from "../scan.ts";
 import {
@@ -128,9 +130,10 @@ const fileTools = (workspace: string, skills: string): readonly Definition[] => 
 ];
 
 /** The full list checked at startup. */
-export const definitions: readonly Definition[] = [
+export const definitions: readonly Pick<Definition, "name">[] = [
   ...fileTools(defaultWorkspaceRoot, defaultSkills),
   runTool(defaultWorkspaceRoot),
+  handoffTool,
 ];
 
 type Arguments = Readonly<Record<string, string | number>>;
@@ -236,6 +239,8 @@ export interface ToolOptions extends Sandbox {
   };
   /** The exact scan for protected values. Only `undefined` lets a text pass. */
   readonly scan: (bytes: Uint8Array) => Promise<ScanReason | undefined>;
+  /** Whether a text holds nothing that looks like a secret. Without this a handoff gets only the exact scan. */
+  readonly secretFree?: (text: string) => Promise<boolean>;
 }
 
 function nulFields(end: CommandEnd): string[] | undefined {
@@ -353,6 +358,7 @@ function proxyRefusal(line: string) {
 
 export function workspaceTools({
   scan,
+  secretFree,
   review,
   research,
   hosts,
@@ -616,9 +622,29 @@ export function workspaceTools({
     return showOutput(`Exit code ${exitCode}${memory}`, output, exitCode !== 0, onCut, refusals, omitted, rawNames);
   }
 
+  let handoff: Handoff | undefined;
+  async function keepHandoff(input: unknown): Promise<ToolAnswer> {
+    const read = readHandoff(input);
+    if (typeof read === "string") return refusal(read);
+    const found = await scan(Buffer.from(read.searched)).catch(() => "scan_failed" as const);
+    if (found || (secretFree && !(await secretFree(read.searched).catch(() => false))))
+      return refusal(
+        "the handoff was not kept because it may contain a secret, or could not be checked for one. Leave that out and call again",
+      );
+    handoff = read.handoff;
+    return { text: "Kept.", isError: false };
+  }
+
   return {
-    definitions: allowed,
+    definitions: [...allowed, handoffTool],
+    /** The last one that was kept in this turn. */
+    handoff: () => handoff,
+    /** A turn's handoff is its own. */
+    beginTurn() {
+      handoff = undefined;
+    },
     async call(name: string, input: unknown, cancel: AbortSignal): Promise<ToolAnswer | undefined> {
+      if (name === handoffTool.name) return keepHandoff(input);
       const definition = allowed.find((tool) => tool.name === name);
       if (!definition) return undefined;
       const values = checkArguments(definition, input);

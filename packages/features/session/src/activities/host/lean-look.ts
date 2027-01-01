@@ -1,15 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { Digest, TurnExecution } from "@acharapakha/factory-contracts";
+import type { Digest, HandoffResult, HandoffWork, TurnExecution, TurnHandoffs } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { changeSize } from "@acharapakha/factory-domain/work";
+import { handIn } from "../../handoff.ts";
 import { areSplitParts, isRoundScopeDecision, needsRoundScope } from "../../questions.ts";
-import type { SessionHostOptions } from "./bindings.ts";
+import type { SessionHostOptions, ShortQuestion } from "./bindings.ts";
 import { check } from "./live-output.ts";
 import type { Prepared } from "./prepare.ts";
 import { hash, read, replace } from "./private.ts";
 import { commandRunner, type Sandbox } from "./workspace-tools/container.ts";
 
 const LIMIT_MS = 2 * 60_000;
+const HAND_IN_MS = 30_000;
 const GIT_LIMIT_MS = 30_000;
 const DIFF_BYTES = 256 * 1024;
 const MAX_POINTS = 3;
@@ -42,6 +45,60 @@ function sizeOf(numstat: string) {
   return changeSize(files.map(([lines, , ...path]) => ({ path: path.join("\t"), additions: Number(lines) || 0 })));
 }
 
+/**
+ * The same host, which keeps each short question as a run of its own. Its agent has no tools, so it hands in by one more
+ * answer in the same conversation. Nobody waits for that: the question's answer counts at once, and the turn settles
+ * `handIns` before it ends. The record is stored at once and sealed with the turn, too, in case that failed.
+ */
+export function noting(
+  host: SessionHostOptions,
+  { output }: Pick<Prepared, "output">,
+  execution: TurnExecution,
+  questions: TurnHandoffs["questions"],
+  handIns: Promise<void>[],
+  typeOfWork: HandoffWork,
+  /** Ends the turn. A question's own deadline doesn't end its handoff. */
+  turn: AbortSignal,
+): SessionHostOptions {
+  const { ask } = host;
+  if (!ask) return host;
+  const keep = (question: TurnHandoffs["questions"][number], running?: true) =>
+    host.keepQuestion({ execution, question, ...(running && { running }) }).catch(() => {});
+  return {
+    ...host,
+    async ask({ rules, text, revision }, timeoutMs, signal) {
+      const about = { programStart: randomUUID(), typeOfWork, ...(revision && { revision }) };
+      const conversation: NonNullable<ShortQuestion["conversation"]> = {};
+      const began = performance.now();
+      let result: HandoffResult = "failed";
+      await keep({ ...about, result: "interrupted", durationMs: 0 }, true);
+      async function handoffOf() {
+        const { goOn } = conversation;
+        if (result !== "done" || !goOn) return undefined;
+        const until = AbortSignal.any([turn, AbortSignal.timeout(HAND_IN_MS)]);
+        return handIn(
+          (form) => goOn(form, HAND_IN_MS, until),
+          async (words) => !(await check(output, words, until)),
+        ).catch(() => undefined);
+      }
+      async function note(durationMs: number) {
+        const handoff = await handoffOf();
+        const question = { ...about, result, durationMs, ...(handoff && { handoff }) };
+        questions.push(question);
+        await keep(question);
+      }
+      try {
+        const answer = await ask({ rules, text, conversation }, timeoutMs, signal);
+        if (answer?.trim()) result = "done";
+        return answer;
+      } finally {
+        if (result === "failed" && signal.aborted) result = "interrupted";
+        handIns.push(note(Math.round(performance.now() - began)));
+      }
+    },
+  };
+}
+
 /** The points of a "yes". Undefined for a "no", and an error for anything that is neither. */
 function pointsOf(said: string) {
   const answer: unknown = JSON.parse(/\{.*\}/s.exec(said)?.[0] ?? "");
@@ -72,7 +129,8 @@ export async function roundDesign(
   }: Pick<SessionHostOptions, "ask" | "report" | "reproduction" | "root" | "split" | "roundScope">,
   p: Prepared,
   execution: TurnExecution,
-  objective: string,
+  /** Read when it is shown, so nothing that was removed meanwhile is in it. */
+  readObjective: () => Promise<string>,
   signal: AbortSignal,
 ) {
   const { roundHistory, writer, workspace, review, research, delegation } = p.content;
@@ -193,6 +251,8 @@ export async function roundDesign(
         ? ["main changes for some rounds"]
         : []),
     ];
+    const headRevision = workspace.start?.headRevision ?? workspace.pushed?.headRevision;
+    const objective = await readObjective();
     deadline.throwIfAborted();
     const text = JSON.stringify({
       objective: scope ? scopeObjective(objective) : objective,
@@ -200,7 +260,7 @@ export async function roundDesign(
       writerPatches: Object.fromEntries(writerPatches),
       mainChanges,
       baseRevision: workspace.baseRevision,
-      headRevision: workspace.start?.headRevision ?? workspace.pushed?.headRevision,
+      headRevision,
       objection: objections ?? earlier?.objection ?? (scope ? quotedFinding(objective) : undefined),
       diff,
       missing: missing.length ? `Missing evidence: ${missing.join(", ")}.` : undefined,
@@ -224,7 +284,8 @@ export async function roundDesign(
     )
       throw new Error("design input withheld");
     deadline.throwIfAborted();
-    return (await ask({ rules, text }, LIMIT_MS, deadline))?.trim();
+    const revision = headRevision ?? workspace.baseRevision;
+    return (await ask({ rules, text, revision }, LIMIT_MS, deadline))?.trim();
   };
   try {
     const { assignmentId } = execution.logicalTurn;
@@ -366,7 +427,7 @@ export async function leanLook(
     // The texts as they are, since JSON writes a quote or a line end differently.
     if (!(await clean([ticket, ...size.parts, change].join("\n")))) throw new Error("withheld");
     const text = `The change and its ticket:\n${JSON.stringify({ size, ticket, diff: change })}`;
-    const points = pointsOf((await ask({ rules: RULES, text }, LIMIT_MS, signal)) ?? "");
+    const points = pointsOf((await ask({ rules: RULES, text, revision }, LIMIT_MS, signal)) ?? "");
     if (!points) return undefined;
     if (!(await clean(points.map(({ file, what }) => `${file}\n${what}`).join("\n")))) throw new Error("withheld");
     report("change_larger_than_ticket");

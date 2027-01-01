@@ -39,6 +39,7 @@ describe("host research", () => {
       "mcp__factory__checkpoint",
       "mcp__sandbox__read_file",
       "mcp__sandbox__search",
+      "mcp__sandbox__handoff",
     ]);
     await host.end();
   });

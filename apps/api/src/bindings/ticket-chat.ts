@@ -11,6 +11,7 @@ import {
 import { usedProviders } from "@acharapakha/factory-features/projects/api";
 import { allowance } from "@acharapakha/factory-features/scheduling/activities";
 import {
+  handIn,
   itemRunSpend,
   readRunActivity,
   readRunOutput,
@@ -351,8 +352,9 @@ export function ticketChatBindings(
             (signal) => choices(ctx, signal),
             () => ticketFacts(ctx, id, files, runner, programPaths?.(ctx.projectId)),
             clean,
+            handIn,
           )
-            .then(({ turn, session }) => store.complete(turn, session))
+            .then(({ turn, session, handoff }) => store.complete(turn, session, handoff))
             .catch(() => {
               /* A lost write expires at the stored deadline. */
             });

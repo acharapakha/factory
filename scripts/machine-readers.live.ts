@@ -80,7 +80,7 @@ try {
   };
   assert.deepEqual(
     tools.definitions.map(({ name }) => name),
-    ["read_file", "search", "run"],
+    ["read_file", "search", "run", "handoff"],
   );
   const diff = await call("run", { command: `git diff ${baseRevision} ${headRevision}` });
   assert(diff.includes("-one") && diff.includes("+two"), diff);

@@ -18,6 +18,7 @@ import type { VisibleProjects } from "./capabilities.ts";
 import { chatReach } from "./chat-login.ts";
 import { commandBindings } from "./commands.ts";
 import { databaseLogin, gateway, openDatabase, POOLS, StartError } from "./database.ts";
+import { handoffBindings } from "./handoffs.ts";
 import { instanceProjects } from "./instance-projects.ts";
 import { currentTicket, intakeBindings } from "./intake.ts";
 import { loginsFor } from "./logins.ts";
@@ -212,6 +213,7 @@ export async function openItems(
     ...(runner ? watchBindings(db, runner.activity, runner.output) : []),
     ...(data ? runActionBindings(db, ownsInstance, workspaceEditor(data), !!runner) : []),
     ...spendBindings(db),
+    ...handoffBindings(db, servingBuild),
     ...timingBindings(db),
     ...stepBindings(db, servingBuild),
     ...commandBindings(approving),

@@ -61,6 +61,12 @@ export {
 } from "./repositories/delegations.ts";
 export { effectTransaction } from "./repositories/effects.ts";
 export type { Artifact, LedgerEntry } from "./repositories/evidence.ts";
+export {
+  handoffsFor,
+  readHandoffs,
+  removeHandoff,
+  type StoredHandoff,
+} from "./repositories/handoffs.ts";
 export { ownerStep, readHumanStep, recordHumanStep, submitHumanReport } from "./repositories/human-steps.ts";
 export {
   type AdmissionOutcome,
@@ -200,6 +206,7 @@ export {
   recordTurnUsage,
   releaseLostAgent,
   reserveTurn,
+  saveQuestion,
 } from "./repositories/runs.ts";
 export {
   noteSetupFile,

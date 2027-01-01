@@ -45,6 +45,8 @@ const REFUSED = [
   // The owner's approvals and settings, and what counts as the owner's words.
   "AnswerAsk",
   "AnswerSuggestion",
+  "ListHandoffs",
+  "RemoveHandoff",
   "AskDesk",
   "AskTicket",
   "GetTicketChat",

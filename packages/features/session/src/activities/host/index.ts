@@ -9,7 +9,16 @@ export {
   type HostContainer,
   type RecordedAgent,
 } from "./agent-comparison.ts";
-export type { HostRuntime, LaunchBinding, Pins, Resume, SessionHostOptions, TurnFacts, Values } from "./bindings.ts";
+export type {
+  HostRuntime,
+  LaunchBinding,
+  Pins,
+  Resume,
+  SessionHostOptions,
+  ShortQuestion,
+  TurnFacts,
+  Values,
+} from "./bindings.ts";
 export { runChangeChecks } from "./change-checks.ts";
 export { hostClean, REPRODUCTIONS, restoreAccess } from "./cleanup.ts";
 export { environmentFailure, requestEnvironment, serveEnvironments, ticketEnvironment } from "./environment.ts";

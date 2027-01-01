@@ -272,7 +272,7 @@ describe("host review", () => {
     expect([f.sandboxes[0]?.workspace, f.sandboxes[0]?.env]).toStrictEqual(["read_only_clone", {}]);
     const [spec] = f.specs;
     if (!spec?.tools?.length) expect.unreachable();
-    expect(spec.tools).toStrictEqual(["mcp__sandbox__read_file", "mcp__sandbox__search", "mcp__sandbox__run"]);
+    expect(spec.tools).toStrictEqual(["read_file", "search", "run", "handoff"].map((name) => `mcp__sandbox__${name}`));
     if (!spec.tools.every((tool) => f.pins.expectedTools.includes(tool))) expect.unreachable();
     expect(spec.prompt).toMatch(/every 3 minutes.*another part.*Progress: writing tests \| 60% \| 15 min.*up or down/);
     expect(spec.prompt).not.toMatch(/[Cc]ommit your work|commit message/);

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/factory-contracts";
@@ -11,6 +11,7 @@ import { interrupted, type Replacement, RuntimeLoss } from "./execute.ts";
 import { changedWorkspacePaths, earlierObjection, type freshStarts, resetWorkspace } from "./fresh-start.ts";
 import { mirror } from "./git.ts";
 import { liveCommands } from "./live-command.ts";
+import { check as secretIn } from "./live-output.ts";
 import { author, keepFinished, keepPushed, localSource, stageSkills } from "./materialize.ts";
 import { mirrorPath } from "./mirrors.ts";
 import { fromEngine, hash, privateParent, Refusal, read, requireHost, take } from "./private.ts";
@@ -461,6 +462,7 @@ export async function prepare(
           if (reason) await withhold(output, bytes, reason);
           return reason;
         },
+        secretFree: async (text): Promise<boolean> => !(await secretIn(output, text, AbortSignal.timeout(30_000))),
         ...(resources.plan.work && {
           given: async (bytes) => {
             const reason = bytes ? await scan(output, bytes) : "scan_failed";
@@ -513,6 +515,8 @@ export async function prepare(
       revision,
       carriedPaths,
       note,
+      /** The last start of the agent's program. */
+      programStart: randomUUID() as string,
       designPending: Boolean(content.roundHistory && !workspace?.continueFrom),
       restart,
       replacementReason,

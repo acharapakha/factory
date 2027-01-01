@@ -118,6 +118,19 @@ describe("objective", () => {
     );
   });
 
+  it("names earlier handoffs without their text, so a removed one leaves no copy", () => {
+    const handoffs = [{ handoffId: "handoff-1", brief: true }];
+    const more = { pushed: false, failedCheck: false, handoffs };
+    const { bytes } = objectiveContent(ticket, undefined, [], more, [], []);
+    const parsed: unknown = JSON.parse(bytes.toString());
+    if (!validateTurnContent(parsed)) expect.unreachable();
+    expect(parsed).toStrictEqual({
+      objective: ticket,
+      messages: [],
+      handoffs,
+    });
+  });
+
   it("uses only this round's passes and findings to explain a return", () => {
     const round = { priorReturns: 1 };
     const first = { evidence, returns: [reviewed(1)], earlierPasses: 0, published: false, reviewing: false, round };

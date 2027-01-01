@@ -24,6 +24,7 @@ import * as coreSql from "../statements/core.ts";
 import { stageFinal } from "../statements/delegations.ts";
 import * as deliverySql from "../statements/delivery.ts";
 import * as effectsSql from "../statements/effects.ts";
+import { recordQuestion } from "../statements/handoffs.ts";
 import { forOwner } from "../statements/human-steps.ts";
 import * as intakesSql from "../statements/intakes.ts";
 import * as itemsSql from "../statements/items.ts";
@@ -124,9 +125,13 @@ function transaction(project: Project): ProjectTx {
         if (row && row.deadline > Date.now()) {
           Object.assign(row.turn, JSON.parse(String(third)));
           row.session = JSON.parse(String(values[3]));
+          return [{ ms: "0" }];
         }
         return [];
       }
+      // This store lists no handoffs.
+      case recordQuestion:
+        return [];
       case clock:
         return [{ ms: String(Date.now()) }];
       case effectsSql.serialize:

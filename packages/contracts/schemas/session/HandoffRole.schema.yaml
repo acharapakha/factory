@@ -1,0 +1,8 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:HandoffRole:1
+title: HandoffRole
+$comment: "lifecycle: draft."
+description: >-
+  Who the handoff comes from. question is a short run that answered one question, for a turn or about a ticket.
+type: string
+enum: [writer, helper, reviewer, researcher, question, unknown]

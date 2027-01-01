@@ -24,6 +24,7 @@ tables:
       turn_usage_detail,
       turn_timing,
       agent_checkpoints,
+      handoffs,
     ]
   co_writes:
     activity: session.commitTurn
@@ -291,6 +292,17 @@ A turn that nobody stopped can be lost with its host, for example when that cras
 - `tokenLifetimeMs` bounds a run token. A new attempt gets a new token.
 - `interruption(request)` answers what the stored command, cancel or fence named by the request asked for: a stop, a cancel, a fence with its reason, a resume or a successor. The request itself doesn't say. Without an answer the transition is refused with `invalid_request` before anything is recorded, so every fence signal needs its `causeRef`. A cancel by Temporal names the run itself and needs no lookup.
 - `session.prepareCommit.v1` checks the live reservation, the batch and the seal, and derives the command from the journal. It stores nothing. It refuses a journal that this attempt neither wrote nor took over. The checkpoint keeps the sealed summary digest even if another run adds labels to the same head. The checkpoint ID covers the turn and the seal, so `session.commitTurn.v1` can't store another completion than the prepared one.
+- Every agent hands in its handoff through the workspace tool `handoff`, which checks the form and the secrets at once.
+  Its final message keeps its form.
+  The host seals the last one of the turn in the journal, with the start of the program and the short questions it asked for the turn.
+  `session.commitTurn.v1` stores them with the result.
+  A missing handoff never fails a turn: the storage writes one with the result or when the run ends.
+- The agent of a short question has no tools, so it is asked once more in the same conversation for its handoff, which the host checks the same way.
+  Its answer counts at once: the host goes on with it, and only the end of the turn waits for the handoff, half a minute at most.
+  If the program keeps no conversation, the factory writes the handoff.
+  `keepQuestion` stores the record at once, since the turn can still be stopped.
+- The host reads earlier handoffs with `handoffs` each time it shows them, so a removed one is not shown again.
+  If they can't be read, the turn goes on without them and says so.
 - A turn that waits, asks for approval or posts messages is refused before anything is written.
 - Nothing sends messages between runs yet, so a run ends without unread ones and needs no hand-over. A redirect is refused with `invalid_request`.
 - A repeated call gets its stored answer first, before any file or fact is looked up.
@@ -327,6 +339,8 @@ For a `big` one each of the two reviewers gets a `focus` and its own task.
 A reviewer returning alone to an objection keeps that assignment and checks both concerns on the entire correction.
 Its launch content has `review`, its workspace is the commit under review, its rules ask for one JSON object as the last message, and it gets no tool of the factory.
 Through one it could read what the writer said about its own work.
+The first reviewer of a version reads only what the writers' handoffs call different, open or done.
+It gets none of their reasons.
 With `ownText`, the user's text for the role and stage stands at the end of all these rules, under a sentence that says it can't lift any rule.
 It is read once for each session.
 If it can't be used, the assembly is refused, so the run ends before it starts and a finished change stays.
@@ -339,7 +353,7 @@ Assembly uses the work type captured at intake when present, or the installed de
 Role definitions and common defaults come from the installed packs.
 
 A researcher in either research stage runs in code mode on the original revision.
-The host gives it a read-only clone, `read_file` and `search`, without a proxy.
+The host gives it a read-only clone, `read_file`, `search` and `handoff`, without a proxy.
 The only factory tool it can get is `checkpoint`.
 It discards the raw transcript and accepts only a valid brief, a plan's decided direction or a report after the last tool call.
 Both the message and the bound artifact must fit in 64 KiB.

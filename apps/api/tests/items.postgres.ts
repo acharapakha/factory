@@ -55,8 +55,16 @@ import {
   revokeRuntimeRelease,
   takeOverWork,
   takeStageTurn,
+  ticketChatStore,
 } from "@acharapakha/factory-platform-db";
-import { clean, closeLiveProjects, now, openProject, startRun } from "@acharapakha/factory-platform-db/live-run";
+import {
+  clean,
+  closeLiveProjects,
+  now,
+  openOwner,
+  openProject,
+  startRun,
+} from "@acharapakha/factory-platform-db/live-run";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
 import { intakeBindings } from "../src/bindings/intake.ts";
@@ -109,6 +117,7 @@ async function setup(
     import { admissionBindings } from "./src/bindings/admission.ts";
     import { chatReach } from "./src/bindings/chat-login.ts";
     import { commandBindings } from "./src/bindings/commands.ts";
+    import { handoffBindings } from "./src/bindings/handoffs.ts";
     import { startHttp } from "./src/bindings/http.ts";
     import { intakeBindings } from "./src/bindings/intake.ts";
     import { servedProjects } from "./src/bindings/items.ts";
@@ -174,6 +183,7 @@ async function setup(
       ...workBindings(db, "test"),
       ...talkBindings(db, "test"),
       ...spendBindings(db),
+      ...handoffBindings(db, "test"),
       ...timingBindings(db),
       ...resultBindings(db, { get: async (_, id) => resultFault === "io"
         ? { ok:false, error:{kind:"io"} }
@@ -2916,6 +2926,63 @@ describe("items", () => {
   });
 
   // Why: time and tokens are what the owner pays with. Another item's, a member's look or a wait must not get in.
+  it("only the owner reads and removes handoffs, and a question about a ticket has one, too", async () => {
+    const project = await setup({ scan: true });
+    const { owner, member, context, asOwner, projectId, start } = project;
+    const run = await startRun(project, "cut", { item: "used" });
+    const { runId, itemId } = run;
+    await fenceAttempt(context, { projectId, runId, requestId: "cut", variant: "stop" }, testRunRules);
+    const { handoffs } = await owner.listHandoffs({ itemId });
+    expect(handoffs).toMatchObject([
+      { runId, author: "factory", result: "interrupted", facts: { runState: "requested" } },
+    ]);
+    // Its turn never reported what it used, so its cost is not known.
+    expect(handoffs[0]?.facts).not.toHaveProperty("pricedUsd");
+    await expect(member.listHandoffs({ itemId })).rejects.toMatchObject({ problem: { code: "access_denied" } });
+    await expect(owner.listHandoffs({ words: " " })).rejects.toThrow("Invalid request");
+
+    const asked = (await start("chat")).resultingRef?.id;
+    if (!validateItemId(asked)) expect.unreachable();
+    // The workflow has not stored the item of the start yet.
+    expect(await asOwner("select from public.items_projection where item_id=$1", [asked])).toHaveLength(0);
+    const store = await ticketChatStore((await openOwner(project)).context, asked);
+    if (!store) expect.unreachable();
+    const ask = async (commandId: string) => {
+      if (!validateCommandId(commandId)) expect.unreachable();
+      const { started } = await store.begin({
+        commandId,
+        operationName: "AskTicket",
+        target: asked,
+        preconditions: {},
+        payload: { text: "Why?" },
+        originalSchemaId: "urn:factory:human-desk:AskTicket:1",
+        causation: { variant: "root", correlationId: commandId },
+        servingBuild: "test",
+      });
+      if (!started) expect.unreachable();
+      return started.turn;
+    };
+    const turn = await ask("first");
+    // Nothing claims an end while the agent can still answer.
+    expect((await owner.listHandoffs({ itemId: asked })).handoffs).toStrictEqual([]);
+    await store.complete({ ...turn, answer: "Because." }, null);
+    const answered = (await owner.listHandoffs({ itemId: asked, role: "question" })).handoffs;
+    expect(answered).toMatchObject([{ programStart: turn.id, typeOfWork: "question", result: "done" }]);
+    await ask("second");
+    await asOwner("update public.handoffs set recorded_at=now()-interval '1 second' where recorded_at>now()");
+    expect((await owner.listHandoffs({ itemId: asked, result: "interrupted" })).handoffs).toHaveLength(1);
+
+    const commandId = "remove";
+    if (!validateCommandId(commandId) || !handoffs[0]) expect.unreachable();
+    // The factory's own words hold no text that could be removed.
+    const receipt = await owner.removeHandoff(itemId, {
+      commandId,
+      schemaId: "urn:factory:session:RemoveHandoff:1",
+      payload: { handoffId: handoffs[0].handoffId },
+    });
+    expect(receipt.disposition).toBe("declined");
+  });
+
   it("the owner sees agent time and tokens of an item, and how many turns have none", async () => {
     const project = await setup();
     const { owner, member, context, asOwner, projectId } = project;

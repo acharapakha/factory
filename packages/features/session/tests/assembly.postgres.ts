@@ -907,6 +907,7 @@ describe("assembly", () => {
       "mcp__factory__checkpoint",
       "mcp__sandbox__read_file",
       "mcp__sandbox__search",
+      "mcp__sandbox__handoff",
     ]);
     expect([f.sandboxes[0]?.workspace, f.sandboxes[0]?.env]).toStrictEqual(["read_only_clone", {}]);
     const { journalDigest, journalRef } = result;

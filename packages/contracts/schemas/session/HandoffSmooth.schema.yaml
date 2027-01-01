@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:HandoffSmooth:1
+title: HandoffSmooth
+$comment: "lifecycle: draft."
+description: Whether the work went smoothly. Only the factory writes unknown.
+type: string
+enum: ["yes", with_detours, "no", unknown]

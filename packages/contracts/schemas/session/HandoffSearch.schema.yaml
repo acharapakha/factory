@@ -1,0 +1,32 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:HandoffSearch:1
+title: HandoffSearch
+$comment: "lifecycle: draft."
+description: >-
+  Which handoffs to read. Without a field, all of the project. itemId covers every start of that item's ticket. Each of
+  the words has to stand in what the agent said, in upper or lower case. Page size defaults to 25.
+type: object
+additionalProperties: false
+properties:
+  itemId: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
+  words: { type: string, minLength: 1, maxLength: 200, pattern: "\\S" }
+  author: { type: string, enum: [agent, factory] }
+  role: { type: string, enum: [writer, helper, reviewer, researcher, question, unknown] }
+  typeOfWork:
+    type: string
+    enum:
+      - implementation
+      - repair
+      - review
+      - research
+      - plan
+      - decision
+      - triage
+      - reproduction
+      - retrospective
+      - question
+      - other
+  result: { type: string, enum: [done, partly_done, blocked, nothing_to_do, failed, cancelled, interrupted] }
+  smooth: { type: string, enum: ["yes", with_detours, "no", unknown] }
+  limit: { type: integer, minimum: 1, maximum: 50 }
+  cursor: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
