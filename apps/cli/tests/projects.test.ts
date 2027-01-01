@@ -247,6 +247,7 @@ describe("projects", () => {
 
   it("lists models, efforts and provider problems for the named project", async () => {
     const modelChoices = {
+      checkedAt: since,
       models: [
         { id: "claude-opus-4", name: "Claude Opus 4", provider: "claude", efforts: ["medium"] },
         {
@@ -262,6 +263,7 @@ describe("projects", () => {
     const owner = await api([], { listed: [{ projectId, state: "ready", revision: "7", modelChoices }] });
     const output = await owner.run("project", "models", "docs");
     expect(output.status).toBe(0);
+    expect(output.stdout).toContain(`Provider models checked at ${since}.`);
     expect(output.stdout).toContain("claude-opus-4  Claude Opus 4  [medium]");
     expect(output.stdout).toContain("codex-sol  Codex Sol  [high]  This project uses another provider.");
     expect(output.stdout).toContain("agy  Sign in to the provider with a subscription.");
@@ -274,13 +276,17 @@ describe("projects", () => {
       state: "ready",
       settings: {
         allowedTeamIds: { current: { value: ["DOC", "WEB"], source: "change" }, next: ["OPS"] },
+        teams: {
+          current: [{ id: "DOC", name: "Documentation" }, { id: "WEB" }],
+          next: [{ id: "OPS", name: "Operations" }],
+        },
         workType: { current: { value: "ticket_with_review", source: "file" } },
       },
     };
     const owner = await api([], { listed: [row] });
     const { stdout } = await owner.run("project", "list");
-    expect(stdout).toContain('Teams: ["DOC","WEB"] (project change).');
-    expect(stdout).toContain('Teams after setup: ["OPS"] (project file).');
+    expect(stdout).toContain('Teams: ["Documentation","WEB"] (project change).');
+    expect(stdout).toContain('Teams after setup: ["Operations"] (project file).');
     expect(stdout).toContain('Work type: "ticket_with_review" (project file).');
     const json = await owner.run("project", "list", "--json");
     expect(JSON.parse(json.stdout).projects[0].settings).toStrictEqual(row.settings);

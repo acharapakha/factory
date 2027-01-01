@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, STATUS_CODES } from "node:http";
 import {
@@ -248,6 +248,36 @@ interface HttpResponse {
   off(event: "close", listener: () => void): void;
 }
 
+// The rule set is pinned when the API opens its scanner. A new handler starts with an empty cache.
+function projectListChecks(checks: Pick<GatewayOptions, "scanner" | "protectedValues" | "timeouts">) {
+  type Scanner = typeof checks.scanner;
+  type Result = Extract<Awaited<ReturnType<Scanner["scan"]>>, { ok: true }>;
+  const known = new Map<string, Result>();
+  const scanner: Scanner = {
+    async scan(bytes, signal) {
+      signal?.throwIfAborted();
+      const key = hash("sha256", bytes);
+      const cached = known.get(key);
+      if (cached) {
+        known.delete(key);
+        known.set(key, cached);
+        return cached;
+      }
+      const result = await checks.scanner.scan(bytes, signal);
+      if (result.ok && !signal?.aborted) {
+        // Only the presence of a finding matters to scanJson.
+        known.set(key, { ok: true, value: result.value.slice(0, 1) });
+        if (known.size > 1024) {
+          const oldest = known.keys().next();
+          if (!oldest.done) known.delete(oldest.value);
+        }
+      }
+      return result;
+    },
+  };
+  return { ...checks, scanner };
+}
+
 export function httpHandler(
   {
     loginTimeout = 1_000,
@@ -267,6 +297,7 @@ export function httpHandler(
   bindings: readonly Binding[],
 ) {
   const { match, versions } = register(bindings, visibleProjects);
+  const listChecks = checks && projectListChecks(checks);
   async function dispatch(request: HttpRequest, response: HttpResponse) {
     if (!isLocalCall(request)) return problem(request, response, "invalid_request");
     const url = request.url ?? "";
@@ -330,15 +361,16 @@ export function httpHandler(
     if (response.destroyed) return;
     if (!input) return problem(request, response, "invalid_request");
     const scan = async (value: unknown, background = false) => {
-      if (!checks || (response.destroyed && !background)) return "scan_timeout";
+      const policy = route.operationId === "ListInstanceProjects" ? listChecks : checks;
+      if (!policy || (response.destroyed && !background)) return "scan_timeout";
       const token = request.headers.authorization?.slice("Bearer ".length);
       if (!token) throw new OperationProblem("unauthenticated");
-      if (background) return scanJson(value, checks, { token });
+      if (background) return scanJson(value, policy, { token });
       const controller = new AbortController();
       const abort = () => controller.abort();
       response.once("close", abort);
       try {
-        return await scanJson(value, checks, { token, signal: controller.signal });
+        return await scanJson(value, policy, { token, signal: controller.signal });
       } finally {
         response.off("close", abort);
       }

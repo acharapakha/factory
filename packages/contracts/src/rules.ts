@@ -3265,6 +3265,7 @@ const GROWING_ANSWERS = {
       downReason: true,
       modelPoolWaiting: true,
       modelChoices: {
+        checkedAt: true,
         legacyNotice: true,
         models: {
           id: true,

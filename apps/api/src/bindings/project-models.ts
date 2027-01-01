@@ -1,8 +1,13 @@
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setImmediate as defer } from "node:timers/promises";
 import {
   findModels,
   loadOwnProviders,
   type ModelDiscoveryProblem,
   PROVIDERS,
+  providerSearchEnv,
 } from "@acharapakha/factory-connectors/providers";
 import { type InstanceProjects, type SettingsValues, validateId } from "@acharapakha/factory-contracts";
 import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
@@ -16,14 +21,15 @@ import {
 } from "@acharapakha/factory-features/projects/api";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import type { PoolModel } from "@acharapakha/factory-ports/worker-runtime";
+import type { PoolModel, ProviderConnector } from "@acharapakha/factory-ports/worker-runtime";
 import type { Env } from "./project-operator.ts";
 
 type Project = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"];
 type Choices = NonNullable<InstanceProjects["projects"][number]["modelChoices"]>;
 type Choice = Choices["models"][number];
 
-type Discovery = Choices & { offered: Awaited<ReturnType<typeof findModels>> };
+type Discovery = Choices & { offered: Awaited<ReturnType<typeof findModels>>; retryOnRead: boolean };
+type LoadOwnProviders = () => Promise<readonly ProviderConnector<unknown>[]>;
 type Installed = Pick<SettingsValues, "user.model_profiles.{id}" | "project.bindings.{role}">;
 
 const problemText: Record<ModelDiscoveryProblem, string> = {
@@ -42,21 +48,29 @@ export async function projectEditDefaults(env: Env) {
 const nameOf = (id: string) =>
   id.replace(/(^|[-_])([a-z])/g, (_, boundary, letter) => (boundary ? " " : "") + letter.toUpperCase());
 
-export function modelDiscovery(env: Env, find = findModels) {
+export function modelDiscovery(
+  env: Env,
+  find = findModels,
+  stop?: AbortSignal,
+  loadOwn: LoadOwnProviders = () => loadOwnProviders(env.FACTORY_OWN_ROOT, console.error),
+) {
   const known = new Map<string, Choice[]>();
   let last: { until: number; choices: Discovery } | undefined;
   let reading: Promise<Discovery> | undefined;
   async function discover(): Promise<Discovery> {
-    const providers = [...PROVIDERS, ...(await loadOwnProviders(env.FACTORY_OWN_ROOT, console.error))];
+    const providers = [...PROVIDERS, ...(await loadOwn())];
+    let retryOnRead = false;
     const problems = new Map<string, string>();
     const offeredByProvider = new Map<string, readonly PoolModel[]>();
+    const deadline = AbortSignal.timeout(20_000);
     const found = await find({
       env,
-      signal: AbortSignal.timeout(20_000),
+      signal: stop ? AbortSignal.any([deadline, stop]) : deadline,
       providers,
       report: () => {},
       unavailable: (id, reason, models) => {
         if (!validateId(id)) return;
+        if (reason === "unreadable" || reason === "not_signed_in") retryOnRead = true;
         problems.set(id, problemText[reason]);
         if (models) offeredByProvider.set(id, models);
       },
@@ -87,8 +101,9 @@ export function modelDiscovery(env: Env, find = findModels) {
           ...(!free.size && { unavailable: "This model costs extra beyond the subscription." }),
         }),
       );
-      if (choices.length) known.set(id, choices);
-      else if (!problems.has(id)) problems.set(id, problemText.no_models);
+      if (choices.length) {
+        if (!problems.has(id) || !known.has(id)) known.set(id, choices);
+      } else if (!problems.has(id)) problems.set(id, problemText.no_models);
       if (!problems.has(id)) models.push(...choices);
     }
     for (const [provider, unavailable] of problems)
@@ -96,11 +111,12 @@ export function modelDiscovery(env: Env, find = findModels) {
     return {
       models,
       offered: found,
+      retryOnRead,
       providerProblems: Array.from(problems, ([provider, reason]) => ({ provider, reason })),
     };
   }
-  return () => {
-    if (last && last.until > Date.now()) return Promise.resolve(last.choices);
+  return (fresh = false) => {
+    if (!fresh && last && last.until > Date.now()) return Promise.resolve(last.choices);
     // The board polls projects even while discovery is still in progress.
     reading ??= discover()
       .then((choices) => {
@@ -111,6 +127,112 @@ export function modelDiscovery(env: Env, find = findModels) {
         reading = undefined;
       });
     return reading;
+  };
+}
+
+const maxDiscoveryAge = 60 * 60 * 1_000;
+const providerChangeInterval = 30_000;
+
+function fileStamp(path: string | undefined) {
+  if (!path) return;
+  try {
+    const stat = statSync(path, { bigint: true });
+    return `${path}:${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}`;
+  } catch {
+    return;
+  }
+}
+
+/** Observe dedicated login files without opening credentials or starting the provider. */
+function loginInputs(env: Env) {
+  const home = env.HOME || homedir();
+  const claude = env.CLAUDE_CONFIG_DIR || join(home, ".claude");
+  const codex = env.CODEX_HOME || join(home, ".codex");
+  const gemini = join(home, ".gemini");
+  return JSON.stringify(
+    [
+      join(claude, ".credentials.json"),
+      join(codex, "auth.json"),
+      join(gemini, "oauth_creds.json"),
+      join(gemini, "google_accounts.json"),
+    ].map(fileStamp),
+  );
+}
+
+function programInputs(env: Env, own: readonly ProviderConnector<unknown>[]) {
+  const search = (providers: readonly ProviderConnector<unknown>[], settings: Env) =>
+    providers.map((provider) => {
+      try {
+        return fileStamp(provider.find(settings));
+      } catch {
+        return undefined;
+      }
+    });
+  return JSON.stringify([...search(PROVIDERS, env), ...search(own, providerSearchEnv(env))]);
+}
+
+/** One snapshot and one lookup for the installation. Reads only schedule the lookup. */
+export function backgroundModelDiscovery(
+  env: Env,
+  stop: AbortSignal,
+  {
+    find = findModels,
+    loadOwn = () => loadOwnProviders(env.FACTORY_OWN_ROOT, console.error),
+  }: { find?: typeof findModels; loadOwn?: LoadOwnProviders } = {},
+) {
+  let own: readonly ProviderConnector<unknown>[] = [];
+  let programs: string | undefined;
+  let logins: string | undefined;
+  const discover = modelDiscovery(env, find, stop, async () => {
+    own = await loadOwn();
+    // A program installed or replaced during a lookup must still be noticed.
+    programs = programInputs(env, own);
+    return own;
+  });
+  let snapshot: Discovery | undefined;
+  let checked = 0;
+  let retryAfter = 0;
+  let reading = false;
+
+  function refresh() {
+    if (stop.aborted || reading) return;
+    reading = true;
+    void defer()
+      .then(async () => {
+        if (stop.aborted) return;
+        const choices = await discover(true);
+        if (stop.aborted) return;
+        // Discovery can renew credentials itself. Start watching from the resulting state.
+        logins = loginInputs(env);
+        checked = Date.now();
+        retryAfter = choices.retryOnRead ? checked + providerChangeInterval : 0;
+        snapshot = { ...choices, checkedAt: new Date(checked).toISOString() };
+      })
+      .catch(() => {
+        retryAfter = Date.now() + providerChangeInterval;
+      })
+      .finally(() => {
+        reading = false;
+      });
+  }
+  refresh();
+  if (!stop.aborted) {
+    const timer = setInterval(() => {
+      if (reading) return;
+      const nextPrograms = programInputs(env, own);
+      const nextLogins = loginInputs(env);
+      const changed =
+        (programs !== undefined && nextPrograms !== programs) || (logins !== undefined && nextLogins !== logins);
+      programs = nextPrograms;
+      logins = nextLogins;
+      if (changed) refresh();
+    }, providerChangeInterval).unref();
+    stop.addEventListener("abort", () => clearInterval(timer), { once: true });
+  }
+  return () => {
+    const now = Date.now();
+    if (retryAfter ? now >= retryAfter : !snapshot || now - checked >= maxDiscoveryAge) refresh();
+    return snapshot;
   };
 }
 
@@ -174,14 +296,24 @@ export function projectModelChoices(project: Project, discovery: Discovery, inst
       : machinePool
         ? "The model and effort in the project file have no effect while the machine pool is in use."
         : undefined);
-  return { models, providerProblems: discovery.providerProblems, ...(legacyNotice && { legacyNotice }) };
+  return {
+    models,
+    providerProblems: discovery.providerProblems,
+    ...(discovery.checkedAt && { checkedAt: discovery.checkedAt }),
+    ...(legacyNotice && { legacyNotice }),
+  };
 }
 
-export function readProjectModelChoices(env: Env, discover = modelDiscovery(env)) {
+export function readProjectModelChoices(
+  env: Env,
+  discover: () => Discovery | undefined | Promise<Discovery> = modelDiscovery(env),
+) {
   return async (text: string, projectId: string, installed?: Installed): Promise<Choices | undefined> => {
+    const discovery = await discover();
+    if (!discovery) return;
     const parsed = parseProjectFile(text, await projectEditDefaults(env));
     if (parsed.ok && parsed.value.projectId === projectId)
-      return projectModelChoices(parsed.value, await discover(), installed);
+      return projectModelChoices(parsed.value, discovery, installed);
   };
 }
 

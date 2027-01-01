@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:93bc926103089d0368e951d28ee6508c9065b554c46b68e936961267db5e9c7e",
-    "http/v1/openapi.instance.v1.json": "sha256:5ca631cbacb93ff048f7fbe26b78688dc1479c9932ef8d2b8f84ec094025f263",
-    "compat/v1/openapi.compat.v1.json": "sha256:cc3db0eb1acfb0e90010cf73cc253eaee7117d82fbf4a8a097b1e615d59571c3"
+    "http/v1/openapi.instance.v1.json": "sha256:53d2038921540846e769e9c191b27e9b57cd41680e688dc286282cd384ec0d78",
+    "compat/v1/openapi.compat.v1.json": "sha256:e81b5190ecd08d00b4180aa45dca005eef0b4ca4c651127fb0212d928039c4bf"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:883f740dd5bf71c2692a4f872fd9a517bf8c26620cb390d8f4988ab651e3e3ea",
+          "digest": "sha256:5a10b34c40b327b703edd4d55828e5d691a2cc1674face7d3b41a283ee020ceb",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9526,7 +9526,8 @@
                         "legacyNotice": {
                           "type": "string",
                           "description": "Why a legacy model or effort has no effect."
-                        }
+                        },
+                        "checkedAt": { "$ref": "urn:factory:common:Instant:1" }
                       }
                     },
                     "environmentBuild": { "$ref": "urn:factory:projects:EnvironmentBuildStatus:1" },
