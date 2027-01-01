@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { listLinearTeams } from "@acharapakha/factory-connectors/linear-agent";
+import { linearAgentCalls, listLinearTeams } from "@acharapakha/factory-connectors/linear-agent";
 import { agentOptions, FakeLinear, type Json, ORG, TEAM } from "./fake-agent.ts";
 
 const docs = { id: TEAM, key: "DOC", name: "Team Docs" };
@@ -29,6 +29,37 @@ describe("discovery", () => {
       complete: true,
     });
     expect(fake.admitted.slice(1)).toStrictEqual([{ tool: "ListTeams", args: { select } }]);
+  });
+
+  it("checks quota before each discovery process", async () => {
+    const fake = new FakeLinear();
+    let reads = 0;
+    const calls = linearAgentCalls({
+      async read() {
+        return { limit: ++reads === 1 ? 0 : Date.now() + 60_000, outage: 0 };
+      },
+      async reject() {},
+    });
+    expect(await listLinearTeams({ ...agentOptions(fake), calls })).toEqual({ ok: false, code: "linear_login" });
+    expect(fake.admitted.map(({ tool }) => tool)).toEqual(["GetCurrentUser"]);
+    expect(reads).toBe(2);
+  });
+
+  it("passes a cancelled discovery through to the running process", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    const result = await listLinearTeams({
+      ...agentOptions(new FakeLinear()),
+      signal: controller.signal,
+      async run({ signal }) {
+        controller.abort();
+        cancelled = signal.aborted;
+        signal.throwIfAborted();
+        throw new Error("Expected cancellation");
+      },
+    });
+    expect(result).toEqual({ ok: false, code: "linear_login" });
+    expect(cancelled).toBe(true);
   });
 
   it("several teams over two pages make one complete list", async () => {

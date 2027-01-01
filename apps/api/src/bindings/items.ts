@@ -222,6 +222,7 @@ export async function openItems(
     ...ticketBindings(db, source),
     ...instanceProjects({
       trackers,
+      teamReader: tickets.teamReader,
       modelChoices: readProjectModelChoices(env),
       data,
       owner: logins.owner,

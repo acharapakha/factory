@@ -555,6 +555,9 @@ Each qualified choice uses a full name or key that resolves to its team on that 
 An own tracker's team is displayed with its tracker title and its full name, or with its key when the full name is too long.
 The owner's own login sees the installed and pending teams as team IDs with readable names.
 Names come from the corresponding tracker instance, and an unavailable name leaves the ID and a notice.
+For Linear, projects share one workspace lookup per plugin login through the ticket quota queue.
+The API keeps the names in memory for five minutes and waits thirty seconds before retrying a failed lookup.
+The project list gives the lookup up to twenty-four seconds and cancels it at the deadline or at shutdown.
 A change reads the project's file first and asks only its existing tracker to resolve supplied names or keys.
 Supplied IDs go directly into the draft and the new setup checks the tracker with that allowlist.
 A team must belong to the project's existing tracker instance.

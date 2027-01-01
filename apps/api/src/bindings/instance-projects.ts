@@ -245,8 +245,10 @@ export function instanceProjects({
   bootId,
   modelChoices,
   trackers = [],
+  teamReader,
 }: {
   readonly trackers?: readonly TrackerEntry[];
+  readonly teamReader?: (projectId: string, entry: TrackerEntry) => TrackerEntry["readTeams"];
   readonly modelChoices?: (
     text: string,
     projectId: ProjectId,
@@ -578,6 +580,7 @@ export function instanceProjects({
         if (own || visible.includes(entry.request.change.projectId)) projects.push(changeRow(caller, entry, visible));
       }
     const closed = new Set<Row>();
+    const teamSettings: Promise<void>[] = [];
     for (const project of projects) {
       if (!project.projectId || !current.served.includes(project.projectId)) continue;
       const { projectId } = project;
@@ -683,23 +686,35 @@ export function instanceProjects({
           } = settings.allowedTeamIds;
           const scanName = async (name: string) => clean?.(name);
           const shared = nextIds && sameTracker(tracker, pending?.tracker);
-          const [currentTeams, separateNext] = await Promise.all([
-            describeProjectTeams(trackers, tracker, shared ? [...new Set([...ids, ...nextIds])] : ids, scanName),
-            nextIds && !shared ? describeProjectTeams(trackers, pending?.tracker, nextIds, scanName) : undefined,
-          ]);
-          const byId = new Map(currentTeams.map((team) => [team.id, team]));
-          const ordered = (ids: string[]) => ids.map((id) => byId.get(id) ?? { id });
-          const current = ordered(ids);
-          const nextTeams = nextIds && (separateNext ?? ordered(nextIds));
-          const missing = [...current, ...(nextTeams ?? [])].some(({ name }) => name === undefined);
-          project.settings = {
-            ...settings,
-            teams: {
-              current,
-              ...(nextTeams && { next: nextTeams }),
-              ...(missing && { notice: "Some team names could not be read. Those teams are shown by ID." }),
-            },
-          };
+          const reader = (entry: TrackerEntry) => teamReader?.(projectId, entry);
+          teamSettings.push(
+            Promise.all([
+              describeProjectTeams(
+                trackers,
+                tracker,
+                shared ? [...new Set([...ids, ...nextIds])] : ids,
+                scanName,
+                reader,
+              ),
+              nextIds && !shared
+                ? describeProjectTeams(trackers, pending?.tracker, nextIds, scanName, reader)
+                : undefined,
+            ]).then(([currentTeams, separateNext]) => {
+              const byId = new Map(currentTeams.map((team) => [team.id, team]));
+              const ordered = (ids: string[]) => ids.map((id) => byId.get(id) ?? { id });
+              const current = ordered(ids);
+              const nextTeams = nextIds && (separateNext ?? ordered(nextIds));
+              const missing = [...current, ...(nextTeams ?? [])].some(({ name }) => name === undefined);
+              project.settings = {
+                ...settings,
+                teams: {
+                  current,
+                  ...(nextTeams && { next: nextTeams }),
+                  ...(missing && { notice: "Some team names could not be read. Those teams are shown by ID." }),
+                },
+              };
+            }),
+          );
         }
       }
       if (text && modelChoices && project.state !== "paused") {
@@ -780,6 +795,7 @@ export function instanceProjects({
         console.error(`Could not read the environment or target branch of project ${projectId}.`);
       }
     }
+    await Promise.all(teamSettings);
     if (projects.some(({ modelChoices, settings }) => modelChoices || settings?.teams)) await checkLogin?.();
     return {
       acceptsProjects: because === undefined,

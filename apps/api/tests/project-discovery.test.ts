@@ -17,6 +17,7 @@ import {
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { TrackerFindResult } from "@acharapakha/factory-ports/work-source";
 import { folderTracker } from "../src/bindings/folder-tracker.ts";
+import { linearTracker } from "../src/bindings/linear-tracker.ts";
 import { changeTeamLookup, editProject } from "../src/bindings/project-edit.ts";
 import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
 import { modelDiscovery, readProjectModelChoices } from "../src/bindings/project-models.ts";
@@ -43,6 +44,71 @@ const entry = (match: Match, title: string, find: TrackerEntry["find"]): Tracker
   title,
   connect: () => () => undefined,
   ...(find && { find }),
+});
+
+it("shares a slow Linear team read between projects and later lists", async () => {
+  const plugin = await mkdtemp(join(tmpdir(), "factory-linear-teams-"));
+  try {
+    await mkdir(join(plugin, ".claude-plugin"));
+    await writeFile(join(plugin, ".claude-plugin/plugin.json"), JSON.stringify({ name: "test" }));
+    await writeFile(
+      join(plugin, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: { linear: { url: "https://mcp.linear.app/mcp" } },
+      }),
+    );
+    let lookups = 0;
+    let quotaReads = 0;
+    const tracker = linearTracker(
+      { FACTORY_CLAUDE_PROGRAM: "claude", FACTORY_LINEAR_PLUGIN: plugin },
+      async ({ calls, signal }) => {
+        if (!calls || !signal) expect.unreachable("The lookup needs a quota queue and a deadline");
+        await calls.schedule(Date.now, signal, async () => {
+          lookups++;
+          await Bun.sleep(5100);
+        });
+        return {
+          ok: true,
+          organization: { id: "org", slug: "example" },
+          connectorInstanceId: linearSettings.connectorInstanceId,
+          teams: [website, { id: "team-docs", key: "DOC", name: "Docs" }],
+          complete: true,
+        };
+      },
+    );
+    const quota = {
+      async read() {
+        quotaReads++;
+        return { limit: 0, outage: 0 };
+      },
+      async reject() {},
+    };
+    const first = tracker.connect(quota);
+    const second = tracker.connect(quota);
+    const describe = (open: typeof first, id: string, connection = linearSettings) =>
+      describeProjectTeams(
+        [tracker],
+        connection,
+        [id],
+        async () => true,
+        () => open.readTeams,
+      );
+    expect(await Promise.all([describe(first, website.id), describe(second, "team-docs")])).toEqual([
+      [{ id: website.id, name: website.name }],
+      [{ id: "team-docs", name: "Docs" }],
+    ]);
+    expect(await describe(second, website.id)).toEqual([{ id: website.id, name: website.name }]);
+    expect(
+      await describe(second, website.id, {
+        ...linearSettings,
+        connectorInstanceId: "linear:agent:other:elsewhere",
+      }),
+    ).toEqual([{ id: website.id }]);
+    expect(lookups).toBe(1);
+    expect(quotaReads).toBe(1);
+  } finally {
+    await rm(plugin, { recursive: true, force: true });
+  }
 });
 
 it("round-trips listed teams and adds another by name", async () => {

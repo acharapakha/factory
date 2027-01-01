@@ -26,6 +26,7 @@ export async function describeProjectTeams(
   connection: Connection | undefined,
   ids: readonly string[],
   clean: (name: string) => Promise<boolean | undefined>,
+  teamReader?: (entry: TrackerEntry) => TrackerEntry["readTeams"],
 ): Promise<TeamReference[]> {
   const entry = connection && trackerNamed(entries, connection.connector);
   if (!entry || !connection) return ids.map((id) => ({ id }));
@@ -35,9 +36,11 @@ export async function describeProjectTeams(
   const record = (team: { id: string; name: string }) => {
     if (team && wanted.has(team.id) && validateProjectTeamName(team.name)) names.set(team.id, team.name);
   };
+  const timer = new AbortController();
   const read = async () => {
-    if (entry.readTeams) {
-      const found = await entry.readTeams({ connectorInstanceId, allowedTeamIds: [...wanted] });
+    const readTeams = teamReader?.(entry) ?? entry.readTeams;
+    if (readTeams) {
+      const found = await readTeams.call(entry, { connectorInstanceId, allowedTeamIds: [...wanted] }, timer.signal);
       if (Array.isArray(found)) found.forEach(record);
       return;
     }
@@ -49,9 +52,10 @@ export async function describeProjectTeams(
       }),
     );
   };
-  const timer = new AbortController();
+  // Linear needs time for both the login check and the first team page.
+  const waitMs = entry.id === "connector-linear" ? 24_000 : 5_000;
   try {
-    await Promise.race([read(), pause(5000, undefined, { signal: timer.signal, ref: false })]);
+    await Promise.race([read(), pause(waitMs, undefined, { signal: timer.signal, ref: false })]);
   } catch {
     // The tracker can fail without making the installed settings unavailable.
   } finally {
