@@ -48,8 +48,9 @@ const FIX: Readonly<Record<string, string>> = {
   unavailable: "Install oasdiff 1.46.0 (or pass --oasdiff) and provide a readable git --base ref",
   blocked: "Fix upstream check findings first",
   "baseline-invalid": "Repair the corrupted baseline on the base branch",
-  "baseline-modified": "Restore the base files and run contracts baseline to append new publications",
-  "missing-document": "Regenerate documents/ with contracts generate",
+  "baseline-modified":
+    "Restore the base files and run pnpm --dir packages/contracts run baseline to append new publications",
+  "missing-document": "Run pnpm --dir packages/contracts run generate to rebuild documents/",
   breaking: "Revert the breaking change or publish a new major version",
   "oasdiff-error": "Ensure both OpenAPI 3.1 documents are valid",
   "schema-removed": "Restore the published schema",
@@ -84,6 +85,7 @@ const SHAPE_VERB: Readonly<Record<ShapeRule, string>> = {
 
 export interface CompatOptions {
   readonly oasdiffBin?: string;
+  readonly allowMissingOasdiff?: boolean;
   readonly baseRef?: string;
 }
 
@@ -98,7 +100,7 @@ type Command = (
   bin: string,
   args: readonly string[],
   options: { encoding: "utf8"; maxBuffer?: number },
-) => { status: number | null; stdout: string; stderr: string; error?: Error };
+) => { status: number | null; stdout: string; stderr: string; error?: NodeJS.ErrnoException };
 const git = (run: Command, root: string, args: readonly string[]) => {
   const r = run("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return { ok: r.status === 0 && r.error === undefined, out: r.stdout ?? "", err: r.stderr ?? r.error?.message ?? "" };
@@ -257,7 +259,12 @@ export function compatCheck(
 ): readonly Finding[] {
   const bin = options.oasdiffBin ?? process.env.OASDIFF_BIN ?? "oasdiff";
   const probe = run(bin, ["--version"], { encoding: "utf8" });
-  if (probe.error || probe.status !== 0 || probe.stdout.trim() !== "oasdiff version 1.46.0")
+  const skipOasdiff = options.allowMissingOasdiff && probe.error?.code === "ENOENT";
+  if (skipOasdiff) {
+    report?.(
+      "Skipped oasdiff compatibility comparisons because oasdiff is missing. Install oasdiff 1.46.0 and rerun pnpm run check:changed.",
+    );
+  } else if (probe.error || probe.status !== 0 || probe.stdout.trim() !== "oasdiff version 1.46.0")
     return [
       fail(
         "unavailable",
@@ -399,19 +406,21 @@ export function compatCheck(
     return { ...doc, paths };
   };
 
-  const tmp = mkdtempSync(join(tmpdir(), "contracts-compat-"));
+  const tmp = skipOasdiff ? undefined : mkdtempSync(join(tmpdir(), "contracts-compat-"));
   try {
     for (const [rel, before] of publishedDocuments) {
-      const b = join(tmp, "base.json");
-      const r = join(tmp, "current.json");
       const after = current.get(rel);
       if (after === undefined) {
         push("missing-document", `${PUB}/${rel}`, `missing ${rel}`);
         continue;
       }
-      writeFileSync(b, JSON.stringify(rel === COMPAT_REL ? directionalDocument(before) : before));
-      writeFileSync(r, JSON.stringify(rel === COMPAT_REL ? directionalDocument(after) : after));
-      out.push(...runOasdiff(run, bin, b, r, `${PUB}/${rel}`));
+      if (tmp !== undefined) {
+        const b = join(tmp, "base.json");
+        const r = join(tmp, "current.json");
+        writeFileSync(b, JSON.stringify(rel === COMPAT_REL ? directionalDocument(before) : before));
+        writeFileSync(r, JSON.stringify(rel === COMPAT_REL ? directionalDocument(after) : after));
+        out.push(...runOasdiff(run, bin, b, r, `${PUB}/${rel}`));
+      }
       if (rel === COMPAT_REL) continue;
       const next = httpShapes(after);
       for (const [label, { schema, input }] of httpShapes(before)) {
@@ -428,7 +437,7 @@ export function compatCheck(
       }
     }
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    if (tmp !== undefined) rmSync(tmp, { recursive: true, force: true });
   }
 
   const runFixtures = (
