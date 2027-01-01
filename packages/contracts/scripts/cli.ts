@@ -25,6 +25,7 @@ const USAGE = `Usage: contracts <command> [options]
   compat    Check compatibility against the base branch's published/ baseline (read via git)
             [--base <ref>]     git ref to compare against (default: merge base with origin/main)
             [--oasdiff <bin>]  path to the oasdiff binary (default: OASDIFF_BIN or oasdiff)
+            [--allow-missing-oasdiff]  report and skip oasdiff comparisons when the binary is missing
             [--json]           print {"findings":[{check,rule,file,what,fix}]} instead
             [--root <dir>]     package to check (default: this package)
   baseline  Append newly published contracts (leaves frozen published/bootstrap/ untouched)
@@ -54,6 +55,7 @@ export async function main(
         only: { type: "string" },
         base: { type: "string" },
         oasdiff: { type: "string" },
+        "allow-missing-oasdiff": { type: "boolean" },
         json: { type: "boolean", default: false },
         root: { type: "string", default: resolve(import.meta.dirname, "..") },
         help: { type: "boolean", short: "h", default: false },
@@ -73,6 +75,7 @@ export async function main(
     stdout(USAGE);
     return 0;
   }
+  if (values["allow-missing-oasdiff"] && command !== "compat") return fail("--allow-missing-oasdiff requires compat");
   if (command === "check-pack") {
     const [dir] = extra;
     const mode = values.mode ?? "authoring";
@@ -135,6 +138,7 @@ export async function main(
         values.root,
         {
           ...(values.oasdiff !== undefined ? { oasdiffBin: values.oasdiff } : {}),
+          ...(values["allow-missing-oasdiff"] ? { allowMissingOasdiff: true } : {}),
           ...(values.base !== undefined ? { baseRef: values.base } : {}),
         },
         (line) => (values.json ? stderr : stdout)(`${line}\n`),

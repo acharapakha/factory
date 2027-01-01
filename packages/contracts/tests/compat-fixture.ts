@@ -75,7 +75,11 @@ export function compatibilityFixture() {
         const json = args.includes("--json");
         findings = compatCheck(
           root,
-          { ...(baseRef === undefined ? {} : { baseRef }), ...(oasdiffBin === undefined ? {} : { oasdiffBin }) },
+          {
+            ...(baseRef === undefined ? {} : { baseRef }),
+            ...(oasdiffBin === undefined ? {} : { oasdiffBin }),
+            allowMissingOasdiff: args.includes("--allow-missing-oasdiff"),
+          },
           (line) => {
             if (json) err += `${line}\n`;
             else out += `${line}\n`;
@@ -88,7 +92,7 @@ export function compatibilityFixture() {
             if (bin === "/usr/bin/false") return result("", 1);
             if (bin === "/usr/bin/true") return result("");
             if (bin === process.execPath) return result("v24.0.0\n");
-            return { ...result("", 1), error: new Error(`missing ${bin}`) };
+            return { ...result("", 1), error: Object.assign(new Error(`missing ${bin}`), { code: "ENOENT" }) };
           },
         );
         if (!json) out += findings.map(formatFinding).join("\n");

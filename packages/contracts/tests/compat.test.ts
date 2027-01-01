@@ -545,8 +545,14 @@ properties:
       );
 
       const check = () => compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", stub]);
+      const checkWithoutOasdiff = () =>
+        compatJson(["--root", dir, "--base", "HEAD", "--oasdiff", "/nonexistent/oasdiff", "--allow-missing-oasdiff"]);
       const missing = check();
       expect(missing.code, "unbaselined addition passed").toBe(1);
+      const partial = checkWithoutOasdiff();
+      expect(partial.code).toBe(1);
+      expect(partial.findings).toStrictEqual(missing.findings);
+      expect(partial.err).toContain("Skipped oasdiff compatibility comparisons");
       if (!missing.findings.some((f) => f.rule === "baseline-modified")) expect.unreachable();
       if (run(["baseline", "--root", dir]).code !== 0) expect.unreachable();
       const manifest = join(dir, "published", "baseline.json");
@@ -555,6 +561,7 @@ properties:
       if (check().code !== 1) expect.unreachable();
       writeFileSync(manifest, good);
       expect(check().findings).toStrictEqual([]);
+      expect(checkWithoutOasdiff().code).toBe(0);
       commitAll(dir, "publish Added");
       rmSync(join(dir, "schemas", "demo", "Added.schema.yaml"));
       if (!check().findings.some((f) => f.rule === "schema-removed" && f.file.includes("Added"))) expect.unreachable();
