@@ -61,14 +61,16 @@ export const remarks = declare<[string], Remark>(
   "callback",
   `with writers as (${writers(true)})
  select m.project_id,m.item_id,m.citation_id,m.sequence,c.body,a.ask_id,a.option_id,a.run_id as asker,
- case when a.ask_id is null and t.checkpoint_id is not null then t.run_id else m.run_id end as run_id,
- case when t.checkpoint_id is not null then 'received'
+ case when a.ask_id is null then coalesce(case when t.checkpoint_id is not null then t.run_id end, reached.run_id, m.run_id)
+ else m.run_id end as run_id,
+ case when t.checkpoint_id is not null or reached.run_id is not null then 'received'
  when w.run_id is not null then 'pending'
  when a.ask_id is null and i.status in ('running','paused','parked_migration','parked_runtime') then 'pending'
  else 'cancelled' end as state
  from public.owner_remarks m join public.items_projection i using(project_id,item_id)
  left join public.visible_citations c using(project_id,item_id,citation_id)
  left join public.turns t using(project_id,assignment_id,logical_turn_seq)
+ left join public.reached_remarks reached using(project_id,citation_id)
  left join public.asks a on a.project_id=m.project_id and a.answer_id=m.citation_id
  left join writers w on a.ask_id is not null and ${addressed("w.run_id")}
  where m.item_id=$1 order by m.sequence`,
@@ -141,6 +143,19 @@ export const bindRemarks = declare<[string, string, number, readonly string[]], 
  where citation_id=any($4) and ${receivable}
  returning citation_id`,
   (r) => String(r.citation_id),
+);
+export const directWaiting = declare<[string, string], boolean>(
+  "callback",
+  `select from public.owner_remarks m where ${receivable} and not ${answers} limit 1`,
+  () => true,
+);
+export const markReached = declare<[string, string, number], void>(
+  "callback",
+  `insert into public.reached_remarks(project_id,citation_id,run_id)
+   select project_id,citation_id,run_id from public.owner_remarks m
+   where m.run_id=$1 and m.assignment_id=$2 and m.logical_turn_seq=$3 and not ${answers}
+   on conflict do nothing`,
+  () => {},
 );
 export const waiting = declare<[string, string], boolean>(
   "callback",

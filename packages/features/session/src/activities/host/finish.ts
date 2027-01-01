@@ -299,13 +299,14 @@ async function standing(
   request: TurnExecution,
   end: Events["end"],
   signal: AbortSignal,
+  yieldedForRemark = false,
 ) {
   requireHost(!resources.errors.length, "turn_cleanup_failed");
   const facts = end.type === "turn.completed" ? await host.facts(request) : undefined;
   const turnOutcome =
     facts?.waiting || (end.type === "turn.completed" && end.stopReason === "waiting")
       ? "waiting_for"
-      : end.type === "turn.completed" && end.stopReason === "end"
+      : !yieldedForRemark && end.type === "turn.completed" && end.stopReason === "end"
         ? "result"
         : "continue";
   const final = turnOutcome === "result";
@@ -365,7 +366,7 @@ export async function finish(
   const { resources, content, box, output } = p;
   const { logicalTurn, fence } = request;
   let { quota, lastMessage } = first;
-  let now = await standing(host, p, request, first.end, signal);
+  let now = await standing(host, p, request, first.end, signal, first.yieldedForRemark);
   // The agent's program and its calls have ended, so nothing changes the workspace meanwhile.
   const clean = async (text: string | Uint8Array) => !(await findingIn(output, text, extra).catch(() => "unavailable"));
   const check = async ({ final, isHelper, delegating, wipCommit, adoptedHead }: typeof now) => {

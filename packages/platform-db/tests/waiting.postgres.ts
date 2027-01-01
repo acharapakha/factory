@@ -3,15 +3,20 @@ import { randomUUID } from "node:crypto";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
   acceptCommand,
+  checkWriterRemarks,
   confirmRestart,
   noteStandstills,
+  postRemark,
   readAgentRecords,
   readTogether,
+  readTurnSources,
+  recordTurnObjective,
   recoverStageTurns,
   relayOnce,
   releaseLostAgent,
   settleStandstill,
   submitDirection,
+  writerTalk,
 } from "../src/index.ts";
 import { citeOwner, closeLiveProjects, openOwner, openProject, sealResearch, startRun } from "./live-run.ts";
 
@@ -589,6 +594,60 @@ describe("a waiting ticket", () => {
     expect(await readTogether(t.context, async (read) => (await read.standstills([t.itemId])).get(t.itemId))).toBe(
       "lost",
     );
+  });
+
+  it("reports writer receipt before checkpoint while an unbound remark continues to wait", async () => {
+    const project = await openProject();
+    const { context: owner } = await openOwner(project);
+    const { itemId, logicalTurn, fence, runId } = await startRun(project, "writer", { writing: "a".repeat(40) });
+    const text = "Keep the first file.";
+    const request = {
+      operationName: "SubmitSteer",
+      commandId: "remark",
+      originalSchemaId: "urn:factory:work:SubmitSteer:1",
+      target: itemId,
+      preconditions: { expectedRevision: "0" },
+      payload: { variant: "direct", target: { variant: "run", runId }, text, reviewedThrough: 0 },
+      causation: { variant: "root", correlationId: "remark" },
+      servingBuild: "test",
+    } as const;
+    const posted = await postRemark(owner, request);
+    expect(posted.disposition).toBe("applied");
+    expect(await postRemark(owner, request)).toEqual(posted);
+    expect(await project.asOwner("select target_ref from public.outbox where contract=$1", [MAILBOX])).toEqual([
+      { target_ref: runId },
+    ]);
+    const key = { logicalTurn, fence };
+    expect(await checkWriterRemarks(project.context, key, true)).toBe(true);
+    expect((await writerTalk(owner, itemId))?.entries).toEqual([expect.objectContaining({ text, state: "pending" })]);
+    const sources = await readTurnSources(project.context, key);
+    const remark = sources.remarks?.[0]?.citation;
+    if (!remark) expect.unreachable();
+    expect(remark.text).toBe(text);
+    expect(sources.decided?.map(({ citation }) => citation.citationId)).toContain(remark.citationId);
+    await recordTurnObjective(
+      project.context,
+      key,
+      {
+        digest: digest(text),
+        size: Buffer.byteLength(text),
+        remarkIds: [remark.citationId],
+        deliveryIds: [],
+        possiblySeen: false,
+      },
+      ({ labels }) => ({
+        labels,
+        inputs: [{ kind: "citation", id: remark.citationId, digest: remark.textDigest }],
+        parentRefs: [remark.provenanceRef],
+      }),
+      async () => {},
+      { deliveryTransition: () => expect.unreachable() },
+    );
+    expect(await checkWriterRemarks(project.context, key, false)).toBe(false);
+    expect((await writerTalk(owner, itemId))?.entries[0]?.state).toBe("pending");
+    expect(await checkWriterRemarks(project.context, key, true)).toBe(false);
+    expect(await checkWriterRemarks(project.context, key, true)).toBe(false);
+    expect((await writerTalk(owner, itemId))?.entries).toEqual([expect.objectContaining({ text, state: "received" })]);
   });
 
   for (const phase of ["awaiting_input", "idle"]) {

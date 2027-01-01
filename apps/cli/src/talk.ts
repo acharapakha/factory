@@ -10,8 +10,10 @@ type Commands = ReturnType<typeof createCommands>;
 type Conversation = Awaited<ReturnType<Client["getWriterConversation"]>>;
 const states = { pending: "Not yet received", received: "Received", cancelled: "Not received" };
 function received({ state, runId }: { state: "pending" | "received" | "cancelled"; runId: string }) {
-  if (state === "received") return `Received by ${runId}`;
-  return state === "pending" ? "Waiting for the next writer turn" : states[state];
+  if (state === "received") return `Reached the agent on run ${runId}.`;
+  return state === "pending"
+    ? "Waiting for the next writer turn. The writer has yet to confirm receipt."
+    : "Not received. No writer can confirm delivery for this item.";
 }
 
 function lines(entry: Conversation["entries"][number]): string[] {
@@ -59,7 +61,7 @@ export function talkVerb(commands: Commands): Verb {
 export function steerVerb(commands: Commands): Verb {
   return {
     name: "steer",
-    summary: 'Give the writer of <item> a remark for its next turn: "<text>".',
+    summary: 'Give the writer of <item> a remark: "<text>".',
     options: { "command-id": { type: "string" } },
     async run({ args, options, project }) {
       const [id, text] = args;
@@ -86,9 +88,10 @@ export function steerVerb(commands: Commands): Verb {
         if (receipt) {
           const known = receiptOutcome(receipt, { commandId, project: scope.project, operation: "SubmitSteer" });
           if (known.status !== "applied") return known;
-          if (known.result.kind !== "citation" || !entries.some((e) => e.id === known.result.id && e.text === text))
+          const entry = entries.find((e) => e.id === known.result.id);
+          if (known.result.kind !== "citation" || entry?.text !== text)
             return { status: "refused", code: "IDEMPOTENCY_CONFLICT", commandId };
-          return { ...known, note: "Already recorded." };
+          return { ...known, note: `Already recorded. ${received(entry)}` };
         }
         if (!runId) return { status: "refused", code: "writer_finished" };
         const result = await commands.submit({
@@ -113,12 +116,13 @@ export function steerVerb(commands: Commands): Verb {
               request,
             ),
         });
-        return result.status === "applied"
-          ? {
-              ...result,
-              note: "Recorded. The writer will see this on its next turn. If its run ends before, the next writer gets it.",
-            }
-          : result;
+        if (result.status !== "applied") return result;
+        const latest = await scope.client.getWriterTalk(id, call).catch(() => undefined);
+        const entry = latest?.entries.find((e) => e.id === result.result.id);
+        const delivery = entry
+          ? received(entry)
+          : "Delivery status is unavailable. Read the writer conversation to check again.";
+        return { ...result, note: `Recorded. ${delivery}` };
       });
     },
   };

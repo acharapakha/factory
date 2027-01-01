@@ -582,6 +582,21 @@ describe("process", () => {
     ]);
   });
 
+  it("pauses on an interrupted result with exit code one and keeps the final usage", async () => {
+    fake.set({ lines: undefined, complaint: undefined, scenario: "hold" });
+    const handle = openSession(fake.plan({ urls }), fake.host);
+    const events: Events = [];
+    for await (const event of handle.turn(input)) {
+      events.push(event);
+      if (event.type === "session.started") expect(handle.pauseForRemark?.()).toBe(true);
+    }
+    expect<unknown>(events.slice(1)).toStrictEqual([
+      { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "exact" },
+      error("transient", "paused_for_remark"),
+    ]);
+    expect(handle.unread?.()).toBe(false);
+  });
+
   it("a stop ends the program and is told as a stop", async () => {
     fake.set({ lines: undefined, scenario: "hold" });
     const handle = openSession(fake.plan({ urls }), fake.host);

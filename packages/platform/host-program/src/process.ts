@@ -31,6 +31,8 @@ export interface Running {
   readonly ended: Promise<number | null>;
   /** Interrupts, then kills, unless the command requires an immediate kill. Settles like `ended`. */
   stop(): Promise<void>;
+  /** Signal the program without cutting its output or escalating to a kill. */
+  requestPause?(): boolean;
 }
 
 export interface Command {
@@ -220,6 +222,7 @@ export async function launch(command: Omit<Command, "input"> & { readonly input:
     processInfo: () => ({ pid: id, startedAt, alive: child.exitCode === null && child.signalCode === null }),
     output: output(),
     unread: () => cut,
+    requestPause: () => !over && !lost.aborted && stopping === undefined && signalGroup(id, "SIGINT"),
     send: (input) => {
       if (input === null) stdin.end();
       else stdin.write(input);

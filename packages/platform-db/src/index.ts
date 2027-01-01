@@ -166,7 +166,7 @@ export {
   revokeRuntimeRelease,
   type StageRuntimePinOptions,
 } from "./repositories/releases.ts";
-export { answerAsk, postRemark, writerTalk } from "./repositories/remarks.ts";
+export { answerAsk, checkWriterRemarks, postRemark, writerTalk } from "./repositories/remarks.ts";
 export {
   countUnreadMail,
   type Derivation,

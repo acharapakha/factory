@@ -90,6 +90,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
     The optional `unsent()` is true only when it is certain that nothing of the input left.
     The optional `unread()` is true once part of the program's output was not read or not understood.
     The optional `processInfo()` identifies the observed child and says whether it has exited.
+    The optional `pauseForRemark()` asks the writer's invocation to yield while its output is still drained and checked.
     Before opening the turn, the host can call `measureUsage` for cumulative snapshots of that invocation and an opaque checkpoint for `WorkerRuntime.readUsage`.
     The invocation’s final usage event supersedes its running counts.
   - `RuntimeEvent`: `session.started` first, then `working`, `assistant.text`, paired `tool.requested` and `tool.completed`, `usage` (an unreported count is absent, never zero), `rate_limit_observed`, and exactly one terminal event last: `turn.completed`, `turn.limit` or `error`; a refusal before the session opens is a lone `turn.limit` or `error`. Details are fixed codes (`REASON_CODE`), never raw output.

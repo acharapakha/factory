@@ -386,8 +386,11 @@ class Output {
         )
       )
         return failure("transient", "session_unknown");
-      const reason = readComplaint(complaint) ?? result;
-      return reason === undefined ? failure("transient", "output_ended_early") : failed(reason);
+      const reported = readComplaint(complaint);
+      if (reported !== undefined) return failed(reported);
+      if (this.#reading.pausing && this.opened && this.#open.size === 0 && (!result || result.interrupted))
+        return failure("transient", "paused_for_remark");
+      return result === undefined ? failure("transient", "output_ended_early") : failed(result);
     }
     // Nobody knows what such a call did.
     if (this.#open.size > 0) return failure("transient", "call_left_open");

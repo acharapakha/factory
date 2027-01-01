@@ -50,6 +50,8 @@ export interface Reading {
   readonly running: Running;
   /** After a stop the lines are read to the end, but give nothing. */
   readonly state: HostSessionTag;
+  /** The writer was asked to yield. Keep validating frames through EOF. */
+  readonly pausing: boolean;
   /** The program named its session. */
   started(): void;
   /** Refuses a line that comes before the start or after the result. */
@@ -79,6 +81,7 @@ export type Stop = "stop" | "cancel" | "fence" | "deadline" | "closed" | "turn_t
 export interface TurnHandle<E> {
   turn(input: TurnInput): AsyncGenerator<E | Ended>;
   interrupt(reason: Stop): Promise<void>;
+  pauseForRemark(): boolean;
   close(): Promise<void>;
   /** The start of the program was never tried, so nothing of the input can have left. */
   unsent(): boolean;
@@ -147,6 +150,13 @@ class Turn<P, E> {
   /** Set before the start: one that fails may still have sent the input. */
   #tried = false;
   #unread = false;
+  #pausing = false;
+
+  pauseForRemark(): boolean {
+    if (this.#state !== "streaming" || this.#pausing) return false;
+    this.#pausing = this.#running?.requestPause?.() === true;
+    return this.#pausing;
+  }
   #folder: RunFolder | undefined;
   #stopped: Stop | undefined;
   #nothingLeft: Promise<void> | undefined;
@@ -263,10 +273,14 @@ class Turn<P, E> {
 
   #reading(running: Running): Reading {
     const state = () => this.#state;
+    const pausing = () => this.#pausing;
     return {
       running,
       get state() {
         return state();
+      },
+      get pausing() {
+        return pausing();
       },
       started: () => {
         if (!this.#step("initialized")) throw new OutputProblem("adapter_incompatible", "second_start");
@@ -293,15 +307,34 @@ class Turn<P, E> {
     try {
       if (running === undefined) this.#step("refused");
       else {
-        // An exit that had to be forced is no success, whatever its code is.
-        const byItself = end.type === "turn.completed" && this.#state === "settling" && (await this.#ending) === true;
+        // A yield permits a signal exit after a completely read stream. An ordinary result still requires exit zero.
+        const yielding =
+          this.#pausing &&
+          !this.#stopped &&
+          !this.unread() &&
+          (end.type === "turn.completed" || (end.type === "error" && end.detail === "paused_for_remark"));
+        const byItself =
+          this.#state === "settling" && (yielding || end.type === "turn.completed")
+            ? (await this.#ending) === true
+            : yielding && (await settles(running.ended, EXIT_MS));
         if (!byItself) await running.stop();
-        this.#step("exited", byItself && (await running.ended) === 0);
-        if (end.type === "turn.completed" && this.#state !== "completed") last = failure("transient", "exit_mismatch");
+        const code = byItself ? await running.ended : undefined;
+        this.#step("exited", code === 0);
+        // After a requested pause, a reader can confirm EOF before the usual terminal frame.
+        const interruptedExit = code === null || code === 130 || (code === 1 && end.type === "error");
+        if (yielding && (code === 0 || interruptedExit)) last = failure("transient", "paused_for_remark");
+        else if (
+          yielding ||
+          end.type === "turn.completed" ||
+          (end.type === "error" && end.detail === "paused_for_remark")
+        ) {
+          if (this.#state !== "completed") last = failure("transient", "exit_mismatch");
+        }
       }
     } catch (error) {
       this.#step("exited");
-      if (error instanceof HostProblem) last = failure(error.errorClass, error.reason);
+      last =
+        error instanceof HostProblem ? failure(error.errorClass, error.reason) : failure("fatal", "runtime_failed");
     }
     try {
       await this.#leaveNothing(running);
@@ -324,6 +357,7 @@ export function openTurn<P, E>(plan: TurnPlan<P, E>): TurnHandle<E> {
   return {
     turn: (input) => turn.run(input),
     interrupt: (reason) => turn.stop(reason),
+    pauseForRemark: () => turn.pauseForRemark(),
     close: () => turn.stop("closed"),
     unsent: () => turn.unsent(),
     unread: () => turn.unread(),

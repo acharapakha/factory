@@ -384,6 +384,7 @@ export async function openSessionHost(
     allowance: answers.allowance,
     split: answers.split,
     roundScope: answers.roundScope,
+    checkRemarks: (execution, reached) => answers.remarks({ execution, ...(reached && { reached }) }),
     async facts(execution) {
       const staged = await answers.staged(execution);
       const waiting = !Array.isArray(staged);

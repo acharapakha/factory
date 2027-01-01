@@ -72,6 +72,11 @@ export function memoryHost(
       },
       complaint: async () => complaint,
       ended: child.closed,
+      requestPause: () => {
+        if (!alive(child.pid)) return false;
+        child.kill("SIGINT");
+        return true;
+      },
       stop: async () => {
         if (!killOnStop) child.kill("SIGINT");
         if (alive(child.pid)) child.kill("SIGKILL");

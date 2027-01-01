@@ -16,7 +16,18 @@ activities:
 external:
   - { name: "@temporalio/activity", verdict: direct, reason: Final activity failures }
 tables:
-  owns: [owner_remarks, messages, staged_messages, delegation_plans, deliveries, resolutions, asks, spawn_intents]
+  owns:
+    [
+      owner_remarks,
+      reached_remarks,
+      messages,
+      staged_messages,
+      delegation_plans,
+      deliveries,
+      resolutions,
+      asks,
+      spawn_intents,
+    ]
 ---
 
 # Messaging
@@ -69,7 +80,9 @@ An answer pairs the posted question with the label of the selected option.
 After a timeout the next objective quotes the question and the writer's own recommendation as untrusted data, never as the owner's words, until a turn commits.
 Conversation citations, facts citing them and turn content stay out of general evidence reads.
 Registering the objective binds the remark to that turn.
-A checkpoint makes it received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery.
+For direct remarks, the runner can record receipt after model activity in the bound turn.
+Receipt can be shown before a checkpoint, which still determines whether the remark needs another presentation.
+A checkpoint makes an answer received, an abandoned turn leaves it pending for another try and a cancelled item ends delivery.
 A pending direct remark belongs to the item, not to the run it was given to.
 However that run ended, the item's next writer receives the remark, also on another assignment or traversal.
 A turn that quotes the remark keeps it until that turn is abandoned, because it could still commit.

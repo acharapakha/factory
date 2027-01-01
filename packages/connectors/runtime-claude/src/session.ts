@@ -259,6 +259,8 @@ async function* readTurn(
   }
   if (refusedSession) return failure("transient", "session_unknown");
   if (result === undefined) {
+    if (reading.pausing && reading.state === "streaming" && open.size === 0)
+      return failure("transient", "paused_for_remark");
     if (
       reading.state === "opening" &&
       plan.native.mode === "resume" &&
@@ -302,6 +304,16 @@ async function* readTurn(
     });
   }
   const end = verdict(result, rejected);
+  if (
+    reading.pausing &&
+    open.size === 0 &&
+    end.type === "error" &&
+    end.detail === "turn_failed" &&
+    result.failed &&
+    result.subtype === "error_during_execution" &&
+    result.terminalReason === "aborted_streaming"
+  )
+    return failure("transient", "paused_for_remark");
   return end.type === "turn.completed" && open.size > 0 ? failure("adapter_incompatible", "call_left_open") : end;
 }
 

@@ -135,6 +135,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
     /** What the runtime answers to a resume. */
     resumeFault?: string;
     interrupted?: () => void;
+    pauseForRemark?: () => boolean;
   } = {};
   const exit = { exitCode: 0, oomKillSeen: false, error: null };
   const firstProfile = () => Object.keys(options.profiles)[0] ?? "";
@@ -164,6 +165,7 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
           };
         return {
           ...(state.processInfo && { processInfo: state.processInfo }),
+          pauseForRemark: () => state.pauseForRemark?.() === true,
           unread: () => state.unread === true,
           async *turn(input) {
             inputs.push(input);

@@ -263,6 +263,30 @@ describe("session", () => {
     ]);
   });
 
+  it("drains the interrupted invocation and resumes its thread for a remark", async () => {
+    fake.set({ scenario: "hold" });
+    const handle = await fake.runtime.start(fake.spec);
+    let native: string | undefined;
+    for await (const event of handle.turn(input)) {
+      if (event.type === "session.started") {
+        native = event.nativeSessionId;
+        expect(handle.pauseForRemark?.()).toBe(true);
+      } else {
+        expect(event).toEqual({ type: "error", errorClass: "transient", detail: "paused_for_remark" });
+      }
+    }
+    expect(handle.unread?.()).toBe(false);
+    if (!native) expect.unreachable();
+    const ref = fake.runtime.sessionRef(native);
+    fake.set({ scenario: "completed" });
+    const events = await read(await fake.runtime.resume(ref, fake.spec), {
+      ...input,
+      objective: { ...input.objective, text: "Follow the owner's new remark." },
+    });
+    expect(events[0]).toMatchObject({ type: "session.started", nativeSessionId: native });
+    expect(events.at(-1)).toEqual({ type: "turn.completed", stopReason: "end" });
+  });
+
   describe("the start", () => {
     // Why: this is the whole list. An argument or a variable more could open a route to the host.
     it("has exactly the closed arguments and the allowed variables, and the token in one variable", async () => {

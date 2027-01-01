@@ -26,6 +26,7 @@ interface Conversation {
   generation: number;
   binding: string;
   objective: string;
+  yieldedForRemark?: true;
   ref: Resume;
   directory?: string;
 }
@@ -87,6 +88,7 @@ export async function readConversation(host: SessionHostOptions, receipt: Assemb
       saved.generation < receipt.generation &&
       typeof saved.binding === "string" &&
       typeof saved.objective === "string" &&
+      (saved.yieldedForRemark === undefined || saved.yieldedForRemark === true) &&
       (saved.directory === undefined || /^\d+:\d+$/.test(saved.directory)) &&
       ref &&
       typeof ref.nativeSessionId === "string" &&

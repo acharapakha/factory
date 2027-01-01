@@ -196,6 +196,12 @@ export function install(options: { act?: typeof import("./act.ts").act } = {}): 
         yield* stdout;
         throw new HostProblem("fatal", "process_left_behind");
       };
+      const interrupt = () =>
+        (stop ??= (async () => {
+          await onInterrupt?.();
+          released.resolve(0);
+          await ended;
+        })());
       return {
         output: scenario.scenario === "escapes" ? escapedOutput() : stdout,
         send: () => {},
@@ -204,14 +210,12 @@ export function install(options: { act?: typeof import("./act.ts").act } = {}): 
             ? "No conversation found with session ID: private-session-id"
             : "",
         ended,
-        stop: () => {
-          stop ??= (async () => {
-            await onInterrupt?.();
-            released.resolve(0);
-            await ended;
-          })();
-          return stop;
+        requestPause: () => {
+          if (!alive(pid)) return false;
+          void interrupt();
+          return true;
         },
+        stop: interrupt,
       };
     },
   };

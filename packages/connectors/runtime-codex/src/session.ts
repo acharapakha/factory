@@ -172,6 +172,8 @@ async function* readTurn(
     return FAILURES[result.cause];
   }
   if (result === undefined) {
+    if (reading.pausing && reading.state === "streaming" && open.size === 0)
+      return failure("transient", "paused_for_remark");
     if (reading.state !== "opening") return failure("transient", "output_ended_early");
     const refused = refusedStart(await reading.running.complaint());
     if (refused.type === "error" && refused.detail === "session_unknown") plan.forget();
