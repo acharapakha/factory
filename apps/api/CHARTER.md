@@ -562,6 +562,7 @@ It scans names before saving them in private files under `FACTORY_DATA_ROOT/team
 Background lookups have a deadline of twenty-four seconds for every tracker, and shutdown cancels reads that accept cancellation.
 The project list gives the verified owner the shared model discovery snapshot and its completion time once discovery has finished.
 The API refreshes models in the background on startup, after it observes a shipped or accepted own provider program change or a dedicated login file change, and on a read of a snapshot at least an hour old.
+The login watcher excludes the Mac Keychain, so changes held solely there may take until the next hourly lookup to appear in the project list.
 Reads retry an unreadable or signed-out provider after thirty seconds, with the last known models marked unavailable until discovery succeeds.
 The launcher still checks a proposed model change with its own discovery before applying it.
 The project list reuses completed rule scans of identical bytes during the life of the pinned scanner, and repeats exact checks with the current request's protected values.
