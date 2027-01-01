@@ -3,7 +3,6 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
-import { findModels, PROVIDERS } from "@acharapakha/factory-connectors/providers";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { projectText } from "@acharapakha/factory-contracts/words";
@@ -16,7 +15,6 @@ import {
 } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { TrackerFindResult } from "@acharapakha/factory-ports/work-source";
-import { RuntimeFault } from "@acharapakha/factory-ports/worker-runtime";
 import { folderTracker } from "../src/bindings/folder-tracker.ts";
 import { changeTeamLookup, editProject } from "../src/bindings/project-edit.ts";
 import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
@@ -69,56 +67,40 @@ it("writes every offered model and effort and leaves no draft for an unlisted pa
       defaults,
     );
     const text = `${automatic}provider: claude\nprofileId: main\nmodel: claude-latest\neffort: high\n`;
-    const [claude, codex, agy] = PROVIDERS;
-    const discover = modelDiscovery(env, (options) =>
-      findModels({
-        ...options,
-        providers: [
-          {
-            ...claude,
-            find: () => "stand-in",
-            models: async () => [
-              {
-                model: "claude-latest",
-                effort: "medium",
-                efforts: ["low", "medium", "high", "xhigh", "max"],
-                tier: "strong",
-                strengths: [],
-                description: "",
-                beyondPlan: false,
-              },
-              { model: "claude-fast", effort: "low", tier: "fast", strengths: [], description: "", beyondPlan: false },
-              { model: "claude-extra", effort: "high", tier: "deep", strengths: [], description: "", beyondPlan: true },
-            ],
-          },
-          {
-            ...codex,
-            find: () => "stand-in",
-            models: async (_program, _signal, onKnownModels) => {
-              onKnownModels?.([
-                {
-                  model: "gpt-6-sol",
-                  effort: "medium",
-                  efforts: ["medium", "high"],
-                  tier: "strong",
-                  strengths: [],
-                  description: "",
-                  beyondPlan: false,
-                },
-              ]);
-              throw new RuntimeFault("auth", "login_missing");
+    const discover = modelDiscovery(env, async ({ unavailable }) => {
+      unavailable?.("codex", "not_signed_in", [
+        {
+          model: "gpt-6-sol",
+          effort: "medium",
+          efforts: ["medium", "high"],
+          tier: "strong",
+          strengths: [],
+          description: "",
+          beyondPlan: false,
+        },
+      ]);
+      unavailable?.("agy", "not_signed_in");
+      return [
+        {
+          id: "claude",
+          title: "Claude",
+          program: "stand-in",
+          models: [
+            {
+              model: "claude-latest",
+              effort: "medium",
+              efforts: ["low", "medium", "high", "xhigh", "max"],
+              tier: "strong",
+              strengths: [],
+              description: "",
+              beyondPlan: false,
             },
-          },
-          {
-            ...agy,
-            find: () => "stand-in",
-            models: async () => {
-              throw new RuntimeFault("auth", "login_missing");
-            },
-          },
-        ],
-      }),
-    );
+            { model: "claude-fast", effort: "low", tier: "fast", strengths: [], description: "", beyondPlan: false },
+            { model: "claude-extra", effort: "high", tier: "deep", strengths: [], description: "", beyondPlan: true },
+          ],
+        },
+      ];
+    });
     const choices = await readProjectModelChoices(env, discover)(text, projectId);
     expect(choices?.providerProblems).toEqual(
       expect.arrayContaining([
