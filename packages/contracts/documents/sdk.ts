@@ -199,6 +199,7 @@ import {
   validateWorkReason,
   validateWorkResult,
   validateWorkReview,
+  validateWorkReviewHistory,
   validateWorkRuns,
   validateWorkStatus,
   validateWorkTiming,
@@ -477,6 +478,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { operation: "GetWorkReview", schemaId: "urn:factory:work:WorkReview:1" },
+      );
+    },
+    async getWorkReviewHistory(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/reviews`,
+        "GET",
+        200,
+        validateWorkReviewHistory,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { operation: "GetWorkReviewHistory", schemaId: "urn:factory:work:WorkReviewHistory:1", noStore: true },
       );
     },
     async listSuggestions(call?: CallOptions) {

@@ -19,6 +19,7 @@ import {
   type WorkProgress,
   type WorkReason,
   type WorkReview,
+  type WorkReviewHistory,
   type WorkStatus,
 } from "@acharapakha/factory-contracts";
 import type { JsonValue } from "@acharapakha/factory-contracts/digest";
@@ -515,6 +516,62 @@ async function reviewOf(
   return { ...scope, review: { variant: over ? "unanswered" : "running", runId, headRevision } };
 }
 
+/** The review records outlive the route, which drops stages when work goes back. */
+async function reviewHistoryOf(
+  context: ProjectContext,
+  itemId: ItemId,
+  clean: Parameters<Handler>[5],
+): Promise<WorkReviewHistory | undefined> {
+  const snapshot = await readTogether(context, async (read) => {
+    const item = await read.item(itemId);
+    if (!item && !(await read.intake(itemId))) return undefined;
+    const runs = await read.reviewHistory(itemId);
+    const sensitive = new Set<RunId>();
+    for (const run of runs)
+      if (run.answer && !run.revoked && (await read.reviewLabels(run.runId))?.sensitive) sensitive.add(run.runId);
+    const passed = new Map<RunId, RunId | undefined>();
+    if (runs.some(({ answer }) => answer?.answer === "ask_owner")) {
+      const candidates = runs.filter(({ answer, revoked }) => answer?.answer === "approve" && !revoked);
+      for (const traversalId of new Set(candidates.map((run) => run.traversalId))) {
+        const review = await read.review(itemId, false, { traversalId });
+        if (review?.phase === "completed" && review.answer?.answer === "approve")
+          passed.set(review.runId, review.other?.runId);
+      }
+    }
+    return { item, runs, sensitive, passed };
+  });
+  if (!snapshot) return undefined;
+  const { item, runs, sensitive, passed } = snapshot;
+  const visible = new Set<RunId>();
+  for (const { runId, answer, revoked } of runs)
+    if (answer && !revoked && !sensitive.has(runId) && (await clean?.(answer))) visible.add(runId);
+
+  const visiblePasses = new Set(
+    [...passed].flatMap(([runId, other]) => (visible.has(runId) && (!other || visible.has(other)) ? [runId] : [])),
+  );
+
+  const reviews: WorkReviewHistory["reviews"] = runs.map((run, index) => {
+    const { runId, headRevision, traversalId, phase, answer } = run;
+    const identity = { runId, headRevision };
+    if (!answer) {
+      const active = item && !OVER.includes(item.status) && item.route.at(-1)?.traversalId === traversalId;
+      return { ...identity, variant: active && !ENDED.includes(phase) ? "running" : "unanswered" };
+    }
+    if (!visible.has(runId)) return { ...identity, variant: "withheld" };
+    const { schemaVersion: _, reasons, ...said } = answer;
+    const settledBy = reasons.length
+      ? runs.slice(index + 1).find((next) => next.traversalId !== traversalId && visiblePasses.has(next.runId))?.runId
+      : undefined;
+    return {
+      ...identity,
+      ...said,
+      variant: "answered",
+      reasons: reasons.map((reason) => ({ ...reason, ...(settledBy && { settledBy }) })),
+    };
+  });
+  return { projectId: context.projectId, itemId, untrusted: true, reviews };
+}
+
 /**
  * The answer to a step stays stored when the item has gone on. It counts while the item itself says that it waits, and
  * no longer than it wanted to. A step that was sent is only asked about, which has no such end.
@@ -871,6 +928,13 @@ export function workBindings(
         if (!context || !validateItemId(id)) return undefined;
         const plan = host && (await planProgress(host.data, context.projectId, id));
         return reviewOf(context, id, clean, plan?.reviewDigest);
+      },
+    ],
+    [
+      "GetWorkReviewHistory",
+      async (caller, _input, { projectId, id }, _stepUp, _check, clean) => {
+        const context = await open(db, caller, projectId);
+        return context && validateItemId(id) ? reviewHistoryOf(context, id, clean) : undefined;
       },
     ],
     ["PauseWork", control("PauseWork", "pause")],

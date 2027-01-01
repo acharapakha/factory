@@ -346,6 +346,10 @@ function transaction(project: Project): ProjectTx {
         return project.summaries.filter((r) => r.item_id === first && r.head_revision === second);
       case assembliesSql.itemReviews:
         return project.reviews.filter(({ item_id }) => item_id === first);
+      case assembliesSql.itemReviewHistory:
+        return project.reviews
+          .filter(({ item_id }) => item_id === first)
+          .map((row) => ({ phase: "completed", focus: null, revoked: false, ...row }));
       case channelSql.sequence:
         return [{ last: String(project.questions.filter((q) => q.item_id === first).length) }];
       case remarksSql.openQuestions:

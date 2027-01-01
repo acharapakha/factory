@@ -5798,6 +5798,21 @@
           }
         }
       }
+    },
+    "/schemas/work/WorkReviewHistory/v1": {
+      "post": {
+        "operationId": "WorkReviewHistory_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkReviewHistory_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkReviewHistory_v1" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -15325,6 +15340,109 @@
                 }
               }
             ]
+          }
+        }
+      },
+      "WorkReviewHistory_v1": {
+        "title": "WorkReviewHistory",
+        "description": "The item's review runs, oldest first. Answers are quotations from reviewers and carry no approval authority.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "itemId", "untrusted", "reviews"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "untrusted": { "const": true },
+          "reviews": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "discriminator": { "propertyName": "variant" },
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "runId", "headRevision"],
+                  "properties": {
+                    "variant": { "const": "running" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "headRevision": { "$ref": "#/components/schemas/Id_v1" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "runId", "headRevision"],
+                  "properties": {
+                    "variant": { "const": "unanswered" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "headRevision": { "$ref": "#/components/schemas/Id_v1" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "runId", "headRevision"],
+                  "properties": {
+                    "variant": { "const": "withheld" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "headRevision": { "$ref": "#/components/schemas/Id_v1" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "variant",
+                    "runId",
+                    "headRevision",
+                    "diffDigest",
+                    "answer",
+                    "summary",
+                    "reasons",
+                    "lookedAt"
+                  ],
+                  "properties": {
+                    "variant": { "const": "answered" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "headRevision": { "$ref": "#/components/schemas/Id_v1" },
+                    "diffDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "bytes" },
+                    "answer": {
+                      "type": "string",
+                      "x-factory-open": true,
+                      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                      "x-extensible-enum": ["approve", "ask_owner"]
+                    },
+                    "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                    "reasons": {
+                      "description": "settledBy names a later review in scope that no longer reports the objection's code.",
+                      "type": "array",
+                      "maxItems": 50,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["code", "text", "paths"],
+                        "properties": {
+                          "code": { "$ref": "#/components/schemas/Id_v1" },
+                          "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                          "paths": {
+                            "type": "array",
+                            "maxItems": 100,
+                            "items": { "type": "string", "minLength": 1, "maxLength": 1024 }
+                          },
+                          "settledBy": { "$ref": "#/components/schemas/RunId_v1" }
+                        }
+                      }
+                    },
+                    "lookedAt": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": { "type": "string", "minLength": 1, "maxLength": 2000 }
+                    }
+                  }
+                }
+              ]
+            }
           }
         }
       },

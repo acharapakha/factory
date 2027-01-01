@@ -236,6 +236,19 @@ operations:
     status: 200
     outputSchemaId: urn:factory:work:WorkReview:1
 
+  - operationId: GetWorkReviewHistory
+    description: Check that GetProjectCapabilities lists GetWorkReviewHistory before requesting it.
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/reviews
+    actors: [reader]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:work:WorkReviewHistory:1
+    noStore: true
+
   - operationId: ListSuggestions
     method: GET
     path: /v1/projects/{projectId}/suggestions

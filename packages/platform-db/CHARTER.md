@@ -31,6 +31,7 @@ A round's reason does not become an item outcome.
 The review read checks the recorded stage decision against those answers and the selected runs.
 It keeps the other approval with a sole returning reviewer and verifies both summaries before reporting an identical patch as covered.
 The answer keeps the commit its reviewer saw.
+`reviewHistory` reads each stored review run in start order, including runs from traversals that dropped out of the route.
 
 - `readiness(role)` at `.` starts closed. `selfCheck(login)` closes the old connection before verifying the new one. Check `open` before admission and call `close()` on shutdown. Losing the connection closes admission.
 - `run` applies compatible schema expansions while tickets are open.

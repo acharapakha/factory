@@ -16,6 +16,7 @@ import {
   direction,
   earlierLabels,
   itemChangeLabels,
+  itemReviewHistory,
   itemReviews,
   lastReviews,
   type ReviewRow,
@@ -375,8 +376,9 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
      * `evenRevoked`: for what was decided by it before. The two reviews of a big change count as one: an objection of
      * either is the answer, and without both there is no approval.
      */
-    async review(itemId: string, evenRevoked = false, selectBy?: "answered") {
+    async review(itemId: string, evenRevoked = false, selectBy?: "answered" | { traversalId: string }) {
       if (!selectBy) return reviewAt(null);
+      if (typeof selectBy === "object") return reviewAt(known(selectBy.traversalId));
       const rows = await tx.query(itemReviews, known(itemId));
       const ids = rows.toReversed().flatMap((row) => (row.answer ? [row.traversalId] : []));
       for (const id of new Set(ids)) {
@@ -451,6 +453,8 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
         return { ...review, traversalId, judgement: plan.kind, coveredHead: plan.headRevision };
       }
     },
+    /** Review runs across traversals, including attempts that ended without an answer. */
+    reviewHistory: (itemId: string) => tx.query(itemReviewHistory, known(itemId)),
     /** Every completed review of the item with a valid answer, the oldest first. */
     reviews: async (itemId: string) =>
       (await tx.query(itemReviews, known(itemId))).flatMap(({ runId, traversalId, answer }) =>

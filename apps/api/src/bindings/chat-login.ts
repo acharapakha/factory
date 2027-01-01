@@ -30,6 +30,7 @@ const ALLOWED: ReadonlySet<string> = new Set([
   "GetWorkProgress",
   "GetWorkReason",
   "GetWorkReview",
+  "GetWorkReviewHistory",
   "GetWorkRuns",
   "GetWorkStatus",
   // A chat can show the choices. AnswerAsk stays with the verified owner.
@@ -58,6 +59,7 @@ const MCP_READS = new Set([
   "GetWorkReason",
   "GetWorkProgress",
   "GetWorkReview",
+  "GetWorkReviewHistory",
   "GetWorkRuns",
   "GetDeliveryOrder",
   "GetWorkTiming",

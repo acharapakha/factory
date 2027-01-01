@@ -29,7 +29,7 @@ import { listVerb } from "./list-verb.ts";
 import { itemOfApproval, openApprovals } from "./open-approvals.ts";
 import { ID } from "./receipt-store.ts";
 import { directionVerb, resultVerb } from "./result.ts";
-import { type Review, reviewLines } from "./review-text.ts";
+import { type Review, type ReviewHistory, reviewLines } from "./review-text.ts";
 import { returnsOf, sendBackVerb } from "./send-back.ts";
 import { statusCosts } from "./spend-text.ts";
 import { endWord, type Progress, type Reason, type Usage, withTrackerStatus, workText } from "./status-text.ts";
@@ -470,6 +470,7 @@ function readStatus(
     let untrustedBuildOutput: readonly string[] | undefined;
     let progress: Partial<Progress> = {};
     let review: Partial<Review> = {};
+    let reviewHistory: ReviewHistory | undefined;
     // A server from before this read says nothing about reasons.
     if (operations.includes("GetWorkReason")) {
       // The reason names no revision. It belongs to the status only when the item did not move around it.
@@ -485,6 +486,7 @@ function readStatus(
         untrustedBuildOutput = report.lines;
         if (operations.includes("GetWorkProgress")) progress = await client.getWorkProgress(id, call);
         if (operations.includes("GetWorkReview")) review = await client.getWorkReview(id, call);
+        if (operations.includes("GetWorkReviewHistory")) reviewHistory = await client.getWorkReviewHistory(id, call);
         work = await readWork();
         // A start that is refused has no transition, so its revision stays and only the status changes.
         if (work.revision === before.revision && work.status === before.status) break;
@@ -598,6 +600,7 @@ function readStatus(
       ...(untrustedBuildOutput && { untrustedBuildOutput }),
       ...progress,
       ...review,
+      ...(reviewHistory && { reviewHistory }),
       openQuestion,
       openQuestionId: talk === null ? null : question?.id,
       ...(runs && { runs }),
@@ -616,6 +619,7 @@ function readStatus(
       reason,
       progress,
       review,
+      reviewHistory,
       reviewReason,
       runs,
       approvals,

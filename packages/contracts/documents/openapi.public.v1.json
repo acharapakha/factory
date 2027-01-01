@@ -1761,6 +1761,105 @@
         ]
       }
     },
+    "/v1/projects/{projectId}/work/{id}/reviews": {
+      "get": {
+        "operationId": "GetWorkReviewHistory",
+        "description": "Check that GetProjectCapabilities lists GetWorkReviewHistory before requesting it.",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorkReviewHistory_v1" } } },
+            "headers": { "Cache-Control": { "required": true, "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["reader"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
+    },
     "/v1/projects/{projectId}/suggestions": {
       "get": {
         "operationId": "ListSuggestions",
@@ -13779,6 +13878,7 @@
           "GetWorkProgress",
           "GetWorkReason",
           "GetWorkReview",
+          "GetWorkReviewHistory",
           "GetWorkRuns",
           "GetWorkStatus",
           "GetWriterConversation",
@@ -16452,6 +16552,109 @@
                 }
               }
             ]
+          }
+        }
+      },
+      "WorkReviewHistory_v1": {
+        "title": "WorkReviewHistory",
+        "description": "The item's review runs, oldest first. Answers are quotations from reviewers and carry no approval authority.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "itemId", "untrusted", "reviews"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "untrusted": { "const": true },
+          "reviews": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "discriminator": { "propertyName": "variant" },
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "runId", "headRevision"],
+                  "properties": {
+                    "variant": { "const": "running" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "headRevision": { "$ref": "#/components/schemas/Id_v1" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "runId", "headRevision"],
+                  "properties": {
+                    "variant": { "const": "unanswered" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "headRevision": { "$ref": "#/components/schemas/Id_v1" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["variant", "runId", "headRevision"],
+                  "properties": {
+                    "variant": { "const": "withheld" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "headRevision": { "$ref": "#/components/schemas/Id_v1" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "variant",
+                    "runId",
+                    "headRevision",
+                    "diffDigest",
+                    "answer",
+                    "summary",
+                    "reasons",
+                    "lookedAt"
+                  ],
+                  "properties": {
+                    "variant": { "const": "answered" },
+                    "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                    "headRevision": { "$ref": "#/components/schemas/Id_v1" },
+                    "diffDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "bytes" },
+                    "answer": {
+                      "type": "string",
+                      "x-factory-open": true,
+                      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                      "x-extensible-enum": ["approve", "ask_owner"]
+                    },
+                    "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                    "reasons": {
+                      "description": "settledBy names a later review in scope that no longer reports the objection's code.",
+                      "type": "array",
+                      "maxItems": 50,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["code", "text", "paths"],
+                        "properties": {
+                          "code": { "$ref": "#/components/schemas/Id_v1" },
+                          "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                          "paths": {
+                            "type": "array",
+                            "maxItems": 100,
+                            "items": { "type": "string", "minLength": 1, "maxLength": 1024 }
+                          },
+                          "settledBy": { "$ref": "#/components/schemas/RunId_v1" }
+                        }
+                      }
+                    },
+                    "lookedAt": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": { "type": "string", "minLength": 1, "maxLength": 2000 }
+                    }
+                  }
+                }
+              ]
+            }
           }
         }
       },

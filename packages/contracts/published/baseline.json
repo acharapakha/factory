@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:93bc926103089d0368e951d28ee6508c9065b554c46b68e936961267db5e9c7e",
+    "http/v1/openapi.public.v1.json": "sha256:e714b366aace19a0ecd775a397295e4a6d5e57cab8d83aed2f4918d0e9504f7c",
     "http/v1/openapi.instance.v1.json": "sha256:53d2038921540846e769e9c191b27e9b57cd41680e688dc286282cd384ec0d78",
-    "compat/v1/openapi.compat.v1.json": "sha256:e81b5190ecd08d00b4180aa45dca005eef0b4ca4c651127fb0212d928039c4bf"
+    "compat/v1/openapi.compat.v1.json": "sha256:22672601695940b6cf319ac964c01e41fb0cf7ad5b90b1829983baea1cf09a5f"
   },
   "families": {
     "attach/v1": {
@@ -25161,6 +25161,115 @@
             "maxLength": 2048,
             "pattern": "^https://[^/@?#]+(?:[/?#]|$)"
           }
+        },
+        "urn:factory:work:WorkReviewHistory:1": {
+          "name": "WorkReviewHistory",
+          "digest": "sha256:acd330549dd4659e8d243bd705a32c32696f642343fc2ca4ef4dc7a3231c08bc",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:work:WorkReviewHistory:1",
+            "title": "WorkReviewHistory",
+            "description": "The item's review runs, oldest first. Answers are quotations from reviewers and carry no approval authority.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "itemId", "untrusted", "reviews"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+              "untrusted": { "const": true },
+              "reviews": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "discriminator": { "propertyName": "variant" },
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["variant", "runId", "headRevision"],
+                      "properties": {
+                        "variant": { "const": "running" },
+                        "runId": { "$ref": "urn:factory:common:RunId:1" },
+                        "headRevision": { "$ref": "urn:factory:common:Id:1" }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["variant", "runId", "headRevision"],
+                      "properties": {
+                        "variant": { "const": "unanswered" },
+                        "runId": { "$ref": "urn:factory:common:RunId:1" },
+                        "headRevision": { "$ref": "urn:factory:common:Id:1" }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["variant", "runId", "headRevision"],
+                      "properties": {
+                        "variant": { "const": "withheld" },
+                        "runId": { "$ref": "urn:factory:common:RunId:1" },
+                        "headRevision": { "$ref": "urn:factory:common:Id:1" }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "variant",
+                        "runId",
+                        "headRevision",
+                        "diffDigest",
+                        "answer",
+                        "summary",
+                        "reasons",
+                        "lookedAt"
+                      ],
+                      "properties": {
+                        "variant": { "const": "answered" },
+                        "runId": { "$ref": "urn:factory:common:RunId:1" },
+                        "headRevision": { "$ref": "urn:factory:common:Id:1" },
+                        "diffDigest": { "$ref": "urn:factory:common:Digest:1", "x-factory-digest": "bytes" },
+                        "answer": {
+                          "type": "string",
+                          "x-factory-open": true,
+                          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                          "x-extensible-enum": ["approve", "ask_owner"]
+                        },
+                        "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                        "reasons": {
+                          "description": "settledBy names a later review in scope that no longer reports the objection's code.",
+                          "type": "array",
+                          "maxItems": 50,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["code", "text", "paths"],
+                            "properties": {
+                              "code": { "$ref": "urn:factory:common:Id:1" },
+                              "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                              "paths": {
+                                "type": "array",
+                                "maxItems": 100,
+                                "items": { "type": "string", "minLength": 1, "maxLength": 1024 }
+                              },
+                              "settledBy": { "$ref": "urn:factory:common:RunId:1" }
+                            }
+                          }
+                        },
+                        "lookedAt": {
+                          "type": "array",
+                          "maxItems": 100,
+                          "items": { "type": "string", "minLength": 1, "maxLength": 2000 }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
         }
       },
       "declarations": {},
@@ -25876,6 +25985,9 @@
         ],
         "urn:factory:work:WorkTicketUrl:1": [
           { "name": "ticket-page", "value": "https://tracker.example/issue/41/original" }
+        ],
+        "urn:factory:work:WorkReviewHistory:1": [
+          { "name": "empty", "value": { "projectId": "proj-1", "itemId": "item-1", "untrusted": true, "reviews": [] } }
         ]
       }
     },

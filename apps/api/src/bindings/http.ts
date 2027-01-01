@@ -405,6 +405,7 @@ export function httpHandler(
       route.operationId === "GetWorkStatus" ||
       route.operationId === "GetWorkReason" ||
       route.operationId === "GetWorkReview" ||
+      route.operationId === "GetWorkReviewHistory" ||
       route.operationId === "TakeOverWork" ||
       route.operationId === "ListWork" ||
       route.operationId === "ListWorkWithTicketUrls" ||

@@ -53,6 +53,7 @@ enum:
   - GetWorkProgress
   - GetWorkReason
   - GetWorkReview
+  - GetWorkReviewHistory
   - GetWorkRuns
   - GetWorkStatus
   - GetWriterConversation
