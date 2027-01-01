@@ -1796,7 +1796,8 @@
                         }
                       }
                     },
-                    "legacyNotice": { "type": "string", "description": "Why a legacy model or effort has no effect." }
+                    "legacyNotice": { "type": "string", "description": "Why a legacy model or effort has no effect." },
+                    "checkedAt": { "$ref": "#/components/schemas/Instant_v1" }
                   }
                 },
                 "environmentBuild": { "$ref": "#/components/schemas/EnvironmentBuildStatus_v1" },
