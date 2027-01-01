@@ -11,7 +11,6 @@ import { type Discovery, replace, searchTeam, type TeamProblem } from "./project
 import { acceptsModelChoice, modelDiscovery, projectEditDefaults } from "./project-models.ts";
 import { type Env, ownerLogin, SetupProblem } from "./project-operator.ts";
 import { isChange, isProjectRequestProblem, readRequest, requestKey, requestPaths } from "./project-requests.ts";
-import { describeProjectTeams } from "./project-ticket-settings.ts";
 import { loadTrackers, trackerNamed, trackers } from "./trackers.ts";
 
 /** What the edit wrote, for the launcher. A refusal leaves no next version behind. */
@@ -19,14 +18,11 @@ export type Edited = { ok: true; ownProfile?: string } | (TeamProblem & { missin
 
 export const editUsage = "project edit <request> [profile of another project...]";
 
-const trackerForChange = async (connector: string, env: Env, outside: Partial<Discovery>) =>
-  outside.trackers
-    ? trackerNamed(outside.trackers, connector)
-    : (trackerNamed(trackers(env), connector) ?? trackerNamed(await loadTrackers(env), connector));
-
 export async function changeTeamLookup(connector: string, env: Env, outside: Partial<Discovery>) {
   if (outside.team) return outside.team;
-  const entry = await trackerForChange(connector, env, outside);
+  const entry = outside.trackers
+    ? trackerNamed(outside.trackers, connector)
+    : (trackerNamed(trackers(env), connector) ?? trackerNamed(await loadTrackers(env), connector));
   return async (name: string) => {
     // Linear supplies the same matches and refusal codes as it did before trackers were selectable.
     if (entry?.id === "connector-linear") return (await entry.find?.(name)) ?? { ok: false, code: "linear_login" };
@@ -83,12 +79,6 @@ export async function editProject(
     }
     const tracker = parsed.value.configuration.connectors.find(({ port }) => port === "work-source");
     if (!tracker) return answer({ ok: false, code: "team_not_found" });
-    const newIds = (teams ?? []).map(({ id }) => id).filter((id) => !parsed.value.allowedTeamIds.includes(id));
-    if (newIds.length) {
-      const entry = await trackerForChange(tracker.connector, env, outside);
-      const found = await describeProjectTeams(entry ? [entry] : [], tracker, newIds, async () => true);
-      if (found.some(({ name }) => name === undefined)) return answer({ ok: false, code: "tracker_unreadable" });
-    }
     for (const { id } of teams ?? []) teamIds.add(id);
     const findTeam = linearTeams && (await changeTeamLookup(tracker.connector, env, outside));
     if (findTeam)

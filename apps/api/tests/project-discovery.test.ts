@@ -101,13 +101,32 @@ it("round-trips listed teams and adds another by name", async () => {
       ...current,
       { id: extra.id, name: extra.name },
     ]);
-    expect(
-      await describe(edited.value.project.allowedTeamIds, [
-        entry(own, "Vikunja", async () => {
-          throw new Error("Tracker unavailable");
-        }),
-      ]),
-    ).toEqual([{ id: own.team.id }, { id: extra.id }]);
+    const offline = [
+      entry(own, "Vikunja", async () => {
+        throw new Error("Tracker unavailable");
+      }),
+    ];
+    const idsOnly = await describe(edited.value.project.allowedTeamIds, offline);
+    expect(idsOnly).toEqual([{ id: own.team.id }, { id: extra.id }]);
+
+    // The file still names just the original team, while the list reflects the two installed teams.
+    const retry = { ...identity, requestId: crypto.randomUUID() };
+    const next = requestPaths(folder, requestKey(retry));
+    await writeFile(
+      next.request,
+      JSON.stringify({
+        ...retry,
+        name: "docs",
+        since: new Date().toISOString(),
+        change: { projectId, teams: idsOnly },
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(next.earlier, source, { mode: 0o600 });
+    await editProject([next.request], env, (path) => readFile(path, "utf8"), { trackers: offline });
+    expect(JSON.parse(await readFile(next.found, "utf8"))).toEqual({ ok: true });
+    const retained = parseProjectFileWithLaunch(await readFile(next.draft, "utf8"), defaults);
+    expect(retained.ok && retained.value.project.allowedTeamIds).toEqual([own.team.id, extra.id]);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
