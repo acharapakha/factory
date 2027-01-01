@@ -376,8 +376,6 @@ class Output {
   async end(): Promise<Ended> {
     const result = this.#result;
     if (result?.kind !== "completed") {
-      if (!result && this.#reading.pausing && this.opened && this.#open.size === 0)
-        return failure("transient", "paused_for_remark");
       if (result?.cause === "quota") return failed(result);
       const complaint = await this.#reading.running.complaint();
       if (
@@ -388,8 +386,11 @@ class Output {
         )
       )
         return failure("transient", "session_unknown");
-      const reason = readComplaint(complaint) ?? result;
-      return reason === undefined ? failure("transient", "output_ended_early") : failed(reason);
+      const reported = readComplaint(complaint);
+      if (reported !== undefined) return failed(reported);
+      if (this.#reading.pausing && this.opened && this.#open.size === 0 && (!result || result.interrupted))
+        return failure("transient", "paused_for_remark");
+      return result === undefined ? failure("transient", "output_ended_early") : failed(result);
     }
     // Nobody knows what such a call did.
     if (this.#open.size > 0) return failure("transient", "call_left_open");

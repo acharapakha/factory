@@ -1092,6 +1092,27 @@ describe("session", () => {
     });
   });
 
+  it("pauses on the recorded interrupted result and resumes the same conversation", async () => {
+    fake.set({ scenario: "hold" });
+    const handle = await fake.runtime.start(fake.spec);
+    const events: Events = [];
+    for await (const event of handle.turn(input)) {
+      events.push(event);
+      if (event.type === "session.started") expect(handle.pauseForRemark?.()).toBe(true);
+    }
+    expect(events.at(-1)).toEqual({ type: "error", errorClass: "transient", detail: "paused_for_remark" });
+    expect(handle.unread?.()).toBe(false);
+    const start = events[0];
+    if (start?.type !== "session.started") expect.unreachable();
+    const ref = fake.runtime.sessionRef(start.nativeSessionId);
+    fake.set({ scenario: "resume" });
+    const resumed: Events = [];
+    const next = await fake.runtime.resume(ref, fake.spec);
+    for await (const event of next.turn(input)) resumed.push(event);
+    expect(resumed[0]).toMatchObject({ type: "session.started", nativeSessionId: start.nativeSessionId });
+    expect(resumed.at(-1)).toEqual({ type: "turn.completed", stopReason: "end" });
+  });
+
   describe("stopping", () => {
     // Why: the program ends an interrupted turn with exit code 0, and the host acts on why it was stopped.
     for (const reason of ["stop", "deadline"] satisfies InterruptReason[])

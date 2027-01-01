@@ -157,8 +157,9 @@ export async function play(
     }
     // Answers an interrupt as the real program does: a failed result and exit code 0.
     case "hold": {
+      const interrupted = hold(() => frames(recorded("stop").slice(-3, -1)));
       await line(start);
-      return hold(() => frames(recorded("stop").slice(-3, -1)));
+      return interrupted;
     }
     case "stubborn":
     case "leaves_child":

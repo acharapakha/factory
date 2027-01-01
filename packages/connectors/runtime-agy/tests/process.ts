@@ -55,6 +55,11 @@ export function memoryHost(
       },
       complaint: async () => complaint,
       ended,
+      requestPause: () => {
+        if (!alive(pid)) return false;
+        stopped.resolve();
+        return true;
+      },
       stop: async () => {
         stopped.resolve();
         await ended;

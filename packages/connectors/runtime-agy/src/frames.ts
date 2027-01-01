@@ -45,7 +45,7 @@ export type Frame =
   /** The program shortened a long conversation. */
   | { readonly kind: "shortened" }
   | { readonly kind: "completed"; readonly usage: Usage; readonly response: string }
-  | ({ readonly kind: "failed"; readonly usage: Usage } & Reason);
+  | ({ readonly kind: "failed"; readonly usage: Usage; readonly interrupted: boolean } & Reason);
 
 export interface Reason {
   readonly cause: Cause;
@@ -172,7 +172,12 @@ function result(result: Fields): Frame {
     return { kind: "completed", usage, response };
   const said = typeof error === "string" ? error : "";
   const cause = CAUSES.find(([words]) => words.test(said))?.[1] ?? "unknown";
-  return { kind: "failed", usage, ...(cause === "quota" ? usedUp(said) : { cause }) };
+  return {
+    kind: "failed",
+    usage,
+    interrupted: status === "ERROR" && reason === "interrupted" && said === "interrupted",
+    ...(cause === "quota" ? usedUp(said) : { cause }),
+  };
 }
 
 function known(fields: Fields): readonly Frame[] {
