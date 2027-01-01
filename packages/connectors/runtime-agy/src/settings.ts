@@ -24,8 +24,8 @@ import {
   type ServerUrls,
 } from "@acharapakha/factory-platform/host-program";
 
-/** Changes when this connector starts or reads the program differently. */
-export const ADAPTER_VERSION = "agy-host-2";
+/** Changes when this connector starts or reads the program differently, and when the factory adds or drops a tool. */
+export const ADAPTER_VERSION = "agy-host-3";
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** A command may run for an hour and may wait for another one first. The program gives up after three minutes by itself. */
