@@ -184,7 +184,8 @@ function returnedFor(
     case "sent_back":
       return validateId(via) ? returnReason("program", [via], repairRound) : returnReason("person", [], repairRound);
     case "round":
-      if (reason?.startsWith("secret_detected:")) return `returned:round:${reason}`;
+      if (reason?.startsWith("secret_detected:") || reason?.startsWith("change_unscannable:"))
+        return `returned:round:${reason}`;
       // What follows the colon can be file or check names from the code host.
       return returnReason("round", reason?.split(":").slice(0, 1));
     case "unknown":
@@ -226,7 +227,9 @@ function checkNaming(caller: ClientPrincipal, context: ProjectContext, clean: Pa
   const isOwnerLogin = !isChat(caller) && caller.verifiedOwnerChannel && isOwner(context);
   return async (reason: WorkReason, { returned, repairRound, failedCheck: check }: Outside): Promise<WorkReason> => {
     const { endReason } = reason;
-    const held = endReason?.match(/^((?:returned:round:|round_retry:[0-9]+:)?secret_detected:[^:]+):(.+)$/);
+    const held = endReason?.match(
+      /^((?:returned:round:|round_retry:[0-9]+:)?(?:secret_detected|change_unscannable):[^:]+):(.+)$/,
+    );
     if (held?.[1] && held[2] && (!isOwnerLogin || !(await clean?.(held[2].replaceAll("~", "/")))))
       return { ...reason, endReason: held[1] };
     if (!check?.names.length || !returned || !endReason?.endsWith(returned)) return reason;
@@ -255,9 +258,14 @@ export function reasonOf(
   if (work.item?.takenOverAt) return { projectId, itemId };
   const retry = work.item?.status === "running" ? work.traversal?.roundRetry : undefined;
   const stored = work.item?.endReason;
+  const stoppedScan = stored?.split(":")[0];
   let endReason = retry
     ? roundRetryReason({ ...retry, reason: retryReason(retry.reason, returned) })
-    : work.item?.status === "paused" && (isTaskRefusal(stored) || isFailedPreparation(stored))
+    : work.item?.status === "paused" &&
+        (isTaskRefusal(stored) ||
+          isFailedPreparation(stored) ||
+          stoppedScan === "change_unscannable" ||
+          stoppedScan === "scan_unavailable")
       ? stored
       : (returned ?? stored ?? neverBegan(work));
   if (!work.item && !endReason && work.intake) {

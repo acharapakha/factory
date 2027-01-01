@@ -388,6 +388,9 @@ with fixed kinds and carry no turn content or decision evidence.
   If the text of a stage's task is refused before its agent begins, the next round puts it together anew.
   If the same refusal of that stage follows, the item pauses itself with the reason and starts no further round.
   A failed preparation in between keeps the count of the refusal.
+  A writer's change that exceeds a scan bound gets one correction round from the saved base.
+  A second scan refusal pauses the item with its reason, and an unavailable scanner pauses it after local retries.
+  Neither consumes a turn recovery or counts toward the rounds that trigger a change of approach.
   If the preparation fails with the same check in five rounds in a row, the item pauses itself with that reason, too.
   A host that is away names no check, and a runner whose places are all taken (`host_busy`) or whose container engine has an outage (`engine_unavailable`) isn't counted, so the item keeps trying as long as that lasts.
   A plan review that could not be prepared is repeated alone, too, and counts the same way.

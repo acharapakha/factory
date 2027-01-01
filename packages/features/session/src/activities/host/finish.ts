@@ -239,6 +239,7 @@ async function freeze(
   let summaryDigest: Digest | undefined;
   let rule: string | undefined;
   let path: string | undefined;
+  let scanFailure: { changeProblem: boolean; cause: string; path?: string } | undefined;
   const input = await pushInput(host, p, request, revision, unsealed(resources.scratch, id));
   const checked = await checkPush(
     {
@@ -246,6 +247,9 @@ async function freeze(
       finding(id, file) {
         rule = id;
         path = file;
+      },
+      scanFailure(changeProblem, cause, file) {
+        scanFailure = { changeProblem, cause, ...(file && { path: file }) };
       },
       stage: async (checked, diff) => {
         const text = (value: object) => canonicalJson(JSON.parse(JSON.stringify(value)));
@@ -276,6 +280,16 @@ async function freeze(
       host.report("protected_path", `Run ${request.fence.runId}. ${described}`);
       // For the next attempt of the run. This one may have had no time left for a correction.
       throw new Refusal("protected_path", { cause: correctionForRefused(refused, described, true) });
+    }
+    if (scanFailure) {
+      const { changeProblem, cause, path } = scanFailure;
+      if (!changeProblem) throw new Refusal("scan_unavailable", { cause });
+      const named = path && /^[A-Za-z0-9._/-]+$/.test(path) ? `${cause}:${path.replaceAll("/", "~")}` : undefined;
+      const clean =
+        named &&
+        named.length <= 85 &&
+        !(await findingIn(p.output, [path, named].join("\n"), signal).catch(() => "unavailable"));
+      throw new Refusal("change_unscannable", { cause: clean ? named : cause });
     }
     if (checked.error.kind !== "secret_detected" || !rule) throw new Refusal(checked.error.kind);
     if (path && (await findingIn(p.output, path, signal).catch(() => "unavailable"))) path = undefined;

@@ -86,6 +86,26 @@ describe("run workflow", () => {
 
   afterAll(() => lab.env.teardown());
 
+  it("a scan refusal reaches the item with cleanup proof and uses no turn recovery", async () => {
+    const f = fixture();
+    f.snapshot.values["run.max_recoveries"] = 0;
+    f.fakes["session.runTurn.v1"] = async (input) => {
+      f.executions.push(input);
+      throw ApplicationFailure.nonRetryable("turn_lost", "turn_lost", {
+        kind: "runtime_error",
+        errorClass: "fatal",
+        submissionPhase: "unknown",
+        reason: "change_unscannable",
+        scanDetail: "decode-depth-exceeded:src~file.ts",
+      });
+    };
+    await expect(lab.run(f)).rejects.toMatchObject({
+      cause: { type: "change_unscannable", details: ["decode-depth-exceeded:src~file.ts", { safe: true }] },
+    });
+    expect(f.executions).toHaveLength(1);
+    expect(states(f)).not.toContain("recovering");
+  });
+
   // Why: without a proven end, a review that can't start would take the finished change with it.
   it("an own text that can't be used ends the run safely before it starts", async () => {
     const f = fixture();

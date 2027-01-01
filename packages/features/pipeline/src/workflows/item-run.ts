@@ -650,6 +650,17 @@ export class ItemRun {
     this.#notStopped(runId);
     // The owner has to find out how the value got there, so the item says it. `follow` has noted it.
     if (endedBy(error, SHOWN)) return;
+    for (const reason of ["change_unscannable", "scan_unavailable"] as const) {
+      const refusal = endedBy(error, reason);
+      if (!refusal) continue;
+      if (!saysSafe(returned, error)) return this.#endsWith("run_end_unproven");
+      const detail = refusal.details?.[0];
+      return this.#endsWith(
+        typeof detail === "string" && detail.length <= 85 && /^[A-Za-z0-9._-]+(?::[A-Za-z0-9._~-]+)?$/.test(detail)
+          ? `${reason}:${detail}`
+          : reason,
+      );
+    }
     const secret = endedBy(error, "secret_detected");
     if (secret) {
       const detail = secret.details?.[0];
@@ -1127,6 +1138,8 @@ function saysSafe(returned: RunOutcome | null, error: unknown, helper = false): 
     ...SPEND,
     "quota_retries_exhausted",
     "quota_reset_too_far",
+    "change_unscannable",
+    "scan_unavailable",
   ].some((type) => {
     const said: unknown = endedBy(error, type)?.details?.[1];
     return typeof said === "object" && said !== null && "safe" in said && said.safe === true;

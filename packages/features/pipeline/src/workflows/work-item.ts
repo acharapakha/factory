@@ -510,7 +510,10 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
   state.joinsBeforeRound = state.joins;
   state.replacements = 0;
   state.usedApprovals = state.usedApprovals.slice(-1);
-  if (progressBackoff) await waitForRound(run, reason, stored.finishedRevision, refusedAt);
+  const scanReason = reason.split(":")[0];
+  const scanRefused = scanReason === "change_unscannable";
+  if (progressBackoff || scanRefused || scanReason === "scan_unavailable")
+    await waitForRound(run, reason, stored.finishedRevision, scanRefused ? "change_unscannable" : refusedAt);
   else if (!waited || stored.headRevision !== state.round?.headRevision)
     await legacyWaitForRound(run, reason, stored.headRevision, count);
   else if (count >= 3) await legacyPauseBeforeRound(run, 0, count);
@@ -527,7 +530,10 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
 async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: string, refusedAt?: string) {
   const { state } = run;
   const last = state.round;
-  const again = refusedAt !== undefined && last?.refusedAt === refusedAt && (last.refusal ?? last.reason) === reason;
+  const again =
+    refusedAt !== undefined &&
+    last?.refusedAt === refusedAt &&
+    (refusedAt === "change_unscannable" || (last.refusal ?? last.reason) === reason);
   const unprepared = isUnprepared(reason);
   const counts = unprepared && !PASSING_CHECKS.includes(reason.split(":")[1]);
   const failures = counts ? (last?.reason === reason ? (last.failures ?? 0) : 0) + 1 : undefined;
@@ -539,7 +545,8 @@ async function waitForRound(run: ItemRun, reason: EndReason, headRevision?: stri
     ...(failures !== undefined && { failures }),
   };
   state.round = round;
-  if (!again && (failures ?? 0) < MAX_FAILED_PREPARATIONS) return pauseForRetry(run, reason, round.delayMs);
+  if (!again && reason.split(":")[0] !== "scan_unavailable" && (failures ?? 0) < MAX_FAILED_PREPARATIONS)
+    return pauseForRetry(run, reason, round.delayMs);
   if (state.item.tag === "running") await run.item({ type: "human_pause" }, undefined, undefined, reason);
   await run.settle(allHandlersFinished);
 }

@@ -99,6 +99,8 @@ function returnText(code: string | undefined): string | undefined {
       // What follows the first sentence speaks of an item that has ended.
       const reason = details.join(":");
       if (reason.startsWith("secret_detected:")) return reasonText(reason);
+      if (reason.split(":")[0] === "change_unscannable")
+        return fill(words.status.now.scanCorrection, { reason: reasonText(reason) });
       const [first = reason] = reasonText(reason).split(/\.? \(|\. /);
       return fill(returned.round, { reason: first === reason ? reason : `${first} (${reason})` });
     }
@@ -382,7 +384,12 @@ function present(facts: Facts, at: number): Sentence {
           ? now.roundReturned
           : (returnText(retry.reason) ?? reasonText(retry.reason));
     return {
-      now: retry.reason.startsWith("main_") ? reason : fill(now.roundRetry, { reason }),
+      now:
+        retry.reason.split(":")[0] === "change_unscannable"
+          ? fill(now.scanCorrection, { reason })
+          : retry.reason.startsWith("main_")
+            ? reason
+            : fill(now.roundRetry, { reason }),
       next: fill(isTaskRefusal(retry.reason) ? next.taskRetry : next.roundRetry, { time: minute(retry.at) }),
       action: "resume",
     };
@@ -408,6 +415,18 @@ function present(facts: Facts, at: number): Sentence {
     case "running":
       return running(facts, at, nobody);
     case "paused":
+      if (endReason?.split(":")[0] === "change_unscannable")
+        return {
+          now: fill(now.scanCorrectionFailed, { reason: reasonText(endReason) }),
+          next: next.scanCorrectionFailed,
+          action: "resume",
+        };
+      if (endReason?.split(":")[0] === "scan_unavailable")
+        return {
+          now: fill(now.taskRefused, { reason: reasonText(endReason) }),
+          next: next.scanUnavailable,
+          action: "resume",
+        };
       if (isTaskRefusal(endReason) || isFailedPreparation(endReason))
         return {
           now: fill(now.taskRefused, { reason: reasonText(endReason) }),

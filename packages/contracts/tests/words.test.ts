@@ -106,6 +106,20 @@ describe("words", () => {
     expect(repairing.now).toMatch(
       /^Stage: validate\. Repair round 2\. The change went back because a check failed.*5 % of this turn done/,
     );
+    const refused = "change_unscannable:decode-depth-exceeded:src~file.ts";
+    expect(statusSentence({ ...facts, reason: { endReason: `returned:round:${refused}` } }, now).now).toContain(
+      "Correction 1 of 1. The factory could not finish scanning the change. src/file.ts",
+    );
+    expect(
+      statusSentence(
+        {
+          ...facts,
+          work: { ...facts.work, status: "paused" },
+          reason: { endReason: refused },
+        },
+        now,
+      ).now,
+    ).toContain("The work is paused after 1 correction. The factory could not finish scanning the change.");
     expect(statusSentence({ ...facts, reports: [recent] }, now).now).toContain("last active 2 s ago");
     expect(statusSentence({ ...facts, reports: [recent] }, now + 60_000).now).toContain("last active 1 min ago");
     expect(statusSentence({ ...facts, reports: [report, recent] }, now).now).toContain(

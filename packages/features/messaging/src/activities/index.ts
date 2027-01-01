@@ -115,6 +115,8 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
     const previous = item.route.findLast((step) => step.round)?.round?.reason;
     if (found.writes && !found.earlierPasses && previous?.split(":")[0] === "secret_detected")
       work += `\n\n${reasonText(previous)} Remove it or replace the made-up value.`;
+    if (found.writes && !found.earlierPasses && previous?.split(":")[0] === "change_unscannable")
+      work += `\n\nThe previous change was withheld. ${reasonText(previous)} Recreate the change from the available base. Remove or simplify the material that exceeded the scan limit, including in intermediate commits.`;
     const earlier = found.writes && !found.delegation ? earlierReviews(found, finding) : [];
     const used = finding ? [ticket, finding, ...earlier] : [ticket, ...earlier];
     const received: Labels[] = [];
