@@ -492,7 +492,20 @@ export function additions({
       }
     }
     const list = withoutExpired(entries());
-    for (const e of list) if (!addition(e) && over(e)) removeVersions(e);
+    const latestWaiting = new Map<string, Entry>();
+    for (const e of list) if (e.state?.modelWaiting) latestWaiting.set(e.state.projectId, e);
+    for (const e of list) {
+      if (e.state?.modelWaiting && latestWaiting.get(e.state.projectId) !== e) {
+        save(e, {
+          projectId: e.state.projectId,
+          state: "refused",
+          since: time(),
+          problem: { step: "checking", code: "model_selection_replaced" },
+        });
+        retryAt.delete(e.paths.request);
+      }
+      if (!addition(e) && over(e)) removeVersions(e);
+    }
     const due = (e: Entry) => now() >= (retryAt.get(e.paths.request) ?? 0);
     // Only an unresolved setup can hide a claim from the next project's file checks.
     const added = list.filter(addition);
@@ -502,6 +515,19 @@ export function additions({
       if (over(e)) return false;
       if (!isChange(e.request)) return !e.state || e.state.state === "checking";
       const { projectId } = e.request.change;
+      if (
+        e.state?.modelWaiting &&
+        list.some(
+          (later) =>
+            later !== e &&
+            isChange(later.request) &&
+            later.request.change.projectId === projectId &&
+            later.request.change.modelSelection !== undefined &&
+            !over(later) &&
+            !later.state?.modelWaiting,
+        )
+      )
+        return false;
       return !!effects.change && !changing.has(projectId) && !!changing.add(projectId);
     });
     const entry =
@@ -527,7 +553,10 @@ export function additions({
       if (signal.aborted) return;
       if (error instanceof FactoryChanged) {
         const { state } = entry;
-        if (state?.state === "checking")
+        if (
+          state?.state === "checking" &&
+          !(isChange(entry.request) && entry.request.change.modelSelection !== undefined)
+        )
           save(entry, {
             ...state,
             state: "refused",

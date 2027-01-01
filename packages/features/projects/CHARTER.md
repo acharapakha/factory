@@ -81,6 +81,11 @@ A file may leave out `provider`, `profileId`, `model` and `effort`, all four, if
 
 `modelProfiles` turns the models found on a machine into profiles: one of each provider that has a fitting one for writing, review and research, never one beyond the plan. `withModels` puts them into every role of a parsed project. Setup then stores those profiles and roles, while its digest still covers only what the file says. `choosesModels` tells whether the owner chose extra profiles or roles in the file, which the launcher leaves alone.
 
+A `modelPool` written by the project change command stores the selected provider, model and effort as profiles for the kinds of work they can do.
+Setup builds role chains from that pool and checks usable profiles for writing, review, research and the selected work type.
+This pool takes precedence over the earlier model settings, which remain in the file and apply again when the selection is cleared.
+A draft for another project starts with its own automatic pool.
+
 The optional `profiles` map gives additional profiles by ID, of any provider. Pass the shipped roles and work types in the pack defaults to check model classes and bindings. Each explicit role chain lists one or more distinct profiles. Each ticket draws the order of their providers. For explicit choices the validator can use a generated copy of the primary settings with class `review` and ID `<profileId>-review`, using a digest for long IDs. The result includes the primary profile's owner layer revision (`profileRevision`).
 
 Setup stores explicit bindings in the project layer and configured profiles in the owner layer. Both count towards the setup digest. When a file lists extra profiles without selecting one, only the parsed values include generated bindings. An open ticket keeps the earlier setup that stored those bindings. Setup and the worker enable Codex and Antigravity in machine defaults only when a role selects them. Files without any of these keep the original settings patch, digest, release and main pool, even with empty chains. For those files the generated bindings and review profile appear only in the parsed values.

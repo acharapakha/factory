@@ -14,6 +14,19 @@ export interface ChangeProjectCommand {
   linearTeams?: ProjectTeamName[];
   model?: Id;
   effort?: Id;
+  /**
+   * Replace the project's model pool. Null restores the project's earlier model settings.
+   *
+   * @minItems 1
+   * @maxItems 32
+   */
+  modelSelection?:
+    | {
+        provider: Id;
+        model: Id;
+        effort: string;
+      }[]
+    | null;
   workType?: Id;
   /**
    * Replace the project environment with a JSON mapping (image, dockerfile or devcontainer plus optional instructions and commands with install, build and test). Send the JSON text null to remove it. Applies after the project restarts.

@@ -37,9 +37,17 @@ export interface InstanceProjects {
     state: InstanceProjectState;
     since?: Instant;
     /**
+     * The project has a validated model change awaiting the end of open tickets.
+     */
+    modelPoolWaiting?: boolean;
+    /**
      * Model and effort pairs for this project, with availability at discovery time. Only the verified owner gets this field.
      */
     modelChoices?: {
+      /**
+       * Why a legacy model or effort has no effect.
+       */
+      legacyNotice?: string;
       models: {
         id: Id;
         name: string;
@@ -48,6 +56,16 @@ export interface InstanceProjects {
          * @minItems 1
          */
         efforts: Id[];
+        waitingEffort?: Id;
+        selectedEffort?: Id;
+        /**
+         * A discovery issue for a model in the project's current pool.
+         */
+        discoveryNotice?: string;
+        /**
+         * Why this model is outside the project's current pool.
+         */
+        ineligible?: string;
         /**
          * Why this model cannot be selected.
          */
@@ -110,6 +128,13 @@ export interface InstanceProjects {
        */
       ticket?: string;
       missingHosts?: ProjectNetworkHosts;
+      /**
+       * Kinds of work for which a model selection leaves no candidate.
+       *
+       * @minItems 1
+       * @maxItems 32
+       */
+      missingRoles?: Id[];
       matches?: ProjectTeamMatch[];
     };
     /**

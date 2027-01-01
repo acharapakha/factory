@@ -4,9 +4,16 @@ import {
   type ModelDiscoveryProblem,
   PROVIDERS,
 } from "@acharapakha/factory-connectors/providers";
-import { type InstanceProjects, validateId } from "@acharapakha/factory-contracts";
+import { type InstanceProjects, type SettingsValues, validateId } from "@acharapakha/factory-contracts";
 import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
-import { editableModel, machineDefaults, parseProjectFile } from "@acharapakha/factory-features/projects/api";
+import {
+  choosesModels,
+  editableModel,
+  machineDefaults,
+  modelProfiles,
+  parseProjectFile,
+  profilesForProviders,
+} from "@acharapakha/factory-features/projects/api";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { PoolModel } from "@acharapakha/factory-ports/worker-runtime";
@@ -15,6 +22,9 @@ import type { Env } from "./project-operator.ts";
 type Project = Extract<ReturnType<typeof parseProjectFile>, { ok: true }>["value"];
 type Choices = NonNullable<InstanceProjects["projects"][number]["modelChoices"]>;
 type Choice = Choices["models"][number];
+
+type Discovery = Choices & { offered: Awaited<ReturnType<typeof findModels>> };
+type Installed = Pick<SettingsValues, "user.model_profiles.{id}" | "project.bindings.{role}">;
 
 const problemText: Record<ModelDiscoveryProblem, string> = {
   not_installed: "The provider program is not installed.",
@@ -34,9 +44,9 @@ const nameOf = (id: string) =>
 
 export function modelDiscovery(env: Env, find = findModels) {
   const known = new Map<string, Choice[]>();
-  let last: { until: number; choices: Choices } | undefined;
-  let reading: Promise<Choices> | undefined;
-  async function discover(): Promise<Choices> {
+  let last: { until: number; choices: Discovery } | undefined;
+  let reading: Promise<Discovery> | undefined;
+  async function discover(): Promise<Discovery> {
     const providers = [...PROVIDERS, ...(await loadOwnProviders(env.FACTORY_OWN_ROOT, console.error))];
     const problems = new Map<string, string>();
     const offeredByProvider = new Map<string, readonly PoolModel[]>();
@@ -85,6 +95,7 @@ export function modelDiscovery(env: Env, find = findModels) {
       models.push(...(known.get(provider) ?? []).map((model) => ({ ...model, unavailable })));
     return {
       models,
+      offered: found,
       providerProblems: Array.from(problems, ([provider, reason]) => ({ provider, reason })),
     };
   }
@@ -103,33 +114,74 @@ export function modelDiscovery(env: Env, find = findModels) {
   };
 }
 
-export function projectModelChoices(project: Project, discovery: Choices): Choices {
-  const editable = editableModel({ project });
-  const models = discovery.models.map((model) => {
-    const unavailable =
-      model.unavailable ??
-      (!editable
-        ? "This project's model is managed in its settings file or chosen automatically."
-        : model.provider !== editable.provider
-          ? "This project uses another provider."
-          : undefined);
-    return { ...model, ...(unavailable && { unavailable }) };
+export function projectModelChoices(project: Project, discovery: Discovery, installed?: Installed): Choices {
+  const automatic = !choosesModels(project);
+  const installedProfiles = installed?.["user.model_profiles.{id}"];
+  const installedIds = new Set(
+    Object.values(installed?.["project.bindings.{role}"] ?? {}).flatMap((binding) => binding?.chain ?? []),
+  );
+  const discoveredPool =
+    !installed && automatic ? profilesForProviders(modelProfiles(discovery.offered), project.providers) : {};
+  const declared = Object.values(project.profiles);
+  const profiles = installedIds.size
+    ? Array.from(installedIds).flatMap((id) => installedProfiles?.[id] ?? [])
+    : Object.keys(discoveredPool).length
+      ? Object.values(discoveredPool)
+      : Object.values(project.bindings).flatMap((binding) =>
+          (binding?.chain ?? []).flatMap((id) => project.profiles[id] ?? []),
+        );
+
+  const models: Choice[] = discovery.models.map(({ unavailable, ...model }) => {
+    const active = profiles.find((profile) => profile.provider === model.provider && profile.model === model.id);
+    if (!active)
+      return unavailable
+        ? { ...model, unavailable }
+        : { ...model, ineligible: "This model is outside the project's current pool." };
+    const discoveryNotice =
+      unavailable ??
+      (model.efforts.includes(active.effort)
+        ? undefined
+        : "The provider's discovery did not list the configured effort.");
+    return { ...model, selectedEffort: active.effort, ...(discoveryNotice && { discoveryNotice }) };
   });
-  // Even after a restart the file names models the factory knows about.
-  for (const { provider, model, effort } of Object.values(project.profiles)) {
+  // The provider may know a model by name without listing it during enumeration.
+  const fileModel = project.model ? [{ provider: project.provider, ...project.model }] : [];
+  for (const { provider, model, effort } of [...profiles, ...declared, ...fileModel]) {
     if (models.some((choice) => choice.provider === provider && choice.id === model)) continue;
     const unavailable =
       discovery.providerProblems.find((problem) => problem.provider === provider)?.reason ??
-      "The provider did not offer this model.";
-    models.push({ id: model, name: nameOf(model), provider, efforts: [effort], unavailable });
+      (discovery.offered.some(({ id }) => id === provider)
+        ? "The provider's discovery did not list this model."
+        : "The factory could not check this provider's models.");
+    const active = profiles.some((profile) => profile.provider === provider && profile.model === model);
+    models.push({
+      id: model,
+      name: nameOf(model),
+      provider,
+      efforts: [effort],
+      ...(active ? { selectedEffort: effort, discoveryNotice: unavailable } : { unavailable }),
+    });
   }
-  return { models, providerProblems: discovery.providerProblems };
+  const machinePool =
+    automatic &&
+    (installedProfiles
+      ? installedIds.size > 0 && !installedIds.has(project.profileId)
+      : Object.keys(discoveredPool).length > 0);
+  const legacyNotice =
+    project.model &&
+    (project.modelPool
+      ? "The model and effort in the project file have no effect while the selected pool is in use."
+      : machinePool
+        ? "The model and effort in the project file have no effect while the machine pool is in use."
+        : undefined);
+  return { models, providerProblems: discovery.providerProblems, ...(legacyNotice && { legacyNotice }) };
 }
 
 export function readProjectModelChoices(env: Env, discover = modelDiscovery(env)) {
-  return async (text: string, projectId: string): Promise<Choices | undefined> => {
+  return async (text: string, projectId: string, installed?: Installed): Promise<Choices | undefined> => {
     const parsed = parseProjectFile(text, await projectEditDefaults(env));
-    if (parsed.ok && parsed.value.projectId === projectId) return projectModelChoices(parsed.value, await discover());
+    if (parsed.ok && parsed.value.projectId === projectId)
+      return projectModelChoices(parsed.value, await discover(), installed);
   };
 }
 
@@ -141,7 +193,7 @@ export function acceptsModelChoice(
   const current = editableModel({ project });
   return (
     !!current &&
-    projectModelChoices(project, discovery).models.some(
+    discovery.models.some(
       ({ id, provider, efforts, unavailable }) =>
         !unavailable &&
         provider === current.provider &&

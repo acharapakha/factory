@@ -346,6 +346,45 @@ describe("projects", () => {
     expect(waiting.json.message).toMatch(/goes back to the earlier ones.*project list/);
   });
 
+  it("sends a replacement model pool or resets it", async () => {
+    const listed = [{ projectId, state: "ready", revision: "4" }] as const;
+    const change = ["project", "change", "docs"];
+    const chosen = await api([{ projectId, state: "ready" }], { listed });
+    const output = await chosen.run(...change, "--pool-model", "codex/sol/high", "--pool-model", "claude/opus/medium");
+    expect(output.status, output.stderr).toBe(0);
+    expect(chosen.sent).toMatchObject([
+      {
+        payload: {
+          modelSelection: [
+            { provider: "codex", model: "sol", effort: "high" },
+            { provider: "claude", model: "opus", effort: "medium" },
+          ],
+        },
+      },
+    ]);
+    const reset = await api([{ projectId, state: "ready" }], { listed });
+    expect((await reset.run(...change, "--reset-model-pool")).status).toBe(0);
+    expect(reset.sent).toMatchObject([{ payload: { modelSelection: null } }]);
+
+    const refused = await api(
+      [
+        {
+          changeOf: projectId,
+          state: "refused",
+          problem: {
+            step: "checking",
+            code: "model_choice_unavailable",
+            missingRoles: ["validator"],
+          },
+        },
+      ],
+      { listed },
+    );
+    expect((await refused.run(...change, "--pool-model", "codex/sol/high")).stderr).toContain(
+      "The selection needs a usable model for validator.",
+    );
+  });
+
   // Why: Invalid settings must never reach the owner endpoint.
   it("what a change can't be isn't sent, and a sentence says who can do it", async () => {
     const { run, sent } = await api([], { listed: [{ projectId, state: "ready", revision: "4" }] });

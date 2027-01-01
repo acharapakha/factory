@@ -449,6 +449,7 @@ export function createCommands(
       closed,
       proposal: setupProposal(row.environment),
       modelChoices: row.modelChoices,
+      modelPoolWaiting: row.modelPoolWaiting,
     };
   }
 
@@ -522,7 +523,8 @@ export function createCommands(
             : "";
         const restart =
           payload.environment !== undefined ? " Environment changes take effect after the project restarts." : "";
-        const text = `${row.name}: The new settings count from the next ticket.${own}${restart}`;
+        const legacyNotice = (payload.model || payload.effort) && row.modelChoices?.legacyNotice;
+        const text = `${row.name}: ${legacyNotice || `The new settings count from the next ticket.${own}${restart}`}`;
         return { status: "ok", data: { project: row, settled: true }, text };
       } catch (error) {
         return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
@@ -562,7 +564,7 @@ export function createCommands(
     },
     async projectModels(name: string, selected: string | undefined): Promise<Outcome> {
       try {
-        const { modelChoices: data } = await ownProject(name, selected);
+        const { modelChoices: data, modelPoolWaiting } = await ownProject(name, selected);
         if (!data)
           return {
             status: "refused",
@@ -571,10 +573,24 @@ export function createCommands(
           };
         const lines = [
           ...data.models.map(
-            ({ id, name, provider, efforts, unavailable }) =>
-              `${provider}  ${id}  ${name}  [${efforts.join(", ")}]${unavailable ? `  ${unavailable}` : ""}`,
+            ({
+              id,
+              name,
+              provider,
+              efforts,
+              unavailable,
+              ineligible,
+              selectedEffort,
+              discoveryNotice,
+              waitingEffort,
+            }) => {
+              const reason = unavailable ?? ineligible ?? discoveryNotice;
+              return `${provider}  ${id}  ${name}  [${efforts.join(", ")}]${selectedEffort ? `  In current pool at ${selectedEffort} effort` : ""}${waitingEffort ? `  Waiting at ${waitingEffort} effort` : ""}${reason ? `  ${reason}` : ""}`;
+            },
           ),
           ...data.providerProblems.map(({ provider, reason }) => `${provider}  ${reason}`),
+          ...(data.legacyNotice ? [data.legacyNotice] : []),
+          ...(modelPoolWaiting ? ["The model change is saved and will apply after the open tickets finish."] : []),
         ];
         return { status: "ok", data, text: lines.join("\n") || "No provider offered a model." };
       } catch (error) {

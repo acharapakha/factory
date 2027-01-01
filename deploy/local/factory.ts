@@ -36,7 +36,7 @@ import { fileSecretStore } from "../../packages/connectors/secrets-file/src/inde
 import { uuid } from "../../packages/contracts/src/formats.ts";
 import { type ProjectId, validateProjectId } from "../../packages/contracts/src/index.ts";
 import { whyOwnWorkTypeCannotRun } from "../../packages/features/intake/src/api/index.ts";
-import { machineDefaults } from "../../packages/features/projects/src/api/index.ts";
+import { machineDefaults, parseWorkerProfiles } from "../../packages/features/projects/src/api/index.ts";
 import { type ProjectEnvironment, projectEnvironment } from "../../packages/features/projects/src/environment.ts";
 import { namesNoModel, readProfiles, type WorkerProfiles } from "../../packages/features/projects/src/profiles.ts";
 import { mapping, readProjectYaml } from "../../packages/features/projects/src/project-yaml.ts";
@@ -290,6 +290,10 @@ export function programs(
   const script = join(REPOSITORY, "deploy/local/stack.sh");
   const mount = (from: string, to: string) => ["--mount", `type=bind,src=${from},dst=${to},readonly`];
   const claudeProgram = machine.apiEnv.FACTORY_CLAUDE_PROGRAM;
+  const claudeForSetup = (project: Project) => {
+    const program = needs(project, "claude") && (claudeProgram ?? installed(env, "claude"));
+    return program ? { FACTORY_CLAUDE_PROGRAM: program } : {};
+  };
   // If a program has gone from PATH, let setup check beside Claude and keep an open ticket's pins.
   const paths = (id: "codex" | "agy", needed: boolean) => {
     const name = `FACTORY_${id.toUpperCase()}_PROGRAM`;
@@ -345,6 +349,7 @@ export function programs(
       ...(project.fromModels && { FACTORY_MODELS: JSON.stringify(project.profiles) }),
       FACTORY_ACCOUNT_FILE: accountFile(at),
       ...machine.apiEnv,
+      ...claudeForSetup(project),
       ...ownEnv(at),
       FACTORY_LOGIN_ROOT: logins,
       FACTORY_TOKEN: token,
@@ -407,12 +412,16 @@ export function programs(
       command: [node, "apps/api/src/main.ts", "project", "find", request, first.file, projectId],
       withinMs: 300_000,
     }),
-    edit: (project: Project, request: string, taken: readonly string[]): Program => ({
-      ...setup(project),
-      name: "project edit",
-      command: [node, "apps/api/src/main.ts", "project", "edit", request, ...taken],
-      withinMs: 300_000,
-    }),
+    edit: (project: Project, request: string, taken: readonly string[]): Program => {
+      const job = setup(project);
+      return {
+        ...job,
+        name: "project edit",
+        command: [node, "apps/api/src/main.ts", "project", "edit", request, ...taken],
+        env: { ...job.env, ...paths("agy", false) },
+        withinMs: 300_000,
+      };
+    },
     api: (projects: readonly Project[], recoveryOnly = false): Program => {
       const permissions = projects.flatMap(({ projectId, trackerStatus }) =>
         trackerStatus && !recoveryOnly ? [{ projectId, ...trackerStatus }] : [],
@@ -688,7 +697,11 @@ export function readProject(at: Places): Project | string[] {
   const parsed = readProfiles(input);
   if (!parsed.ok)
     return [`${file} has invalid profile settings. Run: node apps/api/src/main.ts project check '${file}'`];
-  const { profileId, profiles } = parsed.value;
+  const { profileId } = parsed.value;
+  const profiles =
+    input.modelPool === undefined ? parsed.value.profiles : parseWorkerProfiles(JSON.stringify(input.modelPool));
+  if (!profiles)
+    return [`${file} has invalid model pool settings. Run: node apps/api/src/main.ts project check '${file}'`];
   return {
     file,
     projectId: input.projectId,

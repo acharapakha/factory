@@ -24,6 +24,7 @@ import {
   type ProjectId,
   type ProjectRequestProblemCode,
   type RequestProjectInput,
+  validateChangeProjectCommand,
   validateCommandId,
   validateContract,
   validateDigest,
@@ -34,7 +35,11 @@ import {
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
-import { type ProjectEnvironment, projectEnvironment } from "@acharapakha/factory-features/projects/api";
+import {
+  type ModelSelection,
+  type ProjectEnvironment,
+  projectEnvironment,
+} from "@acharapakha/factory-features/projects/api";
 
 type RequestIdentity = { instanceId: string; principalScopeId: string; requestId: string };
 type Addition = Pick<RequestProjectInput, "repository" | "linearTeam" | "providers" | "allowedHosts">;
@@ -48,6 +53,7 @@ export type ProjectSettingsChange = {
   approveSetup?: string;
   model?: string;
   effort?: string;
+  modelSelection?: ModelSelection | null;
   workType?: string;
 };
 export type ChangeRequest = RequestIdentity & {
@@ -107,6 +113,7 @@ export type ProjectRequestProblem = {
   ticket?: string;
   matches?: readonly Team[];
   missingHosts?: readonly string[];
+  missingRoles?: readonly string[];
 };
 
 export type ProjectRequestState = {
@@ -118,6 +125,8 @@ export type ProjectRequestState = {
   draftDigest?: Digest;
   /** A change only: the file as it was. Until the new one is in its place, every start uses this one. */
   earlierDigest?: Digest;
+  /** A validated model change awaits an idle project. */
+  modelWaiting?: true;
   /** A change only: setup of the new file failed, so the earlier one is set up again. `problem` says why. */
   restoring?: true;
   found?: ProjectRequestFound;
@@ -210,12 +219,29 @@ function isSettingsChange(value: unknown): value is ProjectSettingsChange {
     !fields(
       value,
       ["projectId"],
-      ["approveSetup", "environment", "linearTeams", "model", "effort", "workType", "expectedRevision"],
+      [
+        "approveSetup",
+        "environment",
+        "linearTeams",
+        "model",
+        "effort",
+        "modelSelection",
+        "workType",
+        "expectedRevision",
+      ],
     ) ||
     !uuid(value.projectId)
   )
     return false;
-  const { linearTeams: teams, projectId: _, expectedRevision, environment, approveSetup, ...ids } = value;
+  const {
+    linearTeams: teams,
+    projectId: _,
+    expectedRevision,
+    environment,
+    approveSetup,
+    modelSelection,
+    ...ids
+  } = value;
   if (
     approveSetup !== undefined &&
     (environment !== undefined || typeof approveSetup !== "string" || !approveSetup.trim())
@@ -227,7 +253,13 @@ function isSettingsChange(value: unknown): value is ProjectSettingsChange {
   }
   return (
     (expectedRevision === undefined || validateId(expectedRevision)) &&
-    (teams !== undefined || approveSetup !== undefined || environment !== undefined || Object.keys(ids).length > 0) &&
+    (modelSelection === undefined ||
+      (validateChangeProjectCommand({ modelSelection }) && ids.model === undefined && ids.effort === undefined)) &&
+    (teams !== undefined ||
+      approveSetup !== undefined ||
+      environment !== undefined ||
+      modelSelection !== undefined ||
+      Object.keys(ids).length > 0) &&
     Object.values(ids).every((id) => validateId(id)) &&
     (!("linearTeams" in value) ||
       (Array.isArray(teams) && teams.length > 0 && teams.every(teamName) && new Set(teams).size === teams.length))
@@ -266,7 +298,7 @@ function isClosedFound(value: unknown): boolean {
 }
 function isClosedProblem(value: unknown): value is Record<string, unknown> {
   return (
-    fields(value, ["step", "code"], ["subject", "subjectId", "ticket", "matches", "missingHosts"]) &&
+    fields(value, ["step", "code"], ["subject", "subjectId", "ticket", "matches", "missingHosts", "missingRoles"]) &&
     steps.some((step) => step === value.step) &&
     PROJECT_PROBLEMS.has(value.code) &&
     (!("subjectId" in value) || uuid(value.subjectId)) &&
@@ -300,19 +332,24 @@ function isState(value: unknown): value is ProjectRequestState {
     fields(
       value,
       ["state", "projectId", "since"],
-      ["requestedAt", "draftDigest", "earlierDigest", "restoring", "found", "problem"],
+      ["requestedAt", "draftDigest", "earlierDigest", "restoring", "modelWaiting", "found", "problem"],
     ) &&
     (!("requestedAt" in value) || validateInstant(value.requestedAt)) &&
     states.some((state) => state === value.state) &&
     uuid(value.projectId) &&
     (!("draftDigest" in value) || validateDigest(value.draftDigest)) &&
     (!("earlierDigest" in value) || validateDigest(value.earlierDigest)) &&
+    (!("modelWaiting" in value) ||
+      (value.modelWaiting === true &&
+        value.state === "checking" &&
+        validateDigest(value.draftDigest) &&
+        validateDigest(value.earlierDigest))) &&
     (!("restoring" in value) || (value.restoring === true && value.state === "setting_up" && "problem" in value)) &&
     ((value.state !== "setting_up" && value.state !== "starting") || "draftDigest" in value) &&
     listed({
       ...Object.fromEntries(
         Object.entries(value).filter(
-          ([field]) => !["draftDigest", "earlierDigest", "restoring", "requestedAt"].includes(field),
+          ([field]) => !["draftDigest", "earlierDigest", "restoring", "requestedAt", "modelWaiting"].includes(field),
         ),
       ),
       // No client sees this problem until the request is refused with it.

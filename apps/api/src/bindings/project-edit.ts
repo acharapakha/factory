@@ -1,6 +1,12 @@
 // The launcher's step that writes the next version of a project's file. It changes no project and opens no database.
 import { dirname } from "node:path";
-import { changeProjectFile, editableModel, parseProjectFile } from "@acharapakha/factory-features/projects/api";
+import {
+  changeProjectFile,
+  editableModel,
+  type ProjectFileChange,
+  parseProjectFile,
+  selectedModelProfiles,
+} from "@acharapakha/factory-features/projects/api";
 import { type Discovery, replace, searchTeam, type TeamProblem } from "./project-find.ts";
 import { acceptsModelChoice, modelDiscovery, projectEditDefaults } from "./project-models.ts";
 import { type Env, ownerLogin, SetupProblem } from "./project-operator.ts";
@@ -8,7 +14,7 @@ import { isChange, isProjectRequestProblem, readRequest, requestKey, requestPath
 import { loadTrackers, trackerNamed, trackers } from "./trackers.ts";
 
 /** What the edit wrote, for the launcher. A refusal leaves no next version behind. */
-export type Edited = { ok: true; ownProfile?: string } | TeamProblem;
+export type Edited = { ok: true; ownProfile?: string } | (TeamProblem & { missingRoles?: readonly string[] });
 
 export const editUsage = "project edit <request> [profile of another project...]";
 
@@ -44,7 +50,7 @@ export async function editProject(
     return "Project edit complete.";
   };
 
-  const { linearTeams, projectId: _, expectedRevision: _seen, ...change } = request.change;
+  const { linearTeams, projectId: _, expectedRevision: _seen, modelSelection, ...change } = request.change;
   const defaults = await projectEditDefaults(env);
   const text = await readFile(earlier);
   if (change.model !== undefined || change.effort !== undefined) {
@@ -53,6 +59,14 @@ export async function editProject(
     if (!editableModel({ project: parsed.value })) return answer({ ok: false, code: "custom_profiles" });
     if (!acceptsModelChoice(parsed.value, await discover(), change))
       return answer({ ok: false, code: "model_choice_unavailable" });
+  }
+  let modelPool: ProjectFileChange["modelPool"];
+  if (modelSelection === null) modelPool = null;
+  else if (modelSelection) {
+    const keys = new Set(modelSelection.map(({ provider, model }) => JSON.stringify([provider, model])));
+    if (keys.size !== modelSelection.length) return answer({ ok: false, code: "model_choice_unavailable" });
+    modelPool = selectedModelProfiles((await discover()).offered, modelSelection);
+    if (!modelPool) return answer({ ok: false, code: "model_choice_unavailable" });
   }
   const teamIds = new Set<string>();
   let differentWorkspace = false;
@@ -81,13 +95,29 @@ export async function editProject(
       for (const id of team.settings.allowedTeamIds) teamIds.add(id);
     }
   }
-  const result = changeProjectFile(text, { ...change, ...(linearTeams && { teamIds: [...teamIds] }) }, taken, defaults);
+  const result = changeProjectFile(
+    text,
+    { ...change, ...(modelPool !== undefined && { modelPool }), ...(linearTeams && { teamIds: [...teamIds] }) },
+    taken,
+    defaults,
+  );
   if (!result.ok) {
     const { code } = result.error;
     if (code === "custom_profiles") return answer({ ok: false, code });
+    if ("missingRoles" in result.error && Array.isArray(result.error.missingRoles))
+      return answer({ ok: false, code: "model_choice_unavailable", missingRoles: result.error.missingRoles });
     console.error(`The project file can't take this change: ${code}`);
     return answer({ ok: false, code: "setup_failed" });
   }
+  if (
+    modelSelection &&
+    modelPool &&
+    modelSelection.some(
+      ({ provider, model }) =>
+        !Object.values(modelPool).some((profile) => profile.provider === provider && profile.model === model),
+    )
+  )
+    return answer({ ok: false, code: "model_choice_unavailable" });
   // Report lookup and file-edit refusals before a workspace mismatch, as in the Linear edit.
   if (differentWorkspace) return answer({ ok: false, code: "team_not_found" });
   await replace(draft, result.value.text);

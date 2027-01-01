@@ -13,12 +13,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { projectAdmissionOpen } from "../../../apps/api/src/bindings/instance-projects.ts";
 import type { ProjectSettingsChange } from "../../../apps/api/src/bindings/project-requests.ts";
+import { validateItemId, validateProjectId } from "../../../packages/contracts/src/index.ts";
 import { ApiError } from "../../../packages/contracts/src/sdk.ts";
-import { type Places, writePrivate } from "../factory.ts";
+import { parseWorkerProfiles } from "../../../packages/features/projects/src/api/index.ts";
+import { selectProfile } from "../../../packages/features/scheduling/src/activities/index.ts";
+import { aFence, aLogicalTurn, aRelease } from "../../../packages/testkit/src/index.ts";
+import { type Places, readLocal, writePrivate } from "../factory.ts";
 import { onlyMaintenance } from "../maintenance.ts";
 import { additionProblem } from "../recovery.ts";
-import { id, PROJECT } from "./home.ts";
+import { fixturePacks, id, PROJECT } from "./home.ts";
 
 import { assertRunning, cleanLaunchers, factory, advance as pause, type Readiness, until } from "./launcher.ts";
 
@@ -882,6 +887,129 @@ describe("a change of a project's settings", () => {
     expect(since(6)).toStrictEqual([]);
     gone(asked);
     await up.stop();
+  });
+
+  it("replaces a waiting pool choice and applies it after open tickets end, including after restart", async () => {
+    const { at, env, launch, projectFile, change, put, putJson, rows, read, readiness, lines, client } = await factory({
+      machinePool: true,
+    });
+    const target = id(2);
+    projectFile(2);
+    const up = await launch();
+    await until(() => readiness().additions.open && readiness().ready.length === 2, up.text);
+    const runnerProfiles = () => parseWorkerProfiles(JSON.stringify(read(`profiles-${target}`))) ?? {};
+    const initial = runnerProfiles();
+    for (const kind of ["coding", "review"]) {
+      expect(
+        Object.values(initial)
+          .filter((p) => p.modelClass === kind)
+          .map((p) => p.provider),
+      ).toEqual(["claude", "codex"]);
+    }
+
+    const quiet = rows();
+    putJson(
+      "rows",
+      quiet.map((row) => (row.projectId === target ? { ...row, ticket: "DOC-12" } : row)),
+    );
+    const starting = lines("started");
+    if (!validateProjectId(target)) expect.unreachable();
+    const folder = join(at.home, "project-requests");
+    const first = await change({ modelSelection: [{ provider: "claude", model: "claude-pool", effort: "high" }] });
+    await until(() => first.read()?.modelWaiting === true, up.text);
+    expect(projectAdmissionOpen(folder, target)).toBe(false);
+    expect(readiness().ready).toContain(target);
+    expect(lines("started")).toEqual(starting);
+    expect(runnerProfiles()).toEqual(initial);
+    const listed = (await client.listInstanceProjects()).projects.find(({ projectId }) => projectId === target);
+    expect(listed?.modelPoolWaiting).toBe(true);
+    expect(listed?.modelChoices?.models.find(({ id }) => id === "claude-pool")?.waitingEffort).toBe("high");
+
+    await pause(20);
+    const invalid = await change({ modelSelection: [{ provider: "codex", model: "missing", effort: "high" }] });
+    expect((await invalid.to("refused", up.text)).problem?.code).toBe("model_choice_unavailable");
+    expect(first.read()?.modelWaiting).toBe(true);
+
+    await pause(20);
+    const selection = { provider: "codex", model: "codex-pool", effort: "high" };
+    const replacement = await change({ modelSelection: [selection] });
+    await until(() => replacement.read()?.modelWaiting === true, up.text);
+    expect((await first.to("refused", up.text)).problem?.code).toBe("model_selection_replaced");
+    await up.stop();
+
+    const resumed = await launch();
+    await until(() => readiness().additions.open && readiness().ready.length === 2, resumed.text);
+    expect(replacement.read()?.modelWaiting).toBe(true);
+    expect(projectAdmissionOpen(folder, target)).toBe(false);
+    expect(runnerProfiles()).toEqual(initial);
+    const started = lines("started");
+    putJson("rows", quiet);
+    put("a-minute-later", "");
+    await replacement.to("ready", resumed.text);
+    expect(projectAdmissionOpen(folder, target)).toBe(true);
+    const project = (await readLocal(at, env)).projects.find((p) => p.projectId === target);
+    if (!project) expect.unreachable();
+    const profiles = runnerProfiles();
+    expect(profiles).toEqual(project.project.storedProfiles);
+    const { manifest } = aRelease({ profiles: Object.keys(profiles) });
+    const projectId = project.project.projectId;
+    const { assignmentId } = aLogicalTurn();
+    const itemId = "next-ticket";
+    if (!validateItemId(itemId)) expect.unreachable();
+    for (const profile of manifest.profiles) profile.provider = selection.provider;
+    const workerStatus = {
+      projectId,
+      hostId: "host",
+      profiles: manifest.profiles.map(({ profileId, provider, cli, adapter }) => ({
+        variant: "ready" as const,
+        profileId,
+        provider,
+        providerAccountRef: "login",
+        pollQuota: false,
+        cliVersion: cli.version,
+        cliDigest: cli.digest,
+        adapterVersion: adapter.version,
+        configDigest: adapter.digest,
+      })),
+    };
+    let writer: string | undefined;
+    const packs = await fixturePacks();
+    for (const roleId of ["lead", "validator", "researcher"]) {
+      const role = packs.roles.find((entry) => entry.roleId === roleId);
+      if (!role) expect.unreachable();
+      const result = await selectProfile(
+        {
+          projectId,
+          itemId,
+          assignmentId,
+          traversalId: "traversal",
+          fence: aFence(),
+          runtimeManifestRef: "release",
+          selectionRevision: 0,
+          role: roleId,
+          workerStatus,
+        },
+        {
+          manifest,
+          role,
+          values: project.project.values,
+          pools: async () => [{ provider: selection.provider, providerAccountRef: "login", totalSlots: 2 }],
+          earlier: async () => undefined,
+          writers: async () => ({ providers: writer ? [writer] : [], delegated: false, twoStages: false }),
+          quota: async () => undefined,
+          explain: async () => {},
+        },
+      );
+      if (result.variant !== "selected") expect.unreachable(JSON.stringify(result));
+      expect(profiles[result.profileId]).toMatchObject(selection);
+      if (roleId === "lead") writer = result.provider;
+    }
+    expect(
+      lines("started")
+        .slice(started.length)
+        .map((line) => line.split(" ").slice(0, 2).join(" ")),
+    ).toEqual(pair);
+    await resumed.stop();
   });
 
   it("reads changed teams after restart and shows a later file edit separately", async () => {

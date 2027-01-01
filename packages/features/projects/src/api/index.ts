@@ -21,6 +21,7 @@ import { kindOfWork } from "@acharapakha/factory-domain/work";
 import { isMap, isNode, isScalar, stringify } from "yaml";
 import { projectEnvironment } from "../environment.ts";
 import { mergeWayOf } from "../merge-way.ts";
+import { parseWorkerProfiles } from "../models.ts";
 import { namesNoModel, profilesKey, readProfiles } from "../profiles.ts";
 import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
@@ -64,7 +65,15 @@ export function ticketSettingsOfFile(text: string, projectId: string) {
 export { environmentOfFile } from "../environment-file.ts";
 
 export type { MergeWay } from "../merge-way.ts";
-export { choosesModels, modelProfiles, parseWorkerProfiles, profilesForProviders, withModels } from "../models.ts";
+export {
+  choosesModels,
+  type ModelSelection,
+  modelProfiles,
+  parseWorkerProfiles,
+  profilesForProviders,
+  selectedModelProfiles,
+  withModels,
+} from "../models.ts";
 export {
   claimsOf,
   enabledProviders,
@@ -116,6 +125,7 @@ const fields = [
   "model",
   "effort",
   "profiles",
+  "modelPool",
   "workType",
   "allowedTeamIds",
   "trackerStatusTeamIds",
@@ -277,18 +287,37 @@ export function parseProjectFileWithLaunch(
   const roles = new Set<string>(work?.stageBindings.map((stage) => stage.primaryRole));
   const parsed = readProfiles(input, work && roles.has("validator"));
   if (!parsed.ok) return fail(parsed.error.code, ...parsed.error.path);
-  const { provider, profileId, primary, profiles, review, reviewId, extraIds } = parsed.value;
+  const { provider, profileId, primary, review, reviewId, extraIds } = parsed.value;
+  const modelPool =
+    mapping(input.modelPool) && !Object.keys(input.modelPool).length
+      ? {}
+      : input.modelPool === undefined
+        ? undefined
+        : parseWorkerProfiles(JSON.stringify(input.modelPool));
+  if (input.modelPool !== undefined && (!modelPool || Object.hasOwn(modelPool, profileId)))
+    return fail("invalid_model_pool", "modelPool");
+  const profiles = modelPool ?? parsed.value.profiles;
   const profileLines: Record<string, number> = {};
-  for (const id of extraIds) {
+  for (const id of modelPool ? [] : extraIds) {
     if (!defaults.pack.roles?.some((role) => role.modelClass === profiles[id]?.modelClass))
       return fail("invalid_model_class", "profiles", id);
     profileLines[id] = line("profiles", id);
   }
   const declared = Object.entries(settings[bindingsKey] ?? {});
-  const legacy = !extraIds.length && declared.every(([, entry]) => entry?.chain.length === 0);
-  const explicit = !legacy && declared.length > 0;
+  const legacy = !modelPool && !extraIds.length && declared.every(([, entry]) => entry?.chain.length === 0);
+  const explicit = !!modelPool || (!legacy && declared.length > 0);
   const bindings: RoleBindingMap = {};
-  if (explicit) {
+  if (modelPool) {
+    if (!work) return err({ code: "unknown_work_type", line: line("workType"), workType });
+    for (const role of defaults.pack.roles ?? []) {
+      const chain = Object.keys(profiles).filter((id) => profiles[id]?.modelClass === role.modelClass);
+      if (chain.length) bindings[role.roleId] = { chain };
+    }
+    const missingRoles = [...new Set([...roles, "lead", "validator", "researcher"])].filter(
+      (role) => !Object.hasOwn(bindings, role),
+    );
+    if (missingRoles.length) return err({ code: "missing_model_pool_roles", line: line("modelPool"), missingRoles });
+  } else if (explicit) {
     if (!work) return err({ code: "unknown_work_type", line: line("workType"), workType });
     for (const [role, binding] of declared) {
       const path = ["settings", bindingsKey, role];
@@ -363,6 +392,7 @@ export function parseProjectFileWithLaunch(
       profileId,
       /** What the profile runs, if the file names it. It belongs to the owner's settings, so it is not part of the project's own. */
       model: primary && { model: primary.model, effort: primary.effort },
+      ...(modelPool && { modelPool }),
       profiles,
       profileLines,
       legacy,
@@ -484,6 +514,7 @@ export function draftProjectFile(
     return false;
   };
   const { "project.configuration": _configuration, ...settings } = project.settings;
+  if (project.modelPool) delete settings[bindingsKey];
   // Terminal additions accept literal paths and subtrees only. Keep all snapshot-only protections.
   const declared = new Set(settings["policy.protected_paths"]);
   const named = new Set(settings["policy.hard_deny"]);

@@ -13465,6 +13465,23 @@
           },
           "model": { "$ref": "#/components/schemas/Id_v1" },
           "effort": { "$ref": "#/components/schemas/Id_v1" },
+          "modelSelection": {
+            "description": "Replace the project's model pool. Null restores the project's earlier model settings.",
+            "type": ["array", "null"],
+            "minItems": 1,
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["provider", "model", "effort"],
+              "properties": {
+                "provider": { "$ref": "#/components/schemas/Id_v1" },
+                "model": { "$ref": "#/components/schemas/Id_v1" },
+                "effort": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" }
+              }
+            }
+          },
           "workType": { "$ref": "#/components/schemas/Id_v1" },
           "environment": {
             "description": "Replace the project environment with a JSON mapping (image, dockerfile or devcontainer plus optional instructions and commands with install, build and test). Send the JSON text null to remove it. Applies after the project restarts.",

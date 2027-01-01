@@ -271,16 +271,38 @@ export function additionEffects({
   }
 
   const change: ChangeEffects = {
-    async prepare({ projectId, request, draft, earlier }, signal) {
+    async prepare({ projectId, request, draft, earlier }, signal, waiting) {
       const project = added.served().find((p) => p.projectId === projectId);
       if (!project) return checking("project_files_invalid");
       if (added.idle(projectId)) return checking("project_stopped");
-      // A start looks at this in its own transaction. The inventory then waits for one that is already inside.
-      added.hold(projectId);
+      const modelChange = request.change.modelSelection !== undefined;
+      // Pool requests already close admission through their durable request record.
+      if (!modelChange) added.hold(projectId);
       const row = (await stored(signal, projectId)).get(projectId);
-      if (row?.ticket) return ticketOpen(row.ticket);
       if (row?.lifecycle !== "active")
         return checking(row?.lifecycle === "suspended" ? "project_stopped" : "setup_failed");
+      if (row.ticket && !modelChange) return ticketOpen(row.ticket);
+      const candidate = {
+        projectId,
+        name: request.name,
+        file: draft,
+        destination: project.file,
+        change: true,
+      } as const;
+      if (waiting) {
+        if (row.ticket) return "waiting";
+        const { draftDigest: digest, earlierDigest } = waiting;
+        if (
+          draftDigest(draft) !== digest ||
+          draftDigest(earlier) !== earlierDigest ||
+          draftDigest(project.file) !== earlierDigest
+        )
+          return checking("project_files_invalid");
+        if (digest === earlierDigest) return "same";
+        const problem = await checkFiles(candidate, signal);
+        if (problem) return problem;
+        return { draftDigest: digest, earlierDigest };
+      }
       let others: readonly LocalProject[];
       try {
         project.checkFile(true);
@@ -308,19 +330,13 @@ export function additionEffects({
           step: edited.step ?? "checking",
           code: edited.code,
           ...(edited.matches && { matches: edited.matches }),
+          ...(edited.missingRoles && { missingRoles: edited.missingRoles }),
         };
         return isProjectRequestProblem(problem) ? problem : checking("setup_failed");
       }
       const [digest, earlierDigest] = [draftDigest(draft), draftDigest(earlier)];
       if (!digest || !earlierDigest) throw new Error("The edited project file is missing.");
-      if (digest === earlierDigest) return "same";
-      const candidate = {
-        projectId,
-        name: request.name,
-        file: draft,
-        destination: project.file,
-        change: true,
-      } as const;
+      if (digest === earlierDigest) return modelChange ? { draftDigest: digest, earlierDigest } : "same";
       const problem = await checkFiles(candidate, signal);
       if (problem) return problem;
       const checked = read_.get(projectId);

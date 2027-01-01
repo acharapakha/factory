@@ -62,6 +62,7 @@ export interface IntakeSource {
 }
 interface Options {
   readonly ready: ProjectReady;
+  readonly admit?: ProjectReady;
   readonly researchAvailable?: boolean;
   readonly db: Repositories;
   readonly passed?: (projectId: ProjectId) => ReadonlySet<Digest> | undefined;
@@ -410,6 +411,7 @@ export function intakeBindings({
   servingBuild,
   source,
   ready,
+  admit = ready,
   passed,
   researchAvailable,
 }: Options): readonly Binding[] {
@@ -460,7 +462,7 @@ export function intakeBindings({
         if (earlier) return earlier;
         // An archived project is read-only, even for a refusal.
         if (!(await isProjectActive(context))) throw new OperationProblem("unroutable");
-        if (!ready(context.projectId)) return decline("project_not_ready", "unroutable");
+        if (!admit(context.projectId)) return decline("project_not_ready", "unroutable");
         const setup = await source(context);
         if (!setup) return decline("project_not_set_up", "unroutable");
         const { reader, project, setupDigest, profiles, ownWorkTypes, refusedWorkTypes } = setup;
@@ -535,7 +537,7 @@ export function intakeBindings({
             },
             (tryNumber) => prepared.build(tryNumber),
             (reason) => refusal(reason, reason === "ticket_changed" ? "stale_revision" : "invalid_request"),
-            () => ready(context.projectId),
+            () => admit(context.projectId),
           ),
         );
       },

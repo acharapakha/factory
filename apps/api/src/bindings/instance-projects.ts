@@ -29,6 +29,7 @@ import {
   readProjectSetup,
   readProjectStatus,
   replayCommand,
+  type StoredSetup,
 } from "@acharapakha/factory-platform-db";
 import { isChat } from "./chat-login.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
@@ -87,7 +88,7 @@ function entriesIn(folder: string): Entry[] {
   try {
     // In a folder that others can write to, no request can be read. That must not look like none.
     privateFolder(folder);
-    files = readdirSync(folder);
+    files = readdirSync(folder).sort();
   } catch {
     throw unavailable();
   }
@@ -106,6 +107,21 @@ function entriesIn(folder: string): Entry[] {
 const addition = (entry: Entry): entry is Entry<AdditionRequest> => !isChange(entry.request);
 const change = (entry: Entry): entry is Entry<ChangeRequest> => isChange(entry.request);
 const unfinished = ({ state }: Entry) => !state || !["ready", "down", "refused"].includes(state.state);
+
+/** Read inside the start transaction too, so a request that survives a restart still closes admission. */
+export function projectAdmissionOpen(folder: string, projectId: ProjectId) {
+  try {
+    return !entriesIn(folder).some(
+      (entry) =>
+        change(entry) &&
+        entry.request.change.projectId === projectId &&
+        entry.request.change.modelSelection !== undefined &&
+        unfinished(entry),
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** Whether a project runs is the launcher's latest word. The request only says how far its addition has come. */
 function stateOf({ state }: Entry, { served, ready }: Publication) {
@@ -143,14 +159,18 @@ function lastChanges(entries: readonly Entry<ChangeRequest>[]) {
   for (const entry of entries) {
     const { projectId } = entry.request.change;
     const held = changes.get(projectId);
-    if (entry.state?.state !== "refused" && !(held && unfinished(held))) changes.set(projectId, entry);
+    if (
+      entry.state?.state !== "refused" &&
+      (!(held && unfinished(held)) || (held?.state?.modelWaiting && entry.state?.modelWaiting))
+    )
+      changes.set(projectId, entry);
   }
   return changes;
 }
 
 /** A refusal names another project, or a ticket, only to a login that can open the project. The name asked for is the caller's own word. */
 function problemOf(
-  { step, code, matches, subject, subjectId, ticket }: ProjectRequestProblem,
+  { step, code, matches, missingRoles, subject, subjectId, ticket }: ProjectRequestProblem,
   name: string,
   visible: readonly ProjectId[],
   changed?: ProjectId,
@@ -162,6 +182,7 @@ function problemOf(
     ...(named !== undefined && { subject: named }),
     ...(ticket && changed && visible.includes(changed) && { ticket }),
     ...(matches && { matches: matches.map(({ key, name }) => ({ key, name })) }),
+    ...(missingRoles && { missingRoles: [...missingRoles] }),
   };
 }
 
@@ -218,7 +239,11 @@ export function instanceProjects({
   bootId,
   modelChoices,
 }: {
-  readonly modelChoices?: (text: string, projectId: ProjectId) => Promise<Row["modelChoices"]>;
+  readonly modelChoices?: (
+    text: string,
+    projectId: ProjectId,
+    installed?: NonNullable<StoredSetup["snapshot"]>["values"],
+  ) => Promise<Row["modelChoices"]>;
   readonly data?: string | undefined;
   readonly tree?: Parameters<typeof branchDevcontainer>[2];
   readonly db?: Repositories;
@@ -375,6 +400,8 @@ export function instanceProjects({
     const { payload, commandId, expectedRevision } = command;
     if (!expectedRevision || !uuid(commandId) || !validateChangeProjectCommand(payload) || !Object.keys(payload).length)
       throw new OperationProblem("invalid_request");
+    if (payload.modelSelection !== undefined && Object.keys(payload).length !== 1)
+      throw new OperationProblem("invalid_request");
     await check?.();
     const { environment: text, ...settings } = payload;
     const edit = text === undefined ? {} : replacement(text);
@@ -418,11 +445,18 @@ export function instanceProjects({
       if (!status) throw unavailable();
       if (status.suspended) return decline("invalid_request");
       // An earlier change that isn't over will leave other settings than the caller has seen.
-      const overtaken = waiting.some((entry) => change(entry) && entry.request.change.projectId === projectId);
+      const overtaken = waiting.some(
+        (entry) =>
+          change(entry) &&
+          entry.request.change.projectId === projectId &&
+          !(payload.modelSelection !== undefined && entry.state?.modelWaiting),
+      );
       if (overtaken || status.revision !== expectedRevision) return decline("stale_revision");
       if (edit.approveSetup && proposal(projectId) !== edit.approveSetup) return decline("stale_revision");
       const name = publication.names[projectId] ?? `project-${projectId}`;
-      const since = new Date().toISOString();
+      const since = new Date(
+        Math.max(Date.now(), ...waiting.map(({ request }) => Date.parse(request.since) + 1)),
+      ).toISOString();
       return accept(async () => {
         const { status: stored } = await store(folder, { ...wanted, name, since });
         if (stored === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
@@ -452,6 +486,7 @@ export function instanceProjects({
       ...(going && { changeOf: request.change.projectId }),
       state: state?.state ?? "checking",
       ...(state && { since: state.since }),
+      ...(state?.modelWaiting && { modelPoolWaiting: true }),
       // Why the project goes back while it still does so isn't its answer yet.
       ...(problem && { problem: problemOf(problem, request.name, visible, request.change.projectId) }),
     };
@@ -547,7 +582,13 @@ export function instanceProjects({
             if (!context) return;
             owner = isOwner(context);
             const status = await readProjectStatus(context);
-            if (status && owner && !isChat(caller) && visible.includes(projectId) && !changing(projectId))
+            if (
+              status &&
+              owner &&
+              !isChat(caller) &&
+              visible.includes(projectId) &&
+              (!changing(projectId) || changing(projectId)?.state?.modelWaiting)
+            )
               setup = await readProjectSetup(context);
             return status;
           })
@@ -569,7 +610,10 @@ export function instanceProjects({
           delete project.since;
         }
       }
-      if (!owner || isChat(caller) || !visible.includes(projectId) || changing(projectId)) continue;
+      const activeChange = changing(projectId);
+      const pendingModels = activeChange?.state?.modelWaiting ? activeChange.request.change.modelSelection : undefined;
+      if (!owner || isChat(caller) || !visible.includes(projectId) || (activeChange && pendingModels === undefined))
+        continue;
       const down = project.state === "down" ? current.down[projectId] : undefined;
       if (down) {
         const { notice, output } = down;
@@ -623,8 +667,35 @@ export function instanceProjects({
         }
       }
       if (text && modelChoices && project.state !== "paused") {
-        const choices = await modelChoices(text, projectId).catch(() => undefined);
-        if (choices && (await clean?.(choices))) project.modelChoices = choices;
+        const choices = await modelChoices(text, projectId, setup?.snapshot?.values).catch(() => undefined);
+        if (choices) {
+          const pending =
+            pendingModels === undefined
+              ? choices
+              : {
+                  ...choices,
+                  models: [
+                    ...choices.models.map((model) => {
+                      const waiting = pendingModels?.find((p) => p.provider === model.provider && p.model === model.id);
+                      return waiting ? { ...model, waitingEffort: waiting.effort } : model;
+                    }),
+                    ...(pendingModels ?? [])
+                      .filter(
+                        ({ provider, model }) =>
+                          !choices.models.some((choice) => choice.provider === provider && choice.id === model),
+                      )
+                      .map(({ provider, model, effort }) => ({
+                        provider,
+                        id: model,
+                        name: model,
+                        efforts: [effort],
+                        waitingEffort: effort,
+                        ineligible: "This model is outside the project's current pool.",
+                      })),
+                  ],
+                };
+          if (await clean?.(pending)) project.modelChoices = pending;
+        }
       }
       try {
         if (!text) continue;

@@ -18,6 +18,20 @@ properties:
     items: { $ref: "urn:factory:projects:ProjectTeamName:1" }
   model: { $ref: "urn:factory:common:Id:1" }
   effort: { $ref: "urn:factory:common:Id:1" }
+  modelSelection:
+    description: Replace the project's model pool. Null restores the project's earlier model settings.
+    type: [array, "null"]
+    minItems: 1
+    maxItems: 32
+    uniqueItems: true
+    items:
+      type: object
+      additionalProperties: false
+      required: [provider, model, effort]
+      properties:
+        provider: { $ref: "urn:factory:common:Id:1" }
+        model: { $ref: "urn:factory:common:Id:1" }
+        effort: { type: string, pattern: "^[a-z][a-z0-9_-]{0,63}$" }
   workType: { $ref: "urn:factory:common:Id:1" }
   environment:
     description: >-

@@ -25,4 +25,5 @@ export type ProjectRequestProblemCode =
   | "project_stopped"
   | "custom_profiles"
   | "model_choice_unavailable"
+  | "model_selection_replaced"
   | (string & {});

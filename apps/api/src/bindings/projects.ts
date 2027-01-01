@@ -475,6 +475,8 @@ const fileProblems: Record<string, string> = {
   repeated_profile: "The chain names a profile more than once.",
   unknown_profile: "The chain names an unknown profile.",
   one_profile: "Choose at least one profile for this role.",
+  invalid_model_pool: "Choose a valid model pool with project change.",
+  missing_model_pool_roles: "Choose a usable model for each role with project change.",
   inactive_role: "This work type does not use this role. Remove the reference to the inactive role.",
   missing_lead_binding: "Choose at least one profile for lead.",
   missing_validator_binding: "Choose at least one profile for validator.",

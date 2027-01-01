@@ -19,7 +19,8 @@ export type ChangeEffects = {
   prepare(
     work: Change,
     signal: AbortSignal,
-  ): Promise<{ draftDigest: Digest; earlierDigest: Digest } | ProjectRequestProblem | "same" | "stopped">;
+    waiting?: PreparedChange,
+  ): Promise<{ draftDigest: Digest; earlierDigest: Digest } | ProjectRequestProblem | "same" | "waiting" | "stopped">;
   /** Takes tickets again, if the programs still run. */
   release(work: Change): boolean;
   /** Ends the programs and sets the project up with the next version. What it leaves is told by the database. */
@@ -116,12 +117,23 @@ export async function advanceChange(
   if (current && !touched.has() && effects.file(current) !== "changed")
     return finish("refused", { code: "project_files_invalid", step: "checking" });
   if (!current) {
-    const written = await effects.prepare(work, signal).catch((error: unknown) => {
+    const waiting = state.modelWaiting ? digests(state) : undefined;
+    const written = await effects.prepare(work, signal, waiting).catch((error: unknown) => {
       effects.release(work);
       throw error;
     });
     if (signal.aborted) return;
     if (written === "stopped") return retry(true);
+    if (written === "waiting") return retry(false);
+    if (
+      work.request.change.modelSelection !== undefined &&
+      !waiting &&
+      typeof written === "object" &&
+      "draftDigest" in written
+    ) {
+      save({ projectId, state: "checking", since: time(), modelWaiting: true, ...written });
+      return;
+    }
     if (written === "same" || !("draftDigest" in written)) {
       const runs = effects.release(work);
       return written === "same" ? finish(runs ? "ready" : "down") : finish("refused", written);
