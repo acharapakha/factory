@@ -193,7 +193,6 @@ export async function openItems(
       own: (entries) => readRetroOwn(ownRoot, entries, cleanJson),
     }),
   });
-  const teamReads = new AbortController();
   const bindings = [
     ...versions.bindings,
     ...admissionBindings(db, servingBuild),
@@ -224,7 +223,7 @@ export async function openItems(
     ...instanceProjects({
       trackers,
       teamReader: tickets.teamReader,
-      teamSignal: teamReads.signal,
+      teamSignal: tickets.teamSignal,
       modelChoices: readProjectModelChoices(env),
       data,
       owner: logins.owner,
@@ -352,10 +351,7 @@ export async function openItems(
     archived,
     delivery,
     auto,
-    stopReads() {
-      teamReads.abort();
-      tickets.stopReads();
-    },
+    stopReads: tickets.stopReads,
     async close() {
       await tickets.dispose();
       await close();
