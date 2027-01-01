@@ -203,6 +203,8 @@ export interface SessionHandle<V extends RuntimeValues> {
   /** Ask for running counts before starting. Returns an opaque checkpoint for rereading the native record. */
   measureUsage?(report: UsageReport): Promise<string | undefined>;
   interrupt(reason: InterruptReason): Promise<void>;
+  /** Ask the open invocation to yield for an owner remark and keep reading its output. */
+  pauseForRemark?(): boolean;
   close(): Promise<void>;
   /** True only when it is certain that nothing of the input left, so the turn used no tokens. Absent: nobody knows. */
   unsent?(): boolean;

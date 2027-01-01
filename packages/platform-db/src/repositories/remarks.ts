@@ -1,6 +1,8 @@
 import {
+  type BatchRequest,
   type ItemId,
   validateAnswerAsk,
+  validateBatchRequest,
   validateCommandId,
   validateItemId,
   validateSubmitSteer,
@@ -14,11 +16,13 @@ import { clock } from "../statements/step-up.ts";
 import { lockAsk, questions, selectOption } from "../statements/talk.ts";
 import type { Tx } from "../transaction.ts";
 import { repository } from "./activity.ts";
+import { currentWriter } from "./channel.ts";
 import { appendQuote, checkedQuote } from "./citing.ts";
 import { labelCursor } from "./evidence.ts";
 import { enqueueIntent } from "./outbox.ts";
 import { type CommandRequest, type Disposed, disposeCommand } from "./receipts.ts";
 import { invalid } from "./refusal.ts";
+import { reserved } from "./runs.ts";
 import { addressedTo, fitsRemark, readConversation, thread } from "./talk.ts";
 
 export async function writerTalk(ctx: ProjectContext, itemId: ItemId): Promise<WriterTalk | undefined> {
@@ -29,6 +33,20 @@ export async function writerTalk(ctx: ProjectContext, itemId: ItemId): Promise<W
     .filter((r) => r.kind === "remark")
     .map(({ id, runId, text, state }) => ({ id, runId, text, state }));
   return { itemId, revision, entries, ...(runId && { runId }) };
+}
+
+/** The authenticated runner reports model activity for the currently presented invocation. */
+export function checkWriterRemarks(ctx: ProjectContext, input: BatchRequest, reached: boolean) {
+  const request = structuredClone(input);
+  if (!validateBatchRequest(request)) invalid("turn");
+  const { logicalTurn, fence } = request;
+  const { assignmentId, logicalTurnSeq } = logicalTurn;
+  return repository(ctx).run(async (tx) => {
+    await reserved(tx, ctx.projectId, logicalTurn, fence, { shared: true, running: true });
+    if (reached) await tx.query(sql.markReached, fence.runId, assignmentId, logicalTurnSeq);
+    const [waiting] = await tx.query(sql.directWaiting, fence.runId, assignmentId);
+    return waiting === true && (await currentWriter(tx, fence.runId, assignmentId));
+  });
 }
 
 /** Post and checkpoint both hold the project label lock before checking what the other committed. */
@@ -47,6 +65,8 @@ export function postRemark(ctx: ProjectContext, input: CommandRequest) {
     payload.target.variant !== "run" ||
     payload.supersedes !== undefined ||
     !payload.text.trim() ||
+    !payload.text.isWellFormed() ||
+    payload.text.includes("\0") ||
     !preconditions ||
     typeof preconditions !== "object" ||
     !("expectedRevision" in preconditions)
@@ -74,7 +94,24 @@ export function postRemark(ctx: ProjectContext, input: CommandRequest) {
         variant: "declined",
         decline: { code: "invalid_request", recovery: { variant: "ref", recoveryRef: "conversation_full" } },
       };
-    return cite(ctx, tx, request, id, writer, text, prior.reviewedThrough + 1, cursor);
+    const posted = await cite(ctx, tx, request, id, writer, text, prior.reviewedThrough + 1, cursor);
+    await wakeWriter(tx, ctx.projectId, writer, id);
+    return posted;
+  });
+}
+
+function wakeWriter(
+  tx: Tx,
+  projectId: string,
+  { runId, assignmentId }: { runId: string; assignmentId: string },
+  id: string,
+) {
+  return enqueueIntent(tx, projectId, {
+    kind: "dispatch",
+    dedupeKey: id,
+    target: runId,
+    contract: "urn:factory:session:MailboxWakeup:1",
+    payload: { projectId, recipientAssignmentId: assignmentId, eventId: id },
   });
 }
 
@@ -186,14 +223,7 @@ export function answerAsk(ctx: ProjectContext, input: CommandRequest) {
     if (!now || now >= q.until) return declined("stale_revision", "question_expired");
     const answer = await cite(ctx, tx, request, id, writer, optionId, prior.reviewedThrough + 1, cursor);
     await tx.query(selectOption, askId, id, optionId);
-    const { projectId } = ctx;
-    await enqueueIntent(tx, projectId, {
-      kind: "dispatch",
-      dedupeKey: id,
-      target: runId,
-      contract: "urn:factory:session:MailboxWakeup:1",
-      payload: { projectId, recipientAssignmentId: q.assignmentId, eventId: id },
-    });
+    await wakeWriter(tx, ctx.projectId, writer, id);
     return answer;
   });
 }

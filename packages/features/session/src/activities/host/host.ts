@@ -281,7 +281,7 @@ export async function createSessionHost(options: SessionHostOptions) {
       const extended = [text.objective, decision, refusals.get(fence.runId)].filter(Boolean).join("\n\n");
       const withDecision = { ...text, objective: extended };
       const objective = hash(text.objective);
-      if (p.restart?.objective === objective) {
+      if (p.restart?.objective === objective || p.restart?.yieldedForRemark) {
         requireHost(await usageClosed, "usage_checkpoint_close_failed");
         interrupted(signal);
       }
@@ -301,12 +301,20 @@ export async function createSessionHost(options: SessionHostOptions) {
           return "spend_unknown";
         }
       }
+      class YieldedForRemark extends Error {
+        readonly events: Awaited<ReturnType<typeof execute>>;
+
+        constructor(events: Awaited<ReturnType<typeof execute>>) {
+          super("The writer yielded for an owner remark");
+          this.events = events;
+        }
+      }
       async function again(note: string) {
         requireHost(p && text, "turn_lost");
         const extraObjective = [text.objective, decision, note].filter(Boolean).join("\n\n");
         try {
           const input = { ...request, possiblySeen: true };
-          return await execute(
+          const second = await execute(
             host,
             p,
             input,
@@ -318,9 +326,15 @@ export async function createSessionHost(options: SessionHostOptions) {
             live,
             () => {},
           );
+          if (second.yieldedForRemark && second.end.type === "turn.completed") throw new YieldedForRemark(second);
+          return second;
         } catch (error) {
           // The work is finished without it. Only what forbids any result still ends the turn.
-          if (error instanceof RuntimeLoss ? error.message === "host_tool_answered" : !extra.aborted) throw error;
+          if (
+            error instanceof YieldedForRemark ||
+            (error instanceof RuntimeLoss ? error.message === "host_tool_answered" : !extra.aborted)
+          )
+            throw error;
           host.report("second_go_failed");
           return undefined;
         } finally {
@@ -328,23 +342,17 @@ export async function createSessionHost(options: SessionHostOptions) {
           interrupted(signal);
         }
       }
+      const finishTurn = (events: Awaited<ReturnType<typeof execute>>) =>
+        finish(p.resources.host, p, request, record.journalId, events, text.objective, extra, again, allowance, signal);
       const {
         result,
         sealed: files,
         final,
         preserveWork,
-      } = await finish(
-        p.resources.host,
-        p,
-        request,
-        record.journalId,
-        first,
-        text.objective,
-        extra,
-        again,
-        allowance,
-        signal,
-      );
+      } = await finishTurn(first).catch((error: unknown) => {
+        if (error instanceof YieldedForRemark) return finishTurn(error.events);
+        throw error;
+      });
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
       if (final && !preserveWork && p.resources.plan.work)

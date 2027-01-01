@@ -151,6 +151,8 @@ export interface HostQuestions {
    * `possiblySeen` can come from the question: the workflow may know of a disclosure that storage doesn't.
    */
   turn(execution: TurnExecution): Promise<TurnExecution>;
+  /** Whether another direct remark waits, and optionally acknowledge the remarks in this invocation. */
+  remarks?(question: { execution: TurnExecution; reached?: true }): Promise<boolean>;
   /** The messages the turn has staged. */
   staged(execution: TurnExecution): Promise<RequestIdentity[] | { question: RequestIdentity }>;
   /** Whether the live turn may start its program once more after it used this much. */
@@ -346,6 +348,16 @@ export function ask(
       ? host.allowance?.({ execution, used })
       : undefined;
   }
+  if (name === "remarks")
+    return isObject(question) &&
+      "execution" in question &&
+      validateTurnExecution(question.execution) &&
+      matches(question.execution.logicalTurn.projectId) &&
+      ("reached" in question
+        ? question.reached === true && Object.keys(question).length === 2
+        : Object.keys(question).length === 1)
+      ? host.remarks?.({ execution: question.execution, ...("reached" in question && { reached: true }) })
+      : undefined;
   if (name === "split")
     return isObject(question) &&
       Object.keys(question).length === 3 &&

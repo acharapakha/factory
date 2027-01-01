@@ -553,6 +553,9 @@ The read-only researcher can also return a triage finding or a single test for t
   Teardown revokes either grant and disconnects only a container proxy.
   Building a project environment requires a container proxy.
 - `readTurn(execution)` authenticates the current reservation and returns its execution and stored objective plus ordered deliveries with IDs, labels and bodies.
+- `checkRemarks(execution, reached)` checks for unbound direct remarks without returning their text.
+  The runner can confirm delivery after model activity in the bound turn.
+  An active writer with a waiting remark can yield after its tools finish, then take the new objective in the same workspace and conversation.
   For recovery, `original(request)` verifies that the fence is live and that the named attempt held the turn, and returns the stored batch ID and content digest, or `undefined` for a turn that was never presented.
   The host takes the rest of the execution from the sealed journal and refuses one of another run, turn, attempt, batch or content, or from a later fence.
   A live session keeps its native reference under its session ID.

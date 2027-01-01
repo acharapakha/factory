@@ -6,6 +6,7 @@ import { compile } from "@acharapakha/factory-domain/policy";
 import { decideTurnSpend, type ModelPrice } from "@acharapakha/factory-domain/usage";
 import {
   checkRunTokenBinding,
+  checkWriterRemarks,
   hasOpenItems,
   type openRepositories,
   type ProjectContext,
@@ -138,6 +139,9 @@ export function hostStore({
     async turn({ logicalTurn, fence, possiblySeen }) {
       const stored = await readPresentation(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });
       return { logicalTurn, fence, ...stored, possiblySeen: stored.possiblySeen || possiblySeen };
+    },
+    async remarks({ execution: { logicalTurn, fence }, reached }) {
+      return checkWriterRemarks(await scopeOf(logicalTurn.projectId), { logicalTurn, fence }, reached === true);
     },
     async staged({ logicalTurn, fence }) {
       const { staged, question } = await readMailbox(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });

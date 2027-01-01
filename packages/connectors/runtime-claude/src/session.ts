@@ -259,6 +259,8 @@ async function* readTurn(
   }
   if (refusedSession) return failure("transient", "session_unknown");
   if (result === undefined) {
+    if (reading.pausing && reading.state === "streaming" && open.size === 0)
+      return failure("transient", "paused_for_remark");
     if (
       reading.state === "opening" &&
       plan.native.mode === "resume" &&

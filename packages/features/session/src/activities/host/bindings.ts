@@ -152,6 +152,8 @@ export interface SessionHostOptions {
       contain(reason: Parameters<OutputHost["contain"]>[0] | "secret_detected"): Promise<void>;
     };
   facts(execution: TurnExecution): Promise<TurnFacts>;
+  /** Whether another direct remark is waiting. Confirm the remarks in this invocation after model activity. */
+  checkRemarks?(execution: TurnExecution, reached?: true): Promise<boolean>;
   used(usage: TurnUsed): Promise<true>;
   /** Asked before a review is repeated in its turn. */
   allowance: NonNullable<HostQuestions["allowance"]>;

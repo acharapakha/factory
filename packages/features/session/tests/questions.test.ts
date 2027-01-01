@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, request } from "node:http";
@@ -74,6 +74,7 @@ async function open(cleanups: AsyncDisposableStack, change: Partial<HostQuestion
       open: noting("open", host.open),
       ...(host.checked && { checked: noting("checked", host.checked) }),
       ...(host.allowance && { allowance: noting("allowance", host.allowance) }),
+      ...(host.remarks && { remarks: noting("remarks", host.remarks) }),
       used: noting("used", host.used),
     },
     key,
@@ -463,6 +464,17 @@ describe("questions", () => {
     const split = { ...used, cacheWriteTokens: used.newInputTokens };
     expect(await live.used(split)).toBe(true);
     expect(got).toStrictEqual([used, split]);
+  });
+
+  it("checks a remark receipt only for a valid execution in the selected project", async () => {
+    const received = mock(async (_question: { execution: typeof execution; reached?: true }) => true);
+    const { live, url } = await open(cleanups, { remarks: received });
+    expect(await live.remarks({ execution, reached: true })).toBe(true);
+    expect(received.mock.calls).toEqual([[{ execution, reached: true }]]);
+    const path = `${url}/host/v1/remarks`;
+    expect((await post(path, { execution, reached: false })).status).toBe(400);
+    expect((await post(path, { execution, reached: true, text: "outside data" })).status).toBe(400);
+    expect(received).toHaveBeenCalledTimes(1);
   });
 
   // Why: the answer decides whether a review may cost money a second time.

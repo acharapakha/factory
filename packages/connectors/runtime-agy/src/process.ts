@@ -376,6 +376,8 @@ class Output {
   async end(): Promise<Ended> {
     const result = this.#result;
     if (result?.kind !== "completed") {
+      if (!result && this.#reading.pausing && this.opened && this.#open.size === 0)
+        return failure("transient", "paused_for_remark");
       if (result?.cause === "quota") return failed(result);
       const complaint = await this.#reading.running.complaint();
       if (

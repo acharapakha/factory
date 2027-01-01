@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, jest, mock, spyOn } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { digest } from "@acharapakha/factory-contracts/digest";
 import { ok } from "@acharapakha/factory-contracts/kernel";
 import { temporalLog } from "@acharapakha/factory-testkit/temporal-log";
 import { MockActivityEnvironment } from "@temporalio/testing";
@@ -158,6 +159,67 @@ describe("host progress", () => {
     await host.end();
     expect(warnings).toStrictEqual([0, 1]);
     expect(f.lines).toStrictEqual([silent, resumed]);
+  });
+
+  it("yields for an owner remark and resumes with the uncommitted workspace", async () => {
+    const f = watching();
+    repository(f, "working");
+    jest.useRealTimers();
+    const paused = Promise.withResolvers<void>();
+    const queued = Promise.withResolvers<void>();
+    let pending = false;
+    let toolOpen = false;
+    f.options.checkRemarks = async () => {
+      if (pending) queued.resolve();
+      return pending;
+    };
+    f.state.pauseForRemark = () => {
+      expect(toolOpen).toBe(false);
+      paused.resolve();
+      return true;
+    };
+    f.state.turn = async function* () {
+      yield f.start;
+      const tool = "mcp__sandbox__write_file";
+      toolOpen = true;
+      yield { type: "tool.requested", tool, callId: "a" };
+      pending = true;
+      await queued.promise;
+      expect(toolOpen).toBe(true);
+      writeFileSync(join(f.workspace, "uncommitted"), "keep this");
+      toolOpen = false;
+      yield { type: "tool.completed", tool, callId: "a", status: "ok" };
+      await paused.promise;
+      yield { type: "error", errorClass: "transient", detail: "paused_for_remark" };
+    };
+    const updated = { ...text, objective: "The owner asks to add a second file." };
+    f.options.readTurn = async (input) => ({
+      execution: input,
+      content: input.logicalTurn.logicalTurnSeq === 1 ? text : updated,
+    });
+    const host = await f.open();
+    await host.ready();
+    expect(await host.run(execution)).toMatchObject({ variant: "completed", turnOutcome: "continue" });
+    pending = false;
+    f.state.turn = async function* (input) {
+      expect(input.objective.text).toContain(updated.objective);
+      yield f.start;
+      expect(readFileSync(join(f.workspace, "uncommitted"), "utf8")).toBe("keep this");
+      writeFileSync(join(f.workspace, "second"), "added after the remark");
+      git(f.workspace, "add", "uncommitted", "second");
+      git(f.workspace, "commit", "-qm", "keep both files");
+      yield { type: "turn.completed", stopReason: "max_steps" };
+    };
+    const next = { ...execution, logicalTurn: turn(2), turnContentDigest: digest(updated) };
+    expect(await host.run(next)).toMatchObject({
+      variant: "completed",
+      turnOutcome: "continue",
+      wipCommit: git(f.workspace, "rev-parse", "HEAD"),
+    });
+    expect(git(f.workspace, "show", "HEAD:uncommitted")).toBe("keep this");
+    expect(git(f.workspace, "show", "HEAD:second")).toBe("added after the remark");
+    expect(f.steps).toContain("resume");
+    await host.end();
   });
 
   it("only matched consecutive failures count, independently of silence and without revealing the tool", async () => {

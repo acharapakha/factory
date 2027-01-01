@@ -24,6 +24,7 @@ export interface WorkspaceToolsServer {
   readonly names: readonly string[];
   /** Consecutive failures of the same call with the same first line. */
   identicalFailures(): number;
+  busy(): boolean;
   /** Loopback only. */
   readonly url: string;
   /**
@@ -257,6 +258,7 @@ export async function serveWorkspaceTools(
     names: tools.definitions.map(({ name }) => name),
     url: `http://${host}/mcp`,
     identicalFailures: () => failures,
+    busy: () => running.size > 0,
     endCalls,
     async close() {
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));

@@ -26,6 +26,7 @@ What every connector needs that starts an installed agent program on this machin
   The plan gives `prepare(signal, keep)`, the form of the task and `read(reading, program)`.
   In `prepare`, work that starts a process goes through `stoppable`, which waits for its end, and a wait for somebody else through `within`, which doesn't.
   The handle reports the child ID, its launch time and whether that child has exited.
+  A requested pause signals an open invocation and lets its adapter read and validate every remaining frame.
   The handle's `unsent()` is true only while no start of the program was tried.
   Its `unread()` is true once the program ran and its output was not read to the end, because of a stop or because its reader left, or a line of it was not understood.
   A plan can supply the function that launches the command, which defaults to `launch`.

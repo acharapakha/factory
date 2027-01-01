@@ -139,7 +139,7 @@ export async function execute(
   p.restart = undefined;
   p.replacementReason = undefined;
   const known = sessions?.refs.get(receipt.sessionId);
-  let restored = restart?.objective === objective ? restart : undefined;
+  let restored = restart?.objective === objective || restart?.yieldedForRemark ? restart : undefined;
   let resuming = !!(restored || known);
   let possiblySeen = request.possiblySeen || !!restart;
   let note = "";
@@ -198,7 +198,7 @@ export async function execute(
     };
   }
   let nativeId: string | undefined;
-  async function checkpoint(ref = nativeId && sessions?.sessionRef(nativeId)) {
+  async function checkpoint(ref = nativeId && sessions?.sessionRef(nativeId), yieldedForRemark?: true) {
     if (!sessions || !ref) return;
     sessions.refs.set(receipt.sessionId, ref);
     if (runtime.restore)
@@ -206,6 +206,7 @@ export async function execute(
         generation: receipt.generation,
         binding: p.conversationKey,
         objective,
+        ...(yieldedForRemark && { yieldedForRemark }),
         ref,
         ...(p.directory && { directory: p.directory }),
       }).catch(() => {
@@ -274,13 +275,62 @@ export async function execute(
     quota?: QuotaObservation;
   } = {};
   let meter = usage.invocation(p.check.profileId);
+  const checkRemarks =
+    content.writer && !readsOnly && content.delegation?.variant !== "helper" ? host.checkRemarks : undefined;
+  const calls = new Set<string>();
+  let reached = false;
+  let confirmed = false;
+  let pending = false;
+  let checking: Promise<void> | undefined;
+  let ended = false;
+  let yieldedForRemark = false;
+  function tryYield() {
+    if (!pending || ended || signal.aborted || calls.size || tools.busy() || !nativeId || !sessions || yieldedForRemark)
+      return;
+    yieldedForRemark = handle.pauseForRemark?.() === true;
+  }
+  function pollRemarks(final = false) {
+    if (checking) return checking;
+    if (!checkRemarks || (!final && ended) || signal.aborted || !nativeId) return;
+    if (pending && confirmed) return tryYield();
+    const acknowledge = reached && !confirmed;
+    checking = checkRemarks(request, acknowledge ? true : undefined)
+      .then((waiting) => {
+        pending = waiting;
+        if (acknowledge) confirmed = true;
+        tryYield();
+      })
+      // The persisted remark still takes the ordinary next-turn path.
+      .catch(() => {})
+      .finally(() => {
+        checking = undefined;
+      });
+    return checking;
+  }
+  const remarkTimer = checkRemarks && setInterval(() => void pollRemarks(), 2_000).unref();
   async function* events() {
     if (handle.processInfo) resources.program = () => handle.processInfo?.();
     try {
       for await (const given of turnEvents()) {
         // The provider ended well and only the answer is missing, so the review can be asked for again.
         const silent = content.review && given.type === "error" && given.detail === "answer_missing";
-        const event: Event = silent ? { type: "turn.completed", stopReason: "end" } : given;
+        const paused = yieldedForRemark && given.type === "error" && given.detail === "paused_for_remark";
+        const event: Event = silent || paused ? { type: "turn.completed", stopReason: "end" } : given;
+        if (checkRemarks) {
+          if (event.type === "tool.requested") calls.add(event.callId);
+          if (event.type === "tool.completed") calls.delete(event.callId);
+          if (
+            !reached &&
+            (event.type === "working" ||
+              event.type === "assistant.text" ||
+              event.type === "tool.requested" ||
+              event.type === "usage" ||
+              (event.type === "turn.completed" && !paused))
+          ) {
+            reached = true;
+            void pollRemarks();
+          }
+        }
         if (silent) said = [];
         if (event.type === "working") {
           progress.observe(event);
@@ -296,6 +346,7 @@ export async function execute(
             requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
             nativeId = event.nativeSessionId;
             await checkpoint();
+            void pollRemarks();
             if (restored) {
               report("resumed");
               restored = undefined;
@@ -339,9 +390,12 @@ export async function execute(
             observed.end = event;
             break;
         }
+        if (observed.end) ended = true;
+        else tryYield();
         yield event;
       }
     } finally {
+      ended = true;
       delete resources.program;
     }
   }
@@ -376,10 +430,28 @@ export async function execute(
       requireHost(!gate.ok && gate.error.kind === "incomplete", "output_withheld");
       throw stalled;
     }
-    if (end?.type === "error") throw new RuntimeLoss(end.errorClass, end.detail);
+    if (end?.type === "error") {
+      if (yieldedForRemark)
+        reportWork(
+          host,
+          "remark_pause_failed",
+          "The writer could not pause cleanly, so check the run before retrying the pending remark.",
+        );
+      throw new RuntimeLoss(end.errorClass, end.detail);
+    }
     requireHost(gate.ok && end, "output_withheld");
-    return { end, quota, said, lastMessage: said.map(({ text }) => text).join("") };
+    requireHost(!yieldedForRemark || whole, "output_withheld");
+    if (checkRemarks && end.type === "turn.completed" && whole) {
+      await checking;
+      await pollRemarks(true);
+      // The program may have reached its natural end while the remark was being recorded.
+      yieldedForRemark ||= pending && !!sessions && !!nativeId;
+      if (yieldedForRemark) await checkpoint(undefined, true);
+    }
+    return { end, quota, said, lastMessage: said.map(({ text }) => text).join(""), yieldedForRemark };
   } finally {
+    ended = true;
+    if (remarkTimer) clearInterval(remarkTimer);
     live.stop();
     observation?.interrupt();
     progress.end("failed");

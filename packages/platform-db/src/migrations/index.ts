@@ -24,6 +24,7 @@ import { quota } from "./quota.ts";
 import { relay } from "./relay.ts";
 import { releases } from "./releases.ts";
 import { remarkHandover } from "./remark-handover.ts";
+import { remarkReach } from "./remark-reach.ts";
 import { remarks } from "./remarks.ts";
 import { reproductions } from "./reproductions.ts";
 import { research } from "./research.ts";
@@ -99,4 +100,5 @@ export const migrations: readonly Expansion[] = [
   ticketChat,
   remarkHandover,
   takeoverResolution,
+  remarkReach,
 ];
