@@ -3,9 +3,9 @@
   "compat": "compat/v1/openapi.compat.v1.json",
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
-    "http/v1/openapi.public.v1.json": "sha256:90a4e69da985c28cc142cd2d5f03e28f296287fbfe2e1373a86443203488be0a",
+    "http/v1/openapi.public.v1.json": "sha256:93bc926103089d0368e951d28ee6508c9065b554c46b68e936961267db5e9c7e",
     "http/v1/openapi.instance.v1.json": "sha256:0b5e20a8c0a3b26e0e49a4cf7ef0384670a53ca076f6b88835d0da45a8b0031a",
-    "compat/v1/openapi.compat.v1.json": "sha256:63e82ab9d0062ff22a00793e496d6545644c4faa6f7619057b4550fb1992b6c8"
+    "compat/v1/openapi.compat.v1.json": "sha256:513cf917b04783d450bd29eb6dd3917dd86e0cc5a4a209e691c71c11e96fe09b"
   },
   "families": {
     "attach/v1": {
@@ -22767,6 +22767,132 @@
               }
             }
           }
+        },
+        "urn:factory:usage:ItemRunHistory:1": {
+          "name": "ItemRunHistory",
+          "digest": "sha256:d93dc55be1a1b68d44635fbf8dd27cb9d1ba66e2846553e2450a471277bc196f",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:usage:ItemRunHistory:1",
+            "title": "ItemRunHistory",
+            "description": "Runs and conversation decisions across every start of the requested item’s ticket in time order, or just that item when unlinked.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["projectId", "itemId", "priceListDate", "starts", "total", "runs"],
+            "properties": {
+              "projectId": { "$ref": "urn:factory:common:ProjectId:1" },
+              "itemId": { "$ref": "urn:factory:common:ItemId:1" },
+              "priceListDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+              "starts": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "total": { "$ref": "urn:factory:usage:SpendSubtotal:1" },
+              "runs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "runId",
+                    "tryNumber",
+                    "part",
+                    "purpose",
+                    "result",
+                    "program",
+                    "model",
+                    "startedAt",
+                    "endedAt",
+                    "state",
+                    "reason",
+                    "conversation",
+                    "newInputTokens",
+                    "cachedInputTokens",
+                    "outputTokens",
+                    "pricedUsd",
+                    "atMost",
+                    "countsComplete",
+                    "unpriced"
+                  ],
+                  "properties": {
+                    "runId": { "$ref": "urn:factory:common:RunId:1" },
+                    "tryNumber": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+                    "purpose": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "result": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "part": { "enum": ["wrote", "reviewed", "planned", "helped", null] },
+                    "program": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                    "model": {
+                      "description": "The latest stored launch model. Each attempt is priced with its own model.",
+                      "type": ["string", "null"]
+                    },
+                    "startedAt": {
+                      "type": ["string", "null"],
+                      "format": "date-time",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                    },
+                    "endedAt": {
+                      "type": ["string", "null"],
+                      "format": "date-time",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                    },
+                    "state": { "$ref": "urn:factory:common:Id:1" },
+                    "reason": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                    "conversation": { "$ref": "urn:factory:usage:RunConversation:1" },
+                    "newInputTokens": {
+                      "description": "Reported fresh input including cache writes. Null when counts are missing and none were reported.",
+                      "type": ["string", "null"],
+                      "pattern": "^[0-9]+$"
+                    },
+                    "cachedInputTokens": { "type": ["string", "null"], "pattern": "^[0-9]+$" },
+                    "outputTokens": { "type": ["string", "null"], "pattern": "^[0-9]+$" },
+                    "pricedUsd": {
+                      "description": "List price of priced reports rounded to cents. Zero for a run with no model usage.",
+                      "type": ["string", "null"],
+                      "pattern": "^[0-9]+\\.[0-9]{2}$"
+                    },
+                    "atMost": { "type": "boolean" },
+                    "countsComplete": {
+                      "description": "Every attempt that could have called the model so far has usable counts.",
+                      "type": "boolean"
+                    },
+                    "unpriced": {
+                      "description": "Counts are complete and at least one reported attempt has no list price.",
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "urn:factory:usage:RunConversation:1": {
+          "name": "RunConversation",
+          "digest": "sha256:9cb02d16a4e288b4be66b3f37d42b298c75317a831ed8114f58466ff72794d84",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:usage:RunConversation:1",
+            "title": "RunConversation",
+            "description": "How an opened conversation began. Started is a fresh start, resumed codes continue an existing conversation, and other codes give the reason for replacement. Null means no decision was recorded.",
+            "enum": [
+              null,
+              "started",
+              "live_resumed",
+              "resumed",
+              "round_resumed",
+              "quota",
+              "too_long",
+              "refused",
+              "work_unread",
+              "objective_changed",
+              "permissions_changed",
+              "account_changed",
+              "tools_changed",
+              "program_changed",
+              "setup_changed",
+              "binding_changed",
+              "workspace_missing",
+              "unsupported",
+              "missing",
+              "stalled"
+            ]
+          }
         }
       },
       "declarations": {
@@ -23257,7 +23383,95 @@
               ]
             }
           }
-        ]
+        ],
+        "urn:factory:usage:ItemRunHistory:1": [
+          {
+            "name": "by-run",
+            "value": {
+              "projectId": "proj-1",
+              "itemId": "item-1",
+              "priceListDate": "2026-01-01",
+              "starts": 2,
+              "total": {
+                "tokens": "10",
+                "pricedUsd": "0.01",
+                "atMost": false,
+                "reports": 1,
+                "unpricedAttempts": 0,
+                "receiptDatedReports": 0,
+                "pendingAttempts": 0,
+                "missingAttempts": 1,
+                "legacyTurnsWithoutReports": 0
+              },
+              "runs": [
+                {
+                  "runId": "run-1",
+                  "tryNumber": 1,
+                  "part": "wrote",
+                  "purpose": "first version",
+                  "result": "change ready",
+                  "program": "example",
+                  "model": "writer-model",
+                  "startedAt": "2026-01-01T10:00:00.000Z",
+                  "endedAt": "2026-01-01T10:01:00.000Z",
+                  "state": "completed",
+                  "reason": null,
+                  "newInputTokens": "5",
+                  "cachedInputTokens": "3",
+                  "outputTokens": "2",
+                  "pricedUsd": "0.01",
+                  "atMost": false,
+                  "countsComplete": true,
+                  "unpriced": false,
+                  "conversation": "round_resumed"
+                },
+                {
+                  "runId": "run-2",
+                  "tryNumber": 1,
+                  "part": "reviewed",
+                  "purpose": "first review",
+                  "result": "recovery failed",
+                  "program": "example",
+                  "model": "review-model",
+                  "startedAt": "2026-01-01T10:02:00.000Z",
+                  "endedAt": "2026-01-01T10:03:00.000Z",
+                  "state": "failed",
+                  "reason": "recovery_exhausted",
+                  "newInputTokens": null,
+                  "cachedInputTokens": null,
+                  "outputTokens": null,
+                  "pricedUsd": null,
+                  "atMost": false,
+                  "countsComplete": false,
+                  "unpriced": false,
+                  "conversation": "refused"
+                },
+                {
+                  "runId": "run-3",
+                  "tryNumber": 2,
+                  "part": "wrote",
+                  "purpose": "after a restart",
+                  "result": "never started",
+                  "program": "example",
+                  "model": "writer-model",
+                  "startedAt": "2026-01-01T10:05:00.000Z",
+                  "endedAt": "2026-01-01T10:05:03.000Z",
+                  "state": "failed",
+                  "reason": "provision_failed",
+                  "newInputTokens": "0",
+                  "cachedInputTokens": "0",
+                  "outputTokens": "0",
+                  "pricedUsd": "0.00",
+                  "atMost": false,
+                  "countsComplete": true,
+                  "unpriced": false,
+                  "conversation": null
+                }
+              ]
+            }
+          }
+        ],
+        "urn:factory:usage:RunConversation:1": [{ "name": "resumed", "value": "round_resumed" }]
       }
     },
     "work/v1": {

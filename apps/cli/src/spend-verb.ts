@@ -52,7 +52,11 @@ export function spendVerb(commands: ReturnType<typeof createCommands>): Verb {
         return { status: "usage", message: `use ${PROGRAM} spend [<item> | --month YYYY-MM]` };
       return commands.read(project, [], async ({ client, operations }, call) => {
         if (item !== undefined) {
-          const data = await client.getItemRunSpend(item, call);
+          const data = await client.getItemRunHistory(item, call).catch(async (error: unknown) => {
+            if (!(error instanceof ApiError) || error.problem.code !== "access_denied") throw error;
+            const report = await client.getItemRunSpend(item, call);
+            return { ...report, runs: report.runs.map((run) => ({ ...run, conversation: null })) };
+          });
           if (operations.includes("GetTicketChat")) {
             const chat = await client.getTicketChat(item, call).catch((error: unknown) => {
               if (error instanceof ApiError && error.problem.code === "access_denied") return;

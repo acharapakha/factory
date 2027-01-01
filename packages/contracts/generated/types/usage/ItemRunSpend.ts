@@ -2,7 +2,6 @@ import type { Id } from "../common/Id.ts";
 import type { ItemId } from "../common/ItemId.ts";
 import type { ProjectId } from "../common/ProjectId.ts";
 import type { RunId } from "../common/RunId.ts";
-import type { RunConversation } from "../usage/RunConversation.ts";
 import type { SpendSubtotal } from "../usage/SpendSubtotal.ts";
 
 /**
@@ -29,7 +28,6 @@ export interface ItemRunSpend {
     endedAt: string | null;
     state: Id;
     reason: string | null;
-    conversation?: RunConversation;
     /**
      * Reported fresh input including cache writes. Null when counts are missing and none were reported.
      */

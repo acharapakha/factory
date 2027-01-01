@@ -41,7 +41,7 @@ function subtotal(value: Report["total"]): string {
   return parts.join(", ");
 }
 
-type RunReport = Awaited<ReturnType<Client["getItemRunSpend"]>>;
+type RunReport = Awaited<ReturnType<Client["getItemRunHistory"]>>;
 type Run = RunReport["runs"][number];
 
 function elapsed({ startedAt, endedAt }: Run): string {

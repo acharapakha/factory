@@ -300,6 +300,7 @@ describe("sdk", () => {
       "getInboxEntry",
       "getInstanceEffectiveSettings",
       "getInstanceSettingsChallenge",
+      "getItemRunHistory",
       "getItemRunSpend",
       "getLeaseQueuePosition",
       "getMachineCommand",

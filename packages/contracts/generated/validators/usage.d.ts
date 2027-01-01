@@ -1,4 +1,5 @@
 import type { ErrorObject } from "ajv";
+import type { ItemRunHistory } from "../types/usage/ItemRunHistory.ts";
 import type { ItemRunSpend } from "../types/usage/ItemRunSpend.ts";
 import type { MeasurementQuality } from "../types/usage/MeasurementQuality.ts";
 import type { ObservationDisposition } from "../types/usage/ObservationDisposition.ts";
@@ -23,6 +24,7 @@ interface Validator<T> {
   errors?: ErrorObject[] | null;
 }
 
+export declare const validateItemRunHistory: Validator<ItemRunHistory>;
 export declare const validateItemRunSpend: Validator<ItemRunSpend>;
 export declare const validateMeasurementQuality: Validator<MeasurementQuality>;
 export declare const validateObservationDisposition: Validator<ObservationDisposition>;

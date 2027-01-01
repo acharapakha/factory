@@ -86,9 +86,27 @@ describe("spend an item", () => {
       "/versions": versions,
       "/v1/capabilities": { versions, authorizedChoices: [projectId], operations: [] },
       [`${project}/capabilities`]: { projectId, name: "one", versions, operations: ["GetProjectSpend"], channels: [] },
-      [`${project}/work/${itemId}/run-spend`]: report,
+      [`${project}/work/${itemId}/run-history`]: report,
+      [`${project}/work/${itemId}/run-spend`]: {
+        ...report,
+        runs: report.runs.map(({ conversation: _conversation, ...run }) => run),
+      },
     };
+    let historyAvailable = true;
     const baseUrl = api((request, response) => {
+      if (!historyAvailable && request.url === `${project}/work/${itemId}/run-history`) {
+        response.writeHead(404, { "content-type": "application/problem+json" }).end(
+          JSON.stringify({
+            type: "urn:factory:problem:access_denied",
+            title: "Refused",
+            status: 404,
+            code: "access_denied",
+            retryable: false,
+            correlationId: "corr-1",
+          }),
+        );
+        return;
+      }
       const body = pages[request.url];
       if (!body) expect.unreachable(request.url);
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -111,6 +129,13 @@ describe("spend an item", () => {
     expect(stdout).not.toContain("unpriced");
     const json = await cli(env, ["spend", itemId, "--json"]);
     expect(JSON.parse(json.stdout)).toEqual(report);
+    historyAvailable = false;
+    const legacy = await cli(env, ["spend", itemId, "--json"]);
+    expect(legacy.status, legacy.stderr).toBe(0);
+    expect(JSON.parse(legacy.stdout)).toEqual({
+      ...report,
+      runs: report.runs.map((run) => ({ ...run, conversation: null })),
+    });
     expect((await cli(env, ["spend", itemId, "--month", "2026-01"])).status).toBe(2);
   });
 });

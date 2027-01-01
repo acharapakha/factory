@@ -559,6 +559,7 @@ export type { StagedQuestion } from "./types/tools/StagedQuestion.ts";
 export type { StagedReportReceipt } from "./types/tools/StagedReportReceipt.ts";
 export type { ToolCatalogueEntry } from "./types/tools/ToolCatalogueEntry.ts";
 export type { UsageGetInput } from "./types/tools/UsageGetInput.ts";
+export type { ItemRunHistory } from "./types/usage/ItemRunHistory.ts";
 export type { ItemRunSpend } from "./types/usage/ItemRunSpend.ts";
 export type { MeasurementQuality } from "./types/usage/MeasurementQuality.ts";
 export type { ObservationDisposition } from "./types/usage/ObservationDisposition.ts";
@@ -1235,6 +1236,7 @@ export {
   validateUsageGetInput,
 } from "./validators/tools.js";
 export {
+  validateItemRunHistory,
   validateItemRunSpend,
   validateMeasurementQuality,
   validateObservationDisposition,

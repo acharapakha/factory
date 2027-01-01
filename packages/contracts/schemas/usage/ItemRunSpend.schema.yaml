@@ -52,7 +52,6 @@ properties:
         endedAt: { type: [string, "null"], format: date-time, pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$' }
         state: { $ref: "urn:factory:common:Id:1" }
         reason: { type: [string, "null"], pattern: "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
-        conversation: { $ref: "urn:factory:usage:RunConversation:1" }
         newInputTokens:
           description: Reported fresh input including cache writes. Null when counts are missing and none were reported.
           type: [string, "null"]
