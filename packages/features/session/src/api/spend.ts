@@ -1,6 +1,6 @@
 import type {
   ItemId,
-  ItemRunSpend,
+  ItemRunHistory,
   ProjectSpend,
   ReviewAnswer,
   RunId,
@@ -157,7 +157,7 @@ export async function itemRunSpend(
   context: ProjectContext,
   itemId: ItemId,
   { models, checkedOn }: Prices,
-): Promise<ItemRunSpend | undefined> {
+): Promise<ItemRunHistory | undefined> {
   if (!readsAsOwner(context)) return undefined;
   return readTogether(context, async (read) => {
     const rows = await read.itemRunSpendRows(itemId);
@@ -208,6 +208,7 @@ export async function itemRunSpend(
           endedAt,
           state,
           reason,
+          conversation: run.conversation,
           tryNumber: history.tryNumber,
           purpose: purpose(run, history),
           result: result(run, verdict, parts.length === 0),

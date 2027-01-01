@@ -9238,6 +9238,55 @@ describe("platform-db", () => {
     expect(await other.asOwner("select * from public.turn_meter")).toStrictEqual([]);
   });
 
+  it("reads conversation decisions for ended runs after reopening the project", async () => {
+    const project = await openProject();
+    const continued = await startRun(project, "continued");
+    const replacement = await startRun(project, "replacement", { item: "continued" });
+    const earlier = await startRun(project, "earlier", { item: "continued" });
+
+    await session.recordRunConversation(project.context, continued, "round_resumed");
+    await session.recordRunConversation(project.context, continued, "live_resumed");
+    await session.recordRunConversation(project.context, replacement, "refused");
+    await expect(
+      session.recordRunConversation(
+        project.context,
+        { ...replacement, fence: { ...replacement.fence, attemptId: earlier.fence.attemptId } },
+        "missing",
+      ),
+    ).rejects.toMatchObject(code("attempt_superseded"));
+
+    for (const [run, decision] of [
+      [continued, "live_resumed"],
+      [replacement, "resumed"],
+    ] as const) {
+      const { logicalTurn, fence, assignmentId } = run;
+      await session.abandonTurn(project.context, { logicalTurn, fence, event: "fresh_rehydration" }, runRules);
+      const next = await session.reserveTurn(
+        project.context,
+        { projectId: project.projectId, assignmentId, fence, requestId: `after-${fence.runId}` },
+        runRules,
+      );
+      expect(next.logicalTurnSeq - logicalTurn.logicalTurnSeq).toBe(1);
+      await session.recordRunConversation(project.context, { logicalTurn: next, fence }, decision);
+    }
+
+    await project.asOwner(
+      "update public.run_fences set run_state=jsonb_build_object('tag','completed','runId',run_id),terminal=true where project_id=$1",
+      [project.projectId],
+    );
+    const db = openRepositories({ ...project.options, ready: { open: true } });
+    deferLiveCleanup(() => db.close());
+    const client = await openOwner({ ...project, db });
+    const result = await session.readTogether(client.context, (read) => read.itemRunSpendRows(continued.itemId));
+    expect(new Map(result?.runs.map(({ runId, state, conversation }) => [runId, [state, conversation]]))).toEqual(
+      new Map([
+        [continued.runId, ["completed", "round_resumed"]],
+        [replacement.runId, ["completed", "refused"]],
+        [earlier.runId, ["completed", null]],
+      ]),
+    );
+  });
+
   // A failure writing detail must leave the entire report open for retry, including its original totals.
   it("a failed usage detail insert rolls back the counts and concurrent retries keep one report", async () => {
     const project = await openProject();

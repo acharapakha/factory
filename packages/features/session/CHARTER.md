@@ -9,6 +9,7 @@ tables:
   owns:
     [
       attempts,
+      run_conversations,
       run_fences,
       runs,
       turns,
@@ -379,6 +380,8 @@ The API reads starts and attempts in one snapshot and returns the usage domain's
 It prices each attempt with its own model and gives the same subtotal as the ticket or unlinked start in project spend.
 It describes each run from the stored launch, try and run order, verified review answers and run state.
 A purpose or result without evidence reads `not recorded`.
+The run includes its recorded conversation decision, or null when unknown.
+It prefers a takeover, then a continuation from the previous round, then the latest start or resume.
 Runs with no possible model call have zero usage, and runs with missing counts say so even when some reports were priced.
 
 ### Retro suggestions
@@ -594,6 +597,8 @@ The read-only researcher can also return a triage finding or a single test for t
   A refusal before a session opens is handled in the same activity, after the old program has closed and its tool calls have ended.
   If the refused program's output could not be read in full, or one of its tool calls could not be searched, a writer's turn ends instead, and its files are not continued.
   The runner log and live work status say which choice was made and why.
+  When a conversation opens, the host sends the fixed decision code to control for the run history.
+  The objectives of continued rounds repeat the current review finding even when its wording is unchanged.
 - Supply private output sinks, the list of rotated secrets and a scanner.
   `facts` returns trusted failures, staged requests and outstanding waits.
   A normal end without a wait is a result.

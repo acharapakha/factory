@@ -215,6 +215,25 @@ export const heldTurn = declare<[string, number, number], boolean>(
  and lineage @> jsonb_build_array(jsonb_build_object('generation',$2::bigint))`,
   () => true,
 );
+// An extra invocation in the same live conversation keeps the original decision for the turn.
+export const saveRunConversation = declare<
+  [string, string, string, number, number, string, NonNullable<C.RunConversation>],
+  boolean
+>(
+  "callback",
+  `with held as (
+    select project_id,run_id,assignment_id,logical_turn_seq from public.turns
+    where project_id=$1 and run_id=$2 and assignment_id=$3 and logical_turn_seq=$4
+      and lineage @> jsonb_build_array(jsonb_build_object('generation',$5::bigint,'attemptId',$6::text))
+  ), saved as (
+    insert into public.run_conversations(project_id,run_id,assignment_id,logical_turn_seq,generation,attempt_id,decision)
+    select project_id,run_id,assignment_id,logical_turn_seq,$5,$6,$7 from held
+    on conflict (project_id,run_id,logical_turn_seq,generation) do update set decision=excluded.decision
+    where excluded.decision <> 'live_resumed'
+  ) select 1 from held`,
+  () => true,
+);
+
 /** The first numbers of an attempt at a turn stay. */
 export const saveUsage = declare<[string, string, number, number, number, number, number, number | null], void>(
   "callback",

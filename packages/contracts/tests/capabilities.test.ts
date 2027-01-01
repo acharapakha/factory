@@ -78,7 +78,7 @@ function assertPublishedOperations() {
     [
       "ProjectCapabilities",
       "ProjectOperationId_v1",
-      project.filter((id) => id !== "GetItemRunSpend" && id !== "GetRunActions"),
+      project.filter((id) => id !== "GetItemRunSpend" && id !== "GetItemRunHistory" && id !== "GetRunActions"),
     ],
     ["Capabilities", "NonProjectOperationId_v1", instance.filter((id) => id !== "OpenRunFolder")],
   ] as const) {

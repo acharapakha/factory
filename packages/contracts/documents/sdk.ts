@@ -172,7 +172,12 @@ import {
   validateResourceRegisterInput,
   validateResourceRetireInput,
 } from "../generated/validators/tools.js";
-import { validateItemRunSpend, validateProjectSpend, validateSpendRollup } from "../generated/validators/usage.js";
+import {
+  validateItemRunHistory,
+  validateItemRunSpend,
+  validateProjectSpend,
+  validateSpendRollup,
+} from "../generated/validators/usage.js";
 import {
   validateAnswerSuggestion,
   validateCancelWork,
@@ -712,6 +717,18 @@ export function createClient(options: ClientOptions) {
         (result) => result.itemId === id,
         undefined,
         { operation: "GetItemRunSpend", schemaId: "urn:factory:usage:ItemRunSpend:1" },
+      );
+    },
+    async getItemRunHistory(id: string, call?: CallOptions) {
+      return request(
+        `/v1/projects/${segment(projectId)}/work/${segment(id)}/run-history`,
+        "GET",
+        200,
+        validateItemRunHistory,
+        call,
+        (result) => result.itemId === id,
+        undefined,
+        { operation: "GetItemRunHistory", schemaId: "urn:factory:usage:ItemRunHistory:1" },
       );
     },
     async getInbox(filters: InboxInput = {}, call?: CallOptions) {

@@ -3367,6 +3367,12 @@
       "major": 1,
       "digest": "sha256:7b479e92d5edc6358954d485f63a502356235101480565574d4af2e8fb10e9a6"
     },
+    "urn:factory:usage:ItemRunHistory:1": {
+      "family": "usage",
+      "name": "ItemRunHistory",
+      "major": 1,
+      "digest": "sha256:10f199e85673da7b5ee8096498b9283f872e517f012b45b2392fa0e6aff4a471"
+    },
     "urn:factory:usage:ItemRunSpend:1": {
       "family": "usage",
       "name": "ItemRunSpend",
@@ -3420,6 +3426,12 @@
       "name": "QuotaWindow",
       "major": 1,
       "digest": "sha256:d2c62465f27ead1b6fc23129762a7bf26b8a5855698e6c0c9274f962f0036a60"
+    },
+    "urn:factory:usage:RunConversation:1": {
+      "family": "usage",
+      "name": "RunConversation",
+      "major": 1,
+      "digest": "sha256:ea5a2bf78f1a0f11baad09019f0c672f72fc112e6f773b7a60fdf2e9cb009058"
     },
     "urn:factory:usage:SpendMonth:1": {
       "family": "usage",
@@ -7787,6 +7799,26 @@
       "status": 200,
       "outputSchemaId": "urn:factory:settings:InstanceSettingsChallenge:1",
       "outputDigest": "sha256:452051050b0c5635a94512c0d35ed8e47a88dbb87b800b8083c506658e5fdf46"
+    },
+    {
+      "operationId": "GetItemRunHistory",
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/work/{id}/run-history",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "outputSchemaId": "urn:factory:usage:ItemRunHistory:1",
+      "outputDigest": "sha256:10f199e85673da7b5ee8096498b9283f872e517f012b45b2392fa0e6aff4a471"
     },
     {
       "operationId": "GetItemRunSpend",

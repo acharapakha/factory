@@ -62,6 +62,10 @@ const spendOf = (context: ProjectContext, itemId: SpendRollup["rootItemId"]): Pr
 
 /** Only the project's owner and their chats see what its work uses. A member and a stranger get the same refusal. */
 export function spendBindings(db: Repositories): readonly Binding[] {
+  const runHistory = (async (caller, _input, { projectId, id }) => {
+    const context = await openForOwnerOrChat(db, caller, projectId);
+    if (context && validateItemId(id)) return itemRunSpend(context, id, runPrices);
+  }) satisfies Binding[1];
   return [
     [
       "GetProjectSpend",
@@ -72,11 +76,12 @@ export function spendBindings(db: Repositories): readonly Binding[] {
     ],
     [
       "GetItemRunSpend",
-      async (caller, _input, { projectId, id }) => {
-        const context = await openForOwnerOrChat(db, caller, projectId);
-        if (context && validateItemId(id)) return itemRunSpend(context, id, runPrices);
+      async (caller, input, target) => {
+        const report = await runHistory(caller, input, target);
+        if (report) return { ...report, runs: report.runs.map(({ conversation: _conversation, ...run }) => run) };
       },
     ],
+    ["GetItemRunHistory", runHistory],
     [
       "GetSpend",
       async (caller, input, { projectId, id }) => {

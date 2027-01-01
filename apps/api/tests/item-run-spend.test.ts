@@ -24,6 +24,7 @@ function run(run_id: string, part: string | null, selected = model) {
     model: part ? selected : null,
     state: part ? "completed" : "failed",
     reason: part ? null : "provision_failed",
+    conversation: null,
     started_at: at,
     ended_at: part ? at : null,
   };
@@ -95,8 +96,8 @@ describe("item run spend", () => {
     project.spendRuns.push(
       run("run-1", "wrote"),
       run("run-2", "reviewed"),
-      run("repair", "wrote"),
-      run("again", "reviewed"),
+      { ...run("repair", "wrote"), conversation: "round_resumed" },
+      { ...run("again", "reviewed"), conversation: "refused" },
       run("run-3", "helped", "unknown-model"),
       { ...run("run-4", "planned"), task: "brief", state: "stopped", ended_at: null },
       run("run-5", null),
@@ -135,12 +136,18 @@ describe("item run spend", () => {
       spendBindings({ ...database, ...chatReach(database, async () => owner.actor) }),
     );
     const client = (who: string) => createClient({ baseUrl, projectId, token: `token-${who}` });
-    const report = await client("owner").getItemRunSpend(item);
+    const report = await client("owner").getItemRunHistory(item);
+    const legacy = await client("owner").getItemRunSpend(item);
+    expect(legacy.runs).toEqual(report.runs.map(({ conversation: _conversation, ...run }) => run));
     const costs = await client("owner").getProjectSpend();
     expect(report.starts).toBe(2);
+    expect(report.runs.filter(({ conversation }) => conversation !== null)).toMatchObject([
+      { runId: "repair", conversation: "round_resumed" },
+      { runId: "again", conversation: "refused" },
+    ]);
     expect(costs.tickets[0]?.total).toEqual(report.total);
-    expect((await client("owner").getItemRunSpend("restart")).runs).toEqual(report.runs);
-    const old = await client("owner").getItemRunSpend("unlinked");
+    expect((await client("owner").getItemRunHistory("restart")).runs).toEqual(report.runs);
+    const old = await client("owner").getItemRunHistory("unlinked");
     expect(costs.unlinked[0]?.total).toEqual(old.total);
     expect(old.runs).toMatchObject([
       { tryNumber: null, result: "not recorded", startedAt: null, countsComplete: false },
@@ -205,9 +212,11 @@ describe("item run spend", () => {
       { runId: "adopted", result: "change ready" },
       { runId: "retry", tryNumber: 2, purpose: "after a restart" },
     ]);
-    expect(await client("chat").getItemRunSpend(item)).toEqual(report);
-    await expect(client("member").getItemRunSpend(item)).rejects.toMatchObject({ problem: { code: "access_denied" } });
-    await expect(client("owner").getItemRunSpend("item-other")).rejects.toMatchObject({
+    expect(await client("chat").getItemRunHistory(item)).toEqual(report);
+    await expect(client("member").getItemRunHistory(item)).rejects.toMatchObject({
+      problem: { code: "access_denied" },
+    });
+    await expect(client("owner").getItemRunHistory("item-other")).rejects.toMatchObject({
       problem: { code: "access_denied" },
     });
   });

@@ -465,6 +465,17 @@ operations:
     status: 200
     outputSchemaId: urn:factory:usage:ItemRunSpend:1
 
+  - operationId: GetItemRunHistory
+    method: GET
+    path: /v1/projects/{projectId}/work/{id}/run-history
+    actors: [owner]
+    scope: project
+    idempotency: R
+    problems:
+      [unauthenticated, invalid_request, access_denied, unsupported_version, client_too_old, POLICY_STORE_UNAVAILABLE]
+    status: 200
+    outputSchemaId: urn:factory:usage:ItemRunHistory:1
+
   - operationId: GetInbox
     method: GET
     path: /v1/projects/{projectId}/inbox

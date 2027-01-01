@@ -206,7 +206,8 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
 - `GetProjectSpend` gives the owner in person the project's estimated USD spend by UTC month, ticket and start. Each priced subtotal says when to show “at most”. Missing, pending and unpriced attempts are counted separately. Without priced reports the amount is null.
 - `GetItemRunSpend` uses the same access rule as `GetProjectSpend` and lists the runs of every start of the requested item’s ticket in time order.
   For an item without a ticket it lists only that item’s runs.
-  The caller requests it directly, since the published project capabilities keep their existing values.
+  `GetItemRunHistory` gives the same report with each run’s recorded conversation decision.
+  Callers request them directly.
 - `GetResearchResult` applies the same checks to briefs and reports. It gives the report of any item whose last stage is `investigate`, whatever its work type, and a brief only for `research`. Only an unanswered brief on a running visit offers a revision. `SubmitDirection` accepts one verified owner choice or decline for that revision, visit and digest.
 - With `FACTORY_DATA_ROOT`, the verified owner of both the installation and the project can call `GetRunActions` and `OpenRunFolder` directly over loopback.
   Neither operation changes the published capability lists.

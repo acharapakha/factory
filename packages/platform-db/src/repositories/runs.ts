@@ -429,6 +429,41 @@ export async function readRunItem(ctx: ProjectContext, runId: C.RunId) {
   if (!C.validateRunId(runId)) invalid("run");
   return repository(ctx).run(async (tx) => (await tx.query(sql.itemOfRun, runId))[0]);
 }
+/** Records the host's decision only for an attempt that held this turn. */
+export async function recordRunConversation(
+  ctx: ProjectContext,
+  { logicalTurn, fence }: C.BatchRequest,
+  decision: NonNullable<C.RunConversation>,
+) {
+  if (
+    !C.validateLogicalTurn(logicalTurn) ||
+    !C.validateFence(fence) ||
+    !C.validateRunConversation(decision) ||
+    decision === null
+  )
+    invalid("conversation decision");
+  if (logicalTurn.projectId !== ctx.projectId) superseded();
+  await repository(ctx).run(async (tx) => {
+    const { projectId, assignmentId, logicalTurnSeq } = logicalTurn;
+    const { runId, generation, attemptId } = fence;
+    if (
+      !(
+        await tx.query(
+          sql.saveRunConversation,
+          projectId,
+          runId,
+          assignmentId,
+          logicalTurnSeq,
+          generation,
+          attemptId,
+          decision,
+        )
+      )[0]
+    )
+      superseded();
+  });
+}
+
 /** Stores what one attempt at a turn used. A repeat keeps the first numbers. An attempt that never held the turn is refused. */
 export async function recordTurnUsage(ctx: ProjectContext, usage: sql.TurnUsage): Promise<void> {
   const { runId, generation, turn, newInputTokens, cachedInputTokens, outputTokens, cacheWriteTokens } = usage;

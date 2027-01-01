@@ -491,6 +491,14 @@ export const operations = [
     input: null,
   },
   {
+    operationId: "GetItemRunHistory",
+    method: "GET",
+    path: "/v1/projects/{projectId}/work/{id}/run-history",
+    scope: "project",
+    status: 200,
+    input: null,
+  },
+  {
     operationId: "GetItemRunSpend",
     method: "GET",
     path: "/v1/projects/{projectId}/work/{id}/run-spend",

@@ -170,6 +170,7 @@ export async function execute(
   let resuming = !!(restored || known);
   let possiblySeen = request.possiblySeen || !!restart;
   let note = "";
+  let replaced: Replacement | undefined;
   function report(decision: keyof typeof CONVERSATION_REPORTS) {
     const line = CONVERSATION_REPORTS[decision];
     observation?.output({ state: "report", line, at: new Date().toISOString() });
@@ -190,6 +191,7 @@ export async function execute(
     await forgetConversation(host, receipt.runId);
     const files = restart?.directory ? `The earlier agent's files are in ${workspace}. ` : "";
     note = `${CONVERSATION_REPORTS[reason]}. ${files}Check any saved work and continue from there.`;
+    replaced = reason;
     report(reason);
   };
   if (replacementReason || (restart && !restored))
@@ -423,12 +425,21 @@ export async function execute(
           case "session.started": {
             requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
             nativeId = event.nativeSessionId;
+            const resumed = restored ? (previousInputs ? "round_resumed" : "resumed") : undefined;
+            const decision = replaced ?? resumed ?? (resuming ? "live_resumed" : "started");
             await checkpoint();
             void pollRemarks();
-            if (restored) {
-              report(previousInputs ? "round_resumed" : "resumed");
+            if (resumed) {
+              report(resumed);
               restored = undefined;
             }
+            await host.recordConversation?.({ execution: request, decision }).catch(() => {
+              reportWork(
+                host,
+                "conversation_record_failed",
+                "The conversation decision could not be saved. Check the control service.",
+              );
+            });
             break;
           }
           case "assistant.text":

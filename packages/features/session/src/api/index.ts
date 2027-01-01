@@ -21,6 +21,7 @@ import {
   readTurn,
   readTurnAllowance,
   readTurnOrigin,
+  recordRunConversation,
   recordTurnTiming,
   recordTurnUsage,
   StorageRefusal,
@@ -98,8 +99,8 @@ export interface HostStoreOptions {
 }
 
 /**
- * Answers the session host's questions from PostgreSQL. Each answer about a turn first checks that the attempt that
- * asks is still the live one. Observations can use their own pool, so a slow write cannot queue ahead of that check.
+ * Answers the session host's questions from PostgreSQL. Live answers first check the current attempt.
+ * Conversation and usage reports can arrive after their attempt ends. Observations can use a separate pool.
  */
 export function hostStore({
   db,
@@ -151,6 +152,10 @@ export function hostStore({
     async turn({ logicalTurn, fence, possiblySeen }) {
       const stored = await readPresentation(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });
       return { logicalTurn, fence, ...stored, possiblySeen: stored.possiblySeen || possiblySeen };
+    },
+    async recordConversation({ execution: { logicalTurn, fence }, decision }) {
+      await recordRunConversation(await scopeOf(logicalTurn.projectId), { logicalTurn, fence }, decision);
+      return true;
     },
     async committedRound({ execution: { logicalTurn, fence }, sequence, checkpointId }) {
       if (sequence >= logicalTurn.logicalTurnSeq) return false;

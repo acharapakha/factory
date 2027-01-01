@@ -9466,6 +9466,103 @@
           "login_unavailable"
         ]
       }
+    },
+    "/v1/projects/{projectId}/work/{id}/run-history": {
+      "get": {
+        "operationId": "GetItemRunHistory",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ItemRunHistory_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ]
+      }
     }
   },
   "security": [{ "bearer": [] }],
@@ -12607,6 +12704,94 @@
           "updatedAt": { "$ref": "#/components/schemas/Instant_v1" }
         }
       },
+      "ItemRunHistory_v1": {
+        "title": "ItemRunHistory",
+        "description": "Runs and conversation decisions across every start of the requested item’s ticket in time order, or just that item when unlinked.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "itemId", "priceListDate", "starts", "total", "runs"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "priceListDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "starts": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "total": { "$ref": "#/components/schemas/SpendSubtotal_v1" },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "runId",
+                "tryNumber",
+                "part",
+                "purpose",
+                "result",
+                "program",
+                "model",
+                "startedAt",
+                "endedAt",
+                "state",
+                "reason",
+                "conversation",
+                "newInputTokens",
+                "cachedInputTokens",
+                "outputTokens",
+                "pricedUsd",
+                "atMost",
+                "countsComplete",
+                "unpriced"
+              ],
+              "properties": {
+                "runId": { "$ref": "#/components/schemas/RunId_v1" },
+                "tryNumber": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+                "purpose": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "result": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "part": { "enum": ["wrote", "reviewed", "planned", "helped", null] },
+                "program": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                "model": {
+                  "description": "The latest stored launch model. Each attempt is priced with its own model.",
+                  "type": ["string", "null"]
+                },
+                "startedAt": {
+                  "type": ["string", "null"],
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "endedAt": {
+                  "type": ["string", "null"],
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                },
+                "state": { "$ref": "#/components/schemas/Id_v1" },
+                "reason": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+                "conversation": { "$ref": "#/components/schemas/RunConversation_v1" },
+                "newInputTokens": {
+                  "description": "Reported fresh input including cache writes. Null when counts are missing and none were reported.",
+                  "type": ["string", "null"],
+                  "pattern": "^[0-9]+$"
+                },
+                "cachedInputTokens": { "type": ["string", "null"], "pattern": "^[0-9]+$" },
+                "outputTokens": { "type": ["string", "null"], "pattern": "^[0-9]+$" },
+                "pricedUsd": {
+                  "description": "List price of priced reports rounded to cents. Zero for a run with no model usage.",
+                  "type": ["string", "null"],
+                  "pattern": "^[0-9]+\\.[0-9]{2}$"
+                },
+                "atMost": { "type": "boolean" },
+                "countsComplete": {
+                  "description": "Every attempt that could have called the model so far has usable counts.",
+                  "type": "boolean"
+                },
+                "unpriced": {
+                  "description": "Counts are complete and at least one reported attempt has no list price.",
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      },
       "ItemRunSpend_v1": {
         "title": "ItemRunSpend",
         "description": "Runs across every start of the requested item’s ticket in time order, or just that item when unlinked.",
@@ -12735,6 +12920,32 @@
           },
           "unlinked": { "type": "array", "maxItems": 500, "items": { "$ref": "#/components/schemas/SpendStart_v1" } }
         }
+      },
+      "RunConversation_v1": {
+        "title": "RunConversation",
+        "description": "How an opened conversation began. Started is a fresh start, resumed codes continue an existing conversation, and other codes give the reason for replacement. Null means no decision was recorded.",
+        "enum": [
+          null,
+          "started",
+          "live_resumed",
+          "resumed",
+          "round_resumed",
+          "quota",
+          "too_long",
+          "refused",
+          "work_unread",
+          "objective_changed",
+          "permissions_changed",
+          "account_changed",
+          "tools_changed",
+          "program_changed",
+          "setup_changed",
+          "binding_changed",
+          "workspace_missing",
+          "unsupported",
+          "missing",
+          "stalled"
+        ]
       },
       "SpendMonth_v1": {
         "title": "SpendMonth",

@@ -46,6 +46,7 @@ export function capabilityBindings(
                 ({ scope, method, operationId }) =>
                   scope === "project" &&
                   operationId !== "GetItemRunSpend" &&
+                  operationId !== "GetItemRunHistory" &&
                   operationId !== "GetRunActions" &&
                   (!project.archived || method === "GET") &&
                   mayCall(caller, operationId),

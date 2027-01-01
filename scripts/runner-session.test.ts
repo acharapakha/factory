@@ -232,6 +232,7 @@ async function run(
     ended: async () => [],
     open: async () => false,
     used: async () => true,
+    recordConversation: async () => true,
     ...change,
   };
   const api = await serveHostQuestions(new Map([[projectId, questions]]), KEY);
@@ -516,9 +517,18 @@ describe("runner session", () => {
 
   // Why: the worker reads the change from the file store and the commit from the mirror, and nothing else tells it.
   it("a finished turn leaves its commit, its summary and its diff where the worker reads them", async () => {
-    const { calls, execution, files, host, list, projectId, reports } = await run("finished");
+    const conversations: unknown[] = [];
+    const { calls, execution, files, host, list, projectId, reports } = await run("finished", {
+      recordConversation: async (question) => {
+        conversations.push(question);
+        return true;
+      },
+    });
     const result = await calls["session.runTurn.v1"](execution);
     if (!(result.variant === "completed" && result.wipCommit)) expect.unreachable();
+    expect(conversations).toMatchObject([
+      { execution: { logicalTurn: execution.logicalTurn, fence: execution.fence }, decision: "started" },
+    ]);
     const { summaryDigest, handoffs } = JSON.parse(readFileSync(join(host, `${result.journalRef}.json`), "utf8"));
     expect(handoffs.questions).toMatchObject([{ result: "done", revision: result.wipCommit, handoff: shortHandoff }]);
     const summary = await files.get(projectId, summaryDigest);

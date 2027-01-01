@@ -69,6 +69,7 @@ export function liveAnswers(options: {
     turn: (execution: TurnExecution) => call("turn", execution, answers.turn),
     staged: (execution: TurnExecution) => call("staged", execution, answers.staged),
     committedRound: (question) => call("committedRound", question, answers.open),
+    recordConversation: (question) => call("recordConversation", question, answers.accepted),
     remarks: (question) => call("remarks", question, answers.open),
     handoffs: (question) => call("handoffs", question, answers.handoffs),
     keepQuestion: (question) => call("keepQuestion", question, answers.accepted),

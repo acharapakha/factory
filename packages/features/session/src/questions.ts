@@ -8,6 +8,7 @@ import {
   MAX_TURN_USAGE_COUNT,
   type ProjectId,
   type RequestIdentity,
+  type RunConversation,
   type RunId,
   type SessionProbeRequest,
   type TurnExecution,
@@ -21,6 +22,7 @@ import {
   validateJournalRequest,
   validateLabels,
   validateProjectId,
+  validateRunConversation,
   validateRunId,
   validateTurnExecution,
   validateTurnHandoffs,
@@ -164,6 +166,7 @@ export interface HostQuestions {
   /** What the named attempt was given to run, or `undefined` when it held the turn and was never given a batch. */
   original(request: JournalRequest): Promise<TurnOrigin | undefined>;
   committedRound?(question: { execution: TurnExecution; sequence: number; checkpointId: string }): Promise<boolean>;
+  recordConversation?(question: { execution: TurnExecution; decision: NonNullable<RunConversation> }): Promise<true>;
   policy(execution: TurnExecution): Promise<StoredPolicy>;
   /**
    * The execution that is stored for the live attempt's turn. The caller compares it with the one it got. Only
@@ -399,6 +402,17 @@ export function ask(
         ? question.reached === true && Object.keys(question).length === 2
         : Object.keys(question).length === 1)
       ? host.remarks?.({ execution: question.execution, ...("reached" in question && { reached: true }) })
+      : undefined;
+  if (name === "recordConversation")
+    return isObject(question) &&
+      Object.keys(question).length === 2 &&
+      "execution" in question &&
+      validateTurnExecution(question.execution) &&
+      matches(question.execution.logicalTurn.projectId) &&
+      "decision" in question &&
+      question.decision !== null &&
+      validateRunConversation(question.decision)
+      ? host.recordConversation?.({ execution: question.execution, decision: question.decision })
       : undefined;
   if (name === "committedRound")
     return isObject(question) &&
