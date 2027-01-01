@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:90a4e69da985c28cc142cd2d5f03e28f296287fbfe2e1373a86443203488be0a",
-    "http/v1/openapi.instance.v1.json": "sha256:8c6ae69e5984d36b85164de7e1f69a2e702bbae8849d53c9663b8ad613a90751",
-    "compat/v1/openapi.compat.v1.json": "sha256:88a39bdaa39f56032d89c592d91956e08a3a0f7c53c37618dca352d06e0c2bd2"
+    "http/v1/openapi.instance.v1.json": "sha256:24aa73312bcf622c9060147de262b19193e639955e1a7d3def6994e5ddfc573f",
+    "compat/v1/openapi.compat.v1.json": "sha256:4988f5df36a9fe11bc752e250f73df5fb38c210ae01c965bdf165b8a7c8f07ca"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:2087c46cecc27fa0ddcd45a8e8f6b712ddfee87a45d34b094917bcd4aade5781",
+          "digest": "sha256:0a55e9b42dceb913714035906a8666634c61362a669b58e1053e483df6481d30",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9465,7 +9465,8 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "environmentBuild": { "$ref": "urn:factory:projects:EnvironmentBuildStatus:1" }
                   }
                 }
               }
@@ -9607,6 +9608,32 @@
               "type": "string",
               "maxLength": 253,
               "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+            }
+          }
+        },
+        "urn:factory:projects:EnvironmentBuildStatus:1": {
+          "name": "EnvironmentBuildStatus",
+          "digest": "sha256:b80b375e78c1339c5d2f46bcd53653668c5d7b7bc2d2d103520bf129db4b53c6",
+          "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:factory:projects:EnvironmentBuildStatus:1",
+            "title": "EnvironmentBuildStatus",
+            "description": "The build of the saved project environment. A failed build blocks new tickets.",
+            "type": "object",
+            "x-factory-open": true,
+            "required": ["state", "since"],
+            "properties": {
+              "state": {
+                "type": "string",
+                "x-factory-open": true,
+                "x-extensible-enum": ["not_built", "building", "built", "failed"]
+              },
+              "since": { "$ref": "urn:factory:common:Instant:1" },
+              "untrustedOutput": {
+                "description": "Checked failure details, including the failing Docker step and the output tail when available. Display as untrusted text.",
+                "type": "string",
+                "maxLength": 16000
+              }
             }
           }
         }
@@ -9758,6 +9785,16 @@
         ],
         "urn:factory:projects:ProjectNetworkHosts:1": [
           { "name": "registries", "value": ["registry.npmjs.org", "packages.example.org"] }
+        ],
+        "urn:factory:projects:EnvironmentBuildStatus:1": [
+          {
+            "name": "failed",
+            "value": {
+              "state": "failed",
+              "since": "2026-01-02T03:04:05.000Z",
+              "untrustedOutput": "Failed step — Step 2/5 : RUN false"
+            }
+          }
         ]
       }
     },

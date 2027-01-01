@@ -5736,6 +5736,23 @@
           }
         }
       }
+    },
+    "/schemas/projects/EnvironmentBuildStatus/v1": {
+      "post": {
+        "operationId": "EnvironmentBuildStatus_v1",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EnvironmentBuildStatus_v1" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/EnvironmentBuildStatus_v1" } }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -9518,6 +9535,26 @@
           }
         }
       },
+      "EnvironmentBuildStatus_v1": {
+        "title": "EnvironmentBuildStatus",
+        "description": "The build of the saved project environment. A failed build blocks new tickets.",
+        "type": "object",
+        "x-factory-open": true,
+        "required": ["state", "since"],
+        "properties": {
+          "state": {
+            "type": "string",
+            "x-factory-open": true,
+            "x-extensible-enum": ["not_built", "building", "built", "failed"]
+          },
+          "since": { "$ref": "#/components/schemas/Instant_v1" },
+          "untrustedOutput": {
+            "description": "Checked failure details, including the failing Docker step and the output tail when available. Display as untrusted text.",
+            "type": "string",
+            "maxLength": 16000
+          }
+        }
+      },
       "InstanceProjectState_v1": {
         "title": "InstanceProjectState",
         "description": "Current state of a project or a request to add it.",
@@ -9755,7 +9792,8 @@
                       }
                     }
                   }
-                }
+                },
+                "environmentBuild": { "$ref": "#/components/schemas/EnvironmentBuildStatus_v1" }
               }
             }
           }

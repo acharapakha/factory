@@ -18,7 +18,7 @@ const CHANGE =
 export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
   return {
     name: "project",
-    summary: `List or control projects with project list, project models <name>, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add${ADD}. Environment changes apply after restart. --tools alone keeps the base, manual instructions and commands and requests setup on the next ticket. Review it in project list before --approve-setup. Other environment options replace the whole environment. Use "Tracker: Team" to search one tracker, or "The folder of tickets: Notes" to use the Notes folder. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
+    summary: `List or control projects with project list, project models <name>, project stop <name>, project start <name>, project change <name> ${CHANGE} or project add${ADD}. The runner checks a saved environment when it starts. --tools alone keeps the base, manual instructions and commands and requests a setup build. Review it in project list before --approve-setup. Other environment options replace the whole environment. Use "Tracker: Team" to search one tracker, or "The folder of tickets: Notes" to use the Notes folder. Add --request-id <id> only to repeat a request to add a project whose outcome was pending or unknown.`,
     options: {
       team: { type: "string", multiple: true },
       provider: { type: "string", multiple: true },

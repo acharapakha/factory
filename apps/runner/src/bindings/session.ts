@@ -553,7 +553,6 @@ export async function openSessionHost(
   };
   const host = await (dependencies.createHost ?? createSessionHost)(options);
   dependencies.onStop?.(host.stopping);
-  if (!held) await images.serve(options, scanner.value, key, opening);
 
   // An unavailable program rules out only its own profile.
   const probe = registerActivities(host.activities)["session.probe.v1"];
@@ -576,6 +575,8 @@ export async function openSessionHost(
     lifetime?.use(opening.move());
     return host.activities;
   }
+
+  await images.serve(options, scanner.value, key, opening);
 
   // A failure only leaves copies of the repository on the disk until the next round.
   const tidy = () =>

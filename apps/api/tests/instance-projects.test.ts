@@ -251,6 +251,39 @@ configuration:
     expect(await list("chat")).not.toHaveProperty("environment");
   });
 
+  it("only shows a scanned build result for the environment in the saved project file", async () => {
+    const { as, folder } = await setup();
+    const file = join(dirname(folder), "project.yaml");
+    const host = join(dirname(folder), first, "host");
+    mkdirSync(host, { recursive: true, mode: 0o700 });
+    writeFileSync(file, `${base}environment: { dockerfile: Dockerfile }`, { mode: 0o600 });
+    const read = async (who = "owner") => (await as(who).listInstanceProjects()).projects[0];
+    expect(await read()).toMatchObject({ environmentBuild: { state: "not_built" } });
+
+    const record = join(host, "environment-build.json");
+    const save = (output: string) =>
+      writeFileSync(
+        record,
+        JSON.stringify({
+          revision: digestOf([{ run: "container", dockerfile: "Dockerfile" }, "main", "trunk"]),
+          status: { state: "failed", since, untrustedOutput: output },
+        }),
+        { mode: 0o600 },
+      );
+    save("Failed step — Step 2/5 : RUN false");
+    expect(await read()).toMatchObject({
+      environmentBuild: { state: "failed", since, untrustedOutput: "Failed step — Step 2/5 : RUN false" },
+    });
+    expect(await read("chat")).not.toHaveProperty("environmentBuild");
+
+    save("synthetic-secret");
+    expect(await read()).toMatchObject({ environmentBuild: { state: "failed", since } });
+    expect((await read())?.environmentBuild).not.toHaveProperty("untrustedOutput");
+
+    writeFileSync(file, `${base}environment: { dockerfile: Dockerfile.fixed }`);
+    expect(await read()).toMatchObject({ environmentBuild: { state: "not_built" } });
+  });
+
   // Why: only a matching, scanned proposal may reach the owner for approval.
   it("shows a proposed setup only while the project asks for those tools", async () => {
     const { as, folder } = await setup();

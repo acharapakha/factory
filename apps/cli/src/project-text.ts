@@ -54,7 +54,16 @@ export function shownProject(
     if (allowedTeamIds.next) now.push(`Teams after setup: ${JSON.stringify(allowedTeamIds.next)} (project file).`);
     if (workType.next) now.push(`Work type after setup: ${JSON.stringify(workType.next)} (project file).`);
   }
-  const { environment, proposedDevcontainer: path } = row;
+  const { environment, environmentBuild, proposedDevcontainer: path } = row;
+  if (environmentBuild) {
+    const { state, since, untrustedOutput } = environmentBuild;
+    now.push(`Environment build: ${state === "not_built" ? "not built yet" : state} since ${since}.`);
+    if (state === "failed") {
+      now.push("New tickets cannot start. Check the build output and update the environment or restart the project.");
+      if (untrustedOutput)
+        now.push("Build output (untrusted)", ...untrustedOutput.split("\n").map((line) => `  ${JSON.stringify(line)}`));
+    }
+  }
   if (environment === "null") {
     now.push("Environment unset.");
     if (path === ".devcontainer/devcontainer.json" || path === ".devcontainer.json")

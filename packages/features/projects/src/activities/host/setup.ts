@@ -60,7 +60,7 @@ function dockerfile(answer: string, environment: ProjectEnvironment, commands: s
   if (text.isWellFormed() && Buffer.byteLength(preview(text)) <= 10000) return text;
 }
 
-type Refused = { failure: string };
+type Refused = { failure: string; proposed?: true };
 type Attempt = {
   signal: AbortSignal;
   safe: (text: string) => Promise<boolean>;
@@ -159,6 +159,7 @@ export function setupProposal(
       if (!(await safe(proposal)) || (shown !== proposal && !(await safe(shown)))) return { failure: withheld };
       const digest = hash("sha256", proposal).slice(0, 16);
       return {
+        proposed: true,
         failure: `Review the proposed setup. To approve it, run factory project change ${host.projectId} --approve-setup ${digest}\n${shown}`,
       };
     }

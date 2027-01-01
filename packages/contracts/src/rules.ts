@@ -3252,6 +3252,7 @@ const GROWING_ANSWERS = {
       repository: true,
       linearTeam: true,
       environment: true,
+      environmentBuild: { state: true, since: true, untrustedOutput: true },
       proposedDevcontainer: true,
       settings: {
         allowedTeamIds: { current: { value: true, source: true }, next: true },

@@ -1,0 +1,7 @@
+{
+  "value": {
+    "state": "failed",
+    "since": "2026-01-02T03:04:05.000Z",
+    "untrustedOutput": "Failed step — Step 2/5 : RUN false"
+  }
+}

@@ -5,7 +5,7 @@ purpose: Validate project setup input, report settings requiring owner proof, an
 owner: core
 imports: []
 entries: ["./api", "./activities/host"]
-host_activities: { imports: [] }
+host_activities: { imports: [contracts, kernel] }
 tables:
   owns: [project_setups, project_changes, question_holds, project_deny_sources]
 external:

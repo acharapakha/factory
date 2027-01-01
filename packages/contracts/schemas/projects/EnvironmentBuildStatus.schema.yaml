@@ -1,0 +1,17 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:EnvironmentBuildStatus:1
+title: EnvironmentBuildStatus
+description: The build of the saved project environment. A failed build blocks new tickets.
+type: object
+x-factory-open: true
+required: [state, since]
+properties:
+  state:
+    type: string
+    x-factory-open: true
+    enum: [not_built, building, built, failed]
+  since: { $ref: "urn:factory:common:Instant:1" }
+  untrustedOutput:
+    description: Checked failure details, including the failing Docker step and the output tail when available. Display as untrusted text.
+    type: string
+    maxLength: 16000

@@ -255,6 +255,7 @@ export type { TransitionRecordRequest } from "./types/pipeline/TransitionRecordR
 export type { Capabilities } from "./types/projects/Capabilities.ts";
 export type { ChangeProjectCommand } from "./types/projects/ChangeProjectCommand.ts";
 export type { CreateProjectRequest } from "./types/projects/CreateProjectRequest.ts";
+export type { EnvironmentBuildStatus } from "./types/projects/EnvironmentBuildStatus.ts";
 export type { InstanceProjectState } from "./types/projects/InstanceProjectState.ts";
 export type { InstanceProjects } from "./types/projects/InstanceProjects.ts";
 export type { NonProjectOperationId } from "./types/projects/NonProjectOperationId.ts";
@@ -899,6 +900,7 @@ export {
   validateCapabilities,
   validateChangeProjectCommand,
   validateCreateProjectRequest,
+  validateEnvironmentBuildStatus,
   validateInstanceProjectState,
   validateInstanceProjects,
   validateNonProjectOperationId,
