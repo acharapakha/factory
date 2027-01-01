@@ -41,6 +41,7 @@ properties:
     type: object
     additionalProperties: false
     properties:
+      question: { $ref: "urn:factory:session:ShortQuestionOutcome:1" }
       runState: { $ref: "urn:factory:common:Id:1" }
       change:
         type: object

@@ -12,8 +12,9 @@ const usage =
   "[<item|ticket>] [--words <text>] [--work|--result|--smooth|--role|--author <value>] [--after <handoff>] | remove <item> <handoff>";
 
 function lines({ claims, facts, ...row }: Row): string[] {
-  const { change, durationMs, pricedUsd, runState } = facts;
+  const { change, durationMs, pricedUsd, question, runState } = facts;
   const facts_ = [
+    question && `${question.name} (${question.outcome})`,
     runState && `run ${runState}`,
     change && `${change.commits} commits, ${change.changedFiles} files changed`,
     ...(change?.checks ?? []).map(

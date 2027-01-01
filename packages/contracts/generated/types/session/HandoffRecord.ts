@@ -8,6 +8,7 @@ import type { HandoffResult } from "../session/HandoffResult.ts";
 import type { HandoffRole } from "../session/HandoffRole.ts";
 import type { HandoffSmooth } from "../session/HandoffSmooth.ts";
 import type { HandoffWork } from "../session/HandoffWork.ts";
+import type { ShortQuestionOutcome } from "../session/ShortQuestionOutcome.ts";
 import type { CheckEnd } from "../ship/CheckEnd.ts";
 
 /**
@@ -43,6 +44,7 @@ export interface HandoffRecord {
    */
   withheld?: true;
   facts: {
+    question?: ShortQuestionOutcome;
     runState?: Id;
     change?: {
       baseRevision: string;

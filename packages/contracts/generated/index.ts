@@ -428,6 +428,7 @@ export type { RunTransitionRequest } from "./types/session/RunTransitionRequest.
 export type { SessionApprovalResolved } from "./types/session/SessionApprovalResolved.ts";
 export type { SessionProbeRequest } from "./types/session/SessionProbeRequest.ts";
 export type { SessionProbeResult } from "./types/session/SessionProbeResult.ts";
+export type { ShortQuestionOutcome } from "./types/session/ShortQuestionOutcome.ts";
 export type { SpawnResolvedSignal } from "./types/session/SpawnResolvedSignal.ts";
 export type { SuccessorStartedSignal } from "./types/session/SuccessorStartedSignal.ts";
 export type { TeardownRequest } from "./types/session/TeardownRequest.ts";
@@ -1087,6 +1088,7 @@ export {
   validateSessionApprovalResolved,
   validateSessionProbeRequest,
   validateSessionProbeResult,
+  validateShortQuestionOutcome,
   validateSpawnResolvedSignal,
   validateSuccessorStartedSignal,
   validateTeardownRequest,

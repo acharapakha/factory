@@ -102,9 +102,9 @@ Owns host-runner process startup, the check of its environment, and binding host
   With a different shipped adapter version, the host uses the freshly checked configuration for the same model and effort.
   The runner does not poll while idle, so a ticket can be admitted before the host detects a CLI self-update.
 - **Round design.** The host sends scanned scope decisions and split follow-ups to the API through the runner's private loopback connection.
-- **Look before review.** For each look the session host draws one provider from the project's profiles with a configured program and short-question support.
-  If there is no such provider, it skips the look.
-  If the question fails, the host reports `lean_look_failed` and review continues.
+- **Short questions.** The session host draws one provider from the project's checked profiles with a configured program and short-question support.
+  A failure can be retried once within the same deadline, with a different checked provider when one is available.
+  Unconfirmed cleanup ends the question immediately.
 - If the runner dies, a separate watcher ends each host program's process group, including those that only answer a question.
 - **Live questions:** the runner names the host's project in every request, including when it recovers pending usage. It asks the API whether a run is still the live one, what a lost attempt was told to run, what a push must respect, which messages a turn staged, which runs belong to ended items, and whether a ticket is open. Before a turn it compares the whole execution with the stored one. Without an answer the host doesn't go on. Everything else it reads from the project's file store, where it also puts a change's summary and diff.
 - **Agent inventory.** The session host periodically publishes its child handles, recent activity and managed container IDs in the project's private host directory.

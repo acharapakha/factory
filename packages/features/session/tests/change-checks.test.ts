@@ -192,7 +192,11 @@ function findingIn({ f }: ReturnType<typeof writer>, matches: (text: string) => 
   f.options.output = () => ({ ...sink, scanner: { scan } });
 }
 
-const point = { file: "added.mjs", what: "The new file. The value can be changed in place." };
+const point = {
+  file: "added.mjs",
+  requirement: "Set the value to 2.",
+  what: "The new file. The value can be changed in place.",
+};
 const more = JSON.stringify({ extra: true, leaveOut: [{ ...point, line: null }] });
 
 describe("repository change checks", () => {
@@ -1655,6 +1659,7 @@ describe("repository change checks", () => {
   for (const [name, said] of Object.entries({
     "says no": '{"extra":false}',
     "says something else": "Yes, a lot.",
+    "names no ticket requirement": more.replace("Set the value to 2.", "An invented requirement"),
     "gives nothing": undefined,
     fails: new Error("no program"),
     "names a protected value": more.replace("The new file", "previous-bearer"),
@@ -1662,12 +1667,21 @@ describe("repository change checks", () => {
     it(`the finished commit goes on unchanged when the quick look ${name}`, async () => {
       const w = writer(objective("Set the value to 2."), {});
       const first = w.f.state.head;
+      const kept: unknown[] = [];
+      w.f.options.keepQuestion = async ({ question, running }) => {
+        if (!running) kept.push(question);
+        return true;
+      };
       w.f.options.ask = async () => {
         if (said instanceof Error) throw said;
         return said;
       };
       if ((await w.finish()).head !== first) expect.unreachable();
       if (w.f.inputs.length !== 1) expect.unreachable();
+      const answered = name === "says no";
+      const outcome = answered ? "no" : said instanceof Error ? "unexpected" : said ? "invalid_answer" : "no_answer";
+      expect(w.f.errors).toContain(`short_question_${answered ? "answered" : "unanswered"} lean_look ${outcome}`);
+      expect(kept).toMatchObject([{ result: answered ? "done" : "failed", question: { name: "lean_look", outcome } }]);
     });
 
   it("records a failed check on the first of two writers without asking for a retry or look", async () => {

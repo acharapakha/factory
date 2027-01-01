@@ -127,8 +127,8 @@ export interface StoredHandoff {
   /** What the agent had read. The factory's own words need none. */
   readonly labels: C.Labels | null;
   readonly runState: string | null;
-  /** What was measured of a short run. */
-  readonly measured: { readonly durationMs?: number; readonly pricedUsd?: string };
+  /** What the factory recorded about a short run. */
+  readonly measured: Pick<C.HandoffRecord["facts"], "durationMs" | "pricedUsd" | "question">;
   readonly summary: C.ChangeSummary | null;
 }
 

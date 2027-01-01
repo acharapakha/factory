@@ -45,6 +45,7 @@ import type { RunTransitionRequest } from "../types/session/RunTransitionRequest
 import type { SessionApprovalResolved } from "../types/session/SessionApprovalResolved.ts";
 import type { SessionProbeRequest } from "../types/session/SessionProbeRequest.ts";
 import type { SessionProbeResult } from "../types/session/SessionProbeResult.ts";
+import type { ShortQuestionOutcome } from "../types/session/ShortQuestionOutcome.ts";
 import type { SpawnResolvedSignal } from "../types/session/SpawnResolvedSignal.ts";
 import type { SuccessorStartedSignal } from "../types/session/SuccessorStartedSignal.ts";
 import type { TeardownRequest } from "../types/session/TeardownRequest.ts";
@@ -116,6 +117,7 @@ export declare const validateRunTransitionRequest: Validator<RunTransitionReques
 export declare const validateSessionApprovalResolved: Validator<SessionApprovalResolved>;
 export declare const validateSessionProbeRequest: Validator<SessionProbeRequest>;
 export declare const validateSessionProbeResult: Validator<SessionProbeResult>;
+export declare const validateShortQuestionOutcome: Validator<ShortQuestionOutcome>;
 export declare const validateSpawnResolvedSignal: Validator<SpawnResolvedSignal>;
 export declare const validateSuccessorStartedSignal: Validator<SuccessorStartedSignal>;
 export declare const validateTeardownRequest: Validator<TeardownRequest>;

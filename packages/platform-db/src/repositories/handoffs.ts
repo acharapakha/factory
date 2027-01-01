@@ -52,7 +52,7 @@ const QUESTION_MS = 4 * 60_000;
 export async function keepQuestion(
   tx: Tx,
   { projectId, itemId, fence }: QuestionRun,
-  { programStart, typeOfWork, result, durationMs, handoff, revision }: C.TurnHandoffs["questions"][number],
+  { programStart, typeOfWork, result, durationMs, handoff, revision, question }: C.TurnHandoffs["questions"][number],
   labels: C.Labels,
   running = false,
 ) {
@@ -67,7 +67,7 @@ export async function keepQuestion(
     programStart,
     typeOfWork,
     result,
-    JSON.stringify(running ? {} : { durationMs }),
+    JSON.stringify({ ...(!running && { durationMs }), ...(question && { question }) }),
     running ? null : `${id}-begun`,
     running ? Date.now() + QUESTION_MS : null,
     handoff ? JSON.stringify(handoff) : null,

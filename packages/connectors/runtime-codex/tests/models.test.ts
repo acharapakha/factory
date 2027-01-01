@@ -125,6 +125,7 @@ describe("models", () => {
     expect(JSON.parse(given.catalogue).models).toStrictEqual([
       {
         ...entry("gpt-6-luna", 4),
+        tool_mode: "none",
         apply_patch_tool_type: null,
         experimental_supported_tools: [],
         input_modalities: ["text"],

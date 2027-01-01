@@ -199,14 +199,15 @@ describe("handoffs", () => {
     expect(await find(project)).toHaveLength(0);
     await stop();
     const revision = "c".repeat(40);
-    await keep({ result: "done", handoff: said, revision });
-    await keep({ result: "failed" });
+    const question = { name: "round_design", outcome: "answered" } as const;
+    await keep({ result: "done", handoff: said, revision, question });
+    await keep({ result: "failed", question: { name: "round_design", outcome: "timeout" } });
     const [kept, ...others] = await find(project, { role: "question" });
     expect(others).toHaveLength(0);
     expect(kept).toMatchObject({ author: "agent", programStart: "start-3", claims: said, revision });
     if (!kept) expect.unreachable();
     const shown = () => db.readHandoffs(project.context, [kept.handoffId]);
-    expect(await shown()).toHaveLength(1);
+    expect(await shown()).toMatchObject([{ measured: { durationMs: 5, question } }]);
     expect((await remove(project, itemId, kept.handoffId)).disposition).toBe("applied");
     expect(await shown()).toHaveLength(0);
     await expect(
