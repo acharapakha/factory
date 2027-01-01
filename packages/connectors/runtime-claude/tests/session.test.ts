@@ -984,11 +984,34 @@ describe("session", () => {
     ]);
   });
 
+  // Why: the host would take the message before it for the last one, and a draft for the answer.
+  for (const [name, content] of [
+    ["a blank text", [{ type: "text", text: " " }]],
+    ["an empty text", [{ type: "text", text: "" }]],
+    ["only thinking", [{ type: "thinking", thinking: "Hm." }]],
+    ["no content", []],
+  ] as const)
+    it(`a last message with ${name} is told to the host`, async () => {
+      const line = (id: string, content: readonly object[]) => ({
+        type: "assistant",
+        parent_tool_use_id: null,
+        session_id: "{{session}}",
+        message: { id, content },
+      });
+      const frames = [line("one", [{ type: "text", text: "{}" }]), line("two", content)];
+      const events = await play({ scenario: "result_override", frames, result: {}, afterResult: [], exit: 0 });
+      expect(events.filter((event) => event.type === "assistant.text")).toStrictEqual([
+        { type: "assistant.text", text: "{}", message: "one" },
+        { type: "assistant.text", text: name === "a blank text" ? " " : "", message: "two" },
+      ]);
+      expect(events.at(-1)?.type).toBe("turn.completed");
+    });
+
   // Why: an answer may begin with an empty part. It says nothing, and is no sign of a changed program.
-  it("an empty text gives no event and doesn't end the turn", async () => {
+  it("an empty text doesn't end the turn", async () => {
     const events = await play({ scenario: "deceptive_text", text: "" });
     if (events.at(-1)?.type !== "turn.completed") expect.unreachable();
-    if (events.some((event) => event.type === "assistant.text")) expect.unreachable();
+    if (events.some((event) => event.type === "assistant.text" && event.text)) expect.unreachable();
   });
 
   describe("resume", () => {

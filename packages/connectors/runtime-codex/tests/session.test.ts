@@ -122,12 +122,18 @@ describe("session", () => {
         type: "item.completed",
         item: { id, type: "agent_message", text, ...(phase && { phase }) },
       });
-      const list = [said("a", "Draft.", "commentary"), said("b", "Done.", "final_answer"), said("c", "Old.")];
+      const list = [
+        said("a", "Draft.", "commentary"),
+        said("b", "Done.", "final_answer"),
+        said("c", "Old."),
+        said("d", ""),
+      ];
       const events = await play({ scenario: "frames", list });
       expect(events.filter((event) => event.type === "assistant.text")).toStrictEqual([
         { type: "assistant.text", text: "Draft.", commentary: true },
         { type: "assistant.text", text: "Done." },
         { type: "assistant.text", text: "Old." },
+        { type: "assistant.text", text: "" },
       ]);
     });
 

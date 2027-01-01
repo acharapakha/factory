@@ -202,19 +202,22 @@ async function* readTurn(
       // Outside the open turn these lines mean nothing, and they break nothing.
       if (frame.kind === "working") {
         worked = true;
-        if (reading.state === "streaming") yield { type: "working" };
+        if (reading.state === "streaming") {
+          yield { type: "working" };
+          // A message without words can be the last one, and then the one before it is not.
+          if (frame.message !== undefined) yield { type: "assistant.text", text: "", message: frame.message };
+        }
         continue;
       }
       reading.expectOpen();
       switch (frame.kind) {
         case "text":
           worked = true;
-          if (frame.text !== "")
-            yield {
-              type: "assistant.text",
-              text: frame.text,
-              ...(frame.message !== undefined && { message: frame.message }),
-            };
+          yield {
+            type: "assistant.text",
+            text: frame.text,
+            ...(frame.message !== undefined && { message: frame.message }),
+          };
           break;
         case "call":
           if (seen.has(frame.id)) throw new OutputProblem("adapter_incompatible", "call_repeated");

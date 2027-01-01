@@ -171,11 +171,12 @@ async function scanHelperReport({ output }: Prepared, lastMessage: string, requi
 
 /**
  * The answer that a reviewer ended with. Only its last message counts, and that has to be the answer and nothing else.
+ * A blank last message is no answer, and no earlier message takes its place.
  * Nothing is cut out of it: a progress line before, after or inside the object makes it unreadable. The blocks of the
  * message are joined, and JSON could hide such a line in a text, so each block is looked at for one at its start.
  */
 function lastAnswer({ content }: Prepared, said: Events["said"]) {
-  const last = said.findLast(({ text }) => text.trim());
+  const last = said.at(-1);
   if (!last) return undefined;
   const blocks = last.message === undefined ? [last] : said.filter(({ message }) => message === last.message);
   const whole = blocks.map(({ text }) => text).join("");

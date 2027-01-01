@@ -95,6 +95,7 @@ The typed contracts the factory uses for any product a user might swap: trackers
   - `RuntimeEvent`: `session.started` first, then `working`, `assistant.text`, paired `tool.requested` and `tool.completed`, `usage` (an unreported count is absent, never zero), `rate_limit_observed`, and exactly one terminal event last: `turn.completed`, `turn.limit` or `error`; a refusal before the session opens is a lone `turn.limit` or `error`. Details are fixed codes (`REASON_CODE`), never raw output.
   - An `assistant.text` with `dropped` is no part of the answer.
     Texts and tool calls with the same `message` belong to one message, and a text without it is a whole message, unless the connector declares `fragmentedText`.
+    An empty text says that a message was there without words.
     A text with `commentary` was marked by the provider as said during the work, so it is no final answer.
     The host only searches a `dropped` text for protected values.
     After a stop that text can come before `session.started`.

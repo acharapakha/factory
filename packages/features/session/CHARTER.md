@@ -572,6 +572,7 @@ The read-only researcher can also return a triage finding or a single test for t
   A normal end without a wait is a result.
   The last message of a reviewer is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff.
   Earlier messages, such as a progress line, are never part of it, whether or not a tool call stands between them, and this holds for every provider.
+  A last message that is empty or blank is no answer, and no earlier message takes its place.
   The host cuts nothing out of the last message, so a progress line or any other words in it make the answer unreadable.
   A message that also calls a tool, a text said while a call runs and a text that the connector marks as `commentary` are no answer.
   Such a message or text after the object says that the work went on, so that object is no answer either.

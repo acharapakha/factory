@@ -32,7 +32,8 @@ export type Frame =
       /** How many skills and slash commands the program offers. */
       readonly extras: number;
     }
-  | { readonly kind: "working" }
+  /** `message`: the message whose block or line has no words, so that the host knows that it began. */
+  | { readonly kind: "working"; readonly message?: string }
   | { readonly kind: "counts"; readonly id: string; readonly usage?: Required<Usage> }
   /** `message`: the program can print each block of one message on a line of its own. */
   | { readonly kind: "text"; readonly text: string; readonly message?: string }
@@ -119,11 +120,12 @@ function assistant(fields: Fields): Frame[] {
         return [{ kind: "call", id: text(block, "id"), tool: text(block, "name"), ...message }];
       case "thinking":
       case "redacted_thinking":
-        return [{ kind: "working" }];
+        return [{ kind: "working", ...message }];
       default:
         throw unknown();
     }
   });
+  if (frames.length === 0) frames.push({ kind: "working", ...message });
   // The program writes a provider's error as if the model had said it. The result frame carries it as a code.
   if (typeof fields.error !== "string") {
     const measured = assistantCounts(fields);

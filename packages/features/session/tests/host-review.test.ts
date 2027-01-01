@@ -341,7 +341,7 @@ describe("host review", () => {
   const text = JSON.stringify(asks);
   for (const [name, ...last] of [
     ["a progress message", progress, text],
-
+    ["an empty block of the same message", ...blocks("", text, " ")],
     ["other words in a message of their own", "I have read every file.", text],
     ["an earlier answer", JSON.stringify(approve), text],
     ["a progress message, and the answer comes in pieces", progress, ...blocks(text.slice(0, 30), text.slice(30))],
@@ -445,6 +445,9 @@ describe("host review", () => {
     ["words before a draft in the same message", ...blocks("The review is incomplete.", draft)],
     ["words after an answer in a message of their own", draft, "I still have to check the tests."],
     ["a draft with a progress message after it", draft, progress],
+    ["a draft with a blank message after it", draft, " "],
+    ["a draft with an empty message after it", draft, ""],
+    ["a draft in pieces with a blank message after it", ...blocks(draft.slice(0, 30), draft.slice(30)), " "],
     ["an answer with a progress line in the same message", `${progress}\n\n${text}`],
     ["an answer with a progress line in a block of the same message", ...blocks(progress, text)],
     [
