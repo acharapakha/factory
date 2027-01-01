@@ -9,6 +9,7 @@ export function keepsStartingCommit(handoff: Handoff | undefined): boolean {
   return handoff?.result === "done" && handoff.decisions?.some(({ what }) => what === KEEP_STARTING_COMMIT) === true;
 }
 
+export { isRoutineReturn } from "../work-reasons.ts";
 export {
   AGENT_REPORTS_HEADER,
   type AgentReport,

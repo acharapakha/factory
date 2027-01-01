@@ -87,6 +87,19 @@ describe("last returns", () => {
     expect(await last()).toBeUndefined();
   });
 
+  it("identifies the review on the correction route after an objection", async () => {
+    const firstReview = { stageId: "review", traversalId: "review-1" };
+    const nextReview = { stageId: "review", traversalId: "review-2" };
+    await goes([work, firstReview, ship]);
+    await record("review_return", "objection", { traversalId: "ship", number: 1 });
+    expect((await last())?.correctionReview).toBeUndefined();
+    await goes([work, firstReview, ship, repair], ["repair"]);
+    expect((await last())?.correctionReview).toBeUndefined();
+    await goes([work, firstReview, ship, repair, nextReview, again], ["repair"]);
+    await goes([repair, nextReview, again]);
+    expect(await last()).toMatchObject({ kind: "review_return", correctionReview: nextReview.traversalId });
+  });
+
   it("the newest return wins, and an ended item has none", async () => {
     await goes([work, ship, repair, again], ["repair"]);
     await record("automatic_return", "check", { traversalId: "ship", operationId: "merge-ship", number: 1 });

@@ -20,6 +20,7 @@ import {
   ApplicationFailure,
   allHandlersFinished,
   defineQuery,
+  patched,
   setHandler,
   uuid4,
   workflowInfo,
@@ -43,7 +44,7 @@ import {
 import { continueAsNew, receiveSignal, receiveUpdate } from "./generated/calls.ts";
 import { orNull } from "./io.ts";
 import { ItemEnded, ItemRun, RoundEnded, reasonOf } from "./item-run.ts";
-import { countsAsTry, type EndReason, reported } from "./reasons.ts";
+import { countsAsTry, type EndReason, isRoutineReturn, reported } from "./reasons.ts";
 import {
   itemEndEnabled,
   progressBackoffEnabled,
@@ -295,7 +296,11 @@ async function restart(run: ItemRun, reason: EndReason, retry = false): Promise<
         }
       }
       const resumed = await resumeStored(run, reason, retry);
-      if (resumed !== null) return resumed;
+      if (resumed !== null) {
+        if (state.roundFailure?.step.startsWith("reconcile:") && patched("clear-settled-reconciliation-failure"))
+          delete state.roundFailure;
+        return resumed;
+      }
       if (itemEndEnabled()) reason = state.lastEscalation ?? reason;
       const { historyLength, continueAsNewSuggested } = workflowInfo();
       if (historyLength >= state.historySoftLimit || continueAsNewSuggested) {
@@ -574,6 +579,10 @@ async function waitForRound(
 
 function noteRoundFailure(state: WorkItemState, reason: EndReason, step: string, progressed = false) {
   if (!roundFailureEnabled()) return;
+  if (isRoutineReturn(reason) && patched("routine-returns-are-not-failures")) {
+    delete state.roundFailure;
+    return;
+  }
   const previous = state.roundFailure;
   const same = !progressed && previous?.step === step && previous.failure.reason === reason;
   const latestAt = new Date(Date.now()).toISOString();

@@ -351,7 +351,6 @@
       "ship": "The factory is shipping the change.",
       "preparePullRequest": "The factory is preparing the pull request.",
       "mergeQueue": "Waiting in the merge queue.",
-      "roundRetry": "The factory is waiting after consecutive rounds ended the same way. {reason}",
       "roundReturned": "The change was sent back (sent_back).",
       "roundReview": "The review sent the change back (review_objected).",
       "noAgent": "No agent is recorded at work on {work} yet.",

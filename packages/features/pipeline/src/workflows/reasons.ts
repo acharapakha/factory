@@ -3,6 +3,18 @@
 
 import type { AutomaticReturn, GateReasonCode, Id } from "@acharapakha/factory-contracts";
 
+/** Routine corrections still count as rounds. They do not start a failure streak. */
+export function isRoutineReturn(reason: EndReason): boolean {
+  const [code] = reason.split(":", 1);
+  return (
+    code === "sent_back" ||
+    code === "review_objection" ||
+    code === "review_objected" ||
+    code === "plan_review_objected" ||
+    code === "ci_failed"
+  );
+}
+
 type ReturnRefusal = Extract<AutomaticReturn, { variant: "ineligible" }>["reason"];
 /**
  * `goes_back`: the writer has something to do. `waits`: nothing is wrong with the change, so the same ticket tries again.

@@ -5,6 +5,7 @@ import type {
   RoundFailure,
   WorkStatus as Work,
 } from "../../generated/index.ts";
+import { isRoutineReturn } from "../work-reasons.ts";
 import { type AgentReport, agentNotes } from "./agent-report.ts";
 import words from "./en.json" with { type: "json" };
 import { reasonText } from "./reason-text.ts";
@@ -372,9 +373,15 @@ export function statusSentence(facts: Facts, at: number): Sentence {
     const { count, firstAt, latestAt } = failure;
     const explanation = failure.reason === "sent_back" ? now.roundReturned : reasonText(failure.reason);
     if (!retry && !returned && !sentence.now.includes(explanation)) context.push(explanation);
-    context.push(
-      `${count} consecutive ${count === 1 ? "failure" : "failures"}. First at ${firstAt}. Latest at ${latestAt}.`,
-    );
+    if (count >= 2 && !isRoutineReturn(failure.reason)) {
+      const time = (instant: string) => {
+        const utc = minute(instant).slice(11);
+        const elapsed = span(Math.floor((at - Date.parse(instant)) / 60_000));
+        return `${utc}, ${elapsed} ago`;
+      };
+      const latest = latestAt === firstAt ? "" : ` Latest at ${time(latestAt)}.`;
+      context.push(`${count} consecutive failures since ${time(firstAt)}.${latest}`);
+    }
   }
   return { ...sentence, now: [...context, sentence.now].join(" ") };
 }
@@ -423,7 +430,6 @@ function present(facts: Facts, at: number): Sentence {
   if (status === "received" && endReason) return { now: reasonText(endReason), next: next.receivedLate };
   const retry = status === "running" && readRoundRetry(facts.reason);
   if (retry) {
-    const failure = readRoundFailure(facts.reason);
     const reason =
       retry.reason === "review_objected"
         ? now.roundReview
@@ -431,14 +437,9 @@ function present(facts: Facts, at: number): Sentence {
           ? now.roundReturned
           : (returnText(retry.reason) ?? reasonText(retry.reason));
     return {
-      now:
-        retry.reason.split(":")[0] === "change_unscannable"
-          ? fill(now.scanCorrection, { reason })
-          : failure || retry.reason.startsWith("main_")
-            ? reason
-            : fill(now.roundRetry, { reason }),
+      now: retry.reason.split(":")[0] === "change_unscannable" ? fill(now.scanCorrection, { reason }) : reason,
       next: fill(isTaskRefusal(retry.reason) ? next.taskRetry : next.roundRetry, {
-        time: failure ? retry.at : minute(retry.at),
+        time: minute(retry.at),
       }),
       action: "resume",
     };
