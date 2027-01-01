@@ -177,11 +177,13 @@ export function journal(root: string, execution: TurnExecution) {
     phase: Found["phase"],
     fields: { result?: TurnExecutionResult; loss?: TurnLoss; resumeRef?: string } = {},
     files: SealedFiles = {},
+    beforeSeal?: (seal: Digest) => Promise<void>,
   ) {
     const record: Found = { ...base, phase, ...fields, digest: blank };
     record.digest = seal(record, execution, files);
     if (record.result?.variant === "completed") record.result.journalDigest = record.digest;
     requireHost(tells(record, execution), "journal_invalid");
+    if (beforeSeal) await beforeSeal(record.digest);
     await replace(join(root, `${journalId}.json`), JSON.stringify({ execution, record, ...files }));
     return record;
   }

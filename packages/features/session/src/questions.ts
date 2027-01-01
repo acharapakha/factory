@@ -161,6 +161,7 @@ export interface HostQuestions {
   binding(request: BindRunTokenRequest): Promise<"bound" | "unbound" | "attempt_superseded">;
   /** What the named attempt was given to run, or `undefined` when it held the turn and was never given a batch. */
   original(request: JournalRequest): Promise<TurnOrigin | undefined>;
+  committedRound?(question: { execution: TurnExecution; sequence: number; checkpointId: string }): Promise<boolean>;
   policy(execution: TurnExecution): Promise<StoredPolicy>;
   /**
    * The execution that is stored for the live attempt's turn. The caller compares it with the one it got. Only
@@ -378,6 +379,24 @@ export function ask(
         ? question.reached === true && Object.keys(question).length === 2
         : Object.keys(question).length === 1)
       ? host.remarks?.({ execution: question.execution, ...("reached" in question && { reached: true }) })
+      : undefined;
+  if (name === "committedRound")
+    return isObject(question) &&
+      Object.keys(question).length === 3 &&
+      "execution" in question &&
+      validateTurnExecution(question.execution) &&
+      matches(question.execution.logicalTurn.projectId) &&
+      "sequence" in question &&
+      typeof question.sequence === "number" &&
+      positiveInteger(question.sequence) &&
+      "checkpointId" in question &&
+      typeof question.checkpointId === "string" &&
+      /^checkpoint-[a-f0-9]{64}$/.test(question.checkpointId)
+      ? host.committedRound?.({
+          execution: question.execution,
+          sequence: question.sequence,
+          checkpointId: question.checkpointId,
+        })
       : undefined;
   if (name === "handoffs")
     return isObject(question) &&

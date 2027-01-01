@@ -17,6 +17,7 @@ interface Latest {
   omitted?: true;
   failure?: "withheld" | "unavailable";
   report?: AgentReport;
+  conversation?: AgentReport;
   command?: CommandSnapshot;
 }
 
@@ -49,7 +50,8 @@ export function outputBuffer() {
     }
     if (latest.failure) return;
     if (update.state === "report") {
-      latest.report = { runId, at: update.at, line: update.line };
+      latest.conversation = { runId, at: update.at, line: update.line };
+      latest.report = latest.conversation;
       return;
     }
     let turn = turns.get(id);
@@ -85,6 +87,7 @@ export function outputBuffer() {
     } else {
       latest.failure = update.state;
       delete latest.report;
+      delete latest.conversation;
       turns.delete(id);
       return;
     }
@@ -138,7 +141,11 @@ export function outputBuffer() {
     const entry = reports.get(runKey(current.logicalTurn.projectId, current.fence.runId));
     return entry?.execution === key(current) ? entry.command : undefined;
   }
-  return { publish, end, keep, nextRun, read, report, lastMessageAt, command };
+  function conversation(current: Execution) {
+    const entry = reports.get(runKey(current.logicalTurn.projectId, current.fence.runId));
+    return entry?.execution === key(current) ? entry.conversation : undefined;
+  }
+  return { publish, end, keep, nextRun, read, report, conversation, lastMessageAt, command };
 }
 
 async function liveTurn(context: ProjectContext, runId: RunId) {
@@ -221,8 +228,11 @@ export async function readAgentStatus(
   if (activity?.finished) return { finished: true, changedAt: activity.changedAt, reports: [] };
 
   const start = activity?.startedAt;
-  const report = live.output.report(turn);
-  const reports = report && (!start || Date.parse(report.at) >= Date.parse(start)) ? [report] : [];
+  const latest = live.output.report(turn);
+  const conversation = live.output.conversation(turn);
+  const reports = [conversation, ...(latest === conversation ? [] : [latest])].filter(
+    (report): report is AgentReport => !!report && (!start || Date.parse(report.at) >= Date.parse(start)),
+  );
   const outputAt = live.output.lastMessageAt(turn);
   const eventAt = activity?.lastEventAt;
   const activeAt =

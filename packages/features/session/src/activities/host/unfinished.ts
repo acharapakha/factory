@@ -38,7 +38,7 @@ const bindingReasons = [
 ] as const;
 type BindingParts = Record<(typeof bindingReasons)[number], string>;
 
-interface Conversation {
+export interface Conversation {
   generation: number;
   binding: string;
   objective: string;
@@ -49,6 +49,7 @@ interface Conversation {
   yieldedForRemark?: true;
   ref: Resume;
   directory?: string;
+  roundInputs?: string[];
 }
 
 function conversationFile(host: Pick<SessionHostOptions, "root">, runId: RunId) {
@@ -158,12 +159,24 @@ export function sameTicket(saved: Conversation | undefined, objective: string, t
   return saved.objective === objective;
 }
 
+export function validResume(ref: Resume | undefined, receipt: AssemblyReceipt) {
+  return (
+    !!ref &&
+    typeof ref.nativeSessionId === "string" &&
+    /^[A-Za-z0-9._:-]{1,128}$/.test(ref.nativeSessionId) &&
+    ref.project === receipt.projectId &&
+    ref.assignment === receipt.assignmentId &&
+    [ref.promptDigest, ref.cliDigest, ref.configDigest].every(validateDigest) &&
+    typeof ref.cliVersion === "string" &&
+    (ref.usage === undefined || isCounters(ref.usage))
+  );
+}
+
 export async function readConversation(host: SessionHostOptions, receipt: AssemblyReceipt) {
   try {
     const raw = await read(conversationFile(host, receipt.runId));
     if (!raw) return;
     const saved: Conversation | null = JSON.parse(raw);
-    const ref = saved?.ref;
     if (
       saved &&
       Number.isSafeInteger(saved.generation) &&
@@ -177,14 +190,7 @@ export async function readConversation(host: SessionHostOptions, receipt: Assemb
         (saved.bindingParts && bindingReasons.every((reason) => validateDigest(saved.bindingParts?.[reason])))) &&
       (saved.yieldedForRemark === undefined || saved.yieldedForRemark === true) &&
       (saved.directory === undefined || /^\d+:\d+$/.test(saved.directory)) &&
-      ref &&
-      typeof ref.nativeSessionId === "string" &&
-      /^[A-Za-z0-9._:-]{1,128}$/.test(ref.nativeSessionId) &&
-      ref.project === receipt.projectId &&
-      ref.assignment === receipt.assignmentId &&
-      [ref.promptDigest, ref.cliDigest, ref.configDigest].every((digest) => /^sha256:[a-f0-9]{64}$/.test(digest)) &&
-      typeof ref.cliVersion === "string" &&
-      (ref.usage === undefined || isCounters(ref.usage))
+      validResume(saved.ref, receipt)
     )
       return saved;
     if (saved !== null)

@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { type ActorRef, validateProjectId } from "@acharapakha/factory-contracts";
+import { type ActorRef, validateLogicalTurn, validateProjectId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { compile, joinLabels } from "@acharapakha/factory-domain/policy";
 import { decideTurnSpend, type ModelPrice } from "@acharapakha/factory-domain/usage";
@@ -18,6 +18,7 @@ import {
   readRunSettings,
   readRunState,
   readSettingsLayer,
+  readTurn,
   readTurnAllowance,
   readTurnOrigin,
   recordTurnTiming,
@@ -143,6 +144,15 @@ export function hostStore({
     async turn({ logicalTurn, fence, possiblySeen }) {
       const stored = await readPresentation(await scopeOf(logicalTurn.projectId), { logicalTurn, fence });
       return { logicalTurn, fence, ...stored, possiblySeen: stored.possiblySeen || possiblySeen };
+    },
+    async committedRound({ execution: { logicalTurn, fence }, sequence, checkpointId }) {
+      if (sequence >= logicalTurn.logicalTurnSeq) return false;
+      const context = await scopeOf(logicalTurn.projectId);
+      await readPresentation(context, { logicalTurn, fence });
+      const earlier = { ...logicalTurn, logicalTurnSeq: sequence };
+      if (!validateLogicalTurn(earlier)) return false;
+      const committed = await readTurn(context, { logicalTurn: earlier, checkpointId });
+      return committed.turnOutcome === "result";
     },
     async remarks({ execution: { logicalTurn, fence }, reached }) {
       return checkWriterRemarks(await scopeOf(logicalTurn.projectId), { logicalTurn, fence }, reached === true);
