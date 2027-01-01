@@ -2094,6 +2094,31 @@ describe("items", () => {
     async function recordReview(name: string, index: number) {
       const headRevision = String(index + 1).repeat(40);
       const { runId, logicalTurn } = await startRun(project, name, { item, reviews: headRevision });
+      // The fixture assembles the run directly. Record the start fact that normally precedes assembly.
+      const eventId = `start-${runId}`;
+      const causation = { variant: "root", correlationId: eventId } as const;
+      await recordRunTransition(
+        project.context,
+        {
+          projectId,
+          runId,
+          workflowId: `run/${runId}`,
+          effectSeq: 1,
+          causation,
+          fromState: "requested",
+          toState: "provisioning",
+        },
+        () => ({ event: { type: "slots_granted" } as const }),
+        testRunRules,
+        {
+          eventId,
+          contexts: [{ kind: "run", id: runId }],
+          labels: clean,
+          provenance: project.provenance(eventId, clean),
+          causation,
+          servingBuild: "test",
+        },
+      );
       const reasons =
         index === 2
           ? []
