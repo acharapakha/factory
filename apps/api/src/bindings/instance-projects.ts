@@ -19,11 +19,13 @@ import {
   environmentOfFile,
   projectEnvironment,
   repositoryPath,
+  ticketSettingsOfFile,
 } from "@acharapakha/factory-features/projects/api";
 import {
   acceptCommandAfter,
   declineCommand,
   isOwner,
+  readProjectSetup,
   readProjectStatus,
   replayCommand,
 } from "@acharapakha/factory-platform-db";
@@ -52,6 +54,7 @@ import {
   storeControl,
   uuid,
 } from "./project-requests.ts";
+import { describeTicketSettings, readTicketSettingsChange } from "./project-ticket-settings.ts";
 import type { ProjectReadiness, Publication } from "./readiness.ts";
 
 const MAX_UNFINISHED = 10;
@@ -532,13 +535,17 @@ export function instanceProjects({
       if (!project.projectId || !current.served.includes(project.projectId)) continue;
       const { projectId } = project;
       let owner = !db;
+      let setup: Awaited<ReturnType<typeof readProjectSetup>>;
       if (db) {
         // Setup of a change can close the project at any moment, also between these two.
         const status = await open(db, caller, projectId)
-          .then((context) => {
+          .then(async (context) => {
             if (!context) return;
             owner = isOwner(context);
-            return readProjectStatus(context);
+            const status = await readProjectStatus(context);
+            if (status && owner && !isChat(caller) && visible.includes(projectId) && !changing(projectId))
+              setup = await readProjectSetup(context);
+            return status;
           })
           .catch((error: unknown) => {
             if (!changing(projectId)) throw error;
@@ -558,7 +565,7 @@ export function instanceProjects({
           delete project.since;
         }
       }
-      if (!owner || isChat(caller) || !folder || !visible.includes(projectId) || changing(projectId)) continue;
+      if (!owner || isChat(caller) || !visible.includes(projectId) || changing(projectId)) continue;
       const down = project.state === "down" ? current.down[projectId] : undefined;
       if (down) {
         const { notice, output } = down;
@@ -572,11 +579,40 @@ export function instanceProjects({
         }
       }
       // The launcher keeps the legacy file alongside projects/ and project-requests/.
-      const home = dirname(folder);
+      let text: string | undefined;
+      let next: ReturnType<typeof ticketSettingsOfFile>;
+      if (folder) {
+        const home = dirname(folder);
+        try {
+          const legacy =
+            project.name === "factory" ? readPrivateText(join(home, "project.yaml"), 65536, "legacy") : undefined;
+          text = legacy ?? readPrivateText(join(home, "projects", `${project.name}.yaml`), 65536, "named");
+          if (text && setup && !setup.failedStep) next = ticketSettingsOfFile(text, projectId);
+        } catch {
+          console.error(`Could not read the file of project ${projectId}.`);
+        }
+      }
+      if (setup && !setup.failedStep) {
+        const origins = {};
+        if (folder) {
+          for (const { request, state } of asked) {
+            if (
+              request.change.projectId !== projectId ||
+              !state?.draftDigest ||
+              (state.state !== "ready" && state.state !== "down")
+            )
+              continue;
+            const { settings } = requestPaths(folder, requestKey(request));
+            Object.assign(origins, readTicketSettingsChange(settings, state.draftDigest));
+          }
+        }
+        const installed = describeTicketSettings(setup.setup, undefined, origins);
+        if (await clean?.(installed)) {
+          project.settings =
+            next && (await clean?.(next)) ? describeTicketSettings(setup.setup, next, origins) : installed;
+        }
+      }
       try {
-        const legacy =
-          project.name === "factory" ? readPrivateText(join(home, "project.yaml"), 65536, "legacy") : undefined;
-        const text = legacy ?? readPrivateText(join(home, "projects", `${project.name}.yaml`), 65536, "named");
         if (!text) continue;
         const file = environmentOfFile(text, projectId);
         if (!file) continue;

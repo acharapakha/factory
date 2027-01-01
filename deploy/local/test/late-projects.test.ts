@@ -884,6 +884,41 @@ describe("a change of a project's settings", () => {
     await up.stop();
   });
 
+  it("reads changed teams after restart and shows a later file edit separately", async () => {
+    const { at, launch, projectFile, change, client, chatClient } = await factory({ settingsReadback: true });
+    projectFile(2);
+    const up = await launch();
+    const settings = async () =>
+      (await client.listInstanceProjects()).projects.find(({ projectId }) => projectId === id(2))?.settings;
+    const original = await settings();
+    expect(original?.allowedTeamIds).toStrictEqual({ current: { value: ["team2"], source: "file" } });
+    const requested = await change({ linearTeams: ["newTeam"], workType: "ticket_with_review" });
+    await requested.to("ready", up.text);
+    const installed = {
+      allowedTeamIds: { current: { value: ["newTeam"], source: "change" } },
+      workType: { current: { value: "ticket_with_review", source: "change" } },
+    };
+    expect(await settings()).toStrictEqual(installed);
+    await up.stop();
+
+    const next = await launch();
+    expect(await settings()).toStrictEqual(installed);
+    const file = join(at.home, "projects/repo2.yaml");
+    const edited = readFileSync(file, "utf8")
+      .replace("newTeam", "laterTeam")
+      .replace("workType: ticket_with_review", "workType: ticket_without_validation");
+    writeFileSync(file, edited);
+    expect(await settings()).toStrictEqual({
+      allowedTeamIds: { ...installed.allowedTeamIds, next: ["laterTeam"] },
+      workType: { ...installed.workType, next: "ticket_without_validation" },
+    });
+    const chat = await (await chatClient()).listInstanceProjects();
+    const chatRow = chat.projects.find(({ projectId }) => projectId === id(2));
+    expect(chatRow).toBeDefined();
+    expect(chatRow?.settings).toBeUndefined();
+    await next.stop();
+  });
+
   // Why: a ticket goes on with the settings that it began with, and the owner must know which one is in the way.
   it("is refused before anything is touched", async () => {
     const { up, change, rows, putJson, readiness, lines, text, before, gone, since, control } = await two();

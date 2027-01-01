@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:90a4e69da985c28cc142cd2d5f03e28f296287fbfe2e1373a86443203488be0a",
-    "http/v1/openapi.instance.v1.json": "sha256:70b52428231699afcdf1a751aa1290663b3aa12a47872d00f20810321a50341c",
-    "compat/v1/openapi.compat.v1.json": "sha256:0d713c323e6f14b605dce2cec443a5b59395fa1d795456bdfce6c2f89fb26d9d"
+    "http/v1/openapi.instance.v1.json": "sha256:6f5a5fd00df8bb6fdcb2e5adad8da69187dc92a804121be3afbe86d4a4cf66a2",
+    "compat/v1/openapi.compat.v1.json": "sha256:65caeb96b589ed696079ea1ff802e8c8fa4643013c5e5969b74384ab32a0f05f"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:ef2df423fcb6489feefa03b6e06a16dae92ac932fba4f8c4e9a3c6f499697721",
+          "digest": "sha256:8a2a40f712735231dd2a8bd8294531e10a26c94334c9848ca8b5cdbd2ef57bfc",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9361,6 +9361,65 @@
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 1000
+                    },
+                    "settings": {
+                      "description": "The installed project settings and any different values in its file for the next successful setup. Only the owner's own login gets them.",
+                      "type": "object",
+                      "x-factory-open": true,
+                      "required": ["allowedTeamIds", "workType"],
+                      "properties": {
+                        "allowedTeamIds": {
+                          "type": "object",
+                          "x-factory-open": true,
+                          "required": ["current"],
+                          "properties": {
+                            "current": {
+                              "type": "object",
+                              "x-factory-open": true,
+                              "required": ["value", "source"],
+                              "properties": {
+                                "value": {
+                                  "type": "array",
+                                  "minItems": 1,
+                                  "items": { "$ref": "urn:factory:common:Id:1" }
+                                },
+                                "source": {
+                                  "type": "string",
+                                  "x-factory-open": true,
+                                  "x-extensible-enum": ["file", "change"]
+                                }
+                              }
+                            },
+                            "next": {
+                              "description": "Team IDs from the project file when they differ from the installed IDs.",
+                              "type": "array",
+                              "minItems": 1,
+                              "items": { "$ref": "urn:factory:common:Id:1" }
+                            }
+                          }
+                        },
+                        "workType": {
+                          "type": "object",
+                          "x-factory-open": true,
+                          "required": ["current"],
+                          "properties": {
+                            "current": {
+                              "type": "object",
+                              "x-factory-open": true,
+                              "required": ["value", "source"],
+                              "properties": {
+                                "value": { "$ref": "urn:factory:common:Id:1" },
+                                "source": {
+                                  "type": "string",
+                                  "x-factory-open": true,
+                                  "x-extensible-enum": ["file", "change"]
+                                }
+                              }
+                            },
+                            "next": { "$ref": "urn:factory:common:Id:1" }
+                          }
+                        }
+                      }
                     }
                   }
                 }

@@ -179,6 +179,7 @@ export function requestPaths(folder: string, key: string) {
     draft: join(folder, `${key}.draft.yaml`),
     earlier: join(folder, `${key}.earlier.yaml`),
     found: join(folder, `${key}.found.json`),
+    settings: join(folder, `${key}.settings.json`),
   };
 }
 
