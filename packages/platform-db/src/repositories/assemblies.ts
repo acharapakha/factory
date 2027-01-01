@@ -295,6 +295,13 @@ export async function assertSameSummary(tx: Tx, turn: StoredTurn, summary?: C.Ch
     if (!(await tx.query(sql.sameSummary, request.itemId, summary.headRevision, bytes(hash)))[0]) conflict();
   }
 }
+function sameChange(stored: C.ChangeSummary, summary: C.ChangeSummary): boolean {
+  return isDeepStrictEqual(
+    { ...stored, checks: stored.checks },
+    { ...summary, labels: stored.labels, checks: stored.checks },
+  );
+}
+
 /** Only a checkpoint or stage final holding the label lock can add sources to an existing summary. */
 export async function insertChangeSummary(
   tx: Tx,
@@ -310,8 +317,7 @@ export async function insertChangeSummary(
   if (!pass) conflict();
   const [stored] = await tx.query(sql.summary, itemId, summary.headRevision);
   // A later run can hand in the same commit, and the same commands can then end differently. The first ones stay.
-  const same = stored && { ...summary, labels: stored.labels, checks: stored.checks };
-  if (!stored || !isDeepStrictEqual({ ...stored, checks: stored.checks }, same)) conflict();
+  if (!stored || !sameChange(stored, summary)) conflict();
   await raiseSummaryLabels(tx, itemId, pass.traversalId, stored, pass.joinLabels(stored.labels, summary.labels));
   return hash;
 }
@@ -343,6 +349,7 @@ export async function saveChangeSummary(
   lineage: C.Fence[],
   summary: C.ChangeSummary,
   rules: LabelRules,
+  retained: boolean,
 ) {
   const { request, content } = await newest(tx, lineage);
   if (
@@ -352,10 +359,18 @@ export async function saveChangeSummary(
     !(await tx.query(sql.summaryItem, request.itemId, request.traversalId))[0]
   )
     stale("STALE_BASE");
-  const hash = await insertChangeSummary(tx, project, request.itemId, summary, {
-    traversalId: request.traversalId,
-    joinLabels: rules.joinLabels,
-  });
+  let hash: C.Digest;
+  if (retained) {
+    // The change keeps its original evidence. The new checkpoint and handoff carry this turn's labels.
+    const [stored] = await tx.query(sql.summary, request.itemId, summary.headRevision);
+    if (!stored || !sameChange(stored, summary)) conflict();
+    hash = digest(json(summary));
+  } else {
+    hash = await insertChangeSummary(tx, project, request.itemId, summary, {
+      traversalId: request.traversalId,
+      joinLabels: rules.joinLabels,
+    });
+  }
   const [first] = lineage;
   if (!first) invalid("the turn has no assembly");
   // The stage check finds the work of a run by its head. It counts only from the commit on.

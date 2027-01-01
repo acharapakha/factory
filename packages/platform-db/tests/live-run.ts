@@ -156,6 +156,7 @@ export async function startRun(
     expiresAt = later(),
     baseRevision,
     writing,
+    startingChange,
     withCheckpoint = false,
     withQuestion = false,
     helper,
@@ -179,6 +180,7 @@ export async function startRun(
     research?: "brief" | "report" | "triage" | "test";
     baseRevision?: string;
     writing?: string;
+    startingChange?: NonNullable<LaunchContent["workspace"]>["start"];
     withCheckpoint?: boolean;
     withQuestion?: boolean;
     helper?: Extract<NonNullable<LaunchContent["delegation"]>, { variant: "helper" }>;
@@ -260,7 +262,10 @@ export async function startRun(
     ...(baseRevision && { workspace: { repository: "repo", baseRevision } }),
     ...(helper && { delegation: helper }),
     ...(closing && { delegation: closing }),
-    ...(writing && { writer: true, workspace: { repository: "repo", baseRevision: writing } }),
+    ...(writing && {
+      writer: true,
+      workspace: { repository: "repo", baseRevision: writing, ...(startingChange && { start: startingChange }) },
+    }),
     ...(research && { research: { kind: research, itemId, traversalId } }),
     ...(reviews !== undefined && {
       workspace: { repository: "repo", baseRevision: reviews },

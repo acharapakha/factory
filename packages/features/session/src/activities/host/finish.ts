@@ -12,7 +12,12 @@ import {
   validateResearchReport,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
-import { isFailedCheck, progressLine } from "@acharapakha/factory-contracts/words";
+import {
+  isFailedCheck,
+  KEEP_STARTING_COMMIT,
+  keepsStartingCommit,
+  progressLine,
+} from "@acharapakha/factory-contracts/words";
 import { readHandoff } from "../../handoff.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { type ChangeChecks, runChangeChecks } from "./change-checks.ts";
@@ -352,9 +357,7 @@ async function blockerHandoff(output: Prepared["output"], words: string, signal:
 const WORKSPACE_AGAIN =
   "Use the workspace tools first. The factory did not find a commit from your last attempt. Call the sandbox run tool with git status, then use the sandbox edit_file, write_file or run tools to make the change and commit it. If access still blocks you, give the tool name and its error in your handoff.";
 
-const KEEP_COMMIT = "Keep the commit unchanged";
-
-export const keepCommitInstruction = `If the quoted owner input settles the review objection without a code change, leave the checkout clean at the starting commit. In handoff set result to done and add a decisions entry with what set to "${KEEP_COMMIT}" and why explaining which objection the owner input settles. Reviewers will verify that explanation.`;
+export const keepCommitInstruction = `If the quoted owner input settles the review objection without a code change, leave the checkout clean at the starting commit. In handoff set result to done and add a decisions entry with what set to "${KEEP_STARTING_COMMIT}" and why explaining which objection the owner input settles. Reviewers will verify that explanation.`;
 
 /** Where the turn stands after the agent's program has ended. */
 async function standing(
@@ -406,7 +409,7 @@ async function standing(
     } else if (final && resources.plan.workspace === "isolated_clone") {
       const handoff =
         reviewReturnWithOwnerInput && content.writer && start?.adoptable === undefined ? tools.handoff() : undefined;
-      const settled = handoff?.result === "done" && handoff.decisions?.some(({ what }) => what === KEEP_COMMIT);
+      const settled = keepsStartingCommit(handoff);
       if (
         start &&
         revision === start.headRevision &&
