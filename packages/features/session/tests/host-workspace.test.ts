@@ -113,7 +113,10 @@ describe("host workspace", () => {
       f.state.head = base;
       f.launch.writer = true;
       const notices: string[] = [];
-      f.options.progress = (line) => notices.push(line);
+      f.options.logToolInventory = (line) => {
+        notices.push(line);
+        if (outcome === "recovered") throw new Error("log sink unavailable");
+      };
       if (outcome === "spend limit") f.options.allowance = async () => "spend_limit";
       const firstWords =
         outcome === "unrelated blocker"

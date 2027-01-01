@@ -198,9 +198,13 @@ export async function execute(
   async function open(): Promise<SessionHandle<Values>> {
     interrupted(signal);
     p.programStart = randomUUID();
-    host.progress(
-      `Run ${receipt.runId}, attempt ${request.fence.attemptId}, program ${p.programStart} tool inventory: ${JSON.stringify(toolsForTurn)}`,
-    );
+    try {
+      host.logToolInventory?.(
+        `Run ${receipt.runId}, attempt ${request.fence.attemptId}, program ${p.programStart} tool inventory: ${JSON.stringify(toolsForTurn)}`,
+      );
+    } catch {
+      // A broken log sink must not stop the program from starting.
+    }
     try {
       if (restored && runtime.restore) return await runtime.restore(restored.ref, spec, promptChanged);
       if (resuming && known) return await runtime.resume(known, spec);

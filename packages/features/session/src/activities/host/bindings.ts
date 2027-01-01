@@ -205,6 +205,8 @@ export interface SessionHostOptions {
   keepArtifact(bytes: Uint8Array): Promise<void>;
   /** A live notice for the owner, separate from advice about the program. */
   progress(line: string): void;
+  /** Logs the tools supplied to a program invocation. */
+  logToolInventory?(line: string): void;
   /** `next` tells the owner in plain words what happened and what to do. A failed check of the program always has it. */
   report(code: string, next?: string): void;
 }
