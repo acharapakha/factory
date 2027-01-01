@@ -1819,6 +1819,7 @@ describe("factory", () => {
     expect(host.profiles).toStrictEqual(parsed.value.profiles);
     if (host.codexProgram !== chosen) expect.unreachable();
     expect(programs.find(({ name }) => name === "project setup")?.env.FACTORY_CODEX_PROGRAM).toBe(host.codexProgram);
+    expect(programs.find(({ name }) => name === "API")?.env.FACTORY_CODEX_PROGRAM).toBe(chosen);
     expect(start(caller).find(({ name }) => name === "runner")?.env.FACTORY_CODEX_PROGRAM).toBe(join(user, "codex"));
     // Why: the programs are read one after the other. A slow one must not keep the others from starting.
     const limit = (list: typeof programs) => list.find(({ name }) => name === "runner")?.withinMs;
@@ -1844,10 +1845,12 @@ describe("factory", () => {
     const missing = start({ PATH: bin });
     for (const program of ["project setup", "runner"])
       expect(missing.find(({ name }) => name === program)?.env.FACTORY_CODEX_PROGRAM).toBe(join(bin, "codex"));
-    // Why: an owner without this provider never hears of it, also when its program is installed.
-    writeFileSync(join(user, "agy"), "");
-    const leftOver = { ...caller, FACTORY_AGY_PROGRAM: join(user, "agy") };
-    if (JSON.stringify(start(leftOver)).includes("FACTORY_AGY_PROGRAM")) expect.unreachable();
+    // The API discovers configured providers even when the project does not use them.
+    const agy = join(user, "agy");
+    writeFileSync(agy, "");
+    const withDiscovery = start({ ...caller, FACTORY_AGY_PROGRAM: agy });
+    expect(withDiscovery.filter(({ env }) => env.FACTORY_AGY_PROGRAM).map(({ name }) => name)).toStrictEqual(["API"]);
+    expect(withDiscovery.find(({ name }) => name === "API")?.env.FACTORY_AGY_PROGRAM).toBe(agy);
     writeFileSync(join(user, "project.yaml"), text.replace("codex, model: test", "agy, model: gemini-test"));
     const withAgy = readProject(at);
     if (Array.isArray(withAgy)) expect.unreachable(String(withAgy));
