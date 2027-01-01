@@ -9266,7 +9266,7 @@ describe("platform-db", () => {
         { projectId: project.projectId, assignmentId, fence, requestId: `after-${fence.runId}` },
         runRules,
       );
-      expect(next.logicalTurnSeq).toBe(logicalTurn.logicalTurnSeq + 1);
+      expect(next.logicalTurnSeq - logicalTurn.logicalTurnSeq).toBe(1);
       await session.recordRunConversation(project.context, { logicalTurn: next, fence }, decision);
     }
 
