@@ -53,6 +53,16 @@ export const admission = declare<[string, number, string, number, string], Admis
   },
 );
 
+/** The settings that the live turn was admitted under. A turn without a spending limit was never metered. */
+export const admittedUnder = declare<[string, number, number], string>(
+  "callback",
+  "select snapshot_id from public.turn_meter where run_id=$1 and generation=$2 and logical_turn_seq=$3",
+  ({ snapshot_id: snapshotId }) => {
+    if (!validateId(snapshotId)) throw new Error("Invalid turn admission");
+    return snapshotId;
+  },
+);
+
 // Concurrent reservations have not spent yet. Once admitted, a missing report stays a gap
 // until there is proof of non-launch. A real report always counts, even before metering.
 export const earlierUsage = declare<[string], AttemptUsage>(

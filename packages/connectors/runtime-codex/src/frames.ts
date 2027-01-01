@@ -21,7 +21,8 @@ export type Frame =
   | { readonly kind: "session"; readonly id: string }
   | { readonly kind: "turn" }
   | { readonly kind: "working" }
-  | { readonly kind: "text"; readonly text: string }
+  /** `commentary`: the program marks what the model says during its work. */
+  | { readonly kind: "text"; readonly text: string; readonly commentary?: true }
   | { readonly kind: "call"; readonly id: string; readonly tool: string }
   | {
       readonly kind: "answer";
@@ -64,7 +65,14 @@ function item(fields: Fields, done: boolean): readonly Frame[] {
   if (HOST_ITEMS.includes(item.type)) throw new OutputProblem("adapter_incompatible", "host_tool_answered");
   switch (item.type) {
     case "agent_message":
-      return done && item.text !== "" ? [{ kind: "text", text: text(item, "text") }] : [];
+      if (!done) return [];
+      return [
+        {
+          kind: "text",
+          text: item.text === "" ? "" : text(item, "text"),
+          ...(item.phase === "commentary" && { commentary: true }),
+        },
+      ];
     case "reasoning":
       return [{ kind: "working" }];
     // A warning of the program. What ends a turn has a line of its own.

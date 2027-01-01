@@ -837,7 +837,7 @@ describe("unfinished writer work", () => {
     expect(review.engine.captures).toBe(0);
     expect(readFileSync(review.file, "utf8")).toBe("base");
     await reviewer.run(retry);
-    expect(review.inputs.at(-1)?.objective.text).toBe(text.objective);
+    expect(review.inputs[0]?.objective.text).toBe(text.objective);
 
     const fence = { ...third.fence, runId: "another-run" };
     const logicalTurn = { ...third.logicalTurn, assignmentId: "another-task" };

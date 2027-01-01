@@ -116,6 +116,30 @@ describe("session", () => {
       ]);
     });
 
+    // Why: a draft that the model writes during its work must not count as its final answer.
+    it("marks what the program calls commentary, and nothing else", async () => {
+      const said = (id: string, text: string, phase?: string) => ({
+        type: "item.completed",
+        item: { id, type: "agent_message", text, ...(phase && { phase }) },
+      });
+      const list = [
+        said("a", "Draft.", "commentary"),
+        said("b", "Done.", "final_answer"),
+        said("c", "Old."),
+        said("d", ""),
+        // The host must see a blank last message, or it would take the one before it for the answer.
+        said("e", " "),
+      ];
+      const events = await play({ scenario: "frames", list });
+      expect(events.filter((event) => event.type === "assistant.text")).toStrictEqual([
+        { type: "assistant.text", text: "Draft.", commentary: true },
+        { type: "assistant.text", text: "Done." },
+        { type: "assistant.text", text: "Old." },
+        { type: "assistant.text", text: "" },
+        { type: "assistant.text", text: " " },
+      ]);
+    });
+
     // Why: the host waits, asks for a login or starts again by these. One taken for another wastes a run or a day.
     for (const [scenario, end] of [
       ["usage-limit", { type: "turn.limit", kind: "quota", resetsAt: null, detail: "provider_limit" }],

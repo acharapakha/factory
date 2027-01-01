@@ -9,6 +9,7 @@ import { openRepositories } from "@acharapakha/factory-platform-db";
 import { databaseLogin, gateway, openDatabase, optionalPort, POOLS, StartError } from "./database.ts";
 import type { ProjectReadiness } from "./readiness.ts";
 import { runnerKey } from "./scan.ts";
+import { runPrices } from "./spend.ts";
 
 /** Both HTTP addresses use the same window of live activity. */
 export function runnerSettings(env: NodeJS.ProcessEnv) {
@@ -56,6 +57,7 @@ export async function startRunnerAnswers(
             principal,
             projectId,
             checked,
+            modelPrices: runPrices.models,
             ...(split && { split }),
             ...(roundScope && { roundScope }),
             ...(ticket && { ticket }),

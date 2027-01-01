@@ -535,7 +535,8 @@ function readStatus(
     if (!json && pending && review.review?.variant === "unanswered" && operations.includes("GetApprovalMark")) {
       const mark = await client.getApprovalMark(pending.approvalId, call).catch(() => null);
       if (mark && mark.scopeDigest === pending.scopeDigest)
-        reviewReason = mark.mark?.hits.find((hit) => hit.rule === "missing_review")?.reason;
+        reviewReason =
+          mark.mark?.hits.flatMap((hit) => (hit.rule === "missing_review" ? [hit.reason] : [])).join(" ") || undefined;
     }
     const returns = await returnsOf(scope, open?.map(({ approvalId }) => approvalId) ?? [], call);
     const approvals = open?.map((one) => ({ ...one, returns: returns.get(one.approvalId) })) ?? null;

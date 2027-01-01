@@ -100,6 +100,7 @@ Reach, matrices, tiers and compiled policy (`EffectDeclaration` and `ToolCatalog
   One that passed on the old code too is only a remark on the card.
   Private text, also when the reviewer names it, an earlier no from the owner, a change they sent back that no review with their words approved, one they asked to see again and an open question are the owner's.
   Their answers, a missing required review, a reviewer's objection and every unusual open finding have to be checked.
+  For a review without a valid answer the reason says which one is missing, also beside a refusal, an objection or a join.
   When a remark already requires it under O6, the same warning covers both.
   A finding under a new rule of the gate is the owner's until it has a kind here.
 - `criticalKind(rule)`: `check` for the rules that a program may answer for, `owner` for all others and for every unknown one.

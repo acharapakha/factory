@@ -140,7 +140,7 @@ async function* readTurn(
           begun = true;
           break;
         case "text":
-          yield { type: "assistant.text", text: frame.text };
+          yield { type: "assistant.text", text: frame.text, ...(frame.commentary && { commentary: true }) };
           break;
         case "call":
           yield begin(frame.id, frame.tool);

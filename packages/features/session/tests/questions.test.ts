@@ -73,6 +73,7 @@ async function open(cleanups: AsyncDisposableStack, change: Partial<HostQuestion
       ended: noting("ended", host.ended),
       open: noting("open", host.open),
       ...(host.checked && { checked: noting("checked", host.checked) }),
+      ...(host.allowance && { allowance: noting("allowance", host.allowance) }),
       used: noting("used", host.used),
     },
     key,
@@ -462,6 +463,25 @@ describe("questions", () => {
     const split = { ...used, cacheWriteTokens: used.newInputTokens };
     expect(await live.used(split)).toBe(true);
     expect(got).toStrictEqual([used, split]);
+  });
+
+  // Why: the answer decides whether a review may cost money a second time.
+  it("the host asks whether its own turn may go on, and no other usage passes", async () => {
+    const got: unknown[] = [];
+    const { live } = await open(cleanups, {
+      allowance: async (question) => {
+        got.push(question);
+        return question.used ? "allow" : "spend_unknown";
+      },
+    });
+    const { runId, generation } = execution.fence;
+    const own = { ...used, runId, generation, turn: execution.logicalTurn.logicalTurnSeq };
+    expect(await live.allowance({ execution, used: own })).toBe("allow");
+    expect(await live.allowance({ execution })).toBe("spend_unknown");
+    await expect(live.allowance({ execution, used: { ...own, turn: own.turn + 1 } })).rejects.toThrow("no_live_answer");
+    expect(got).toStrictEqual([{ execution, used: own }, { execution }]);
+    const { live: older } = await open(cleanups);
+    await expect(older.allowance({ execution })).rejects.toThrow("no_live_answer");
   });
 
   describe("", () => {

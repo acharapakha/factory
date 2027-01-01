@@ -446,6 +446,9 @@ A final refusal is a `StorageRefusal`. Its `code` is `invalid_request`, `attempt
 - `bindRunToken(ctx, request, expiresAt)` uses the authenticated hash and expiry. `lookupRunToken(hash)` of the opened repositories finds the binding before a project is known. Then resolve its project and call `checkRunTokenBinding(ctx, request)`, which answers `bound`, `unbound` or `attempt_superseded` and changes nothing. The two lookup roles call `auth.lookup_run_token(bytea)`. The global routing table holds only the hash, identifiers, generation, assembly digest and times. Neither role can read it directly.
 - `readRunAdmission(ctx, request)` locks the fence for share, rejects an invalid token before waiting on policy, then reads the live token and project denials in one statement before returning the assembly and denials.
 - `recordTurnAdmission(ctx, request, decide)` takes a transaction advisory lock on the project and item before checking the live fence and unsealed reservation. It gives control the pinned model, the cap from the requested settings snapshot and earlier usage of this item. It records the decision once per invocation. A retry under that reservation must name the same snapshot.
+- `readTurnAllowance(ctx, turn, used, decide)` checks the live fence and unsealed reservation and decides again under the settings of the turn's admission.
+  The given usage stands for the turn's own missing report.
+  It stores nothing, and a turn that was never metered has no limit.
 - `readAgentRecords(ctx, present)` lists open runs and ended runs that still hold a reservation or slot or appear in the runner inventory.
   After the worker confirms workflow closure and host cleanup, `releaseLostAgent` checks the generation and revision under the run fence.
   It leaves a stopped run, one awaiting approval or one with an open owner question alone.

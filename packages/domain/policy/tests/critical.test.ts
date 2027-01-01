@@ -618,6 +618,24 @@ describe("critical", () => {
     expect(hit?.reason ?? "").toMatch(/the model has no price\. A token limit works/);
   });
 
+  it("a missing review is named in one sentence", () => {
+    for (const [focuses, reason] of [
+      [[], "The review is missing because the reviewer gave no valid answer for this change."],
+      [["change"], "The review is missing because the reviewer gave no valid answer for this change."],
+      [
+        ["design"],
+        "The security and design review is missing because the reviewer gave no valid answer for this change.",
+      ],
+      [
+        ["correctness", "design"],
+        "The correctness review and the security and design review are missing because the reviewers gave no valid answer for this change.",
+      ],
+    ] as const) {
+      const hits = criticalFindings({ ...facts, findings: [finding("O9", "abstention", "unanswered", ...focuses)] });
+      expect(hits.map((hit) => [hit.rule, hit.reason])).toStrictEqual([["missing_review", reason]]);
+    }
+  });
+
   // Why: these findings stand on every change today, so counting them would make every change critical.
   it("the usual findings of the gate are not critical, and every other open one is", () => {
     const said = (more: Partial<CriticalGateFacts>) =>

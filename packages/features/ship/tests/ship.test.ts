@@ -1095,6 +1095,33 @@ describe("ship", () => {
     });
     if (stale.record.facts?.review !== "unanswered") expect.unreachable();
     expect(stale.verdict.approvalScope.scopeDigest).not.toBe(latest.verdict.approvalScope.scopeDigest);
+    const silent = await check({ traversalId, run: { ...run, answer: null, unanswered: ["design"] } });
+    expect(silent.named).toBeUndefined();
+    expect(silent.record.mark?.hits.map(({ reason }) => reason)).toStrictEqual([
+      "The security and design review is missing because the reviewer gave no valid answer for this change.",
+    ]);
+    const half = await check({ traversalId, run: { ...run, answer: objection, unanswered: ["design"] } });
+    expect(marked(half)).toStrictEqual([
+      ["review_objection", "unsure"],
+      ["missing_review", "unanswered", "design"],
+    ]);
+    // A join after the review, or a refusal of the other reviewer, must not hide which review is missing.
+    const lost = { ...run, answer: null, unanswered: ["design"] };
+    const before = { ...lost, headRevision: merged };
+    for (const [other, ...expected] of [
+      [before, ["missing_review", "joined"], ["missing_review", "unanswered", "design"]],
+      [{ ...lost, refusal }, ["missing_review", "spend_unknown"], ["missing_review", "unanswered", "design"]],
+      [{ ...before, answer: earlier }, ["review_objection", "unsure"], ["missing_review", "unanswered", "design"]],
+      [
+        { ...run, headRevision: merged, answer: null },
+        ["missing_review", "joined"],
+        ["missing_review", "unanswered", "change"],
+      ],
+    ] as const) {
+      const found = await check({ traversalId, run: other });
+      expect(marked(found)).toStrictEqual(expected.map((hit) => [...hit]));
+      expect(found.verdict.reviewAfterJoin).toBe(expected[0][1] === "joined" || undefined);
+    }
   });
 
   // Why: a program's approval holds only for files it was told about, and the mark shows no more than fifty.

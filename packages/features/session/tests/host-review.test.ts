@@ -21,8 +21,12 @@ const approve = {
   lookedAt: ["name.js: the new check"],
 };
 
+type Said = string | { readonly text: string; readonly message: string };
+/** The blocks of one message, as a provider tells them one by one. */
+const blocks = (...texts: string[]): Said[] => texts.map((text) => ({ text, message: "msg" }));
+
 /** A run that reviews a finished change. The agent looks at it once and then says `last`. */
-function reviewing(...last: string[]) {
+function reviewing(...last: Said[]) {
   const f = fixtureHost();
   f.launch.workspace = { repository: "repo", baseRevision: head };
   f.launch.review = review;
@@ -32,7 +36,7 @@ function reviewing(...last: string[]) {
     yield { type: "assistant.text", text: "I look at the change first." };
     yield { type: "tool.requested", tool: "mcp__sandbox__run", callId: "call" };
     yield { type: "tool.completed", tool: "mcp__sandbox__run", callId: "call", status: "ok" };
-    for (const text of last) yield { type: "assistant.text", text };
+    for (const said of last) yield { type: "assistant.text", ...(typeof said === "string" ? { text: said } : said) };
     yield { type: "turn.completed", stopReason: "end" };
   };
   return f;
@@ -241,7 +245,7 @@ describe("host review", () => {
   // Why: the reviewer must see exactly the commit that would be shipped, and be able to change or reach nothing.
   it("a review reads the sealed copy, without a network, a tool of the factory or a way to write", async () => {
     const text = JSON.stringify(approve);
-    const f = reviewing(text.slice(0, 20), text.slice(20));
+    const f = reviewing(...blocks(text.slice(0, 20), text.slice(20)));
     const turn = f.state.turn;
     if (!turn) expect.unreachable();
     let diff = "";
@@ -331,6 +335,210 @@ describe("host review", () => {
     expect(f.kept.map((kept) => JSON.parse(kept))).toStrictEqual([said]);
   });
 
+  // Why: a progress line in front of the answer made a finished review unreadable, and its open question was lost.
+  const progress = "Progress: checking tests | 95% | 1 min";
+  const asks = { ...approve, answer: "ask_owner", reasons: [{ code: "unsure", text: "Which way?", paths: [] }] };
+  const text = JSON.stringify(asks);
+  for (const [name, ...last] of [
+    ["a progress message", progress, text],
+    ["an empty block of the same message", ...blocks("", text, " ")],
+    ["other words in a message of their own", "I have read every file.", text],
+    ["an earlier answer", JSON.stringify(approve), text],
+    ["a progress message, and the answer comes in pieces", progress, ...blocks(text.slice(0, 30), text.slice(30))],
+  ] as [string, ...Said[]][])
+    it(`an answer is read with ${name} in front of it`, async () => {
+      const f = reviewing(...last);
+      const a = await f.open();
+      await a.ready();
+      expect((await a.run(execution)).variant).toBe("completed");
+      expect(f.kept.map((kept) => JSON.parse(kept))).toStrictEqual([asks]);
+      expect(f.inputs).toHaveLength(1);
+    });
+
+  it("an answer that quotes a progress line in its reason is read whole", async () => {
+    const quoting = { ...asks, reasons: [{ code: "unsure", text: `The line "${progress}" is lost.`, paths: [] }] };
+    const said = JSON.stringify(quoting);
+    const f = reviewing(...blocks(said.slice(0, 30), said.slice(30)));
+    const a = await f.open();
+    await a.ready();
+    expect((await a.run(execution)).variant).toBe("completed");
+    expect(f.kept.map((kept) => JSON.parse(kept))).toStrictEqual([quoting]);
+    expect(f.inputs).toHaveLength(1);
+  });
+
+  it("an unreadable answer is asked for once more, on the same commit", async () => {
+    const f = reviewing("APPROVED");
+    const { turn } = reviewing(JSON.stringify(asks)).state;
+    const first = f.state.turn;
+    if (!turn || !first) expect.unreachable();
+    f.state.turn = (input) => (f.inputs.length === 1 ? first(input) : turn(input));
+    const a = await f.open();
+    await a.ready();
+    expect((await a.run(execution)).variant).toBe("completed");
+    expect(f.kept.map((kept) => JSON.parse(kept))).toStrictEqual([asks]);
+    expect(f.inputs).toHaveLength(2);
+    expect(f.inputs[1]?.objective.text).toContain("could not read the answer of your review");
+    // The last one only cleans up.
+    expect(f.sandboxes.map((spec) => spec.workspace)).toStrictEqual(["read_only_clone", "none"]);
+    expect(f.errors).toContain("review_asked_again");
+    expect(f.errors).not.toContain("review_unanswered");
+  });
+
+  // Why: the turn was admitted for one go, and a second one that nobody allowed is money the owner didn't release.
+  const counts = { inputTokens: 90, cachedTokens: 30, cacheWriteTokens: 10, outputTokens: 5 };
+  const used = { newInputTokens: 60, cacheWriteTokens: 10, cachedInputTokens: 30, outputTokens: 5 };
+  for (const [name, decision, reported] of [
+    ["at the spending limit", "spend_limit", true],
+    ["with unknown usage", "spend_unknown", false],
+    ["when nobody answers about the limit", undefined, true],
+    ["under the limit", "allow", true],
+  ] as const)
+    it(`an unreadable review ${name} is ${decision === "allow" ? "" : "not "}repeated`, async () => {
+      const f = reviewing("APPROVED");
+      const first = f.state.turn;
+      const second = reviewing(text).state.turn;
+      if (!first || !second) expect.unreachable();
+      f.state.turn = async function* (input) {
+        for await (const event of f.inputs.length === 1 ? first(input) : second(input)) {
+          if (event.type === "turn.completed" && reported) yield { type: "usage", quality: "exact", ...counts };
+          yield event;
+        }
+      };
+      const asked: unknown[] = [];
+      f.options.allowance = async (question) => {
+        // The first go has ended and is counted, and the second has not begun.
+        expect(f.inputs).toHaveLength(1);
+        asked.push(question.used);
+        if (!decision) throw new Error("no_live_answer");
+        return decision;
+      };
+      const a = await f.open();
+      await a.ready();
+      expect((await a.run(execution)).variant).toBe("completed");
+      const { runId, generation } = execution.fence;
+      const turn = execution.logicalTurn.logicalTurnSeq;
+      expect(asked).toStrictEqual([reported ? { runId, generation, turn, ...used } : undefined]);
+      const repeated = decision === "allow";
+      expect(f.inputs).toHaveLength(repeated ? 2 : 1);
+      expect(f.kept.map((kept) => JSON.parse(kept))).toStrictEqual(repeated ? [asks] : []);
+      expect(f.errors.includes("review_unanswered")).toBe(!repeated);
+      expect(f.errors.includes("review_not_repeated")).toBe(!repeated);
+      if (!repeated)
+        expect(f.advice.join()).toContain(decision === "spend_limit" ? "limit is reached" : "could not check the");
+    });
+
+  it("a readable review asks nobody about the spending limit", async () => {
+    const f = reviewing(text);
+    f.options.allowance = async () => expect.unreachable();
+    const a = await f.open();
+    await a.ready();
+    expect((await a.run(execution)).variant).toBe("completed");
+    expect(f.kept).toHaveLength(1);
+  });
+
+  // Why: a draft is no answer, and joining or splitting messages would make an approval that nobody gave.
+  const draft = JSON.stringify(approve);
+  const [before = "", after = ""] = text.split("way?");
+  const rest = progress.slice("Progress: checking".length);
+  for (const [name, ...last] of [
+    ["a draft that a later message happens to close", draft.slice(0, -1), "}"],
+    ["words before a draft in the same message", ...blocks("The review is incomplete.", draft)],
+    ["words after an answer in a message of their own", draft, "I still have to check the tests."],
+    ["a draft with a progress message after it", draft, progress],
+    ["a draft with a blank message after it", draft, " "],
+    ["a draft with an empty message after it", draft, ""],
+    ["a draft in pieces with a blank message after it", ...blocks(draft.slice(0, 30), draft.slice(30)), " "],
+    ["an answer with a progress line in the same message", `${progress}\n\n${text}`],
+    ["an answer with a progress line in a block of the same message", ...blocks(progress, text)],
+    [
+      "a decision that a progress block cuts in two",
+      ...blocks(...draft.replace("approve", "app#rove").split("#")).toSpliced(1, 0, ...blocks(progress)),
+    ],
+    ["a reason with a progress block inside", ...blocks(before, progress, after)],
+    ["a reason with a progress line in two blocks inside", ...blocks(before, "Progress: checking", rest, after)],
+  ] as [string, ...Said[]][])
+    it(`${name} is no answer`, async () => {
+      const f = reviewing(...last);
+      const a = await f.open();
+      await a.ready();
+      expect((await a.run(execution)).variant).toBe("completed");
+      expect(f.kept).toStrictEqual([]);
+      expect(f.inputs).toHaveLength(2);
+      expect(f.errors).toContain("review_unanswered");
+    });
+
+  // Why: what a reviewer says beside a tool call, or what the provider marks as commentary, is said during the work.
+  const call = { tool: "mcp__sandbox__run", callId: "second" };
+  const requested = { type: "tool.requested", ...call, message: "msg" } as const;
+  const completed = { type: "tool.completed", ...call, status: "ok" } as const;
+  const drafted = { type: "assistant.text", text: draft } as const;
+  for (const [name, ...events] of [
+    ["after the result of a call in the same message", requested, completed, { ...drafted, message: "msg" }],
+    ["while a call runs", requested, drafted, completed],
+    ["as commentary", { ...drafted, commentary: true }],
+    ["before commentary", drafted, { ...drafted, text: "I still need to check the tests.", commentary: true }],
+  ] as const)
+    it(`a draft ${name} is no answer`, async () => {
+      const f = reviewing();
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        yield { type: "assistant.text", text: "The review is incomplete.", message: "msg" };
+        yield* events;
+        yield { type: "turn.completed", stopReason: "end" };
+      };
+      const a = await f.open();
+      await a.ready();
+      expect((await a.run(execution)).variant).toBe("completed");
+      expect(f.kept).toStrictEqual([]);
+      expect(f.inputs).toHaveLength(2);
+      expect(f.errors).toContain("review_unanswered");
+    });
+
+  it("pieces of a provider that names no messages count as one message", async () => {
+    const f = reviewing("The review is incomplete.", draft);
+    f.options.fragmentedText = () => true;
+    const a = await f.open();
+    await a.ready();
+    expect((await a.run(execution)).variant).toBe("completed");
+    expect(f.kept).toStrictEqual([]);
+  });
+
+  // Why: Antigravity ends well after its last tool call without a word, and the connector reports that as an error.
+  it("a review that ends without any answer is asked for once more", async () => {
+    const f = reviewing(JSON.stringify(asks));
+    const second = f.state.turn;
+    if (!second) expect.unreachable();
+    f.state.turn = async function* (input) {
+      if (f.inputs.length > 1) return yield* second(input);
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      // Said while a call was still open, so the connector doesn't count it.
+      yield { type: "assistant.text", text: draft };
+      yield { type: "error", errorClass: "transient", detail: "answer_missing" };
+    };
+    const a = await f.open();
+    await a.ready();
+    expect((await a.run(execution)).variant).toBe("completed");
+    expect(f.inputs).toHaveLength(2);
+    expect(f.kept.map((kept) => JSON.parse(kept))).toStrictEqual([asks]);
+  });
+
+  it("a second review that breaks off leaves the review without an answer", async () => {
+    const f = reviewing("APPROVED");
+    const first = f.state.turn;
+    if (!first) expect.unreachable();
+    f.state.turn = async function* (input) {
+      if (f.inputs.length === 1) return yield* first(input);
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      yield { type: "assistant.text", text: JSON.stringify(approve) };
+      yield { type: "error", errorClass: "transient", detail: "provider_unavailable" };
+    };
+    const a = await f.open();
+    await a.ready();
+    expect((await a.run(execution)).variant).toBe("completed");
+    expect(f.kept).toStrictEqual([]);
+    expect(f.errors).toContain("review_unanswered");
+  });
+
   // Why: nobody may guess what a reviewer meant, and a review without an answer must not lose the finished change.
   for (const [name, last] of [
     ["prose around it", `Here is my answer: ${JSON.stringify(approve)}`],
@@ -365,6 +573,8 @@ describe("host review", () => {
       if ((await a.run(execution)).variant !== "completed") expect.unreachable();
       expect(f.kept).toStrictEqual([]);
       if (!f.errors.includes("review_unanswered")) expect.unreachable();
+      // It is asked for once more, and never a third time.
+      expect(f.inputs).toHaveLength(2);
       expect((await a.read()).variant).toStrictEqual("found");
     });
 

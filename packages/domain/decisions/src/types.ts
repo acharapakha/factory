@@ -125,6 +125,8 @@ export interface GateFacts {
   readonly review?: "approve" | "ask_owner" | "unanswered" | "joined" | "not_started" | "spend_limit" | "spend_unknown";
   /** The codes of an objection, so that whoever approves sees what it is about. */
   readonly reviewReasons?: readonly string[];
+  /** Which reviews ended without a valid answer: the focus of each on a big change, or `change` for the only one. */
+  readonly reviewsUnanswered?: readonly string[];
   readonly scope: GateScopeFacts;
   readonly steers: GateSteerFacts;
   readonly amendments: readonly GateContractAmendment[];
@@ -164,6 +166,7 @@ export interface BoundGateFacts {
   readonly ci: { readonly status: GateAssessment["ci"]; readonly evidenceRefs: readonly Id[] };
   readonly review: NonNullable<GateFacts["review"]> | null;
   readonly reviewReasons: readonly string[];
+  readonly reviewsUnanswered: readonly string[];
   readonly validation:
     | { readonly status: "missing"; readonly evidenceRefs: readonly Id[] }
     | {

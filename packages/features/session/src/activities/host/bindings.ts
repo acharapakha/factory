@@ -153,6 +153,8 @@ export interface SessionHostOptions {
     };
   facts(execution: TurnExecution): Promise<TurnFacts>;
   used(usage: TurnUsed): Promise<true>;
+  /** Asked before a review is repeated in its turn. */
+  allowance: NonNullable<HostQuestions["allowance"]>;
   policy(
     execution: TurnExecution,
     head: string,

@@ -308,6 +308,18 @@ const GATE_RULES = new Set([...USUAL, "O3", "O6", "O7", "O8", "O9"]);
 /** No work type has these yet. */
 const NOT_THERE_YET = new Set(["validation_report", "declared_scope"]);
 
+const REVIEWS: Readonly<Partial<Record<string, string>>> = {
+  correctness: "correctness review",
+  design: "security and design review",
+};
+/** A change that only one reviewer reads has no focus with a name here. */
+function unansweredReview(focuses: readonly string[]): string {
+  const names = focuses.flatMap((focus) => REVIEWS[focus] ?? []);
+  return names.length > 1
+    ? `The ${names.join(" and the ")} are missing because the reviewers gave no valid answer for this change.`
+    : `The ${names[0] ?? "review"} is missing because the reviewer gave no valid answer for this change.`;
+}
+
 /** What the gate knows besides the files. A finding of a kind that is new here is critical. */
 export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
   const { findings, labels, ownSources, ticketNamed, takenBack, sentBack, commands, answered } = facts;
@@ -336,7 +348,7 @@ export function criticalFindings(facts: CriticalGateFacts): CriticalHit[] {
                 ? "The reviewer could not start for this change."
                 : cause === "joined"
                   ? "The change was joined with the target branch after its review."
-                  : "The reviewer gave no valid answer for this change.";
+                  : unansweredReview(subjects.slice(1));
       reviews.push({
         kind: "check",
         rule: code === "abstention" ? "missing_review" : "review_objection",

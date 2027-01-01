@@ -11,7 +11,7 @@ import {
   validateResearchReport,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
-import { isFailedCheck } from "@acharapakha/factory-contracts/words";
+import { isFailedCheck, progressLine } from "@acharapakha/factory-contracts/words";
 import type { SessionHostOptions } from "./bindings.ts";
 import { type ChangeChecks, runChangeChecks } from "./change-checks.ts";
 import type { execute } from "./execute.ts";
@@ -169,9 +169,31 @@ async function scanHelperReport({ output }: Prepared, lastMessage: string, requi
   return report;
 }
 
-async function keepAnswer(host: SessionHostOptions, { content, output }: Prepared, lastMessage: string) {
-  const value = lastObject(lastMessage);
-  const answer = verifyReviewAnswer(content, value);
+/**
+ * The answer that a reviewer ended with. Only its last message counts, and that has to be the answer and nothing else.
+ * A blank last message is no answer, and no earlier message takes its place.
+ * Nothing is cut out of it: a progress line before, after or inside the object makes it unreadable. The blocks of the
+ * message are joined, and JSON could hide such a line in a text, so each block is looked at for one at its start.
+ */
+function lastAnswer({ content }: Prepared, said: Events["said"]) {
+  const last = said.at(-1);
+  if (!last) return undefined;
+  const blocks = last.message === undefined ? [last] : said.filter(({ message }) => message === last.message);
+  const whole = blocks.map(({ text }) => text).join("");
+  let at = 0;
+  for (const { text } of blocks) {
+    // The line can go on in the next block, so it is looked for in the joined text.
+    const line = /^\s*(Progress: .*?\| \d+ min)/.exec(whole.slice(at))?.[1];
+    if (line && progressLine(line)) return undefined;
+    at += text.length;
+  }
+  return verifyReviewAnswer(content, lastObject(whole));
+}
+
+const REVIEW_AGAIN =
+  "The factory could not read the answer of your review. Review the same commit once more. You can use what you already checked. End with a message that holds exactly one JSON object in the required form and nothing else. Write no progress line after your last tool call.";
+
+async function keepAnswer(host: SessionHostOptions, { output }: Prepared, answer: ReturnType<typeof lastAnswer>) {
   if (!answer) {
     host.report("review_unanswered");
     return undefined;
@@ -335,6 +357,8 @@ export async function finish(
   extra: AbortSignal,
   /** Gives the turn to the writer once more, with this added to its objective. Nothing comes back if that failed. */
   again: (note: string) => Promise<Events | undefined>,
+  /** Whether the spending limit allows one more go after what this turn has used. */
+  allowance: () => ReturnType<SessionHostOptions["allowance"]>,
   /** Ends the turn. */
   signal: AbortSignal,
 ) {
@@ -516,6 +540,28 @@ export async function finish(
     // Let stage assessment take its existing no-summary route for the writer who will close the stage.
     if (!now.isHelper) now = { ...now, wipCommit: undefined, adoptedHead: undefined };
   }
+  let answer = content.review && lastAnswer(p, first.said);
+  // Only this review is asked for again, once, on the same commit. After that its approval says that it is missing.
+  // The turn was admitted for one go, so the spending limit has to allow the second one too.
+  const allowed = content.review && now.final && !answer ? await allowance() : undefined;
+  if (allowed && allowed !== "allow")
+    host.report(
+      "review_not_repeated",
+      allowed === "spend_limit"
+        ? "The review gave no valid answer. It was not repeated because the spending limit is reached. Read the change yourself or raise the limit"
+        : "The review gave no valid answer. It was not repeated because the factory could not check the spending limit. Read the change yourself",
+    );
+  if (allowed === "allow") {
+    host.report("review_asked_again");
+    const second = await again(REVIEW_AGAIN);
+    quota = second?.quota ?? quota;
+    const next =
+      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
+    if (second && next?.final) {
+      now = next;
+      answer = lastAnswer(p, second.said);
+    }
+  }
   const { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, adoptedHead, helperStartHead } = now;
   let summaryDigest: Digest | undefined;
   let answerDigest: Digest | undefined;
@@ -547,7 +593,7 @@ export async function finish(
         checks,
         signal,
       );
-    if (content.review) answerDigest = await keepAnswer(host, p, lastMessage);
+    if (content.review) answerDigest = await keepAnswer(host, p, answer);
   }
   const common = { logicalTurn, fence, ...(wipCommit && { wipCommit }), ...(quota && { quotaObservation: quota }) };
   let result: TurnExecutionResult;

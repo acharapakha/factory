@@ -29,6 +29,20 @@ describe("assess gate", () => {
     }
   });
 
+  it("O9 names each unanswered review, also beside an objection", () => {
+    for (const [review, codes] of [
+      ["unanswered", ["abstention"]],
+      ["ask_owner", ["unfavourable", "abstention"]],
+      ["joined", ["abstention", "abstention"]],
+      ["spend_unknown", ["abstention", "abstention"]],
+    ] as const) {
+      const result = decisions.assessGate(cleanFacts({ review, reviewsUnanswered: ["design"] }));
+      const found = result.findings.filter(({ rule }) => rule === "O9");
+      expect(found.map(({ code }) => code)).toStrictEqual([...codes]);
+      expect(found.at(-1)?.subjects).toStrictEqual(["unanswered", "design"]);
+    }
+  });
+
   // Why: under always_ask or a human_only merge policy, the gate must ask the owner with policy_always_ask and leave unproved questions undetermined.
   it("O1 asks the owner under always_ask or human_only merge policy with undetermined questions", () => {
     const result = decisions.assessGate(cleanFacts({ policy: "always_ask", mergePolicy: "ship_gate" }));

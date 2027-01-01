@@ -417,6 +417,11 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
 - `ticket` gives the control worker the task text of one item's ticket as its tracker has it now, or `null` for work without a ticket.
   It names no turn, because it is asked before the next one exists.
   A ticket that can't be read gives no answer.
+- `allowance` says whether the live turn may start its program once more: `allow`, `spend_limit` or `spend_unknown`.
+  It takes what the turn has used so far, because storage gets that only at the end of the turn.
+  It decides like turn admission, with the settings the turn was admitted under, and stores nothing.
+  A turn without a spending limit may always go on.
+  Missing usage of this turn or of another one of the item is unknown.
 - `split` sends a bounded ticket list from the private runner to the API after checking the live turn and its labels.
   The API allows up to 110 seconds for the tracker operation.
 - `timing` stores the final counts and times against the executed turn's lineage, even after replacement. The app can pass separate repositories as `observations` to isolate these questions from the other calls.
@@ -562,7 +567,24 @@ The read-only researcher can also return a triage finding or a single test for t
   A refusal before a session opens is handled in the same activity, after the old program has closed and its tool calls have ended.
   If the refused program's output could not be read in full, or one of its tool calls could not be searched, a writer's turn ends instead, and its files are not continued.
   The runner log and live work status say which choice was made and why.
-- Supply private output sinks, the list of rotated secrets and a scanner. `facts` returns trusted failures, staged requests and outstanding waits. A normal end without a wait is a result. What a reviewer says after its last tool call is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff. The host scans it, gives it to `keepArtifact` and seals its digest in the journal. Anything else is no answer: the host reports `review_unanswered`, and the run still completes.
+- Supply private output sinks, the list of rotated secrets and a scanner.
+  `facts` returns trusted failures, staged requests and outstanding waits.
+  A normal end without a wait is a result.
+  The last message of a reviewer is its answer, if it is exactly one valid `ReviewAnswer` of at most 64 KiB about this commit and diff.
+  Earlier messages, such as a progress line, are never part of it, whether or not a tool call stands between them, and this holds for every provider.
+  A last message that is empty or blank is no answer, and no earlier message takes its place.
+  The host cuts nothing out of the last message, so a progress line or any other words in it make the answer unreadable.
+  A message that also calls a tool, a text said while a call runs and a text that the connector marks as `commentary` are no answer.
+  Such a message or text after the object says that the work went on, so that object is no answer either.
+  The same holds for a block that begins with a progress line inside the object, even if the joined text is valid JSON.
+  Texts that the connector gives the same `message` are one message, and so are all pieces of a `fragmentedText` provider that names none.
+  The host scans the answer, gives it to `keepArtifact` and seals its digest in the journal.
+  Anything else is no answer: the host asks this reviewer once more in the same turn, about the same commit, and reports `review_asked_again`.
+  Before that it asks `allowance` with what the turn has used.
+  If the limit is reached, or the usage or the answer is missing, it reports `review_not_repeated` with the reason and starts nothing.
+  A provider that ended well with `answer_missing` gets the same second go.
+  Without a second go, without a valid answer to it, or when it doesn't come to an end, the host reports `review_unanswered`, and the run still completes.
+  The other reviewer of a big change has a run of its own and isn't asked again.
 - Supply a stable `hostId` for the pending usage folder under `usage/pending` and a bounded `used` request.
   The host saves running snapshot counts durably and keeps the connector's opaque recovery checkpoint until the invocation ends.
   The host reads the native record when the invocation ends without usable counts or when recovering its checkpoint on startup.

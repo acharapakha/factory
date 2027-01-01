@@ -293,6 +293,14 @@ export async function createSessionHost(options: SessionHostOptions) {
       await p.tools.endCalls();
       interrupted(signal);
       const extra = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, extraUntil - Date.now()))]);
+      async function allowance() {
+        try {
+          const used = usage.known();
+          return await host.allowance({ execution: request, ...(used && { used }) });
+        } catch {
+          return "spend_unknown";
+        }
+      }
       async function again(note: string) {
         requireHost(p && text, "turn_lost");
         const extraObjective = [text.objective, decision, note].filter(Boolean).join("\n\n");
@@ -325,7 +333,18 @@ export async function createSessionHost(options: SessionHostOptions) {
         sealed: files,
         final,
         preserveWork,
-      } = await finish(p.resources.host, p, request, record.journalId, first, text.objective, extra, again, signal);
+      } = await finish(
+        p.resources.host,
+        p,
+        request,
+        record.journalId,
+        first,
+        text.objective,
+        extra,
+        again,
+        allowance,
+        signal,
+      );
       interrupted(signal);
       if (files.summaryDigest) await keepMirror(p.resources, record.journalId);
       if (final && !preserveWork && p.resources.plan.work)

@@ -313,6 +313,39 @@ describe("review return", () => {
     expect(await read()).toBeNull();
   });
 
+  it("a big change names the review that ended without an answer", async () => {
+    const answer = { schemaVersion: 1, ...change, answer: "approve", summary: "Read", lookedAt: [], reasons: [] };
+    const row = (id: string, focus: string) => ({
+      run_id: id,
+      traversal_id: "before",
+      focus,
+      launched: true,
+      revoked: false,
+      phase: "completed",
+      head_revision: change.headRevision,
+      diff_digest: change.diffDigest,
+      decision: null as string | null,
+      answer: answer as typeof answer | null,
+    });
+    const correctness = row("one", "correctness");
+    const design = row("two", "design");
+    const { ctx } = await session([], (sql) => {
+      if (sql.includes("planOfReview")) return [];
+      if (sql.includes("visible_launch_content")) return [design, correctness];
+      if (sql.includes("candidates")) return [{ run_id: "two" }];
+    });
+    const read = () => readTogether(ctx, (db) => db.review(itemId));
+    expect(await read()).not.toHaveProperty("unanswered");
+    design.answer = null;
+    expect(await read()).toMatchObject({ runId: "two", answer: null, unanswered: ["design"], other: { answer } });
+    // A spending limit has a reason of its own.
+    design.decision = "spend_limit";
+    expect(await read()).not.toHaveProperty("unanswered");
+    design.decision = null;
+    correctness.answer = null;
+    expect(await read()).toMatchObject({ answer: null, unanswered: ["correctness", "design"] });
+  });
+
   it("an identical return keeps the original answer and covers only the proved head", async () => {
     const headRevision = "b".repeat(40);
     const planOfReview = {

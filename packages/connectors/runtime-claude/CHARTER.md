@@ -68,6 +68,8 @@ It uses the installed login for one turn.
 If the program answers a call of a tool outside the list with anything but "no such tool", the turn fails with `host_tool_answered`. An unanswered foreign call also prevents resume.
 
 During an open turn, `thinking_tokens`, thinking and redacted thinking blocks, and known compaction status and boundary lines yield `working` without content. A provider retry gives no activity.
+The program prints each block of a message on a line of its own, so each `assistant.text` and `tool.requested` carries the message ID as `message`.
+An empty text, a thinking block and a message without content give an `assistant.text` with an empty text, so the host sees a last message that says nothing.
 
 ## Tokens
 
