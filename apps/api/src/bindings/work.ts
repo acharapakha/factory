@@ -529,29 +529,26 @@ async function reviewHistoryOf(
     const sensitive = new Set<RunId>();
     for (const run of runs)
       if (run.answer && !run.revoked && (await read.reviewLabels(run.runId))?.sensitive) sensitive.add(run.runId);
-    return { item, runs, sensitive };
+    const passed = new Map<RunId, RunId | undefined>();
+    if (runs.some(({ answer }) => answer?.answer === "ask_owner")) {
+      const candidates = runs.filter(({ answer, revoked }) => answer?.answer === "approve" && !revoked);
+      for (const traversalId of new Set(candidates.map((run) => run.traversalId))) {
+        const review = await read.review(itemId, false, { traversalId });
+        if (review?.phase === "completed" && review.answer?.answer === "approve")
+          passed.set(review.runId, review.other?.runId);
+      }
+    }
+    return { item, runs, sensitive, passed };
   });
   if (!snapshot) return undefined;
-  const { item, runs, sensitive } = snapshot;
+  const { item, runs, sensitive, passed } = snapshot;
   const visible = new Set<RunId>();
   for (const { runId, answer, revoked } of runs)
     if (answer && !revoked && !sensitive.has(runId) && (await clean?.(answer))) visible.add(runId);
 
-  // A pair covers the whole change only once both focused reviewers have answered for the same diff.
-  const companions = new Map<RunId, NonNullable<(typeof runs)[number]["answer"]>>();
-  for (const round of Map.groupBy(runs, ({ traversalId }) => traversalId).values()) {
-    const last = round.findLast(({ focus }) => focus === "correctness" || focus === "design");
-    if (!last?.answer || !visible.has(last.runId)) continue;
-    const otherFocus = last.focus === "correctness" ? "design" : "correctness";
-    const other = round.findLast(({ focus }) => focus === otherFocus);
-    if (
-      other?.answer &&
-      visible.has(other.runId) &&
-      other.headRevision === last.headRevision &&
-      other.answer.diffDigest === last.answer.diffDigest
-    )
-      companions.set(last.runId, other.answer);
-  }
+  const visiblePasses = new Set(
+    [...passed].flatMap(([runId, other]) => (visible.has(runId) && (!other || visible.has(other)) ? [runId] : [])),
+  );
 
   const reviews: WorkReviewHistory["reviews"] = runs.map((run, index) => {
     const { runId, headRevision, traversalId, phase, answer } = run;
@@ -562,31 +559,14 @@ async function reviewHistoryOf(
     }
     if (!visible.has(runId)) return { ...identity, variant: "withheld" };
     const { schemaVersion: _, reasons, ...said } = answer;
-    const later = reasons.length
-      ? runs
-          .slice(index + 1)
-          .filter(
-            (next) =>
-              next.traversalId !== traversalId &&
-              (next.focus === null || next.focus === run.focus || (run.focus === null && companions.has(next.runId))) &&
-              visible.has(next.runId),
-          )
-      : [];
+    const settledBy = reasons.length
+      ? runs.slice(index + 1).find((next) => next.traversalId !== traversalId && visiblePasses.has(next.runId))?.runId
+      : undefined;
     return {
       ...identity,
       ...said,
       variant: "answered",
-      reasons: reasons.map((reason) => {
-        // Reviewers carry open objections forward. A reused code may still represent the same objection.
-        const settledBy = later.find((next) => {
-          const companion = run.focus === null ? companions.get(next.runId) : undefined;
-          return (
-            next.answer?.reasons.every(({ code }) => code !== reason.code) &&
-            !companion?.reasons.some(({ code }) => code === reason.code)
-          );
-        })?.runId;
-        return { ...reason, ...(settledBy && { settledBy }) };
-      }),
+      reasons: reasons.map((reason) => ({ ...reason, ...(settledBy && { settledBy }) })),
     };
   });
   return { projectId: context.projectId, itemId, untrusted: true, reviews };

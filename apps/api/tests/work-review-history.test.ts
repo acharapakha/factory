@@ -7,7 +7,7 @@ import { principal } from "./fixtures/client-sessions.ts";
 
 afterEach(() => mock.restore());
 
-it("settles a single reviewer's objection when both reviewers of the next change clear it", async () => {
+it.each(["correctness", "design"])("settles earlier objections after a verified %s correction", async (focus) => {
   const projectId = "proj-1";
   if (!validateProjectId(projectId)) expect.unreachable();
   const itemId = "item-1";
@@ -29,11 +29,23 @@ it("settles a single reviewer's objection when both reviewers of the next change
   };
   const correctness = {
     ...corrected,
-    focus: "correctness",
+    focus: focus === "design" ? "correctness" : "design",
     runId: "run-correctness",
     answer: approval,
   };
-  const design = { ...corrected, focus: "design", runId: "run-design" };
+  const objector = {
+    ...corrected,
+    focus,
+    runId: "run-objector",
+    answer: { ...reviewed, answer: "ask_owner", reasons: [objection] },
+  };
+  const returning = {
+    ...objector,
+    traversalId: "third-review",
+    runId: "run-return",
+    headRevision: "third-head",
+    answer: { ...approval, headRevision: "third-head", diffDigest: digest("third-diff") },
+  };
   const runs = [
     {
       ...corrected,
@@ -44,12 +56,18 @@ it("settles a single reviewer's objection when both reviewers of the next change
       answer: { ...reviewed, headRevision: "first-head", answer: "ask_owner", reasons: [objection] },
     },
     correctness,
-    { ...design, phase: "running", answer: null },
+    objector,
+    returning,
   ];
+  let passed = false;
   const reads = {
     item: async () => ({ status: "running", route: [{ stageId: "review", traversalId: corrected.traversalId }] }),
     reviewHistory: async () => runs,
     reviewLabels: async () => null,
+    review: async (_id: string, _evenRevoked: boolean, selection: { traversalId: string }) =>
+      passed && selection.traversalId === returning.traversalId
+        ? { ...returning, other: { runId: correctness.runId, answer: approval } }
+        : null,
   } as unknown as db.Reads;
   spyOn(db, "readTogether").mockImplementation(async (_context, read) => read(reads));
   const handler = new Map(workBindings({ resolveScope: async () => ({ ok: true, value: { projectId } }) }, "test")).get(
@@ -57,7 +75,7 @@ it("settles a single reviewer's objection when both reviewers of the next change
   );
   if (!handler) expect.unreachable();
 
-  const firstReasons = async () => {
+  const reasons = async () => {
     const history = await handler(
       principal("owner"),
       {},
@@ -66,19 +84,20 @@ it("settles a single reviewer's objection when both reviewers of the next change
       undefined,
       async () => true,
     );
-    if (!validateWorkReviewHistory(history) || history.reviews[0]?.variant !== "answered") expect.unreachable();
-    expect<unknown>(history.reviews.map(({ runId }) => runId)).toEqual(["run-first", "run-correctness", "run-design"]);
-    return history.reviews[0].reasons;
+    if (!validateWorkReviewHistory(history)) expect.unreachable();
+    expect<unknown>(history.reviews.map(({ runId }) => runId)).toEqual([
+      "run-first",
+      "run-correctness",
+      "run-objector",
+      "run-return",
+    ]);
+    return history.reviews.flatMap((review) => (review.variant === "answered" ? review.reasons : []));
   };
 
-  expect(await firstReasons()).toEqual([objection]);
-  runs[2] = { ...design, answer: { ...reviewed, answer: "ask_owner", reasons: [objection] } };
-  expect(await firstReasons()).toEqual([objection]);
-  runs[2] = { ...design, answer: approval };
-  runs[1] = { ...correctness, answer: { ...reviewed, answer: "ask_owner", reasons: [objection] } };
-  expect(await firstReasons()).toEqual([objection]);
+  expect<unknown>((await reasons())[0]).toEqual(objection);
+  passed = true;
+  const settled = { ...objection, settledBy: returning.runId };
+  expect<unknown>(await reasons()).toEqual([settled, settled]);
   runs[1] = { ...correctness, revoked: true };
-  expect(await firstReasons()).toEqual([objection]);
-  runs[1] = correctness;
-  expect<unknown>(await firstReasons()).toEqual([{ ...objection, settledBy: design.runId }]);
+  expect<unknown>(await reasons()).toEqual([objection, objection]);
 });

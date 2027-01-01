@@ -2136,9 +2136,9 @@ describe("items", () => {
       await recordReview("a-third", 2),
     ];
     const itemId = `item-${item}`;
-    const expected = saved.map(({ reasons, ...review }, index) => ({
+    const expected = saved.map(({ reasons, ...review }) => ({
       ...review,
-      reasons: reasons.map((reason) => ({ ...reason, settledBy: saved[index + 1]?.runId })),
+      reasons: reasons.map((reason) => ({ ...reason, settledBy: saved.at(-1)?.runId })),
     }));
     for (const who of [owner, member])
       expect<unknown>(await who.getWorkReviewHistory(itemId)).toStrictEqual({

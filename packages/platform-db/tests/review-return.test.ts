@@ -299,11 +299,13 @@ describe("review return", () => {
     answered = true;
     expect(await previous()).toMatchObject([{ runId: "again", answer: current.answer }]);
     if (!focus) return;
-    expect(await read()).toMatchObject({
+    const passed = {
       runId: "again",
       answer: current.answer,
       other: { runId: "one", answer: prior[0]?.answer },
-    });
+    };
+    expect(await read()).toMatchObject(passed);
+    expect(await readTogether(ctx, (db) => db.review(itemId, false, { traversalId: "after" }))).toMatchObject(passed);
     expect(await readTogether(ctx, (db) => db.review(itemId, false, "answered"))).toMatchObject({ runId: "again" });
     const approval = prior[0] ?? expect.unreachable();
     approval.revoked = true;
