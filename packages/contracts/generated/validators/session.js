@@ -26,7 +26,7 @@ const schema31 = {
     phase: { type: "string", enum: ["turn", "tool"] },
     tool: {
       description:
-        "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, handoff, handoff_reasons, checkpoint, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
+        "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, handoff, checkpoint, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
       type: ["string", "null"],
       pattern: "^[a-z][a-z_]{0,63}$",
     },
@@ -39102,7 +39102,7 @@ const schema379 = {
     },
     handoffs: {
       description:
-        "The handoffs of earlier runs for this turn, the oldest first. The host reads their text when it shows them, so one that was removed meanwhile is left out. Of a brief one the agent gets the reasons only when it asks for them after its own judgment.",
+        "The handoffs of earlier runs for this turn, the oldest first. The host reads their text when it shows them, so one that was removed meanwhile is left out. Of a brief one the agent gets only the deviations, open points and claims to check.",
       type: "array",
       minItems: 1,
       maxItems: 20,

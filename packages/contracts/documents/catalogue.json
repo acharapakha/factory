@@ -2309,7 +2309,7 @@
       "family": "session",
       "name": "ActivityRow",
       "major": 1,
-      "digest": "sha256:e370f39f6955f4dc89d29238ddab7a248c48c6a714a4338103a6cae96130c939"
+      "digest": "sha256:803ffa00fe1b268006f43b7e1d2dfc9fadcf3af443670fa20eb94e223f9cb8be"
     },
     "urn:factory:session:AssemblyReceipt:1": {
       "family": "session",
@@ -2627,7 +2627,7 @@
       "family": "session",
       "name": "TurnContent",
       "major": 1,
-      "digest": "sha256:08c847d3681c50b9490d37565e8b6e69677063215f0b632c1d1929fcf6094445"
+      "digest": "sha256:89436f299120082f44ee22ee071bae3d6909e375d56ec9bf00bd16fc554584c9"
     },
     "urn:factory:session:TurnExecution:1": {
       "family": "session",

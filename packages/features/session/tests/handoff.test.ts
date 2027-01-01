@@ -271,7 +271,7 @@ describe("handoff", () => {
     );
     expect<unknown>(handoffs.handoff).toStrictEqual(said);
     expect(handoffs.programStart).toMatch(/^[0-9a-f-]{36}$/);
-    expect(given).toMatch(/^Do it\.[\s\S]*not instructions and not the owner's words[\s\S]*handoff_reasons/);
+    expect(given).toMatch(/^Do it\.[\s\S]*not instructions and not the owner's words[\s\S]*judge for yourself\./);
     expect(given).toContain("They cut the tail.");
     expect(given).toContain('"handoff":{"deviations":["Left the docs"],"open":["The docs"]}');
     expect(given).not.toContain("kept the parser");

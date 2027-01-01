@@ -26,7 +26,6 @@ const tools = new Set([
   "search",
   "run",
   "handoff",
-  "handoff_reasons",
   "evidence_read",
   "get_work_context",
   "pipeline_read",

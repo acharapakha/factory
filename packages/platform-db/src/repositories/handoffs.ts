@@ -83,7 +83,7 @@ export const agentWords = (labels: C.Labels, source: string) =>
 /**
  * Which handoffs of earlier runs this one gets, the oldest first. Of the runs that left nothing, only a last one of the
  * same assignment matters: this run takes its place. A reviewer never gets what the one beside it says. For the first
- * reviewer of a version those of its makers are `brief`: it gets the reasons only after its own judgment.
+ * reviewer of a version those of its makers are `brief`: it gets none of their reasons.
  */
 export function handoffsFor(
   all: readonly StoredHandoff[],

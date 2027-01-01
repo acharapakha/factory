@@ -28,8 +28,8 @@ export interface WorkspaceToolsServer {
   busy(): boolean;
   /** What the agent left for the next one, if it did. */
   handoff(): Handoff | undefined;
-  /** Forgets the handoff of the turn before. A reviewer gets what `writerReasons` reads after its own judgment. */
-  beginTurn(writerReasons?: () => Promise<string | undefined>): void;
+  /** Forgets the handoff of the turn before. */
+  beginTurn(): void;
   /** Loopback only. */
   readonly url: string;
   /**

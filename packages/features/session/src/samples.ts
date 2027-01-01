@@ -36,7 +36,7 @@ export interface TimingSample extends Execution {
 export const BATCH_SIZE = 32;
 export const WINDOW_SIZE = 200;
 
-const reviewTools = new Set(["read_file", "run", "search", "handoff", "handoff_reasons"]);
+const reviewTools = new Set(["read_file", "run", "search", "handoff"]);
 const tools = new Set([
   ...reviewTools,
   "write_file",

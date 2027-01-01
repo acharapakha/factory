@@ -13901,7 +13901,7 @@
           "elapsedMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
           "phase": { "type": "string", "enum": ["turn", "tool"] },
           "tool": {
-            "description": "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, handoff, handoff_reasons, checkpoint, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
+            "description": "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, handoff, checkpoint, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
             "type": ["string", "null"],
             "pattern": "^[a-z][a-z_]{0,63}$"
           },

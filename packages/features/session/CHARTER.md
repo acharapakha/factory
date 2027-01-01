@@ -340,7 +340,7 @@ A reviewer returning alone to an objection keeps that assignment and checks both
 Its launch content has `review`, its workspace is the commit under review, its rules ask for one JSON object as the last message, and it gets no tool of the factory.
 Through one it could read what the writer said about its own work.
 The first reviewer of a version reads only what the writers' handoffs call different, open or done.
-The host gives it their reasons through `handoff_reasons` once a `git diff` has shown it a part of the change and it has given a whole valid review answer that names what it looked at.
+It gets none of their reasons.
 With `ownText`, the user's text for the role and stage stands at the end of all these rules, under a sentence that says it can't lift any rule.
 It is read once for each session.
 If it can't be used, the assembly is refused, so the run ends before it starts and a finished change stays.

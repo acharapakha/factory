@@ -288,13 +288,12 @@ export async function createSessionHost(options: SessionHostOptions) {
           return quoteHandoffs(left, await host.handoffs({ execution: request, handoffIds }));
         } catch {
           host.report("handoffs_unavailable");
-          return { objective: "The handoffs of earlier runs could not be read. Go on without them." };
+          return "The handoffs of earlier runs could not be read. Go on without them.";
         }
       }
-      p.tools.beginTurn(left.some(({ brief }) => brief) ? async () => (await earlierHandoffs())?.reasons : undefined);
+      p.tools.beginTurn();
       const questions: TurnHandoffs["questions"] = [];
-      const withHandoffs = async () =>
-        [text.objective, (await earlierHandoffs())?.objective].filter(Boolean).join("\n\n");
+      const withHandoffs = async () => [text.objective, await earlierHandoffs()].filter(Boolean).join("\n\n");
       const decision = await roundDesign(
         noting(host, p, request, questions, handIns, "decision", signal),
         p,

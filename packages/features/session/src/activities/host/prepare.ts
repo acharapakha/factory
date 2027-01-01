@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AssemblyReceipt, Fence, ProvisionDisposition } from "@acharapakha/factory-contracts";
-import { verifyLaunchContent, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
+import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult, ImageInfo } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
@@ -462,7 +462,6 @@ export async function prepare(
           if (reason) await withhold(output, bytes, reason);
           return reason;
         },
-        judges: (answer) => !!verifyReviewAnswer(content, answer)?.lookedAt.length,
         secretFree: async (text): Promise<boolean> => !(await secretIn(output, text, AbortSignal.timeout(30_000))),
         ...(resources.plan.work && {
           given: async (bytes) => {
