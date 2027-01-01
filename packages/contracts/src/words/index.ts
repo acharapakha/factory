@@ -61,8 +61,9 @@ export {
 } from "./status-sentence.ts";
 export { span, usageLines } from "./usage-text.ts";
 
-/** One character per ticket in the queue response, in list order. A dash means no refusal. */
+/** Queue readiness diagnostics in ticket order. See GetTicketQueue in the API charter. */
 export const TICKET_READINESS_HEADER = "Factory-Ticket-Readiness";
+export const TICKET_READINESS_MAX_LENGTH = 4096;
 export const TICKET_READINESS_CODES = {
   candidate_changed: "c",
   tracker_unavailable: "t",
@@ -72,6 +73,7 @@ export const TICKET_READINESS_CODES = {
   blocker_unknown: "u",
 } as const;
 
+/** One character per ticket in the queue response, in list order. A dash means no refusal. */
 export const TICKET_LABEL_REFUSALS_HEADER = "Factory-Ticket-Label-Refusals";
 
 /**

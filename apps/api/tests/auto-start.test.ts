@@ -123,11 +123,25 @@ describe("auto start", () => {
     expect(unreadable.events).toContain(
       JSON.stringify({
         ready: false,
-        dependsOn: [{ key: "OTHER-9", state: "unknown" }],
-        readiness: "r00",
+        dependsOn: [
+          { key: "OTHER-8", state: "unknown" },
+          { key: "OTHER-9", state: "unknown" },
+        ],
+        readiness: "sr00r01",
       }),
     );
     expect(unreadable.events).not.toContain("submit EX-1");
+  });
+
+  it("reports missing state for a dependency already unknown in the tracker list", async () => {
+    const { events } = await run("unknown-blocker");
+    expect(events).toContain(
+      JSON.stringify({
+        ready: false,
+        dependsOn: [{ key: "OTHER-9", state: "unknown" }],
+        readiness: "s",
+      }),
+    );
   });
 
   it("does not show a tracker-closed blocker as ready when admission lacks stored confirmation", async () => {
@@ -136,7 +150,7 @@ describe("auto start", () => {
       JSON.stringify({
         ready: false,
         dependsOn: [{ key: "OTHER-9", state: "unknown" }],
-        readiness: "u00",
+        readiness: "su00",
       }),
     );
   });

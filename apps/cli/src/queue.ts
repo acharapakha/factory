@@ -10,11 +10,18 @@ type WireTicket = NonNullable<Queue["answer"]>["list"]["tickets"][number];
 type Ticket = Omit<WireTicket, "dependsOn"> & {
   readinessReason?: "candidate_changed" | "tracker_unavailable";
   dependsOn: (WireTicket["dependsOn"][number] & {
-    reason?: "not_readable" | "not_completed" | "blocker_open" | "blocker_unknown";
+    reason?:
+      | "not_readable"
+      | "not_completed"
+      | "blocker_open"
+      | "blocker_unknown"
+      | "missing_state"
+      | "missing_evidence";
   })[];
 };
 
 type PresentedQueue = Omit<Queue, "answer"> & {
+  readinessDetailsTruncated?: true;
   answer?: {
     at: NonNullable<Queue["answer"]>["at"];
     list: Omit<NonNullable<Queue["answer"]>["list"], "tickets"> & { tickets: Ticket[] };
@@ -23,30 +30,48 @@ type PresentedQueue = Omit<Queue, "answer"> & {
 
 function withReadiness(queue: Queue, codes: string | undefined): PresentedQueue {
   const { answer } = queue;
-  const rows = codes?.split(",");
+  const truncated = codes?.startsWith("!") === true;
+  const rows = codes?.replace(/^!/, "").split(",");
   if (!answer || rows?.length !== answer.list.tickets.length) return queue;
   const tickets = answer.list.tickets.map((ticket, index): Ticket => {
-    const code = rows[index];
-    if (code === TICKET_READINESS_CODES.candidate_changed) return { ...ticket, readinessReason: "candidate_changed" };
-    if (code === TICKET_READINESS_CODES.tracker_unavailable)
-      return { ...ticket, readinessReason: "tracker_unavailable" };
-    const depIndex = Number(code?.slice(1));
-    const reason = Object.entries(TICKET_READINESS_CODES).find(([, value]) => value === code?.[0])?.[0];
-    if (
-      reason !== "not_readable" &&
-      reason !== "not_completed" &&
-      reason !== "blocker_open" &&
-      reason !== "blocker_unknown"
-    )
-      return ticket;
+    const row = rows[index] ?? "-";
+    const readinessReason = row.startsWith(TICKET_READINESS_CODES.candidate_changed)
+      ? "candidate_changed"
+      : row.startsWith(TICKET_READINESS_CODES.tracker_unavailable)
+        ? "tracker_unavailable"
+        : undefined;
+    const reasons = new Map<number, NonNullable<Ticket["dependsOn"][number]["reason"]>>();
+    for (const [, code, position] of row.matchAll(/([rnou])([0-9]{2})/g)) {
+      const reason = Object.entries(TICKET_READINESS_CODES).find(([, value]) => value === code)?.[0];
+      if (
+        reason === "not_readable" ||
+        reason === "not_completed" ||
+        reason === "blocker_open" ||
+        reason === "blocker_unknown"
+      )
+        reasons.set(Number(position), reason);
+    }
     return {
       ...ticket,
-      dependsOn: ticket.dependsOn.map((dep, i) =>
-        i === depIndex && dep.state !== "closed" ? { ...dep, reason } : dep,
-      ),
+      ...(readinessReason && { readinessReason }),
+      dependsOn: ticket.dependsOn.map((dep, i) => {
+        if (dep.state === "closed") return dep;
+        const reason =
+          reasons.get(i) ??
+          (dep.state === "unknown" && row.includes("s")
+            ? truncated
+              ? "missing_evidence"
+              : "missing_state"
+            : undefined);
+        return reason ? { ...dep, reason } : dep;
+      }),
     };
   });
-  return { ...queue, answer: { ...answer, list: { ...answer.list, tickets } } };
+  return {
+    ...queue,
+    ...(truncated && { readinessDetailsTruncated: true }),
+    answer: { ...answer, list: { ...answer.list, tickets } },
+  };
 }
 type Item = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 type Admission = Awaited<ReturnType<Client["getAdmission"]>>;
@@ -61,6 +86,8 @@ const BLOCKER_REASONS: Record<NonNullable<Ticket["dependsOn"][number]["reason"]>
   not_completed: "tracker says it is unfinished",
   blocker_open: "factory work is still open",
   blocker_unknown: "factory has no confirmed completion for its latest try",
+  missing_state: "tracker did not give a usable state",
+  missing_evidence: "no readable completion evidence was supplied",
 };
 
 const TITLE_LIMIT = 200;
@@ -101,7 +128,7 @@ function ticketLines(
       : []),
     ...(open.length
       ? [
-          `    Waits for: ${open.map(({ key, state, reason }) => `${key} (${(reason && BLOCKER_REASONS[reason]) || (state === "unknown" ? "completion unconfirmed" : state)})`).join(", ")}`,
+          `    Waits for: ${open.map(({ key, state, reason }) => `${key} (${(reason && BLOCKER_REASONS[reason]) || (state === "unknown" ? BLOCKER_REASONS.missing_evidence : state)})`).join(", ")}`,
         ]
       : []),
     ...(cancelled.length
@@ -191,7 +218,7 @@ function startLine(
 }
 
 export function queueText(
-  { source, asking, refreshFrom, answer, failure }: ReturnType<typeof withReadiness>,
+  { source, asking, refreshFrom, answer, failure, readinessDetailsTruncated }: PresentedQueue,
   open: Item | undefined,
   project: string | undefined,
   admission?: Admission,
@@ -209,6 +236,9 @@ export function queueText(
         ]),
     ...(failure ? [`The tracker (${source}) gave no answer ${age(failure.at)} ago. Reason: ${failure.reason}.`] : []),
     ...(asking ? [`The tracker (${source}) is being asked. See its answer in a moment with: ${again}`] : []),
+    ...(readinessDetailsTruncated
+      ? ["Some readiness details exceeded the response limit. Inspect the named blockers in the tracker."]
+      : []),
   ];
   if (!answer) return [...lines, "Nothing is known about its tickets yet."].join("\n");
   const { tickets, complete, backlog } = answer.list;

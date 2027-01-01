@@ -84,8 +84,18 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
   });
   let tickets = [queued("EX-2", 3), queued("EX-1", 2)];
   const crossTeam = mode === "cross-team-blocker" || mode === "unreadable-blocker" || mode === "stored-blocker";
-  if (crossTeam)
-    tickets = [{ ...queued("EX-1", 1), dependsOn: [{ key: "OTHER-9", sourceId: "id-OTHER-9", state: "closed" }] }];
+  const unknownAtList = mode === "unknown-blocker";
+  if (crossTeam || unknownAtList)
+    tickets = [
+      {
+        ...queued("EX-1", 1),
+        dependsOn: (mode === "unreadable-blocker" ? ["OTHER-8", "OTHER-9"] : ["OTHER-9"]).map((key) => ({
+          key,
+          sourceId: `id-${key}`,
+          state: unknownAtList ? "unknown" : "closed",
+        })),
+      },
+    ];
   const retroMode = mode?.startsWith("retro") === true;
   if (retroMode) tickets = [queued("EX-1", 1)];
   // The last retro is of the day before, and no ticket has ended since.
@@ -494,15 +504,13 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
       archived: false,
       sourceRevision: "1",
       relations: crossTeam
-        ? [
-            {
-              id: "dependency",
-              direction: "inverse" as const,
-              type: "blocks" as const,
-              issueId: "id-OTHER-9",
-              relatedIssueId: "id-EX-1",
-            },
-          ]
+        ? (tickets[0]?.dependsOn ?? []).map(({ key }) => ({
+            id: `dependency-${key}`,
+            direction: "inverse" as const,
+            type: "blocks" as const,
+            issueId: `id-${key}`,
+            relatedIssueId: "id-EX-1",
+          }))
         : [],
       category: "unstarted" as const,
     };
@@ -586,7 +594,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
   }
 
   async function play(baseUrl: string) {
-    if (mode === "unreadable-blocker" || mode === "stored-blocker") {
+    if (mode === "unreadable-blocker" || mode === "stored-blocker" || unknownAtList) {
       const client = createClient({ baseUrl, token: "synthetic-owner", projectId: first });
       let readiness: string | undefined;
       const { answer } = await client.getTicketQueue(

@@ -23,6 +23,7 @@ import {
   TICKET_ENDED_TRIES_HEADER,
   TICKET_LABEL_REFUSALS_HEADER,
   TICKET_READINESS_HEADER,
+  TICKET_READINESS_MAX_LENGTH,
   TRACKER_STATUS_HEADER,
   type TrackerStatus,
   WORK_FOLDER_HEADER,
@@ -462,8 +463,14 @@ export function transport({
     }
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketReadiness) {
       const codes = response.headers.get(TICKET_READINESS_HEADER);
-      if (codes && codes.length <= 1999 && /^(?:[-ct]|[rnou][0-9]{2})(?:,(?:[-ct]|[rnou][0-9]{2})){0,499}$/.test(codes))
-        call.onTicketReadiness(codes);
+      if (codes && codes.length <= TICKET_READINESS_MAX_LENGTH) {
+        const rows = codes.replace(/^!/, "").split(",");
+        if (
+          rows.length <= 500 &&
+          rows.every((row) => row === "-" || (row && /^[ct]?s?(?:[rnou][0-9]{2}){0,100}$/.test(row)))
+        )
+          call.onTicketReadiness(codes);
+      }
     }
     if (schemaId === "urn:factory:intake:TicketQueue:1" && call.onTicketEndedTries) {
       const codes = response.headers.get(TICKET_ENDED_TRIES_HEADER);

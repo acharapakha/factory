@@ -11,6 +11,7 @@ import {
   TICKET_LABEL_REFUSALS_HEADER,
   TICKET_READINESS_CODES,
   TICKET_READINESS_HEADER,
+  TICKET_READINESS_MAX_LENGTH,
 } from "@acharapakha/factory-contracts/words";
 import {
   chooseLabeledWorkType,
@@ -115,18 +116,39 @@ export function ticketQueues({ now = Date.now, steady = () => performance.now(),
       const id = answer.ids.get(key);
       return state === "unstarted" && id !== undefined && own.lastTries.has(id) ? endCode(own.lastTries.get(id)) : "-";
     });
-    const diagnostics = list.tickets.map(({ readinessReason, dependsOn }) => {
-      if (readinessReason) return TICKET_READINESS_CODES[readinessReason];
-      const index = dependsOn.findIndex(({ reason }) => reason !== undefined);
-      const reason = dependsOn[index]?.reason;
-      return reason ? `${TICKET_READINESS_CODES[reason]}${String(index).padStart(2, "0")}` : "-";
-    });
+    const diagnostics = readinessHeader(list);
     return new JsonWithHeaders(body, {
       [TICKET_ENDED_TRIES_HEADER]: tries.join(""),
-      ...(diagnostics.some((code) => code !== "-") && { [TICKET_READINESS_HEADER]: diagnostics.join(",") }),
+      ...(diagnostics && { [TICKET_READINESS_HEADER]: diagnostics }),
       ...(answer.refusals && { [TICKET_LABEL_REFUSALS_HEADER]: answer.refusals }),
     });
   };
+}
+
+function readinessHeader({ tickets }: Parameters<typeof queueBody>[0]) {
+  const defaults = tickets.map(({ readinessReason, dependsOn }) => {
+    const candidate = readinessReason ? TICKET_READINESS_CODES[readinessReason] : "";
+    const unknown = dependsOn.some(({ state }) => state === "unknown") ? "s" : "";
+    return candidate + unknown || "-";
+  });
+  // Reserve room for every row and for the marker before adding detailed reasons.
+  let remaining = TICKET_READINESS_MAX_LENGTH - defaults.join(",").length - 1;
+  let truncated = false;
+  const rows = tickets.map(({ dependsOn }, row) => {
+    const base = defaults[row] ?? "-";
+    let details = "";
+    for (const [index, { reason }] of dependsOn.entries()) {
+      if (!reason) continue;
+      if (remaining < 3) {
+        truncated = true;
+        break;
+      }
+      details += `${TICKET_READINESS_CODES[reason]}${String(index).padStart(2, "0")}`;
+      remaining -= 3;
+    }
+    return base === "-" ? details || "-" : base + details;
+  });
+  if (rows.some((row) => row !== "-")) return (truncated ? "!" : "") + rows.join(",");
 }
 
 type Source = (context: ProjectContext) => Promise<
