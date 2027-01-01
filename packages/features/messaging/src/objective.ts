@@ -139,6 +139,7 @@ export function objectiveContent(
     carryOmitted,
     decided = [],
     earlierFindings = [],
+    handoffs = [],
   }: {
     pushed: boolean;
     failedCheck: boolean;
@@ -148,6 +149,8 @@ export function objectiveContent(
     carryOmitted?: boolean;
     decided?: readonly (string | { question: string; selected: string })[];
     earlierFindings?: readonly string[];
+    /** Only named here. The host reads their text when it shows them, so a removed one leaves no copy. */
+    handoffs?: NonNullable<TurnContent["handoffs"]>;
   },
   remarks: readonly (string | { question: string; selected: string })[],
   messages: TurnContent["messages"],
@@ -214,6 +217,7 @@ ${JSON.stringify({ finding: openReview })}`);
   const json: JsonValue = {
     objective,
     messages: messages.map(({ labels, ...message }) => ({ ...message, labels: { ...labels } })),
+    ...(handoffs.length && { handoffs: handoffs.map(({ handoffId, brief }) => ({ handoffId, brief })) }),
   };
   const bytes = Buffer.from(canonicalJson(json));
   return { bytes, digest: digestBytes(bytes), size: bytes.length };

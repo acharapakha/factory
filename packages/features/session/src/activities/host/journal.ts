@@ -10,10 +10,12 @@ import {
   type RunId,
   type TurnExecution,
   type TurnExecutionResult,
+  type TurnHandoffs,
   type TurnLoss,
   validateContract,
   validateJournalRef,
   validateTurnExecution,
+  validateTurnHandoffs,
 } from "@acharapakha/factory-contracts";
 import { canonicalJson } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
@@ -23,17 +25,18 @@ import { hash, Refusal, read, replace, requireHost } from "./private.ts";
 
 type Found = Extract<JournalRef, { variant: "found" }>;
 const blank: Digest = `sha256:${"0".repeat(64)}`;
-/** The files that the turn left in the file store. The seal covers their digests. */
+/** The files that the turn left in the file store, by digest, and its handoffs. The seal covers them. */
 interface SealedFiles {
   readonly summaryDigest?: Digest | undefined;
   readonly resultDigest?: Digest | undefined;
   readonly answerDigest?: Digest | undefined;
   readonly reportDigest?: Digest | undefined;
+  readonly handoffs?: TurnHandoffs | undefined;
 }
 function seal(
   record: Found,
   execution: TurnExecution,
-  { summaryDigest, answerDigest, resultDigest, reportDigest }: SealedFiles,
+  { summaryDigest, answerDigest, resultDigest, reportDigest, handoffs }: SealedFiles,
 ) {
   // Both digest fields name this same seal. Normalize their slots before hashing.
   const copy = structuredClone(record);
@@ -41,7 +44,9 @@ function seal(
   if (copy.result?.variant === "completed") copy.result.journalDigest = blank;
   return hash(
     canonicalJson(
-      JSON.parse(JSON.stringify({ execution, record: copy, summaryDigest, answerDigest, resultDigest, reportDigest })),
+      JSON.parse(
+        JSON.stringify({ execution, record: copy, summaryDigest, answerDigest, resultDigest, reportDigest, handoffs }),
+      ),
     ),
   );
 }
@@ -92,6 +97,7 @@ async function open(root: string, journalId: string) {
   const answerDigest = "answerDigest" in data ? data.answerDigest : undefined;
   const resultDigest = "resultDigest" in data ? data.resultDigest : undefined;
   const reportDigest = "reportDigest" in data ? data.reportDigest : undefined;
+  const handoffs = "handoffs" in data ? data.handoffs : undefined;
   requireHost(
     resultDigest === undefined ||
       (isDigest(resultDigest) &&
@@ -114,8 +120,9 @@ async function open(root: string, journalId: string) {
   );
   requireHost(summaryDigest === undefined || isDigest(summaryDigest), "journal_invalid");
   requireHost(answerDigest === undefined || isDigest(answerDigest), "journal_invalid");
+  requireHost(handoffs === undefined || validateTurnHandoffs(handoffs), "journal_invalid");
   requireHost(
-    seal(record, execution, { summaryDigest, answerDigest, resultDigest, reportDigest }) === record.digest,
+    seal(record, execution, { summaryDigest, answerDigest, resultDigest, reportDigest, handoffs }) === record.digest,
     "journal_invalid",
   );
   return { execution, record, summaryDigest };

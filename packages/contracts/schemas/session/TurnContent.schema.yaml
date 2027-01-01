@@ -20,3 +20,18 @@ properties:
         deliveryId: { $ref: "urn:factory:common:Id:1" }
         body: { type: string, minLength: 1 }
         labels: { $ref: "urn:factory:common:Labels:1" }
+  handoffs:
+    description: >-
+      The handoffs of earlier runs for this turn, the oldest first. The host reads their text when it shows them, so one
+      that was removed meanwhile is left out. Of a brief one the agent gets the reasons only when it asks for them after
+      its own judgment.
+    type: array
+    minItems: 1
+    maxItems: 20
+    items:
+      type: object
+      additionalProperties: false
+      required: [handoffId, brief]
+      properties:
+        handoffId: { $ref: "urn:factory:common:Id:1" }
+        brief: { type: boolean }

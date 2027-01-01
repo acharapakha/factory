@@ -31,6 +31,7 @@ import { TransactionError, type Tx } from "../transaction.ts";
 import { publishEntries, repository } from "./activity.ts";
 import { saveApproval } from "./approvals.ts";
 import { labelCursor } from "./evidence.ts";
+import { closeHandoff } from "./handoffs.ts";
 import { intakeOf, over } from "./intakes.ts";
 import { itemArea, transitionEntries } from "./items.ts";
 
@@ -291,6 +292,7 @@ async function stopRuns(tx: Tx, { unfinished, fences, abandon }: Held) {
     await tx.query(runs.transition, runId, JSON.stringify({ tag: "cancelled", runId }));
     await tx.query(runs.endTokens, runId);
     await tx.query(sql.abandonReserved, runId);
+    await closeHandoff(tx, runId);
   }
   for (const candidate of abandon) await abandonTurn(tx, candidate);
 }

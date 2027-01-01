@@ -643,7 +643,9 @@ describe("host", () => {
     await a.ready();
     await a.run(execution);
     if (!f.pins.expectedTools.includes("mcp__factory__delegate")) expect.unreachable();
-    expect(f.specs[0]?.tools).toStrictEqual(f.pins.expectedTools.filter((name) => name !== "mcp__factory__delegate"));
+    // Only a reviewer can ask for the writer's reasons.
+    const absent = ["mcp__factory__delegate", "mcp__sandbox__handoff_reasons"];
+    expect(f.specs[0]?.tools).toStrictEqual(f.pins.expectedTools.filter((name) => !absent.includes(name)));
     await a.end();
   });
 

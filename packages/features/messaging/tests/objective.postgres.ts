@@ -2346,6 +2346,87 @@ describe("objective", () => {
       if (!result.resultRef) expect.unreachable();
     });
 
+  // Why: an agent that starts without what the earlier ones left repeats their mistakes, and a first reviewer that reads
+  // the writer's reasons no longer judges for itself.
+  it("a repair round passes on each handoff, and the first reviewer of each version gets no reasons", async () => {
+    const s = await setup();
+    const handoff = { typeOfWork: "other", result: "done", smooth: "yes" } as const;
+    const step = async (name: string, { reviews, makes }: { reviews?: string; makes?: string }) => {
+      const run = await startRun(s, name, {
+        item: "rounds",
+        traversal: name,
+        ...(reviews ? { reviews } : { writing: baseRevision }),
+      });
+      if (name === "writer-1") await s.save("ticket_objective", run, "Change the name", untrusted("tracker"));
+      const { execution, content } = await present(s, run);
+      const { logicalTurn, fence, batchId } = execution;
+      const journalRef = `journal-${digest(name).slice(7)}`;
+      await commitTurn(
+        s.context,
+        aTurnCommit({ logicalTurn, fence, batchId, checkpointId: `checkpoint-${name}`, journalRef }),
+        {
+          labels: clean,
+          resultRef: journalRef,
+          handoffs: { programStart: `start-${name}`, handoff, questions: [] },
+          completion: {
+            variant: "completed",
+            logicalTurn,
+            fence,
+            journalRef,
+            journalDigest: digest(name),
+            ...(makes && { wipCommit: makes }),
+            consumedDeliveryIds: [],
+            stagedRequests: [],
+            failureObservations: [],
+            stopReason: "end",
+            turnOutcome: "result",
+            usageRef: journalRef,
+          },
+          ...(makes && {
+            summary: {
+              repository: "repo",
+              baseRevision,
+              headRevision: makes,
+              truncated: false,
+              files: [],
+              diffRef: "diff",
+              diffDigest: digest("diff"),
+              commitCount: 1,
+              labels: clean,
+            },
+          }),
+          ...(reviews && {
+            review: {
+              schemaVersion: 1,
+              headRevision: reviews,
+              diffDigest: digest("diff"),
+              answer: "approve",
+              summary: "Ready",
+              reasons: [],
+              lookedAt: [],
+            },
+          }),
+        },
+        testChannelRules,
+      );
+      const rows = await s.asOwner("select handoff_id,program_start from public.handoffs");
+      const names = new Map(rows.map(({ handoff_id, program_start }) => [handoff_id, program_start]));
+      return (content.handoffs ?? []).map(({ handoffId, brief }) => [names.get(handoffId), brief]);
+    };
+    const second = "d".repeat(40);
+    expect(await step("writer-1", { makes: headRevision })).toStrictEqual([]);
+    expect(await step("review-1", { reviews: headRevision })).toStrictEqual([["start-writer-1", true]]);
+    expect(await step("writer-2", { makes: second })).toStrictEqual([
+      ["start-writer-1", false],
+      ["start-review-1", false],
+    ]);
+    expect(await step("review-2", { reviews: second })).toStrictEqual([
+      ["start-writer-1", true],
+      ["start-review-1", false],
+      ["start-writer-2", true],
+    ]);
+  });
+
   // Why: messaging must read published delegations and helper reports through each helper's producing checkpoint and
   // registered artifact, keep distinct labels for identical report text, and refuse missing provenance clearly.
   it("delegation objectives for helper, closing and refused runs carry quoted data and artifact labels", async () => {

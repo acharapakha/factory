@@ -82,6 +82,8 @@ enum:
   - ListSuggestionWork
   - ListSuggestions
   - AnswerSuggestion
+  - ListHandoffs
+  - RemoveHandoff
   - SubmitIntake
   - SubmitSteer
   - TakeOverWork

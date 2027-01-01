@@ -1,0 +1,73 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:HandoffRecord:1
+title: HandoffRecord
+$comment: "lifecycle: draft."
+description: >-
+  A stored handoff. claims holds what the agent said, as it gave it. It is an untrusted statement, to be shown as plain
+  text. facts holds what the factory knows itself. If a run ended without a handoff, the factory writes one without
+  claims. runId is absent for a question about a ticket, which belongs to no run. programStart is absent when the factory
+  can't tell it. replaces names the earlier handoff of the same run, and only the last one is shown.
+type: object
+additionalProperties: false
+required: [format, handoffId, itemId, author, role, typeOfWork, result, smooth, recordedAt, facts]
+properties:
+  format: { const: 1 }
+  handoffId: { $ref: "urn:factory:common:Id:1" }
+  itemId: { $ref: "urn:factory:common:ItemId:1" }
+  runId: { $ref: "urn:factory:common:RunId:1" }
+  attemptId: { $ref: "urn:factory:common:AttemptId:1" }
+  programStart: { $ref: "urn:factory:common:Id:1" }
+  author: { type: string, enum: [agent, factory] }
+  role: { $ref: "urn:factory:session:HandoffRole:1" }
+  typeOfWork: { $ref: "urn:factory:session:HandoffWork:1" }
+  result: { $ref: "urn:factory:session:HandoffResult:1" }
+  smooth: { $ref: "urn:factory:session:HandoffSmooth:1" }
+  replaces: { $ref: "urn:factory:common:Id:1" }
+  revision:
+    description: The commit that the handoff speaks about.
+    type: string
+    pattern: "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+  logRefs:
+    description: Places for references to two logs. Nothing records them yet.
+    type: array
+    maxItems: 2
+    items: { $ref: "urn:factory:common:Id:1" }
+  recordedAt: { $ref: "urn:factory:common:Instant:1" }
+  claims: { $ref: "urn:factory:session:Handoff:1" }
+  withheld:
+    description: The agent had read something sensitive, so its text is not shown and not found.
+    const: true
+  facts:
+    type: object
+    additionalProperties: false
+    properties:
+      runState: { $ref: "urn:factory:common:Id:1" }
+      change:
+        type: object
+        additionalProperties: false
+        required: [baseRevision, headRevision, commits, changedFiles, files, checks]
+        properties:
+          baseRevision: { type: string, minLength: 1 }
+          headRevision: { type: string, minLength: 1 }
+          commits: { type: integer, minimum: 0, maximum: 9007199254740991 }
+          changedFiles: { type: integer, minimum: 0, maximum: 9007199254740991 }
+          files:
+            description: The first changed paths.
+            type: array
+            maxItems: 50
+            items: { type: string, minLength: 1 }
+          checks:
+            type: array
+            maxItems: 20
+            items:
+              type: object
+              additionalProperties: false
+              required: [command, end]
+              properties:
+                command: { type: string, minLength: 1, maxLength: 1000 }
+                end: { $ref: "urn:factory:ship:CheckEnd:1" }
+      durationMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      pricedUsd:
+        description: Estimated cost at list prices. Absent when it is not known.
+        type: string
+        pattern: '^[0-9]+\.[0-9]{2}$'

@@ -22,6 +22,7 @@ import { type Approval, approvalCard, mergeOnly } from "./approval-card.ts";
 import type { Client, createCommands } from "./commands.ts";
 import { checkedRefusal, criticalOf, criticalRefusal } from "./critical.ts";
 import { diffVerb, READ_CHANGE } from "./diff-verb.ts";
+import { handoffsVerb } from "./handoffs.ts";
 import type { Outcome, Verb } from "./index.ts";
 import { startVerb, ticketVerb } from "./intake.ts";
 import { listVerb } from "./list-verb.ts";
@@ -1029,6 +1030,11 @@ export function terminalVerbs(commands: Commands, offlineTakeover?: OfflineTakeo
     diffVerb(commands),
     resultVerb(commands),
     directionVerb(commands),
+    handoffsVerb(commands, async (project, id) => {
+      if (!TICKET_KEY.test(id)) return { itemId: id };
+      const found = await findItem(commands, project, id);
+      return found.status === "ok" ? (found.data as { itemId: string }) : { refused: found };
+    }),
     suggestionsVerb(commands),
     decisionVerb(commands, "approve"),
     decisionVerb(commands, "reject"),

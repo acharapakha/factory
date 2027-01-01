@@ -32,6 +32,7 @@ Runs the Codex program that is installed and logged in on this machine, one proc
 - `pollQuota(account)` asks the installed program's local server once for the plan's primary and secondary windows. The host supplies the account reference. Only the remaining percentages, limits and UTC resets go into the observation. A missing answer or a timeout gives `unavailable`. A known stop can block the plan even with a balance. An unknown permission cannot show recovery.
 - `codexProvider.prices` supplies the published prices for its models.
 - `codexProvider.chat` keeps the closed settings of a question and retains the native conversation for later turns.
+  Without a model it takes the one of `ask`.
   A changed program or configuration invalidates the saved continuation.
 - `codexProvider.ask` picks the fast model from the installed program's bundled list and runs one ephemeral turn with its closed catalogue, script runner disabled and no tool servers or run token.
   The rules go in a private file and the question goes on standard input.
@@ -97,7 +98,7 @@ The time before a start, with the wait for the token, is one minute. A stop in t
 - Cleaning up old threads.
   The program keeps the record of each turn's thread in `sessions` of its own directory, because a resume needs it.
   The run token is not in it.
-  A short question leaves no record.
+  A short question leaves no record, unless it is asked with `chat` to go on later.
 - A missing login and another account kind, such as an API key, are not told apart from a login that is refused: all are `login_refused`. Only reviewer discovery asks the program about its login. A session goes only to the address where the plan is served, so that a key that bills per token is refused and not used up.
 - A fixed answer shape: `output_schema_unsupported`.
 - The reset time in a turn's own limit event. The program tells that only in words without a time zone, so it is null. A separate poll can give the window's reset.

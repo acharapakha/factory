@@ -78,6 +78,8 @@ export type ProjectOperationId =
   | "ListSuggestionWork"
   | "ListSuggestions"
   | "AnswerSuggestion"
+  | "ListHandoffs"
+  | "RemoveHandoff"
   | "SubmitIntake"
   | "SubmitSteer"
   | "TakeOverWork"

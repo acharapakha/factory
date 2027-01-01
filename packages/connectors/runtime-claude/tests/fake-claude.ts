@@ -28,10 +28,16 @@ if (args[1] === "/usage") {
   process.exit(0);
 }
 
-// The one short question of the host, which only this switch marks. A session gets its rules in a file.
+// The one short question of the host, which only this switch marks. A session gets its rules in a file. One that can go
+// on is answered in the form of a session's result, and once it goes on, it is for the handoff.
 if (args.includes("--system-prompt")) {
   for await (const _ of process.stdin);
-  process.stdout.write('{"extra":false}');
+  const result = args.includes("--resume")
+    ? '{"typeOfWork":"question","result":"done","smooth":"yes"}'
+    : '{"extra":false}';
+  const session_id = "00000000-0000-4000-8000-000000000001";
+  const ended = { type: "result", subtype: "success", is_error: false, usage: { output_tokens: 3 } };
+  process.stdout.write(args.includes("json") ? JSON.stringify({ ...ended, result, session_id }) : result);
   process.exit(0);
 }
 

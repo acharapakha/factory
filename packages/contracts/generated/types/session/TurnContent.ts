@@ -11,4 +11,14 @@ export interface TurnContent {
     body: string;
     labels: Labels;
   }[];
+  /**
+   * The handoffs of earlier runs for this turn, the oldest first. The host reads their text when it shows them, so one that was removed meanwhile is left out. Of a brief one the agent gets the reasons only when it asks for them after its own judgment.
+   *
+   * @minItems 1
+   * @maxItems 20
+   */
+  handoffs?: {
+    handoffId: Id;
+    brief: boolean;
+  }[];
 }

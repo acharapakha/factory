@@ -8,12 +8,14 @@ import {
   type LogicalTurn,
   type ReviewAnswer,
   type TurnExecutionResult,
+  type TurnHandoffs,
   validateChangeSummary,
   validateContract,
   validateDigest,
   validateJournalRef,
   validateReviewAnswer,
   validateTurnExecution,
+  validateTurnHandoffs,
 } from "@acharapakha/factory-contracts";
 import { digest, digestBytes, type JsonValue, readStageResult } from "@acharapakha/factory-contracts/digest";
 import { Context } from "@temporalio/activity";
@@ -36,6 +38,7 @@ export interface Sealed {
   answerDigest?: Digest;
   resultDigest?: Digest;
   reportDigest?: Digest;
+  handoffs?: TurnHandoffs;
 }
 
 /** The JSON form, without absent fields, as the host hashed it. */
@@ -91,6 +94,7 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
   const resultDigest = "resultDigest" in file ? file.resultDigest : undefined;
   const answerDigest = "answerDigest" in file ? file.answerDigest : undefined;
   const reportDigest = "reportDigest" in file ? file.reportDigest : undefined;
+  const handoffs = "handoffs" in file ? file.handoffs : undefined;
   if (
     !validateJournalRef(record) ||
     !validateContract("urn:factory:session:JournalRef:1", record).ok ||
@@ -99,6 +103,7 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
     (resultDigest !== undefined && !validateDigest(resultDigest)) ||
     (answerDigest !== undefined && !validateDigest(answerDigest)) ||
     (reportDigest !== undefined && !validateDigest(reportDigest)) ||
+    (handoffs !== undefined && !validateTurnHandoffs(handoffs)) ||
     record.variant !== "found" ||
     record.phase !== "completed" ||
     record.result?.variant !== "completed"
@@ -118,7 +123,9 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
     refuse("invalid_request", "The journal belongs to another turn");
   // Both digest fields name the seal itself, so the host hashes the record with both blank.
   const open = { ...record, digest: blank, result: { ...result, journalDigest: blank } };
-  const seal = digest(json({ execution, record: open, summaryDigest, answerDigest, resultDigest, reportDigest }));
+  const seal = digest(
+    json({ execution, record: open, summaryDigest, answerDigest, resultDigest, reportDigest, handoffs }),
+  );
   if (record.digest !== seal || result.journalDigest !== seal)
     refuse("IDEMPOTENCY_CONFLICT", "The journal differs from its seal");
   const shipped = result.turnOutcome === "result" && result.wipCommit !== undefined;
@@ -137,6 +144,7 @@ export async function readSealed(files: JournalFiles, logicalTurn: LogicalTurn, 
     ...(summaryDigest && { summaryDigest }),
     ...(answerDigest && { answerDigest }),
     ...(reportDigest && { reportDigest }),
+    ...(handoffs && { handoffs }),
   };
 }
 

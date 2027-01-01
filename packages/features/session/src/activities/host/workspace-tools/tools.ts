@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
+import type { Handoff } from "@acharapakha/factory-contracts";
 import { EXACT_LIMITS } from "@acharapakha/factory-platform/scan";
+import { handoffTool, readHandoff, reasonsTool } from "../../../handoff.ts";
 import type { SandboxHosts } from "../bindings.ts";
 import type { ScanReason } from "../scan.ts";
 import {
@@ -128,9 +130,11 @@ const fileTools = (workspace: string, skills: string): readonly Definition[] => 
 ];
 
 /** The full list checked at startup. */
-export const definitions: readonly Definition[] = [
+export const definitions: readonly Pick<Definition, "name">[] = [
   ...fileTools(defaultWorkspaceRoot, defaultSkills),
   runTool(defaultWorkspaceRoot),
+  handoffTool,
+  reasonsTool,
 ];
 
 type Arguments = Readonly<Record<string, string | number>>;
@@ -236,6 +240,10 @@ export interface ToolOptions extends Sandbox {
   };
   /** The exact scan for protected values. Only `undefined` lets a text pass. */
   readonly scan: (bytes: Uint8Array) => Promise<ScanReason | undefined>;
+  /** Whether a text holds nothing that looks like a secret. Without this a handoff gets only the exact scan. */
+  readonly secretFree?: (text: string) => Promise<boolean>;
+  /** Whether this is a whole and valid answer of the review. Without this no reviewer gets what is held back. */
+  readonly judges?: (answer: unknown) => boolean;
 }
 
 function nulFields(end: CommandEnd): string[] | undefined {
@@ -353,6 +361,8 @@ function proxyRefusal(line: string) {
 
 export function workspaceTools({
   scan,
+  secretFree,
+  judges,
   review,
   research,
   hosts,
@@ -531,6 +541,8 @@ export function workspaceTools({
     );
   }
 
+  /** Whether a reviewer has been shown a part of the change itself in this turn. */
+  let looked = false;
   async function run(values: Arguments, cancel: AbortSignal): Promise<ToolAnswer> {
     const command = text(values, "command");
     if (command.includes("\0")) return refusal("command must not contain a zero byte");
@@ -592,7 +604,10 @@ export function workspaceTools({
         if (paths && paths.generated[0] === request.path && paths.generated.length === 1 && !paths.remaining.length)
           note += " This file is generated and CI checks it.";
       }
-      return page(note, bytes.toString("utf8", from, to), false);
+      const shown = await page(note, bytes.toString("utf8", from, to), false);
+      // The list of --stat shows no line of the change.
+      if (request.path && !shown.isError) looked = true;
+      return shown;
     }
     // Queue the read immediately behind this command, before another call can consume its refusals.
     const [end, refusals] = await Promise.all([
@@ -613,12 +628,55 @@ export function workspaceTools({
       );
     const { exitCode, outOfMemory, output } = end;
     const memory = outOfMemory ? ". A process was ended because the memory limit was reached" : "";
-    return showOutput(`Exit code ${exitCode}${memory}`, output, exitCode !== 0, onCut, refusals, omitted, rawNames);
+    const state = `Exit code ${exitCode}${memory}`;
+    const shown = await showOutput(state, output, exitCode !== 0, onCut, refusals, omitted, rawNames);
+    // Only what Git printed counts, not the list of omitted files.
+    if (diff && !shown.isError && output.head.length) looked = true;
+    return shown;
+  }
+
+  let handoff: Handoff | undefined;
+  let heldBack: (() => Promise<string | undefined>) | undefined;
+  async function keepHandoff(input: unknown): Promise<ToolAnswer> {
+    const read = readHandoff(input);
+    if (typeof read === "string") return refusal(read);
+    const found = await scan(Buffer.from(read.searched)).catch(() => "scan_failed" as const);
+    if (found || (secretFree && !(await secretFree(read.searched).catch(() => false))))
+      return refusal(
+        "the handoff was not kept because it may contain a secret, or could not be checked for one. Leave that out and call again",
+      );
+    handoff = read.handoff;
+    return { text: "Kept.", isError: false };
+  }
+  async function reasons(input: unknown): Promise<ToolAnswer> {
+    if (!heldBack) return { text: "The factory holds no reasons back.", isError: false };
+    let judged = false;
+    try {
+      const { answer } = Object(input);
+      judged = looked && judges?.(JSON.parse(answer)) === true;
+    } catch {
+      // It is no JSON.
+    }
+    if (!judged)
+      return refusal(
+        "read the change with git diff, a generated file through its own diff, and judge for yourself first. Then call again with your whole review answer in the form that your rules ask for, and name in lookedAt what you checked",
+      );
+    return { text: (await heldBack()) ?? "The reasons are no longer there.", isError: false };
   }
 
   return {
-    definitions: allowed,
+    definitions: [...allowed, handoffTool, ...(review ? [reasonsTool] : [])],
+    /** The last one that was kept in this turn. */
+    handoff: () => handoff,
+    /** A turn's handoff is its own, and so is what is held back from its agent. */
+    beginTurn(writerReasons?: () => Promise<string | undefined>) {
+      handoff = undefined;
+      looked = false;
+      heldBack = writerReasons;
+    },
     async call(name: string, input: unknown, cancel: AbortSignal): Promise<ToolAnswer | undefined> {
+      if (name === handoffTool.name) return keepHandoff(input);
+      if (review && name === reasonsTool.name) return reasons(input);
       const definition = allowed.find((tool) => tool.name === name);
       if (!definition) return undefined;
       const values = checkArguments(definition, input);

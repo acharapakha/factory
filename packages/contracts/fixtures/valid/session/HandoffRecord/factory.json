@@ -1,0 +1,15 @@
+{
+  "value": {
+    "format": 1,
+    "handoffId": "handoff-3",
+    "itemId": "item-1",
+    "runId": "run-2",
+    "author": "factory",
+    "role": "reviewer",
+    "typeOfWork": "review",
+    "result": "interrupted",
+    "smooth": "unknown",
+    "recordedAt": "2026-01-01T01:00:00.000Z",
+    "facts": {}
+  }
+}

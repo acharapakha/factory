@@ -1595,7 +1595,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:f567499c283133e1586da5c9f639927d981156330129f1834dd3f99839952aa6"
+      "digest": "sha256:619f6b3bdb9af1696c8bf3a3b330f6f9e0464509b67d7d0a9833aff050206d61"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -2309,7 +2309,7 @@
       "family": "session",
       "name": "ActivityRow",
       "major": 1,
-      "digest": "sha256:e7673de084c28c7c0ff48d0f8fa535cf8edb10d8747ec59609699d95e04efe1f"
+      "digest": "sha256:e370f39f6955f4dc89d29238ddab7a248c48c6a714a4338103a6cae96130c939"
     },
     "urn:factory:session:AssemblyReceipt:1": {
       "family": "session",
@@ -2377,6 +2377,54 @@
       "major": 1,
       "digest": "sha256:76ae2ffa0719d0643c0c7f0b4208ffe43a4ecb09c4c27490f37338d4f4cd1be3"
     },
+    "urn:factory:session:Handoff:1": {
+      "family": "session",
+      "name": "Handoff",
+      "major": 1,
+      "digest": "sha256:b02213f9af34907d15469a6c3533897e078a08389c709607c8cdf8ae1373c40f"
+    },
+    "urn:factory:session:HandoffList:1": {
+      "family": "session",
+      "name": "HandoffList",
+      "major": 1,
+      "digest": "sha256:da915ed795ef36e46f965b6d6e5ce49215d2008ffecbdeff260cdfede808814e"
+    },
+    "urn:factory:session:HandoffRecord:1": {
+      "family": "session",
+      "name": "HandoffRecord",
+      "major": 1,
+      "digest": "sha256:2a9bdf7499e898745c0d507185f09cb3e0a9d1578f9b9723c11902cea7f00dc3"
+    },
+    "urn:factory:session:HandoffResult:1": {
+      "family": "session",
+      "name": "HandoffResult",
+      "major": 1,
+      "digest": "sha256:138e4e161512676ea171f6604a85b5c2e709fc7bad5aebc5455032ee778d34c6"
+    },
+    "urn:factory:session:HandoffRole:1": {
+      "family": "session",
+      "name": "HandoffRole",
+      "major": 1,
+      "digest": "sha256:275ace72751dc600f034d500f9bcf5aca609fee43f2a139a2c1f0ccfbf419ecd"
+    },
+    "urn:factory:session:HandoffSearch:1": {
+      "family": "session",
+      "name": "HandoffSearch",
+      "major": 1,
+      "digest": "sha256:6d7fea6bf6c201edf6a80b16f54a8894b80c9bb18bb85194ccb72be5c63b6e25"
+    },
+    "urn:factory:session:HandoffSmooth:1": {
+      "family": "session",
+      "name": "HandoffSmooth",
+      "major": 1,
+      "digest": "sha256:bf5ed0952cf0caeefec81712efbd88bcebc23e78297bbd2bde4fb0960035ffa1"
+    },
+    "urn:factory:session:HandoffWork:1": {
+      "family": "session",
+      "name": "HandoffWork",
+      "major": 1,
+      "digest": "sha256:73a98a74d55ab0de41e4600c50b4c2c4e90dfad01cf7a379f0d627fbe549ebd7"
+    },
     "urn:factory:session:JournalRef:1": {
       "family": "session",
       "name": "JournalRef",
@@ -2436,6 +2484,12 @@
       "name": "ReadTurnRequest",
       "major": 1,
       "digest": "sha256:e58e9425eda4459062d43c827ae8efc9275dc7c98686ee3ee1b3a5e20234cdd1"
+    },
+    "urn:factory:session:RemoveHandoff:1": {
+      "family": "session",
+      "name": "RemoveHandoff",
+      "major": 1,
+      "digest": "sha256:00a17ba89b39b5501a41aa1874d032eb2d59c3684524151f4e8791ea7aebade1"
     },
     "urn:factory:session:ReproductionRequest:1": {
       "family": "session",
@@ -2573,7 +2627,7 @@
       "family": "session",
       "name": "TurnContent",
       "major": 1,
-      "digest": "sha256:859ac7a24c71bf90bd5e1e8d6a04271ccd87d635feb62f47391f80c6d68d9ec3"
+      "digest": "sha256:08c847d3681c50b9490d37565e8b6e69677063215f0b632c1d1929fcf6094445"
     },
     "urn:factory:session:TurnExecution:1": {
       "family": "session",
@@ -2586,6 +2640,12 @@
       "name": "TurnExecutionResult",
       "major": 1,
       "digest": "sha256:f601f37ca290d80c7ba900923b64b92bcb2e8bdf955671973634c2e07ff68bd6"
+    },
+    "urn:factory:session:TurnHandoffs:1": {
+      "family": "session",
+      "name": "TurnHandoffs",
+      "major": 1,
+      "digest": "sha256:74abf09c07af387275d60f096506354d57e060a9808c57dac083d9c36cc77ca9"
     },
     "urn:factory:session:TurnLoss:1": {
       "family": "session",
@@ -8413,6 +8473,30 @@
       "resultDigest": "sha256:b2c5d057e69d0ddf0b5581122b6763bc07a949823d9268091d2a95c328d6014a"
     },
     {
+      "operationId": "ListHandoffs",
+      "draft": true,
+      "method": "GET",
+      "path": "/v1/projects/{projectId}/handoffs",
+      "noStore": true,
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "R",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "login_unavailable"
+      ],
+      "status": 200,
+      "inputSchemaId": "urn:factory:session:HandoffSearch:1",
+      "outputSchemaId": "urn:factory:session:HandoffList:1",
+      "inputDigest": "sha256:6d7fea6bf6c201edf6a80b16f54a8894b80c9bb18bb85194ccb72be5c63b6e25",
+      "outputDigest": "sha256:da915ed795ef36e46f965b6d6e5ce49215d2008ffecbdeff260cdfede808814e"
+    },
+    {
       "operationId": "ListHumanSteps",
       "method": "GET",
       "path": "/v1/projects/{projectId}/human-steps",
@@ -8719,6 +8803,32 @@
       "inputDigest": "sha256:6c4f6189680cefec4cbccc953ed1683b92e688b8a1a0586367a44b881da327f1",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6",
       "resultDigest": "sha256:6f09ae93f0928e9d024fee7761782fe4530b30af6d57f0def200c80af65e880d"
+    },
+    {
+      "operationId": "RemoveHandoff",
+      "draft": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/items/{id}/handoffs/removal",
+      "actors": ["owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "IDEMPOTENCY_CONFLICT",
+        "POLICY_STORE_UNAVAILABLE",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:session:RemoveHandoff:1",
+      "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
+      "inputDigest": "sha256:00a17ba89b39b5501a41aa1874d032eb2d59c3684524151f4e8791ea7aebade1",
+      "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
     },
     {
       "operationId": "RenewLease",

@@ -108,6 +108,7 @@ delivery and the closing transaction, including late reports and waiter notifica
 
 Ticket questions use the provider’s closed chat call and evidence from the ticket’s own starts.
 The desk keeps the continuation private.
+After its answer the agent gets a few seconds to hand in its handoff, and the answer counts without one, too.
 For each question the desk assigns fresh lookup IDs and accepts up to three in each of two requests under the same deadline.
 It checks quotes against the scanned text sent to the model and prices every call as part of the question.
 

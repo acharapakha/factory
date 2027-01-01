@@ -1,0 +1,30 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:TurnHandoffs:1
+title: TurnHandoffs
+$comment: "lifecycle: draft."
+description: >-
+  What the host seals with a turn. programStart names the last start of the agent's program in that turn.
+  questions lists the short runs that answered one question for the turn.
+type: object
+additionalProperties: false
+required: [programStart, questions]
+properties:
+  programStart: { $ref: "urn:factory:common:Id:1" }
+  handoff: { $ref: "urn:factory:session:Handoff:1" }
+  questions:
+    type: array
+    maxItems: 20
+    items:
+      type: object
+      additionalProperties: false
+      required: [programStart, typeOfWork, result, durationMs]
+      properties:
+        programStart: { $ref: "urn:factory:common:Id:1" }
+        typeOfWork: { $ref: "urn:factory:session:HandoffWork:1" }
+        result: { $ref: "urn:factory:session:HandoffResult:1" }
+        revision:
+          description: The commit that the question was about.
+          type: string
+          pattern: "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        durationMs: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        handoff: { $ref: "urn:factory:session:Handoff:1" }

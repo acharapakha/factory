@@ -95,6 +95,7 @@ export async function commitTurn({ context, files }: ControlOptions, command: Tu
       ...(research && { research }),
       ...(review && { review }),
       ...(report && { report }),
+      ...(sealed.handoffs && { handoffs: sealed.handoffs }),
       ...(completion.turnOutcome === "result" && { resultRef: journalRef }),
     },
     channelRules,

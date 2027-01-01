@@ -33,6 +33,7 @@ Runs the Claude program that is installed and logged in on this machine, one pro
   An answer that can't be read, a missing login or a timeout gives `unavailable`.
 - `claudeProvider.prices` supplies the published prices for its models.
 - `claudeProvider.chat` keeps the closed settings of a question and retains the native conversation for later turns.
+  Without a model it takes the one of `ask`.
   A changed program or configuration invalidates the saved continuation.
 - `claudeProvider.ask` uses `askClaude(path, { rules, text }, timeoutMs, signal)` for one short turn on Haiku, with tools, settings, servers and session persistence off.
   The text goes on standard input.

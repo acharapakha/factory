@@ -1,0 +1,12 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:HandoffList:1
+title: HandoffList
+$comment: "lifecycle: draft."
+description: The handoffs that fit the question, the newest first. Ask with next for the page after.
+type: object
+additionalProperties: false
+required: [projectId, handoffs]
+properties:
+  projectId: { $ref: "urn:factory:common:ProjectId:1" }
+  handoffs: { type: array, maxItems: 50, items: { $ref: "urn:factory:session:HandoffRecord:1" } }
+  next: { $ref: "urn:factory:common:Id:1" }

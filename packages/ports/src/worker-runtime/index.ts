@@ -379,10 +379,15 @@ export interface ProviderConnector<
     timeoutMs: number,
     signal: AbortSignal,
   ): Promise<string | undefined>;
-  /** A closed turn. Only pass a continuation saved for this ticket. A refusal may still report usage. */
+  /** A closed turn, without a model on the one that `ask` takes. Only pass a continuation saved for this ticket. A refusal may still report usage. */
   chat?(
     program: string,
-    question: { readonly rules: string; readonly text: string; readonly model: string; readonly continuation?: string },
+    question: {
+      readonly rules: string;
+      readonly text: string;
+      readonly model?: string;
+      readonly continuation?: string;
+    },
     timeoutMs: number,
     signal: AbortSignal,
   ): Promise<{ text?: string; continuation?: string; model: string; usage: TokenCounts } | undefined>;

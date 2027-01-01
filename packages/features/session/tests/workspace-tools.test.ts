@@ -34,6 +34,7 @@ interface Script {
   readonly firstLine?: string;
   readonly fileRoots?: WorkspaceToolsOptions["fileRoots"];
   readonly review?: WorkspaceToolsOptions["review"];
+  readonly judges?: WorkspaceToolsOptions["judges"];
   /** What a command writes, once it is let go. */
   readonly output?: (command: string, argv: readonly string[], stdin?: Uint8Array) => string | Buffer | Promise<string>;
   readonly exitCode?: (command: string) => number;
@@ -177,6 +178,7 @@ async function serve(
     fileRoots: script.fileRoots,
     ...(script.workspaceRoot && { workspaceRoot: script.workspaceRoot }),
     ...(script.review && { review: script.review }),
+    ...(script.judges && { judges: script.judges }),
   });
   if (!server.ok) expect.unreachable();
   let closed: ReturnType<typeof server.value.close> | undefined;
@@ -200,7 +202,8 @@ async function serve(
     const { result, error } = JSON.parse(await reply.text());
     return error ? `${error.code} ${error.message}` : result.content[0].text;
   }
-  return { url, log, workdirs, watched, post, call, close, monitors: () => monitors, endCalls: server.value.endCalls };
+  const { endCalls, beginTurn } = server.value;
+  return { url, log, workdirs, watched, post, call, close, monitors: () => monitors, endCalls, beginTurn };
 }
 
 describe("workspace tools", () => {
@@ -257,8 +260,8 @@ describe("workspace tools", () => {
       expect(started.result.capabilities).toStrictEqual({ tools: {} });
       if ((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status !== 202) expect.unreachable();
       const names = (await ask("tools/list")).result.tools.map((tool: { readonly name: string }) => tool.name);
-      expect(names).toStrictEqual(["read_file", "write_file", "edit_file", "search", "run"]);
-      expect(names).toStrictEqual(WORKSPACE_TOOL_NAMES);
+      expect(names).toStrictEqual(["read_file", "write_file", "edit_file", "search", "run", "handoff"]);
+      expect(WORKSPACE_TOOL_NAMES).toStrictEqual([...names, "handoff_reasons"]);
       expect((await ask("resources/list")).error.code).toBe(-32601);
       expect(await call("bash", {})).toMatch(/^-32602/);
       if ((await fetch(url, { headers: { authorization: `Bearer ${token}` } })).status !== 405) expect.unreachable();
@@ -421,6 +424,80 @@ describe("workspace tools", () => {
     }
   });
 
+  // Why: the writer's reasons would lead a reviewer who has not seen the change yet.
+  it("a reviewer gets the held back reasons only after a diff was shown and with a whole answer", async () => {
+    const [base, head] = ["a".repeat(40), "b".repeat(40)];
+    const diff = `git diff ${base} ${head}`;
+    let exitCode = 128;
+    const { call, beginTurn } = await serve(cleanups, {
+      review: { baseRevision: base, headRevision: head },
+      judges: (answer) => JSON.stringify(answer) === '{"answer":"approve"}',
+      output: (command) => (command === "file" ? '{"ok":false,"problem":"missing"}' : "+added"),
+      exitCode: () => exitCode,
+    });
+    let reasons: string | undefined = "They kept the parser.";
+    beginTurn(async () => reasons);
+    const judged = { answer: '{"answer":"approve"}' };
+    const refused = /^Error: read the change with git diff/;
+    expect(await call("handoff_reasons", judged)).toMatch(refused);
+    // None of these shows a line of the change.
+    await call("run", { command: `${diff} -- a.ts` });
+    exitCode = 0;
+    expect(await call("read_file", { path: "missing.ts" })).toMatch(/^Error: /);
+    await call("run", { command: `git diff --stat ${base} ${head}` });
+    expect(await call("handoff_reasons", judged)).toMatch(refused);
+    expect(await call("run", { command: `${diff} -- a.ts` })).toContain("+added");
+    for (const empty of [{}, { answer: "approve" }, { answer: "{}" }])
+      expect(await call("handoff_reasons", empty)).toMatch(refused);
+    expect(await call("handoff_reasons", judged)).toBe("They kept the parser.");
+    // The owner removed them in the meantime.
+    reasons = undefined;
+    expect(await call("handoff_reasons", judged)).toMatch(/no longer there/);
+    beginTurn(async () => "New reasons.");
+    expect(await call("handoff_reasons", judged)).toMatch(refused);
+    beginTurn();
+    expect(await call("handoff_reasons", judged)).toMatch(/holds no reasons/);
+    expect(await (await serve(cleanups)).call("handoff_reasons", judged)).toMatch(/^-32602/);
+  });
+
+  // Why: a full diff can succeed and still show only the names of generated files, or nothing.
+  it("a diff without a line of the change brings out no held back reasons", async () => {
+    const [base, head] = ["a".repeat(40), "b".repeat(40)];
+    const diff = `git diff ${base} ${head}`;
+    const judged = { answer: '{"answer":"approve"}' };
+    let changed = ["api.gen.ts"];
+    let patch = "+added";
+    const { call, beginTurn } = await serve(cleanups, {
+      review: { baseRevision: base, headRevision: head },
+      judges: () => true,
+      output: (_command, argv) => {
+        if (argv.includes("--name-only")) return changed.map((path) => `${path}\0`).join("");
+        if (argv.includes("check-attr"))
+          return changed
+            .map((path) => `${path}\0linguist-generated\0${path === "api.gen.ts" ? "true" : "unspecified"}\0`)
+            .join("");
+        return patch;
+      },
+    });
+    const begin = () => beginTurn(async () => "They kept the parser.");
+    const refused = /^Error: read the change with git diff, a generated file through its own diff/;
+
+    begin();
+    expect(await call("run", { command: diff })).toMatch(/Exit code 0.*Generated files omitted.*"api\.gen\.ts"/s);
+    expect(await call("handoff_reasons", judged)).toMatch(refused);
+    expect(await call("run", { command: `${diff} -- api.gen.ts` })).toContain("+added");
+    expect(await call("handoff_reasons", judged)).toBe("They kept the parser.");
+
+    begin();
+    changed = ["api.gen.ts", "a.ts"];
+    patch = "";
+    expect(await call("run", { command: diff })).toMatch(/Exit code 0.*Generated files omitted/s);
+    expect(await call("handoff_reasons", judged)).toMatch(refused);
+    patch = "+added";
+    expect(await call("run", { command: diff })).toContain("+added");
+    expect(await call("handoff_reasons", judged)).toBe("They kept the parser.");
+  });
+
   // Why: the CLI checks the list, but a client can also call a tool it never saw listed.
   it("a reviewer can read, search and run only the diff of the assigned commits", async () => {
     const base = "a".repeat(40);
@@ -433,7 +510,13 @@ describe("workspace tools", () => {
     });
     const reply = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const { tools } = JSON.parse(await reply.text()).result;
-    expect(tools.map(({ name }: { name: string }) => name)).toStrictEqual(["read_file", "search", "run"]);
+    expect(tools.map(({ name }: { name: string }) => name)).toStrictEqual([
+      "read_file",
+      "search",
+      "run",
+      "handoff",
+      "handoff_reasons",
+    ]);
     expect(tools[2].inputSchema.properties.command.description).toContain(`git diff ${fullBaseRevision} ${head}`);
     expect(tools[2].description).toMatch(/binary.*start_byte.*unreadable.*ask_owner.*unsure/);
     expect(await call("write_file", { path: "a", content: "x" })).toMatch(/^-32602/);

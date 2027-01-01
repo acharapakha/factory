@@ -193,6 +193,12 @@ Serving items also requires `FACTORY_INSTANCE_ID` for the gateway, the scanner, 
 - `ListSuggestions` gives the owner numbered suggestions from verified retro reports in the last 90 days, newest first.
   `AnswerSuggestion` checks the same report and records the owner's first answer for each suggestion.
   The service scans the report and decoded suggestion text before returning either its suggestions or an answer that uses them.
+- `ListHandoffs` gives a verified owner what the agents left at the end of their runs, the newest first, and finds it by words and fields.
+  An item stands for every start of its ticket.
+  The agent's claims stand apart from the facts of the factory, whose duration and cost come from the records of the cost report.
+  The answer is scanned and never cached, and text of an agent that had read something sensitive is withheld.
+  `RemoveHandoff` removes the text of one for good.
+  No stored input of a run holds a copy, but an agent that has already read it may go on with what it knows.
 - `GetResult` gives a verified owner the committed brief only if the latest run of the current stage visit completed. It reports `none` when there is no such result, including before the first stage. If the file cannot be verified or fails the current secret checks, the whole result is `unavailable`. Never cache the answer. Quote all agent text as untrusted.
 - `ListHumanSteps`, `GetHumanStep` and `GetHumanStepDetails` show the signed-in owner their own GitHub setup step. The list can name one item. The direct read also covers a closed step. `HumanReport` takes only the assignee’s outcome for the revision in `GetHumanStepDetails`. Read older reports with the cursor from that page.
 - `GetProjectSpend` gives the owner in person the project's estimated USD spend by UTC month, ticket and start. Each priced subtotal says when to show “at most”. Missing, pending and unpriced attempts are counted separately. Without priced reports the amount is null.

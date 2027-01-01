@@ -1,5 +1,6 @@
 import {
   type DeliveryOrder,
+  type HandoffSearch,
   type Labels,
   validateId,
   validateItemId,
@@ -33,6 +34,7 @@ import { agentSeconds, holdingSlot, waitingForSlot } from "../statements/capacit
 import { head, priorActivity } from "../statements/core.ts";
 import { helperReports, stageFinal } from "../statements/delegations.ts";
 import { bodiesOfItems, read as effect, publications, publicationUpdates } from "../statements/effects.ts";
+import { findHandoffs } from "../statements/handoffs.ts";
 import {
   acceptedOnRoute,
   lastTryStates,
@@ -511,6 +513,31 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
       if (!starts) return null;
       const ids = starts.map((start) => start.itemId);
       return { starts, runs: await tx.query(spendRuns, ids), attempts: await tx.query(runSpendAttempts, ids) };
+    },
+    /** The handoffs that fit, the newest first, with what their runs used. An item stands for all starts of its ticket. */
+    async handoffs({ itemId, words, author, role, typeOfWork, result, smooth, cursor, limit = 25 }: HandoffSearch) {
+      const starts = itemId === undefined ? undefined : await ticketStarts(known(itemId));
+      if (starts === null) return null;
+      const found = await tx.query(
+        findHandoffs,
+        starts?.map((start) => start.itemId) ?? null,
+        words?.split(/\s+/).filter(Boolean) ?? [],
+        author ?? null,
+        role ?? null,
+        typeOfWork ?? null,
+        result ?? null,
+        smooth ?? null,
+        cursor ?? null,
+        limit + 1,
+      );
+      const rows = found.slice(0, limit);
+      const ids = [...new Set(rows.map(({ record }) => record.itemId))];
+      return {
+        rows,
+        more: found.length > limit,
+        runs: ids.length ? await tx.query(spendRuns, ids) : [],
+        attempts: ids.length ? await tx.query(runSpendAttempts, ids) : [],
+      };
     },
     itemSpendAttempts: (itemId: string) => tx.query(itemSpendAttempts, known(itemId)),
     itemAttemptUsage: (itemId: string) => tx.query(itemAttemptUsage, known(itemId)),

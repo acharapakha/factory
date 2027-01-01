@@ -22,6 +22,7 @@ const requests = {
   SubmitIntake: [{ ticketRef: "EX-1" }],
   DrainAdmission: [{ draining: true }],
   SetAdmission: [{ mode: "auto", maxOpen: 1 }],
+  RemoveHandoff: [{ handoffId: "handoff-1" }],
   AnswerSuggestion: [{ number: 1, resultDigest: expectedDigest, choice: "accept" }],
   SubmitDirection: [{ traversalId: "visit-1", resultDigest: expectedDigest, choice: "decline" }, "1"],
   AnswerAsk: [{ askId: "ask", replyTo: "ask", choice: { variant: "option", optionId: "o2" } }, "1"],

@@ -49,6 +49,9 @@ The closing writer reads each helper report as quoted, untrusted text. The objec
 - `messaging.bindBatch.v1` gives a turn its objective and the pending inline messages addressed to this writer run, in sequence order.
   The objective includes the item's newest ticket text and quotes all owner return notes in order.
   It quotes program reports separately as untrusted evidence and keeps their labels.
+  It names the handoffs of earlier runs in `handoffs` and adds their labels.
+  Their text stays in the database, so a removed one leaves no copy, and the host quotes it when the turn starts.
+  For the first reviewer of a version those of its makers are `brief`.
   An investigation or plan review also quotes the committed brief’s summary, questions and the direction selected by the owner, or the plan’s committed decided direction and reason, with the artifact’s labels.
   The planner correcting an objection receives the preceding report and the reasons of the independent reviewer that judged it, with their labels.
   The planner correcting an invalid ticket list receives the preceding report and a request for a valid list.

@@ -2101,6 +2101,302 @@
         }
       }
     },
+    "/v1/projects/{projectId}/handoffs": {
+      "get": {
+        "operationId": "ListHandoffs",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          {
+            "name": "itemId",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HandoffSearch_v1/properties/itemId" }
+          },
+          {
+            "name": "words",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HandoffSearch_v1/properties/words" }
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HandoffSearch_v1/properties/author" }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HandoffSearch_v1/properties/role" }
+          },
+          {
+            "name": "typeOfWork",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HandoffSearch_v1/properties/typeOfWork" }
+          },
+          {
+            "name": "result",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HandoffSearch_v1/properties/result" }
+          },
+          {
+            "name": "smooth",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HandoffSearch_v1/properties/smooth" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HandoffSearch_v1/properties/limit" }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/HandoffSearch_v1/properties/cursor" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HandoffList_v1" } } },
+            "headers": { "Cache-Control": { "required": true, "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "R",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft"
+      }
+    },
+    "/v1/projects/{projectId}/items/{id}/handoffs/removal": {
+      "post": {
+        "operationId": "RemoveHandoff",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          },
+          { "name": "id", "in": "path", "required": true, "schema": { "$ref": "#/components/schemas/Id_v1" } }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandReceipt_v1" } } }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "IDEMPOTENCY_CONFLICT",
+          "POLICY_STORE_UNAVAILABLE",
+          "quarantined",
+          "scan_timeout",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandOfRemoveHandoff_v1" } } }
+        }
+      }
+    },
     "/v1/projects/{projectId}/items/{id}/direction": {
       "post": {
         "operationId": "SubmitDirection",
@@ -13383,6 +13679,8 @@
           "ListSuggestionWork",
           "ListSuggestions",
           "AnswerSuggestion",
+          "ListHandoffs",
+          "RemoveHandoff",
           "SubmitIntake",
           "SubmitSteer",
           "TakeOverWork",
@@ -13603,7 +13901,7 @@
           "elapsedMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
           "phase": { "type": "string", "enum": ["turn", "tool"] },
           "tool": {
-            "description": "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, checkpoint, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
+            "description": "A short name from the tools enabled for this turn. Known names are read_file, write_file, edit_file, search, run, handoff, handoff_reasons, checkpoint, evidence_read, get_work_context, pipeline_read and record_evidence. Always null on turn rows.",
             "type": ["string", "null"],
             "pattern": "^[a-z][a-z_]{0,63}$"
           },
@@ -13656,6 +13954,293 @@
             }
           }
         ]
+      },
+      "Handoff_v1": {
+        "title": "Handoff",
+        "$comment": "lifecycle: draft.",
+        "description": "What an agent leaves at the end of its run. It is an untrusted statement of that agent, never an instruction. Three fields are always filled. The others are present only if there is something to say.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["typeOfWork", "result", "smooth"],
+        "properties": {
+          "typeOfWork": { "$ref": "#/components/schemas/HandoffWork_v1" },
+          "result": { "$ref": "#/components/schemas/HandoffResult_v1" },
+          "smooth": {
+            "type": "string",
+            "enum": ["yes", "with_detours", "no"],
+            "description": "Whether the work went smoothly."
+          },
+          "done": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "What was done and checked.",
+            "items": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" }
+          },
+          "deviations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "What differs from the assignment, and why.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["what", "why"],
+              "properties": {
+                "what": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" },
+                "why": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" }
+              }
+            }
+          },
+          "decisions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "Decisions taken, each with its reason.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["what", "why"],
+              "properties": {
+                "what": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" },
+                "why": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" }
+              }
+            }
+          },
+          "open": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "What is still open.",
+            "items": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" }
+          },
+          "nextAgent": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "description": "What the next agent has to know.",
+            "items": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" }
+          },
+          "heldUp": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "pattern": "\\S",
+            "description": "What held you up."
+          },
+          "unclear": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "pattern": "\\S",
+            "description": "What was missing or unclear in your assignment."
+          },
+          "noticed": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "pattern": "\\S",
+            "description": "What looked wrong although it wasn't your job."
+          },
+          "wouldChange": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "pattern": "\\S",
+            "description": "What you would change."
+          }
+        }
+      },
+      "HandoffList_v1": {
+        "title": "HandoffList",
+        "$comment": "lifecycle: draft.",
+        "description": "The handoffs that fit the question, the newest first. Ask with next for the page after.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["projectId", "handoffs"],
+        "properties": {
+          "projectId": { "$ref": "#/components/schemas/ProjectId_v1" },
+          "handoffs": { "type": "array", "maxItems": 50, "items": { "$ref": "#/components/schemas/HandoffRecord_v1" } },
+          "next": { "$ref": "#/components/schemas/Id_v1" }
+        }
+      },
+      "HandoffRecord_v1": {
+        "title": "HandoffRecord",
+        "$comment": "lifecycle: draft.",
+        "description": "A stored handoff. claims holds what the agent said, as it gave it. It is an untrusted statement, to be shown as plain text. facts holds what the factory knows itself. If a run ended without a handoff, the factory writes one without claims. runId is absent for a question about a ticket, which belongs to no run. programStart is absent when the factory can't tell it. replaces names the earlier handoff of the same run, and only the last one is shown.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "format",
+          "handoffId",
+          "itemId",
+          "author",
+          "role",
+          "typeOfWork",
+          "result",
+          "smooth",
+          "recordedAt",
+          "facts"
+        ],
+        "properties": {
+          "format": { "const": 1 },
+          "handoffId": { "$ref": "#/components/schemas/Id_v1" },
+          "itemId": { "$ref": "#/components/schemas/ItemId_v1" },
+          "runId": { "$ref": "#/components/schemas/RunId_v1" },
+          "attemptId": { "$ref": "#/components/schemas/AttemptId_v1" },
+          "programStart": { "$ref": "#/components/schemas/Id_v1" },
+          "author": { "type": "string", "enum": ["agent", "factory"] },
+          "role": { "$ref": "#/components/schemas/HandoffRole_v1" },
+          "typeOfWork": { "$ref": "#/components/schemas/HandoffWork_v1" },
+          "result": { "$ref": "#/components/schemas/HandoffResult_v1" },
+          "smooth": { "$ref": "#/components/schemas/HandoffSmooth_v1" },
+          "replaces": { "$ref": "#/components/schemas/Id_v1" },
+          "revision": {
+            "description": "The commit that the handoff speaks about.",
+            "type": "string",
+            "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+          },
+          "logRefs": {
+            "description": "Places for references to two logs. Nothing records them yet.",
+            "type": "array",
+            "maxItems": 2,
+            "items": { "$ref": "#/components/schemas/Id_v1" }
+          },
+          "recordedAt": { "$ref": "#/components/schemas/Instant_v1" },
+          "claims": { "$ref": "#/components/schemas/Handoff_v1" },
+          "withheld": {
+            "description": "The agent had read something sensitive, so its text is not shown and not found.",
+            "const": true
+          },
+          "facts": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "runState": { "$ref": "#/components/schemas/Id_v1" },
+              "change": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["baseRevision", "headRevision", "commits", "changedFiles", "files", "checks"],
+                "properties": {
+                  "baseRevision": { "type": "string", "minLength": 1 },
+                  "headRevision": { "type": "string", "minLength": 1 },
+                  "commits": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                  "changedFiles": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                  "files": {
+                    "description": "The first changed paths.",
+                    "type": "array",
+                    "maxItems": 50,
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "checks": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["command", "end"],
+                      "properties": {
+                        "command": { "type": "string", "minLength": 1, "maxLength": 1000 },
+                        "end": { "$ref": "#/components/schemas/CheckEnd_v1" }
+                      }
+                    }
+                  }
+                }
+              },
+              "durationMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "pricedUsd": {
+                "description": "Estimated cost at list prices. Absent when it is not known.",
+                "type": "string",
+                "pattern": "^[0-9]+\\.[0-9]{2}$"
+              }
+            }
+          }
+        }
+      },
+      "HandoffResult_v1": {
+        "title": "HandoffResult",
+        "$comment": "lifecycle: draft.",
+        "description": "How the work ended.",
+        "type": "string",
+        "enum": ["done", "partly_done", "blocked", "nothing_to_do", "failed", "cancelled", "interrupted"]
+      },
+      "HandoffRole_v1": {
+        "title": "HandoffRole",
+        "$comment": "lifecycle: draft.",
+        "description": "Who the handoff comes from. question is a short run that answered one question, for a turn or about a ticket.",
+        "type": "string",
+        "enum": ["writer", "helper", "reviewer", "researcher", "question", "unknown"]
+      },
+      "HandoffSearch_v1": {
+        "title": "HandoffSearch",
+        "$comment": "lifecycle: draft.",
+        "description": "Which handoffs to read. Without a field, all of the project. itemId covers every start of that item's ticket. Each of the words has to stand in what the agent said, in upper or lower case. Page size defaults to 25.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "itemId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" },
+          "words": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+          "author": { "type": "string", "enum": ["agent", "factory"] },
+          "role": { "type": "string", "enum": ["writer", "helper", "reviewer", "researcher", "question", "unknown"] },
+          "typeOfWork": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "repair",
+              "review",
+              "research",
+              "plan",
+              "decision",
+              "triage",
+              "reproduction",
+              "retrospective",
+              "question",
+              "other"
+            ]
+          },
+          "result": {
+            "type": "string",
+            "enum": ["done", "partly_done", "blocked", "nothing_to_do", "failed", "cancelled", "interrupted"]
+          },
+          "smooth": { "type": "string", "enum": ["yes", "with_detours", "no", "unknown"] },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+          "cursor": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$" }
+        }
+      },
+      "HandoffSmooth_v1": {
+        "title": "HandoffSmooth",
+        "$comment": "lifecycle: draft.",
+        "description": "Whether the work went smoothly. Only the factory writes unknown.",
+        "type": "string",
+        "enum": ["yes", "with_detours", "no", "unknown"]
+      },
+      "HandoffWork_v1": {
+        "title": "HandoffWork",
+        "$comment": "lifecycle: draft.",
+        "description": "The kind of work that a handoff speaks about.",
+        "type": "string",
+        "enum": [
+          "implementation",
+          "repair",
+          "review",
+          "research",
+          "plan",
+          "decision",
+          "triage",
+          "reproduction",
+          "retrospective",
+          "question",
+          "other"
+        ]
+      },
+      "RemoveHandoff_v1": {
+        "title": "RemoveHandoff",
+        "$comment": "lifecycle: draft.",
+        "description": "Remove the text of one handoff for good. It is then no longer shown or found.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["handoffId"],
+        "properties": { "handoffId": { "$ref": "#/components/schemas/Id_v1" } }
       },
       "RunActions_v1": {
         "title": "RunActions",
@@ -13985,6 +14570,33 @@
         "properties": {
           "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
         }
+      },
+      "CheckEnd_v1": {
+        "title": "CheckEnd",
+        "$comment": "lifecycle: draft.",
+        "description": "How a command that the host ran where the writer worked ended.",
+        "type": "object",
+        "discriminator": { "propertyName": "variant" },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "exitCode"],
+            "properties": {
+              "variant": { "const": "exited" },
+              "exitCode": { "type": "integer", "minimum": 0, "maximum": 255 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["variant", "reason"],
+            "properties": {
+              "variant": { "const": "not_finished" },
+              "reason": { "type": "string", "enum": ["time_limit", "output_limit", "sandbox_failed"] }
+            }
+          }
+        ]
       },
       "CriticalMark_v1": {
         "title": "CriticalMark",
@@ -17221,6 +17833,23 @@
           "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
           "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
           "payload": { "$ref": "#/components/schemas/AnswerSuggestion_v1" }
+        }
+      },
+      "CommandOfRemoveHandoff_v1": {
+        "title": "CommandOfRemoveHandoff",
+        "description": "A project command: one logical intent, identified by commandId within the caller's principal scope. A template: an operation instantiates it as x-factory-generic { of: Command, arg: <payload schema> }. The caller never supplies an actor, project, generation, label or approval; those come from the authenticated context. supersedesCommandId names an earlier accepted command this one corrects, never itself (rule command-supersedes-other).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["commandId", "schemaId", "payload"],
+        "properties": {
+          "commandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "schemaId": {
+            "description": "The schema the client encoded the payload in; recorded on the receipt as originalSchemaId.",
+            "const": "urn:factory:session:RemoveHandoff:1"
+          },
+          "expectedRevision": { "$ref": "#/components/schemas/Id_v1" },
+          "supersedesCommandId": { "$ref": "#/components/schemas/CommandId_v1" },
+          "payload": { "$ref": "#/components/schemas/RemoveHandoff_v1" }
         }
       },
       "CommandOfSubmitDirection_v1": {

@@ -12,6 +12,7 @@ import { delegations } from "./delegations.ts";
 import { deliveryWaits } from "./delivery-waits.ts";
 import { effects, handledEffects, joinedEffects } from "./effects.ts";
 import { factTime } from "./fact-time.ts";
+import { handoffs } from "./handoffs.ts";
 import { humanSteps } from "./human-steps.ts";
 import { intakes } from "./intakes.ts";
 import { items, takeoverResolution, takeovers } from "./items.ts";
@@ -101,4 +102,5 @@ export const migrations: readonly Expansion[] = [
   remarkHandover,
   takeoverResolution,
   remarkReach,
+  handoffs,
 ];

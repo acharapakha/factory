@@ -1,0 +1,7 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:session:HandoffResult:1
+title: HandoffResult
+$comment: "lifecycle: draft."
+description: How the work ended.
+type: string
+enum: [done, partly_done, blocked, nothing_to_do, failed, cancelled, interrupted]

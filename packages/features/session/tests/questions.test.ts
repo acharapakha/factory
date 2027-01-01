@@ -75,6 +75,8 @@ async function open(cleanups: AsyncDisposableStack, change: Partial<HostQuestion
       ...(host.checked && { checked: noting("checked", host.checked) }),
       ...(host.allowance && { allowance: noting("allowance", host.allowance) }),
       ...(host.remarks && { remarks: noting("remarks", host.remarks) }),
+      ...(host.handoffs && { handoffs: noting("handoffs", host.handoffs) }),
+      ...(host.keepQuestion && { keepQuestion: noting("keepQuestion", host.keepQuestion) }),
       used: noting("used", host.used),
     },
     key,
@@ -475,6 +477,22 @@ describe("questions", () => {
     expect((await post(path, { execution, reached: false })).status).toBe(400);
     expect((await post(path, { execution, reached: true, text: "outside data" })).status).toBe(400);
     expect(received).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes handoff questions only for a valid execution and in their form", async () => {
+    const kept = mock(async (_: object) => true as const);
+    const asked = mock(async (_: object) => []);
+    const { live, url } = await open(cleanups, { keepQuestion: kept, handoffs: asked });
+    const question = { programStart: "start", typeOfWork: "decision", result: "done", durationMs: 1 } as const;
+    expect(await live.keepQuestion({ execution, question, running: true })).toBe(true);
+    expect(await live.handoffs({ execution, handoffIds: ["one"] })).toStrictEqual([]);
+    for (const [name, body] of [
+      ["keepQuestion", { execution, question: { ...question, result: "great" } }],
+      ["keepQuestion", { execution, question, running: false }],
+      ["handoffs", { execution, handoffIds: [""] }],
+    ] as const)
+      expect((await post(`${url}/host/v1/${name}`, body)).status).toBe(400);
+    expect([kept.mock.calls.length, asked.mock.calls.length]).toStrictEqual([1, 1]);
   });
 
   // Why: the answer decides whether a review may cost money a second time.

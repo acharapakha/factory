@@ -1,5 +1,10 @@
 # Client contract changes
 
+## 1.12.0
+
+- Owners can read the draft `listHandoffs({ itemId, words, result, … })`: what each agent left at the end of its run, the newest first. `claims` is what the agent said. Show it as untrusted plain text. `facts` is what the factory knows itself. An entry whose `author` is `factory` has no claims, because the run ended without a handoff. Ask with `next` as `cursor` for the page after.
+- `removeHandoff(itemId, …)` removes the text of one handoff for good. It is then no longer listed or found. Check first that the project's capabilities list both calls.
+
 ## 1.11.0
 
 - Owners can add `showNext: true` to `sendBackApproval`. The next version then waits for them whatever its review says, before anything of it is pushed. The wish ends when they approve a version. Without it, a change that was sent back can go on without another question once a review that read the note approves it. A program gets `invalid_request` for the field, and so does everybody from an older factory.

@@ -25,6 +25,7 @@ import {
   removeEndedMirrors,
   removeEndedWork,
   type SessionHostOptions,
+  type ShortQuestion,
   type Values,
 } from "@acharapakha/factory-features/session/activities/host";
 import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan";
@@ -46,6 +47,27 @@ const SERVED_TOOLS = [
   "pipeline_read",
   "record_evidence",
 ];
+
+type Asked = Pick<ProviderConnector<unknown>, "ask" | "chat">;
+
+/** One short question. With `conversation` its agent can be told more, if its program can take the conversation up. */
+export async function askShortly(
+  { program, ask, chat }: { program: string; ask: NonNullable<Asked["ask"]>; chat?: Asked["chat"] },
+  { rules, text, conversation }: ShortQuestion,
+  timeoutMs: number,
+  signal: AbortSignal,
+) {
+  if (!conversation || !chat) return ask(program, { rules, text }, timeoutMs, signal);
+  let said = await chat(program, { rules, text }, timeoutMs, signal);
+  conversation.goOn = async (text, timeoutMs, signal) => {
+    // Without it the program would start a new conversation, and another agent would answer.
+    const continuation = said?.continuation;
+    if (!continuation) return undefined;
+    said = await chat(program, { rules, text, continuation }, timeoutMs, signal);
+    return said?.text;
+  };
+  return said?.text;
+}
 
 export class ProgramCheckFailed extends Error {}
 
@@ -305,7 +327,8 @@ export async function openSessionHost(
   ];
   const questions = configured.flatMap(({ connector, program }) => {
     const ask = connector.ask?.bind(connector);
-    return program && ask && providers.has(connector.id) ? [{ program, ask }] : [];
+    const chat = connector.chat?.bind(connector);
+    return program && ask && providers.has(connector.id) ? [{ program, ask, chat }] : [];
   });
   // When no profile is available, the last line must also tell the owner what to do.
   let advice: string[] | undefined = [];
@@ -381,6 +404,8 @@ export async function openSessionHost(
     ...observe({ url: live.url, key, projectId }, opening, dependencies.observer ?? startObserver),
     ...tracing?.(key, accountEmails),
     used: answers.used,
+    handoffs: answers.handoffs,
+    keepQuestion: answers.keepQuestion,
     allowance: answers.allowance,
     split: answers.split,
     roundScope: answers.roundScope,
@@ -406,7 +431,7 @@ export async function openSessionHost(
     ...(questions.length > 0 && {
       async ask(question, timeoutMs, signal) {
         const one = questions[randomInt(questions.length)];
-        const answer = one && (await one.ask(one.program, question, timeoutMs, signal));
+        const answer = one && (await askShortly(one, question, timeoutMs, signal));
         if (!answer?.trim()) throw new Error("No answer to the short question");
         return answer;
       },

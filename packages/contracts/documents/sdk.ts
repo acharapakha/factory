@@ -18,6 +18,7 @@ import type {
   DrainAdmission,
   EnrollmentControl,
   EnrollmentPrepare,
+  HandoffSearch,
   HumanReportRequest,
   HumanStepListInput,
   InboxInput,
@@ -34,6 +35,7 @@ import type {
   PauseWork,
   ProjectLifecycleCommand,
   ProjectSettingsQuery,
+  RemoveHandoff,
   RequestProjectInput,
   ResourceRegisterInput,
   ResourceRetireInput,
@@ -129,8 +131,11 @@ import {
 } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
 import {
+  validateHandoffList,
+  validateHandoffSearch,
   validateOpenRunFolderInput,
   validateOpenRunFolderResult,
+  validateRemoveHandoff,
   validateRunActions,
   validateRunActivity,
   validateRunCommand,
@@ -524,6 +529,56 @@ export function createClient(options: ClientOptions) {
           result.operationName === "AnswerSuggestion",
         body,
         { operation: "AnswerSuggestion", schemaId: "urn:factory:commands:CommandReceipt:1" },
+      );
+    },
+    async listHandoffs(filters: HandoffSearch = {}, call?: CallOptions) {
+      if (!validateHandoffSearch(filters)) throw new TypeError("Invalid request");
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) query.set(name, String(value));
+      }
+      return request(
+        `/v1/projects/${segment(projectId)}/handoffs${query.size ? `?${query.toString()}` : ""}`,
+        "GET",
+        200,
+        validateHandoffList,
+        call,
+        undefined,
+        undefined,
+        { operation: "ListHandoffs", schemaId: "urn:factory:session:HandoffList:1", noStore: true },
+      );
+    },
+    async removeHandoff(
+      id: string,
+      body: Command<RemoveHandoff, "urn:factory:session:RemoveHandoff:1">,
+      call?: CallOptions,
+    ) {
+      if (
+        !body ||
+        Object.keys(body).some(
+          (key) => !["commandId", "schemaId", "expectedRevision", "supersedesCommandId", "payload"].includes(key),
+        ) ||
+        body.schemaId !== "urn:factory:session:RemoveHandoff:1" ||
+        !validateRemoveHandoff(body.payload) ||
+        !validateCommandId(body.commandId) ||
+        (body.expectedRevision !== undefined && !validateId(body.expectedRevision)) ||
+        (body.supersedesCommandId !== undefined && !validateCommandId(body.supersedesCommandId)) ||
+        checkRules(body).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/items/${segment(id)}/handoffs/removal`,
+        "POST",
+        202,
+        validateCommandReceipt,
+        call,
+        (result) =>
+          result.commandId === body.commandId &&
+          result.originalSchemaId === body.schemaId &&
+          result.operationName === "RemoveHandoff",
+        body,
+        { operation: "RemoveHandoff", schemaId: "urn:factory:commands:CommandReceipt:1" },
       );
     },
     async submitDirection(

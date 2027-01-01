@@ -47,6 +47,8 @@ let cleanups: AsyncDisposableStack;
 const secondAccount = "other@example.invalid";
 const json = (value: object): JsonValue => JSON.parse(JSON.stringify(value));
 
+const shortHandoff = { typeOfWork: "question", result: "done", smooth: "yes" };
+
 /** One run with stored content and an API that says the run is live, with in-memory program and transport answers. */
 async function run(
   answer: string | ((token: string) => string),
@@ -76,7 +78,14 @@ async function run(
   };
   standInFor({
     [program]: ({ args }) => {
-      if (args.includes("--system-prompt")) return { stdout: '{"extra":false}' };
+      // A short question, and then the same conversation taken up again for the handoff.
+      if (args.includes("--system-prompt")) {
+        expect(args).toContain("json");
+        const session_id = "00000000-0000-4000-8000-000000000001";
+        const result = args.includes("--resume") ? JSON.stringify(shortHandoff) : '{"extra":false}';
+        const ended = { type: "result", subtype: "success", is_error: false, usage: { output_tokens: 3 } };
+        return { stdout: JSON.stringify({ ...ended, result, session_id }) };
+      }
       expect(args).toStrictEqual(["--version"]);
       return { stdout: `${installed} (Claude Code)\n` };
     },
@@ -510,7 +519,8 @@ describe("runner session", () => {
     const { calls, execution, files, host, list, projectId, reports } = await run("finished");
     const result = await calls["session.runTurn.v1"](execution);
     if (!(result.variant === "completed" && result.wipCommit)) expect.unreachable();
-    const { summaryDigest } = JSON.parse(readFileSync(join(host, `${result.journalRef}.json`), "utf8"));
+    const { summaryDigest, handoffs } = JSON.parse(readFileSync(join(host, `${result.journalRef}.json`), "utf8"));
+    expect(handoffs.questions).toMatchObject([{ result: "done", revision: result.wipCommit, handoff: shortHandoff }]);
     const summary = await files.get(projectId, summaryDigest);
     if (!summary.ok) expect.unreachable();
     const { diffDigest, headRevision } = JSON.parse(Buffer.from(summary.value).toString());

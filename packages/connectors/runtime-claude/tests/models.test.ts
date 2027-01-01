@@ -77,6 +77,12 @@ describe("models", () => {
     const first = await connector.chat(path, question, 10000, signal);
     if (!first?.continuation) expect.unreachable();
     const next = await connector.chat(path, { ...question, continuation: first.continuation }, 10000, signal);
+    // Without a model it takes the one of a short question, and keeps the conversation all the same.
+    const { model: _, ...short } = question;
+    const unnamed = await connector.chat(path, short, 10000, signal);
+    if (!unnamed?.continuation) expect.unreachable();
+    const more = { ...short, continuation: unnamed.continuation };
+    expect((await connector.chat(path, more, 10000, signal))?.text).toBe("answer");
     expect(next?.text).toBe("answer");
     expect(next?.usage.outputTokens).toBe(3);
     expect(launches.at(-1)).toContain("--resume");

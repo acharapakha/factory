@@ -1,0 +1,7 @@
+{
+  "value": {
+    "programStart": "start-2",
+    "handoff": { "typeOfWork": "repair", "result": "done", "smooth": "yes" },
+    "questions": [{ "programStart": "start-1", "typeOfWork": "decision", "result": "failed", "durationMs": 1200 }]
+  }
+}

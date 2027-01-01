@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { validateHandoffRecord } from "@acharapakha/factory-contracts";
 import { digest, skillDigest } from "@acharapakha/factory-contracts/digest";
 import { reviewRules } from "../src/activities/index.ts";
-import { callTool, closeHostFixtures, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
+import { askTools, callTool, closeHostFixtures, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
 
 const head = "1".repeat(40);
 const review = {
@@ -44,6 +45,37 @@ function reviewing(...last: Said[]) {
 
 describe("host review", () => {
   afterEach(closeHostFixtures);
+
+  it("an approval that names nothing it looked at brings out no held back reasons", async () => {
+    const f = reviewing();
+    const handoffId = "one";
+    const content = { objective: "Review it.", messages: [], handoffs: [{ handoffId, brief: true }] };
+    f.options.readTurn = async (input) => ({ execution: input, content });
+    const work = { typeOfWork: "implementation", result: "done", smooth: "yes" };
+    const claims = { ...work, decisions: [{ what: "One parser", why: "It was there." }] };
+    const from = { format: 1, handoffId, itemId: "item", runId: "run-0", author: "agent", role: "writer" };
+    const record: unknown = { ...from, ...work, claims, recordedAt: "2026-01-01T00:00:00.000Z", facts: {} };
+    f.options.handoffs = async () => (validateHandoffRecord(record) ? [record] : expect.unreachable());
+    const got: string[] = [];
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      await callTool(f, `git diff ${review.baseRevision} ${head}`);
+      for (const answer of [{ ...approve, lookedAt: [] }, approve])
+        got.push(
+          await askTools(f, "tools/call", { name: "handoff_reasons", arguments: { answer: JSON.stringify(answer) } }),
+        );
+      yield { type: "assistant.text", text: JSON.stringify(approve) };
+      yield { type: "turn.completed", stopReason: "end" };
+    };
+    const a = await f.open();
+    await a.ready();
+    await a.run({ ...execution, turnContentDigest: digest(content) });
+    await a.end();
+    expect(f.inputs[0]?.objective.text).not.toContain("It was there.");
+    expect(got[0]).toContain("name in lookedAt what you checked");
+    expect(got[0]).not.toContain("It was there.");
+    expect(got[1]).toContain("It was there.");
+  });
 
   it.each(["rare", "danger", "override"])("carries the current scope decision into review for %s", async (variant) => {
     const danger = variant === "danger";
@@ -272,7 +304,9 @@ describe("host review", () => {
     expect([f.sandboxes[0]?.workspace, f.sandboxes[0]?.env]).toStrictEqual(["read_only_clone", {}]);
     const [spec] = f.specs;
     if (!spec?.tools?.length) expect.unreachable();
-    expect(spec.tools).toStrictEqual(["mcp__sandbox__read_file", "mcp__sandbox__search", "mcp__sandbox__run"]);
+    expect(spec.tools).toStrictEqual(
+      ["read_file", "search", "run", "handoff", "handoff_reasons"].map((name) => `mcp__sandbox__${name}`),
+    );
     if (!spec.tools.every((tool) => f.pins.expectedTools.includes(tool))) expect.unreachable();
     expect(spec.prompt).toMatch(/every 3 minutes.*another part.*Progress: writing tests \| 60% \| 15 min.*up or down/);
     expect(spec.prompt).not.toMatch(/[Cc]ommit your work|commit message/);

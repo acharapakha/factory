@@ -1,0 +1,4 @@
+{
+  "value": { "typeOfWork": "review", "result": "done", "smooth": "yes", "decisions": [{ "what": "Skipped the docs" }] },
+  "rejectedBy": "schema"
+}

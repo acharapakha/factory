@@ -143,6 +143,8 @@ export function fixtureHost(existingRoot?: string, target = execution, provider 
     root,
     hostId: "host-one",
     projectId: scope.projectId,
+    handoffs: async () => [],
+    keepQuestion: async () => true,
     profiles: { profile: { ...profile, provider, providerAccountRef: "account" } },
     accountKind: "cli_login",
     accountEmails: [email, secondEmail],

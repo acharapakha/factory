@@ -8,6 +8,7 @@ import * as channel from "../statements/channel.ts";
 import type { Statement } from "../statements/core.ts";
 import * as core from "../statements/core.ts";
 import * as evidence from "../statements/evidence.ts";
+import { recordHandoff } from "../statements/handoffs.ts";
 import { abandonReserved } from "../statements/lost-items.ts";
 import * as meter from "../statements/meter.ts";
 import * as releases from "../statements/releases.ts";
@@ -131,6 +132,8 @@ export class ControlMemory {
       row.ended = runs.hasEnded(row.state);
       return [{ runId: row.fence.runId, revision: ++row.revision, recordedAt: at }];
     });
+    // Runs of this store have no item, so the statement would find none to write for.
+    on(recordHandoff, () => []);
     on(runs.endTokens, (d, run) => {
       revoke(d, run);
       return [];

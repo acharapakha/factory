@@ -11,6 +11,7 @@ import * as sql from "../statements/runs.ts";
 import type { Tx } from "../transaction.ts";
 import { priorAnswer, recordActivityWith, repository } from "./activity.ts";
 import type { LedgerEntry } from "./evidence.ts";
+import { closeHandoff, keepQuestion } from "./handoffs.ts";
 import { conflict, invalid, stale, superseded } from "./refusal.ts";
 
 type FenceState = { tag: "live"; fence: C.Fence } | { tag: "terminal"; fence: C.Fence };
@@ -116,6 +117,8 @@ const activity = recordActivityWith((tx, project) => ({
       next.value.state.tag === "terminal",
     );
     if (generation !== fence.generation) superseded();
+    // A later attempt's agent can still leave its own.
+    if (!attempt) await closeHandoff(tx, runId);
     return fence;
   },
   async current({ runId, fromState }: C.RunTransitionRequest) {
@@ -133,7 +136,10 @@ const activity = recordActivityWith((tx, project) => ({
   async transition(runId: C.RunId, to: sql.StoredRunState) {
     const receipt = (await tx.query(sql.transition, runId, JSON.stringify(to)))[0] ?? stale();
     // An ended run keeps its fence, so the gateway would go on accepting its token.
-    if (sql.hasEnded(to)) await tx.query(sql.endTokens, runId);
+    if (sql.hasEnded(to)) {
+      await tx.query(sql.endTokens, runId);
+      await closeHandoff(tx, runId);
+    }
     return receipt;
   },
   labels(runId: C.RunId, own: C.Labels, { joinLabels }: LabelRules) {
@@ -379,6 +385,7 @@ export function releaseLostAgent(
     await tx.query(sql.endTokens, runId);
     await tx.query(abandonReserved, runId);
     await tx.query(releaseLostRun, runId);
+    await closeHandoff(tx, runId);
     return true;
   });
 }
@@ -437,6 +444,26 @@ export async function recordTurnUsage(ctx: ProjectContext, usage: sql.TurnUsage)
     // Its numbers would stay, and the attempt that does hold the turn could no longer store its own.
     if (!(await tx.query(sql.heldTurn, runId, generation, turn))[0]) superseded();
     await tx.query(sql.saveUsage, ctx.projectId, runId, ...numbers, cacheWriteTokens ?? null);
+  });
+}
+/** Stores what a short question of a turn left. Like usage it is taken after the run was stopped, too. */
+export async function saveQuestion(
+  ctx: ProjectContext,
+  { logicalTurn, fence }: C.BatchRequest,
+  question: C.TurnHandoffs["questions"][number],
+  running: boolean,
+  { joinLabels }: LabelRules,
+): Promise<void> {
+  if (!C.validateFence(fence) || !C.validateTurnHandoffs({ programStart: "start", questions: [question] }))
+    invalid("question");
+  await repository(ctx).run(async (tx) => {
+    const { runId, generation } = fence;
+    if (!(await tx.query(sql.heldTurn, runId, generation, logicalTurn.logicalTurnSeq))[0]) superseded();
+    const [itemId] = await tx.query(sql.itemOfRun, runId);
+    if (!itemId) return;
+    const own = { untrusted: true, uSources: [runId], sensitive: false, sSources: [] };
+    const labels = await joinedLabels(tx, runId, own, joinLabels);
+    await keepQuestion(tx, { projectId: ctx.projectId, itemId, fence }, question, labels, running);
   });
 }
 /** The runs among these whose item has ended. A run that isn't stored is not among them. */

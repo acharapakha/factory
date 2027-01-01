@@ -1,4 +1,5 @@
 import { type TicketChat, validateTicketChat } from "@acharapakha/factory-contracts";
+import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 
 export type ChatTurn = TicketChat["turns"][number];
@@ -33,10 +34,12 @@ export const insert = declare<[string, string, number, string, number, string], 
   "insert into public.ticket_chat_turns values ($1,$2,$3,$4,$5,$6,'null'::jsonb)",
   () => {},
 );
-export const finish = declare<[string, string, string, string], void>(
+/** Gives how long the answer took. */
+export const finish = declare<[string, string, string, string], number>(
   "callback",
   `update public.ticket_chat_turns set turn=turn || $3::jsonb, session=$4 where ticket=$1 and command_key=$2
  and turn->>'answer' is null and turn->>'failure' is null
- and deadline>floor(extract(epoch from clock_timestamp())*1000)`,
-  () => {},
+ and deadline>floor(extract(epoch from clock_timestamp())*1000)
+ returning greatest(0,floor(extract(epoch from clock_timestamp()-(turn->>'at')::timestamptz)*1000)::bigint) as ms`,
+  ({ ms }) => counter(ms),
 );
