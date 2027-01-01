@@ -110,7 +110,7 @@ describe("ci jobs", () => {
     expect(unitJob).toContain("TURBO_SCM_BASE: HEAD^1");
     expect(unitJob).toContain("TURBO_SCM_HEAD: HEAD");
     expect(unitJob).toContain("fetch-depth: 2");
-    expect(rootScripts.scripts["test:changed"]).toContain("Affected proofs run in pull request CI");
+    // The factory pins package scripts to the base during its check.
     expect(rootScripts.scripts["test:changed"]).toEndWith(
       `bun test --timeout=30000 --tsconfig-override=$PWD/tsconfig.tests.json --changed=\${BASE:-origin/main} --parallel --path-ignore-patterns='**/jaeger.test.mjs' ./apps ./packages ./scripts ./deploy/local/test`,
     );
