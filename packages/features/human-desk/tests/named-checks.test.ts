@@ -14,6 +14,17 @@ const lines = (checks: ChangeSummary["checks"]) => checkLines(checks, quoted);
 const HEADING = "The factory ran sandbox checks on this commit, in the agent's sandbox:";
 
 describe("named checks", () => {
+  it.each([passed, failed])("shows the database proof notice in the card and pull request", (end) => {
+    const notice =
+      "Local checks leave out database proofs. Affected proofs run in pull request CI when the pull request is ready.";
+    const check = { command: "pnpm run check:changed", end, output: notice };
+    for (const withOutput of [false, true]) {
+      const shown = checkLines([check], quoted, false, withOutput);
+      expect(shown).toHaveLength(2);
+      expect(shown[1]).toEndWith(notice);
+    }
+  });
+
   it("each command says how it ended, in the order of the commands", () => {
     const checks = [
       { command: "a", end: passed },

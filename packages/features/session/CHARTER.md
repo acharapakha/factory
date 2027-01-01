@@ -652,7 +652,8 @@ The read-only researcher can also return a triage finding or a single test for t
   The summary's `checks` records each command, how it ended and its `place`: `sandbox`, or `machine` for work without a container.
   `fromSettings` marks the settings' commands.
   A check without a place is from an older summary and can be a command that a ticket named.
-  For a failed check it also carries up to 2,000 bytes of output after the exact and pattern scans pass on both the raw and cleaned bytes.
+  The repository check can carry the fixed notice about database proofs deferred to pull request CI, independent of its exit code.
+  For a failed check the output, including any notice, is limited to 2,000 bytes after the exact and pattern scans pass on both the raw and cleaned bytes.
   The host sets `BUN_OPTIONS` so that `bun test` also writes its JUnit report, and collects the reports of all runs in the check.
   Each check collects them through a pipe in a new private folder in the run's temporary folder and deletes that folder before the writer goes on, also when the check, the collection or a scan fails.
   The pipe leads to the host over the command's error stream, so the check writes no report file that a process left by a test could move or link.

@@ -47,7 +47,7 @@ function writer(ticket: string, baseScripts: Record<string, string> = BASE_SCRIP
   write("installed/package.mjs", "");
 
   const ran: string[] = [];
-  const state: { lost?: string; late?: boolean } = {};
+  const state: { lost?: string; late?: boolean; repositoryOutput?: string } = {};
   const wrappers: string[] = [];
   const pinned: string[] = [];
   const revisions: string[] = [];
@@ -109,6 +109,7 @@ function writer(ticket: string, baseScripts: Record<string, string> = BASE_SCRIP
           stdout = output.replace("{value}", "2");
         }
       }
+      if (state.repositoryOutput) stdout = `${state.repositoryOutput}\n${stdout}`;
     }
     return ok({
       id: "exec",
@@ -200,6 +201,19 @@ const point = {
 const more = JSON.stringify({ extra: true, leaveOut: [{ ...point, line: null }] });
 
 describe("repository change checks", () => {
+  it.each([0, 1])("keeps the database proof notice with repository check exit code %i", async (exitCode) => {
+    const notice =
+      "Local checks leave out database proofs. Affected proofs run in pull request CI when the pull request is ready.";
+    const w = writer(objective("Change database behavior"));
+    if (exitCode === 0) w.write("tests/missing.test.mjs", "");
+    w.commit();
+    w.state.repositoryOutput = [notice, ...Array(100).fill("Other check output")].join("\n");
+    const { checks } = await w.finish();
+    expect(checks?.[0]?.end).toEqual({ variant: "exited", exitCode });
+    if (exitCode === 0) expect(checks?.[0]?.output).toBe(notice);
+    else expect(checks?.[0]?.output?.split("\n")).toContain(notice);
+  });
+
   beforeEach(() => {
     // These tests provision workspace tools but never send them HTTP requests.
     spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: unknown[]) {
