@@ -61,6 +61,25 @@ describe("handoffs for the next agent", () => {
     ]);
   });
 
+  it("a correction keeps earlier reviews and the latest writer's full handoff", () => {
+    const earlier = Array.from({ length: 7 }, (_, index) =>
+      left(`old-${index}`, "reviewer", `visit-${index}`, index ? { claims, revision: a } : {}),
+    );
+    const beside = left("beside", "reviewer", "review-2", { claims, revision: b });
+    const passed = handoffsFor(
+      [writer, ...earlier, repair, { ...beside, assignmentId: "other-focus" }],
+      me("review-2", "reviewer"),
+      "review-2",
+      b,
+      true,
+    );
+    expect(ids(passed)).toStrictEqual([
+      ["handoff-writer-1", true],
+      ...earlier.map(({ record }) => [record.handoffId, false]),
+      ["handoff-writer-2", false],
+    ]);
+  });
+
   it("the second writer and a later reviewer of the same version get all", () => {
     for (const [role, reviewed] of [
       ["writer", undefined],

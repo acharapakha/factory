@@ -51,7 +51,9 @@ The closing writer reads each helper report as quoted, untrusted text. The objec
   It quotes program reports separately as untrusted evidence and keeps their labels.
   It names the handoffs of earlier runs in `handoffs` and adds their labels.
   Their text stays in the database, so a removed one leaves no copy, and the host quotes it when the turn starts.
-  For the first reviewer of a version those of its makers are `brief`.
+  In an initial review, handoffs from the makers are `brief`.
+  Code review objectives quote earlier completed review answers with verified, nonsensitive labels, excluding other reviewers of the current traversal.
+  The objective prefers recent material when space is limited and names the earlier answers or handoffs it cannot include.
   An investigation or plan review also quotes the committed brief’s summary, questions and the direction selected by the owner, or the plan’s committed decided direction and reason, with the artifact’s labels.
   The planner correcting an objection receives the preceding report and the reasons of the independent reviewer that judged it, with their labels.
   The planner correcting an invalid ticket list receives the preceding report and a request for a valid list.

@@ -641,11 +641,20 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
     const decided = reviewing || writes ? await ownerMail(tx, itemId, null, await tx.query(decisions, itemId)) : [];
     const deliveries = await tx.query(mail, logicalTurn.assignmentId, null, fence.runId);
     const expired = await tx.query(fallback, stored.run.itemId, stored.run.assignmentId);
+    const earlierHandoffs = await tx.query(itemHandoffs, itemId);
+    const traversalId = stored.item.route.at(-1)?.traversalId;
+    const codeReview = reviewing && stored.item.workType !== "research";
+    const correction =
+      codeReview &&
+      (!!launch.objections ||
+        !!launch.review?.fullBaseRevision ||
+        earlierHandoffs.some(({ record, traversalId: prior }) => record.role === "reviewer" && prior !== traversalId));
     const handoffs = handoffsFor(
-      await tx.query(itemHandoffs, itemId),
+      earlierHandoffs,
       stored.run,
-      stored.item.route.at(-1)?.traversalId,
+      traversalId,
       launch.review && launch.workspace?.baseRevision,
+      correction,
     );
     if (!writes && (expired.length || remarks.length || deliveries.length)) superseded();
     return {
@@ -671,6 +680,7 @@ export async function readTurnSources(ctx: ProjectContext, input: C.BatchRequest
       sentBack,
       returns,
       reviewing,
+      codeReview,
       writes,
       delegation: launch.delegation,
     };

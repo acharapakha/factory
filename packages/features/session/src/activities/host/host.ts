@@ -285,10 +285,12 @@ export async function createSessionHost(options: SessionHostOptions) {
         if (!left.length) return undefined;
         try {
           const handoffIds = left.map(({ handoffId }) => handoffId);
-          return quoteHandoffs(left, await host.handoffs({ execution: request, handoffIds }));
+          return quoteHandoffs(left, await host.handoffs({ execution: request, handoffIds }), !!p?.content.review);
         } catch {
           host.report("handoffs_unavailable");
-          return "The handoffs of earlier runs could not be read. Go on without them.";
+          return p?.content.review
+            ? `Earlier handoffs could not be read. The owner can look them up in the item's handoff history by ID: ${JSON.stringify(left.map(({ handoffId }) => handoffId))}.`
+            : "The handoffs of earlier runs could not be read. Go on without them.";
         }
       }
       p.tools.beginTurn();

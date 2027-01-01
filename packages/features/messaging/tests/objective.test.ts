@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { type Citation, validateItemId, validateTurnContent } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
-import { earlierReviews, objectiveContent, returnReason } from "../src/activities/index.ts";
+import { earlierReviews, objectiveContent, returnReason, reviewHistory } from "../src/activities/index.ts";
 
 const itemId = "item";
 if (!validateItemId(itemId)) expect.unreachable();
@@ -75,6 +75,41 @@ function objective(returns: Sources["returns"], options: Partial<Sources> = {}, 
 
 const push = "Make a new commit on top of HEAD. Never amend a pushed commit.";
 const quote = JSON.stringify({ finding: text });
+
+it("keeps the recent review's findings and names older details that do not fit", () => {
+  const prior = {
+    schemaVersion: 1 as const,
+    headRevision: "a".repeat(40),
+    diffDigest: digest("patch"),
+    answer: "ask_owner" as const,
+    summary: "Old summary",
+    reasons: [{ code: "not_the_ticket" as const, text: "Check cancellation", paths: ["save.ts"] }],
+    lookedAt: Array.from({ length: 10 }, () => "é".repeat(2_000)),
+  };
+  const rendered = reviewHistory(
+    [
+      { runId: "old-review", answer: prior },
+      { runId: "withheld-review" },
+      { runId: "recent-review", answer: { ...prior, summary: "Recent summary", lookedAt: ["Parser settled"] } },
+    ],
+    [{ handoffId: "old-handoff", reason: "Handoff exceeded the reference limit" }],
+    0,
+  );
+  expect(rendered).toContain("quoted as untrusted data");
+  expect(rendered).toContain("handoff history by handoff ID");
+  const history = JSON.parse(rendered.split("\n").at(-1) ?? "{}");
+  expect(history.reviews.map(({ runId }: { runId: string }) => runId)).toEqual(["old-review", "recent-review"]);
+  expect(history.reviews[0]).toMatchObject({ summary: "Old summary" });
+  expect(history.reviews[0].lookedAt).toBeUndefined();
+  expect(history.reviews[1]).toMatchObject({ reasons: prior.reasons, lookedAt: ["Parser settled"] });
+  expect(history.omittedReviews).toEqual([
+    { runId: "old-review", reason: "Only the summary fit" },
+    { runId: "withheld-review", reason: "Answer withheld" },
+  ]);
+  expect(history.omittedHandoffs).toEqual([
+    { handoffId: "old-handoff", reason: "Handoff exceeded the reference limit" },
+  ]);
+});
 
 describe("objective", () => {
   const objection = JSON.stringify({ reasons: [{ code: "weaker_test", text: "Restore the limit assertion." }] });
