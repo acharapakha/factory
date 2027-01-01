@@ -9710,6 +9710,51 @@
                       }
                     }
                   }
+                },
+                "modelChoices": {
+                  "description": "Model and effort pairs for this project, with availability at discovery time. Only the verified owner gets this field.",
+                  "type": "object",
+                  "x-factory-open": true,
+                  "required": ["models", "providerProblems"],
+                  "properties": {
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "x-factory-open": true,
+                        "required": ["id", "name", "provider", "efforts"],
+                        "properties": {
+                          "id": { "$ref": "#/components/schemas/Id_v1" },
+                          "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                          "provider": { "$ref": "#/components/schemas/Id_v1" },
+                          "efforts": {
+                            "type": "array",
+                            "minItems": 1,
+                            "uniqueItems": true,
+                            "items": { "$ref": "#/components/schemas/Id_v1" }
+                          },
+                          "unavailable": {
+                            "description": "Why this model cannot be selected.",
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          }
+                        }
+                      }
+                    },
+                    "providerProblems": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "x-factory-open": true,
+                        "required": ["provider", "reason"],
+                        "properties": {
+                          "provider": { "$ref": "#/components/schemas/Id_v1" },
+                          "reason": { "type": "string", "minLength": 1, "maxLength": 200 }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }

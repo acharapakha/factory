@@ -448,6 +448,7 @@ export function createCommands(
       revision,
       closed,
       proposal: setupProposal(row.environment),
+      modelChoices: row.modelChoices,
     };
   }
 
@@ -471,7 +472,7 @@ export function createCommands(
       approveSetup?: string,
     ): Promise<Outcome> {
       try {
-        const { client, project, revision, closed, proposal, ...named } = await ownProject(name, selected);
+        const { client, project, name: projectName, revision, closed, proposal } = await ownProject(name, selected);
         if (closed) return closed;
         if (approveSetup !== undefined) {
           if (!proposal)
@@ -508,7 +509,7 @@ export function createCommands(
           stopped,
           project: row,
         } = await follow(client, requestId, {
-          ...named,
+          name: projectName,
           changeOf: project,
           state: "checking",
         });
@@ -555,6 +556,27 @@ export function createCommands(
               ? "Project suspended. Its programs are stopping."
               : "Project active. Check readiness with project list.",
         };
+      } catch (error) {
+        return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
+      }
+    },
+    async projectModels(name: string, selected: string | undefined): Promise<Outcome> {
+      try {
+        const { modelChoices: data } = await ownProject(name, selected);
+        if (!data)
+          return {
+            status: "refused",
+            code: "model_choices_unavailable",
+            sentence: "The factory did not return model choices for this project.",
+          };
+        const lines = [
+          ...data.models.map(
+            ({ id, name, provider, efforts, unavailable }) =>
+              `${provider}  ${id}  ${name}  [${efforts.join(", ")}]${unavailable ? `  ${unavailable}` : ""}`,
+          ),
+          ...data.providerProblems.map(({ provider, reason }) => `${provider}  ${reason}`),
+        ];
+        return { status: "ok", data, text: lines.join("\n") || "No provider offered a model." };
       } catch (error) {
         return knownFailure(error) ?? unreachable(error) ?? { status: "refused", code: "request_failed" };
       }

@@ -441,6 +441,8 @@ export function programs(
             }),
           FACTORY_SCANNER: machine.scanner,
           FACTORY_ACCOUNT_FILE: accountFile(at),
+          ...paths("codex", false),
+          ...paths("agy", false),
           ...machine.apiEnv,
         },
         ready: /^Listening on /,

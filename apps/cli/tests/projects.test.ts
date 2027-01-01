@@ -230,6 +230,29 @@ describe("projects", () => {
     expect(await said(served)).toContain("its next start tries again");
   });
 
+  it("lists models, efforts and provider problems for the named project", async () => {
+    const modelChoices = {
+      models: [
+        { id: "claude-opus-4", name: "Claude Opus 4", provider: "claude", efforts: ["medium"] },
+        {
+          id: "codex-sol",
+          name: "Codex Sol",
+          provider: "codex",
+          efforts: ["high"],
+          unavailable: "This project uses another provider.",
+        },
+      ],
+      providerProblems: [{ provider: "agy", reason: "Sign in to the provider with a subscription." }],
+    };
+    const owner = await api([], { listed: [{ projectId, state: "ready", revision: "7", modelChoices }] });
+    const output = await owner.run("project", "models", "docs");
+    expect(output.status).toBe(0);
+    expect(output.stdout).toContain("claude-opus-4  Claude Opus 4  [medium]");
+    expect(output.stdout).toContain("codex-sol  Codex Sol  [high]  This project uses another provider.");
+    expect(output.stdout).toContain("agy  Sign in to the provider with a subscription.");
+    expect(JSON.parse((await owner.run("project", "models", "docs", "--json")).stdout)).toEqual(modelChoices);
+  });
+
   it("lists installed settings and the values from the next setup", async () => {
     const row: Partial<Row> = {
       projectId,

@@ -1,5 +1,6 @@
 // The shipped provider list and discovery for shipped and accepted own providers.
 
+import { addAbortListener } from "node:events";
 import { agyProvider } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeProvider } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexProvider } from "@acharapakha/factory-connectors/runtime-codex";
@@ -40,16 +41,20 @@ export interface FoundProvider {
   readonly models: readonly PoolModel[];
 }
 
-/** Asks every installed program once. One that gives no model is left out this time, and `report` gets a line about it. */
+export type ModelDiscoveryProblem = "not_installed" | "not_signed_in" | "no_models" | "unreadable";
+
+/** Asks every installed program once. One that gives no model is left out this time. */
 export async function findModels({
   env,
   signal,
   report,
+  unavailable,
   providers = PROVIDERS,
 }: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly signal: AbortSignal;
   readonly report: (line: string) => void;
+  readonly unavailable?: (provider: string, reason: ModelDiscoveryProblem) => void;
   readonly providers?: readonly ProviderConnector<unknown>[];
 }): Promise<readonly FoundProvider[]> {
   const found = await Promise.all(
@@ -57,13 +62,22 @@ export async function findModels({
       const { id, title } = provider;
       try {
         const program = provider.find(builtInIds.has(id) ? env : providerSearchEnv(env));
-        if (!program) return [];
-        const models = await provider.models(program, signal);
+        if (!program) {
+          unavailable?.(id, "not_installed");
+          return [];
+        }
+        signal.throwIfAborted();
+        const { promise: aborted, reject } = Promise.withResolvers<never>();
+        using _stop = addAbortListener(signal, () => reject(signal.reason));
+        const models = await Promise.race([provider.models(program, signal), aborted]);
+        if (!Array.isArray(models)) throw new TypeError("The provider did not return a model list.");
         if (models.length > 0) return [{ id, title, program, models }];
+        unavailable?.(id, "no_models");
         report(`${title} takes no work: it offers no model that the factory knows.`);
       } catch (error) {
         // Never the text of another error: it could quote the program's answer.
         const code = error instanceof RuntimeFault ? error.reason : "no_answer";
+        unavailable?.(id, code === "login_missing" ? "not_signed_in" : "unreadable");
         report(`${title} takes no work: ${code === "login_missing" ? "it isn't signed in" : code}.`);
       }
       return [];

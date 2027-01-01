@@ -105,7 +105,7 @@ export { criticalPathsIn } from "../switches.ts";
 
 export { archiveProject } from "./archive.ts";
 export type { ProjectFileChange } from "./change.ts";
-export { generatedModel, generatedReviewer } from "./change.ts";
+export { editableModel, generatedModel, generatedReviewer } from "./change.ts";
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
 export {
   addProtectedPath,

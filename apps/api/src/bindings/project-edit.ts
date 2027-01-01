@@ -1,10 +1,8 @@
 // The launcher's step that writes the next version of a project's file. It changes no project and opens no database.
 import { dirname } from "node:path";
-import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
-import { changeProjectFile, machineDefaults, parseProjectFile } from "@acharapakha/factory-features/projects/api";
-import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
-import { loadPacks } from "@acharapakha/factory-platform/packs";
+import { changeProjectFile, editableModel, parseProjectFile } from "@acharapakha/factory-features/projects/api";
 import { type Discovery, replace, searchTeam, type TeamProblem } from "./project-find.ts";
+import { acceptsModelChoice, modelDiscovery, projectEditDefaults } from "./project-models.ts";
 import { type Env, ownerLogin, SetupProblem } from "./project-operator.ts";
 import { isChange, isProjectRequestProblem, readRequest, requestKey, requestPaths } from "./project-requests.ts";
 import { loadTrackers, trackerNamed, trackers } from "./trackers.ts";
@@ -31,6 +29,7 @@ export async function editProject(
   env: Env,
   readFile: (path: string) => Promise<string>,
   outside: Partial<Discovery>,
+  discover = modelDiscovery(env),
 ) {
   const [file, ...taken] = args;
   if (!file) throw new SetupProblem(`Use ${editUsage}`);
@@ -46,11 +45,15 @@ export async function editProject(
   };
 
   const { linearTeams, projectId: _, expectedRevision: _seen, ...change } = request.change;
-  const packs = await loadPacks();
-  const { entries } = await loadOwnWorkTypes(env.FACTORY_OWN_ROOT, packs, whyOwnWorkTypeCannotRun, console.error);
-  const workTypes = [...packs.workTypes, ...entries];
-  const defaults = machineDefaults({ image: "none", dataRoot: "/" }, { ...packs, workTypes });
+  const defaults = await projectEditDefaults(env);
   const text = await readFile(earlier);
+  if (change.model !== undefined || change.effort !== undefined) {
+    const parsed = parseProjectFile(text, defaults);
+    if (!parsed.ok) return answer({ ok: false, code: "setup_failed" });
+    if (!editableModel({ project: parsed.value })) return answer({ ok: false, code: "custom_profiles" });
+    if (!acceptsModelChoice(parsed.value, await discover(), change))
+      return answer({ ok: false, code: "model_choice_unavailable" });
+  }
   const teamIds = new Set<string>();
   let differentWorkspace = false;
   if (linearTeams) {

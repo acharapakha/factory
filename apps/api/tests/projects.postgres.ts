@@ -202,6 +202,10 @@ const command = `
     ...(noSkills && { skills: async () => [] }),
     mergeRule: async () => rule === "broken" ? broken() : rule,
     trackers: askedTrackers(linearTracker(process.env), tracker),
+    models: async () => ({
+      models: [{ id: "claude-test-2", name: "Claude Test 2", provider: "claude", efforts: ["high"] }],
+      providerProblems: [],
+    }),
     ...(fail === "namespace"
       ? { namespace: broken }
       : wait === "namespace"
@@ -3587,7 +3591,7 @@ helpers: true
     withTracker(file, "linear:agent:other:elsewhere");
     for (const [change, code] of [
       [{ linearTeams: ["Docs"] }, "team_not_found"],
-      [{ effort: "HIGH" }, "setup_failed"],
+      [{ effort: "HIGH" }, "model_choice_unavailable"],
       [{ workType: "research" }, "setup_failed"],
     ] as const) {
       const refused = await edit(file, change);

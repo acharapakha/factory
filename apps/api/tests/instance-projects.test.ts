@@ -43,7 +43,10 @@ interface Queue {
   readonly busy?: boolean;
 }
 
-async function setup(extra: NodeJS.ProcessEnv = {}) {
+async function setup(
+  extra: NodeJS.ProcessEnv = {},
+  modelChoices?: NonNullable<Parameters<typeof instanceProjects>[0]["modelChoices"]>,
+) {
   const root = privateRoot();
   const folder = join(root, "project-requests");
   mkdirSync(folder, { mode: 0o700 });
@@ -115,6 +118,7 @@ async function setup(extra: NodeJS.ProcessEnv = {}) {
       },
     },
     instanceProjects({
+      ...(modelChoices && { modelChoices }),
       owner: async () => person.actor,
       data: root,
       tree: async (_program, args) => {
@@ -282,6 +286,20 @@ configuration:
     } finally {
       log.mockRestore();
     }
+  });
+
+  it("includes scanned model choices for the verified owner only", async () => {
+    const choices = {
+      models: [{ id: "claude-opus-4", name: "Claude Opus 4", provider: "claude", efforts: ["medium"] }],
+      providerProblems: [],
+    };
+    const { as, folder } = await setup({}, async () => choices);
+    writeFileSync(join(dirname(folder), "project.yaml"), base, { mode: 0o600 });
+    expect((await as("owner").listInstanceProjects()).projects[0]?.modelChoices).toEqual(choices);
+    expect((await as("chat").listInstanceProjects()).projects[0]).not.toHaveProperty("modelChoices");
+    await expect(as("leaving").listInstanceProjects()).rejects.toMatchObject({
+      problem: { code: "unauthenticated" },
+    });
   });
 
   afterEach(() => closeFixtures());

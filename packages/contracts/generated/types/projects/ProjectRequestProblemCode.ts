@@ -24,4 +24,5 @@ export type ProjectRequestProblemCode =
   | "ticket_open"
   | "project_stopped"
   | "custom_profiles"
+  | "model_choice_unavailable"
   | (string & {});

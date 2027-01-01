@@ -1,7 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { projectText } from "@acharapakha/factory-contracts/words";
 import {
@@ -14,8 +16,10 @@ import {
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { TrackerFindResult } from "@acharapakha/factory-ports/work-source";
 import { folderTracker } from "../src/bindings/folder-tracker.ts";
-import { changeTeamLookup } from "../src/bindings/project-edit.ts";
+import { changeTeamLookup, editProject } from "../src/bindings/project-edit.ts";
 import { addTeamSummary, findTrackerTeam, teamProblem } from "../src/bindings/project-find.ts";
+import { modelDiscovery, readProjectModelChoices } from "../src/bindings/project-models.ts";
+import { requestKey, requestPaths } from "../src/bindings/project-requests.ts";
 import type { TrackerEntry } from "../src/bindings/trackers.ts";
 
 type Match = Extract<TrackerFindResult, { ok: true }>;
@@ -37,6 +41,120 @@ const entry = (match: Match, title: string, find: TrackerEntry["find"]): Tracker
   title,
   connect: () => () => undefined,
   ...(find && { find }),
+});
+
+it("writes every offered model and effort and leaves no draft for an unlisted pair", async () => {
+  const folder = await mkdtemp(join(await realpath(tmpdir()), "factory-model-discovery-"));
+  try {
+    const logins = deviceLogins(folder, fileSecretStore);
+    const token = (await logins.create("desk"))();
+    const login = await logins.clientAuth(token).authenticate();
+    if (!login.ok) expect.unreachable();
+    const env = { FACTORY_TOKEN: token, FACTORY_LOGIN_ROOT: folder };
+    const projectId = crypto.randomUUID();
+    const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+    const automatic = newProjectFile(
+      {
+        projectId,
+        codeHost: {
+          connector: "connector-github",
+          connectorInstanceId: "github:gh:github.com:octo",
+          externalRepoId: "octo:docs",
+          baseRef: "main",
+        },
+        tracker: linearSettings,
+      },
+      defaults,
+    );
+    const text = `${automatic}provider: claude\nprofileId: main\nmodel: claude-latest\neffort: high\n`;
+    const discover = modelDiscovery(env, async ({ unavailable }) => {
+      unavailable?.("agy", "not_signed_in");
+      return [
+        {
+          id: "claude",
+          title: "Claude",
+          program: "stand-in",
+          models: [
+            {
+              model: "claude-latest",
+              effort: "high",
+              tier: "strong",
+              strengths: [],
+              description: "",
+              beyondPlan: false,
+            },
+            {
+              model: "claude-latest",
+              effort: "low",
+              tier: "strong",
+              strengths: [],
+              description: "",
+              beyondPlan: false,
+            },
+            { model: "claude-fast", effort: "low", tier: "fast", strengths: [], description: "", beyondPlan: false },
+            { model: "claude-extra", effort: "high", tier: "deep", strengths: [], description: "", beyondPlan: true },
+          ],
+        },
+      ];
+    });
+    const choices = await readProjectModelChoices(env, discover)(text, projectId);
+    expect(choices?.providerProblems).toEqual([
+      { provider: "agy", reason: "Sign in to the provider with a subscription." },
+    ]);
+    expect(choices?.models.find(({ id }) => id === "claude-extra")?.unavailable).toMatch(/costs extra/);
+    const signedOut = await readProjectModelChoices(env, discover)(
+      text.replace("provider: claude", "provider: agy").replace("model: claude-latest", "model: gemini-saved"),
+      projectId,
+    );
+    expect(signedOut?.models.find(({ id }) => id === "gemini-saved")).toEqual({
+      id: "gemini-saved",
+      name: "Gemini Saved",
+      provider: "agy",
+      efforts: ["high"],
+      unavailable: "Sign in to the provider with a subscription.",
+    });
+    const edit = async (change: { model: string; effort: string }) => {
+      const {
+        principalScopeId,
+        actor: { instanceId },
+      } = login.value;
+      const identity = { instanceId, principalScopeId, requestId: crypto.randomUUID() };
+      const paths = requestPaths(folder, requestKey(identity));
+      await writeFile(
+        paths.request,
+        JSON.stringify({
+          ...identity,
+          name: "docs",
+          since: new Date().toISOString(),
+          change: { projectId, ...change },
+        }),
+        { mode: 0o600 },
+      );
+      await writeFile(paths.earlier, text, { mode: 0o600 });
+      await editProject([paths.request], env, (path) => readFile(path, "utf8"), {}, discover);
+      return paths;
+    };
+    const usable = choices?.models.filter(({ unavailable }) => !unavailable) ?? [];
+    expect(usable).toHaveLength(2);
+    for (const { id, efforts } of usable) {
+      for (const effort of efforts) {
+        const { draft } = await edit({ model: id, effort });
+        const parsed = parseProjectFileWithLaunch(await readFile(draft, "utf8"), defaults);
+        expect(parsed.ok && parsed.value.project.model).toEqual({ model: id, effort });
+      }
+    }
+    for (const change of [
+      { model: "claude-typo", effort: "high" },
+      { model: "claude-latest", effort: "unknown" },
+      { model: "claude-extra", effort: "high" },
+    ]) {
+      const { found, draft } = await edit(change);
+      expect(JSON.parse(await readFile(found, "utf8"))).toEqual({ ok: false, code: "model_choice_unavailable" });
+      await expect(readFile(draft, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });
 
 describe("project team discovery", () => {
