@@ -533,7 +533,17 @@ describe("runner session", () => {
     const waiting = readdirSync(join(host, "usage"), { recursive: true, withFileTypes: true });
     expect(waiting.filter((entry) => entry.isFile())).toStrictEqual([]);
     expect(list("quarantine")).toStrictEqual([]);
-    expect(reports).toStrictEqual(["Session host: short_question_answered lean_look no"]);
+    expect(reports).toStrictEqual([
+      `Run run-1, attempt attempt-1, program ${handoffs.programStart} tool inventory: ${JSON.stringify([
+        "mcp__sandbox__read_file",
+        "mcp__sandbox__write_file",
+        "mcp__sandbox__edit_file",
+        "mcp__sandbox__search",
+        "mcp__sandbox__run",
+        "mcp__sandbox__handoff",
+      ])}`,
+      "Session host: short_question_answered lean_look no",
+    ]);
   });
 
   // Why: two agents of a project share the host, its proxy and its login. Neither may see, stop or remove the other.
@@ -561,7 +571,9 @@ describe("runner session", () => {
     ]);
     expect(boxes()).toStrictEqual([]);
     expect(list("quarantine")).toStrictEqual([]);
-    expect(reports).toStrictEqual([
+    expect(reports.toSorted()).toStrictEqual([
+      expect.stringMatching(/^Run run-1, attempt attempt-1, program [0-9a-f-]{36} tool inventory: /),
+      expect.stringMatching(/^Run run-3, attempt attempt-3, program [0-9a-f-]{36} tool inventory: /),
       "Session host: short_question_answered lean_look no",
       "Session host: short_question_answered lean_look no",
     ]);
@@ -584,7 +596,10 @@ describe("runner session", () => {
       }
       expect(list("quarantine")).toStrictEqual([]);
       expect(list("outputs")).toStrictEqual([]);
-      expect(reports).toStrictEqual([
+      const [inventory, ...diagnostics] = reports;
+      expect(inventory).toMatch(/^Run run-1, attempt attempt-1, program [0-9a-f-]{36} tool inventory: /);
+      expect(inventory).not.toContain(canary);
+      expect(diagnostics).toStrictEqual([
         "Session host: protected_value_shown. The agent had a value that no output may contain. The turn failed",
         "Output of run run-1 was withheld: exact_match",
       ]);

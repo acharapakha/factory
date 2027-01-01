@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { type ChangeSummary, validateRunId } from "@acharapakha/factory-contracts";
+import { type ChangeSummary, type TurnHandoffs, validateRunId } from "@acharapakha/factory-contracts";
 import { digestBytes } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { removeEndedMirrors } from "../src/activities/host/index.ts";
 import { git } from "./git.ts";
-import { askTools, closeHostFixtures, execution, fixtureHost, hash, secondEmail } from "./host-fixture.ts";
+import { askTools, closeHostFixtures, execution, fixtureHost, hash, secondEmail, turn } from "./host-fixture.ts";
 
 /** A run whose agent committed one change. */
 function changed(second = "second", filename = "file") {
@@ -101,6 +101,117 @@ describe("host workspace", () => {
     } finally {
       mock.restore();
     }
+  });
+
+  it.each([
+    "blocked twice",
+    "silent retry",
+    "different wording",
+    "recovered",
+    "waiting",
+    "spend limit",
+    "unrelated blocker",
+  ])("handles a writer ending without a commit when %s", async (outcome) => {
+    const f = changed();
+    const base = f.launch.workspace?.baseRevision;
+    if (!base) expect.unreachable();
+    git(f.workspace, "reset", "--hard", base);
+    f.state.head = base;
+    f.launch.writer = true;
+    const notices: string[] = [];
+    f.options.logToolInventory = (line) => {
+      notices.push(line);
+      if (outcome === "recovered") throw new Error("log sink unavailable");
+    };
+    if (outcome === "spend limit") f.options.allowance = async () => "spend_limit";
+    const firstWords =
+      outcome === "unrelated blocker"
+        ? "The upstream API returned permission denied."
+        : outcome === "recovered"
+          ? "This session is read-only, so I could not make the requested change."
+          : outcome === "spend limit"
+            ? "I can't edit or commit files in this run."
+            : "I could not edit because it is read-only.";
+    const secondWords =
+      outcome === "different wording"
+        ? "The command was still refused."
+        : "I still can't edit or commit files in this run.";
+    f.state.turn = async function* () {
+      const second = f.inputs.length === 2;
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      if (second && outcome === "recovered") {
+        writeFileSync(join(f.workspace, "file"), "fixed");
+        git(f.workspace, "commit", "-qam", "Fix the file");
+        f.state.head = git(f.workspace, "rev-parse", "HEAD");
+      } else {
+        if (!second && outcome !== "recovered" && outcome !== "spend limit")
+          await askTools(f, "tools/call", {
+            name: "handoff",
+            arguments: { typeOfWork: "implementation", result: "blocked", smooth: "no", heldUp: firstWords },
+          });
+        if (second && outcome === "different wording")
+          await askTools(f, "tools/call", {
+            name: "handoff",
+            arguments: { typeOfWork: "implementation", result: "blocked", smooth: "no" },
+          });
+        if (!second || outcome !== "silent retry")
+          yield { type: "assistant.text", text: second ? secondWords : firstWords };
+      }
+      yield { type: "turn.completed", stopReason: second && outcome === "waiting" ? "waiting" : "end" };
+    };
+    const a = await f.open();
+    await a.ready();
+    const result = await a.run(execution);
+    const retries = outcome !== "spend limit" && outcome !== "unrelated blocker";
+    expect(f.inputs).toHaveLength(retries ? 2 : 1);
+    expect(f.specs[0]?.prompt).toContain("read-only on purpose");
+    expect(f.specs[0]?.prompt).toContain("mcp__sandbox__edit_file");
+    expect(f.specs[0]?.prompt).toContain("mcp__sandbox__write_file");
+    expect(f.specs[0]?.prompt).toContain("mcp__sandbox__run");
+    const inventories = notices.filter((line) => line.includes("tool inventory"));
+    expect(inventories).toHaveLength(f.specs.length);
+    expect(inventories[0]).toContain(execution.fence.runId);
+    expect(inventories[0]).toContain(JSON.stringify(f.specs[0]?.tools));
+    if (retries) {
+      expect(f.steps).toContain("resume");
+      expect(f.inputs[1]?.objective.text).toContain("Use the workspace tools first");
+      expect(f.inputs[1]?.objective.text).toContain("read-only on purpose");
+      expect(f.inputs[1]?.objective.text).toContain("mcp__sandbox__run");
+    }
+    if (result.variant !== "completed") expect.unreachable();
+    const { handoffs }: { handoffs: TurnHandoffs } = JSON.parse(
+      readFileSync(join(f.root, `${result.journalRef}.json`), "utf8"),
+    );
+    expect(handoffs.handoff?.heldUp).toBe(
+      outcome === "blocked twice" || outcome === "different wording"
+        ? secondWords
+        : outcome === "recovered" || outcome === "waiting"
+          ? undefined
+          : firstWords,
+    );
+    expect(result.wipCommit).toBe(outcome === "recovered" ? f.state.head : undefined);
+    expect(result.turnOutcome).toBe(outcome === "waiting" ? "waiting_for" : "result");
+    expect(f.errors.includes("workspace_tools_still_blocked")).toBe(outcome === "blocked twice");
+    expect(f.advice.join(" ")).not.toContain(secondWords);
+    await a.end();
+  });
+
+  it("reminds a writer about the workspace tools when its conversation resumes", async () => {
+    const f = changed();
+    f.launch.writer = true;
+    const a = await f.open();
+    await a.ready();
+    f.state.turn = async function* () {
+      yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+      yield { type: "turn.completed", stopReason: f.inputs.length === 1 ? "waiting" : "end" };
+    };
+    await a.run(execution);
+    await a.run({ ...execution, logicalTurn: turn(2), batchId: "batch-2" });
+    expect(f.steps).toContain("resume");
+    expect(f.inputs[1]?.objective.text).toContain("read-only on purpose");
+    expect(f.inputs[1]?.objective.text).toContain("mcp__sandbox__edit_file");
+    expect(f.inputs[1]?.objective.text).toContain("mcp__sandbox__run");
+    await a.end();
   });
 
   it.each([3, 4, 6])("asks a separate designer before the writer at %i completed rounds", async (count) => {

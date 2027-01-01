@@ -544,6 +544,7 @@ export async function openSessionHost(
         }),
     },
     progress: report,
+    logToolInventory: report,
     report(code, next) {
       if (next) advice?.push(next);
       report(`Session host: ${code}${next ? `. ${next}` : ""}`);

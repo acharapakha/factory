@@ -2,6 +2,7 @@ import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type Digest,
+  type Handoff,
   type TurnExecution,
   type TurnExecutionResult,
   validateBugTest,
@@ -12,6 +13,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { canonicalJson, verifyReviewAnswer } from "@acharapakha/factory-contracts/digest";
 import { isFailedCheck, progressLine } from "@acharapakha/factory-contracts/words";
+import { readHandoff } from "../../handoff.ts";
 import type { SessionHostOptions } from "./bindings.ts";
 import { type ChangeChecks, runChangeChecks } from "./change-checks.ts";
 import type { execute } from "./execute.ts";
@@ -306,6 +308,50 @@ async function freeze(
 
 type Events = Awaited<ReturnType<typeof execute>>;
 
+// Only a reported workspace access problem qualifies. A missing commit alone can mean many things.
+const workspaceAccess = /\b(?:workspace|sandbox|file ?system|edit|write|commit)\b/i;
+const readOnlyContext = /\b(?:session|run|environment|file system)\b/i;
+const cannotWrite = /\b(?:cannot|can['’]t|could not|couldn['’]t|unable to)\s+(?:edit|write|commit)\b/i;
+const missingWorkspaceTools =
+  /\b(?:workspace|sandbox|mcp) tools?\b[^\n]{0,80}\b(?:missing|unavailable|disabled|not available)\b|\b(?:no|missing|unavailable)\s+(?:workspace|sandbox|mcp) tools?\b/i;
+
+function describesWorkspaceBlocker(text: string) {
+  return (
+    missingWorkspaceTools.test(text) ||
+    cannotWrite.test(text) ||
+    (/\bread[ -]only\b/i.test(text) && (workspaceAccess.test(text) || readOnlyContext.test(text))) ||
+    (/\bpermission denied\b/i.test(text) && workspaceAccess.test(text))
+  );
+}
+
+function blockedOnWorkspace(handoff: Handoff | undefined, message: string) {
+  return (
+    describesWorkspaceBlocker(handoff?.heldUp ?? "") ||
+    message.split(/(?<=[.!?])\s+|\n/).some(describesWorkspaceBlocker)
+  );
+}
+
+async function blockerHandoff(output: Prepared["output"], words: string, signal: AbortSignal, handoff?: Handoff) {
+  const excerpt = Array.from(words.trim()).slice(0, 300).join("");
+  if (!excerpt) return undefined;
+  const read = readHandoff({
+    typeOfWork: "implementation",
+    result: "blocked",
+    smooth: "no",
+    ...handoff,
+    heldUp: excerpt,
+  });
+  if (
+    typeof read !== "string" &&
+    !(await findingIn(output, [words, read.searched].join("\n"), signal).catch(() => "unavailable"))
+  )
+    return read.handoff;
+  return undefined;
+}
+
+const WORKSPACE_AGAIN =
+  "Use the workspace tools first. The factory did not find a commit from your last attempt. Call the sandbox run tool with git status, then use the sandbox edit_file, write_file or run tools to make the change and commit it. If access still blocks you, give the tool name and its error in your handoff.";
+
 /** Where the turn stands after the agent's program has ended. */
 async function standing(
   host: SessionHostOptions,
@@ -404,6 +450,34 @@ export async function finish(
   const leftOver = async () =>
     writer ? (await workspaceChanges(box, signal)).filter(({ path, added }) => added || p.carriedPaths?.has(path)) : [];
   let preserveWork = false;
+  const firstHandoff = p.tools.handoff();
+  const firstMessage = lastMessage;
+  let handoffOverride: Handoff | undefined;
+  let retriedWorkspace = false;
+  const firstBlocker =
+    writer &&
+    now.final &&
+    !now.isHelper &&
+    !now.delegating &&
+    !now.wipCommit &&
+    !now.adoptedHead &&
+    blockedOnWorkspace(firstHandoff, firstMessage);
+  if (firstBlocker && !extra.aborted && (await allowance()) === "allow") {
+    host.report("workspace_tools_asked_again");
+    p.tools.beginTurn();
+    const second = await again(WORKSPACE_AGAIN);
+    quota = second?.quota ?? quota;
+    const next =
+      second?.end.type === "turn.completed" ? await standing(host, p, request, second.end, signal) : undefined;
+    if (second && next) {
+      now = next;
+      lastMessage = second.lastMessage;
+      retriedWorkspace = next.final;
+    } else {
+      handoffOverride = firstHandoff;
+      preserveWork = true;
+    }
+  }
   /** What the push would refuse in the finished commits. Only the check before the seal decides. */
   let refused: RefusedPaths | undefined;
   /** Whether the writer's further go replaced the first. Otherwise the earlier commit is still the finished work. */
@@ -526,6 +600,7 @@ export async function finish(
       const before = now.wipCommit ?? now.adoptedHead;
       ({ lastMessage } = second);
       now = next;
+      handoffOverride = undefined;
       await correctRefused();
       remaining = await remainingFiles();
       if (
@@ -578,6 +653,17 @@ export async function finish(
     }
   }
   const { end, facts, turnOutcome, final, isHelper, delegating, wipCommit, adoptedHead, helperStartHead } = now;
+  if (firstBlocker && final && !wipCommit && !adoptedHead && !delegating) {
+    const handoff = p.tools.handoff();
+    if (retriedWorkspace && blockedOnWorkspace(handoff, lastMessage)) host.report("workspace_tools_still_blocked");
+    if (!handoff?.heldUp) {
+      handoffOverride =
+        (retriedWorkspace ? await blockerHandoff(output, lastMessage, signal, handoff) : undefined) ??
+        (firstHandoff?.heldUp
+          ? firstHandoff
+          : await blockerHandoff(output, firstMessage, signal, handoff ?? firstHandoff));
+    }
+  }
   let summaryDigest: Digest | undefined;
   let answerDigest: Digest | undefined;
   let resultDigest: Digest | undefined;
@@ -655,6 +741,7 @@ export async function finish(
   return {
     result,
     sealed: { summaryDigest, answerDigest, resultDigest, reportDigest },
+    handoff: final ? (handoffOverride ?? p.tools.handoff()) : undefined,
     final,
     // Keep a declined writer's work available to the next run of the assignment.
     preserveWork:
