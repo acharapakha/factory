@@ -221,9 +221,15 @@ describe("project place", () => {
     expect((await owner.switchProjectPlace(wish)).state).toBe("review");
     // A new answer doesn't join the old one, which is refused. It can be sent again.
     await expect(owner.switchProjectPlace(confirmed)).rejects.toThrow(problem("POLICY_STORE_UNAVAILABLE"));
+    const other = { ...wish, readable: ["/usr/bin"] };
+    const expectedDigest = (await owner.switchProjectPlace(other)).digest ?? expect.unreachable();
+    await expect(owner.switchProjectPlace({ ...other, expectedDigest })).rejects.toThrow(
+      problem("IDEMPOTENCY_CONFLICT"),
+    );
     await expect(carryOut()).rejects.toThrow(/confirmation is closed/);
     expect(await waiting).toBeInstanceOf(ApiError);
     expect((await place())?.choices).toBe(0);
+    await owner.switchProjectPlace(wish);
     const moved = owner.switchProjectPlace(confirmed);
     await carryOut();
     expect((await moved).state).toBe("switched");
