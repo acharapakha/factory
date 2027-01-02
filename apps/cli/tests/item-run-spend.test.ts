@@ -58,6 +58,21 @@ const report = {
     },
     {
       ...writer,
+      runId: "review-replaced",
+      startedAt: "2026-01-01T10:03:00.000Z",
+      endedAt: "2026-01-01T10:03:15.000Z",
+      part: "reviewed",
+      purpose: "second review",
+      program: "other-provider",
+      result: "passed",
+      conversation: "program_changed",
+      newInputTokens: "0",
+      cachedInputTokens: "0",
+      outputTokens: "0",
+      pricedUsd: "0.00",
+    },
+    {
+      ...writer,
       runId: "restart",
       tryNumber: 2,
       startedAt: "2026-01-01T10:05:00.000Z",
@@ -123,6 +138,9 @@ describe("spend an item", () => {
     );
     expect(stdout).toMatch(
       /^1 .*reviewed .*first review .*objected .*counts missing .*new agent took over because the program refused the previous conversation$/m,
+    );
+    expect(stdout).toMatch(
+      /^1 .*reviewed .*second review .*other-provider .*passed .*new agent took over because another provider was chosen$/m,
     );
     expect(stdout).toMatch(/^2 .*3s .*after a restart .*never started .*0 .*0 .*0 .*\$0\.00 .*not recorded$/m);
     expect(stdout).toContain("Total: priced subtotal $0.01, 1,000 tokens, 1 missing report");

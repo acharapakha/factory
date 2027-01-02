@@ -367,6 +367,121 @@ describe("completed round conversations", () => {
     expect(decisionsByRun.get("run-8")).toBe("permissions_changed");
     expect(decisionsByRun.get("run-1")).toBe("started");
   });
+
+  it("reports when another provider takes over without calling it an account change, and resumes legacy round pins", async () => {
+    const committed = new Map<number, string>();
+    const decisionsByRun = new Map<string, string>();
+    let root: string | undefined;
+    async function reviewRound(
+      sequence: number,
+      assignmentId: string,
+      options: { provider?: string; account?: string; legacyPin?: boolean } = {},
+    ) {
+      const logicalTurn = { ...turn(sequence), assignmentId };
+      if (!validateLogicalTurn(logicalTurn)) expect.unreachable();
+      const brief = {
+        objective: `Review ${sequence}`,
+        ticketDigest: hash("ticket"),
+        messages: [],
+      };
+      const target = { ...anotherRun(`run-${sequence}`), logicalTurn, turnContentDigest: digest(brief) };
+      const f = writer(root, target, revision, options.provider);
+      root = f.root;
+      delete f.launch.writer;
+      f.launch.review = {
+        baseRevision: revision,
+        diffDigest: hash("diff"),
+        journalId: `journal-${"3".repeat(64)}`,
+        focus: "correctness",
+      };
+      if (options.account) {
+        const profile = f.options.profiles.profile;
+        if (!profile) expect.unreachable();
+        profile.providerAccountRef = options.account;
+      }
+      const status = outputBuffer();
+      f.options.observer = Object.assign(new EventEmitter(), {
+        unref() {},
+        postMessage({ logicalTurn, fence, output }: TurnObservation) {
+          if (output?.state === "report") status.publish({ logicalTurn, fence, ...output });
+        },
+      });
+      f.options.readTurn = async (input) => ({ execution: input, content: brief });
+      const readLaunch = f.options.readLaunch;
+      f.options.readLaunch = async (receipt) => ({ ...(await readLaunch(receipt)), itemId: "item" });
+      f.options.committedRound = async ({ sequence, checkpointId }) => committed.get(sequence) === checkpointId;
+      f.options.recordConversation = async ({ execution, decision }) => {
+        decisionsByRun.set(execution.fence.runId, decision);
+        return true;
+      };
+      const { createRuntime } = f.options;
+      f.options.createRuntime = (runtimeOptions) => {
+        const runtime = createRuntime(runtimeOptions);
+        return {
+          ...runtime,
+          restore: async (_ref, spec) => runtime.start(spec),
+        };
+      };
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: `native-${sequence}`, cliVersion: f.pins.cliVersion };
+        yield {
+          type: "assistant.text",
+          text: JSON.stringify({
+            schemaVersion: 1,
+            headRevision: revision,
+            diffDigest: hash("diff"),
+            answer: "approve",
+            summary: "Reviewed",
+            reasons: [],
+            lookedAt: ["tracked"],
+          }),
+        };
+        yield { type: "turn.completed", stopReason: "end" };
+      };
+      if (options.legacyPin) {
+        for (const name of readdirSync(f.root).filter((entry) => entry.startsWith("round-"))) {
+          const path = join(f.root, name);
+          const saved = JSON.parse(readFileSync(path, "utf8"));
+          if (saved?.conversation?.bindingParts) {
+            delete saved.conversation.bindingParts.provider_changed;
+            writeFileSync(path, JSON.stringify(saved));
+          }
+        }
+      }
+      const host = await f.open();
+      await host.ready();
+      const result = await host.run(target);
+      if (result.variant !== "completed") expect.unreachable();
+      committed.set(sequence, `checkpoint-${digest({ ...logicalTurn, seal: result.journalDigest }).slice(7)}`);
+      return { f, report: status.report(target)?.line };
+    }
+
+    await reviewRound(1, "review-correctness", { provider: "claude", account: "host-login" });
+    const otherProvider = await reviewRound(2, "review-correctness", {
+      provider: "codex",
+      account: "codex-host-login",
+    });
+    expect(otherProvider.report).toBe("A new agent took over because another provider was chosen");
+    expect(otherProvider.report).not.toContain("account");
+    expect(otherProvider.f.advice.some((line) => line?.includes("another provider was chosen"))).toBe(true);
+    expect(otherProvider.f.advice.some((line) => line?.includes("account changed"))).toBe(false);
+    expect(decisionsByRun.get("run-2")).toBe("program_changed");
+
+    const sameProviderOtherAccount = await reviewRound(3, "review-correctness", {
+      provider: "codex",
+      account: "codex-work-login",
+    });
+    expect(sameProviderOtherAccount.report).toBe("A new agent took over because its account changed");
+    expect(decisionsByRun.get("run-3")).toBe("account_changed");
+
+    const legacyContinued = await reviewRound(4, "review-correctness", {
+      provider: "codex",
+      account: "codex-work-login",
+      legacyPin: true,
+    });
+    expect(legacyContinued.report).toBe("The same agent continued its conversation from the previous round");
+    expect(decisionsByRun.get("run-4")).toBe("round_resumed");
+  });
 });
 
 describe("unfinished writer work", () => {

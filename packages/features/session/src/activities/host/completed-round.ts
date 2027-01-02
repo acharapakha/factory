@@ -13,7 +13,13 @@ import { MAX_RUNS } from "../../questions.ts";
 import type { LaunchBinding, SessionHostOptions } from "./bindings.ts";
 import type { Replacement } from "./execute.ts";
 import { hash, read, replace } from "./private.ts";
-import { type Conversation, type conversationParts, reportWork, validResume } from "./unfinished.ts";
+import {
+  type Conversation,
+  changedBindingPart,
+  type conversationParts,
+  reportWork,
+  validResume,
+} from "./unfinished.ts";
 
 const MAX_INPUTS = 2048;
 
@@ -25,7 +31,7 @@ interface CompletedRound {
 }
 
 export function completedRounds(
-  host: SessionHostOptions,
+  host: Pick<SessionHostOptions, "root" | "hostId" | "committedRound" | "report">,
   binding: LaunchBinding,
   content: LaunchContent,
   parts: ReturnType<typeof conversationParts>,
@@ -76,8 +82,7 @@ export function completedRounds(
           !validResume(saved.conversation.ref, receipt)
         )
           return { reason: "missing" };
-        const before = saved.conversation.bindingParts;
-        const reason = (Object.keys(pins) as (keyof typeof pins)[]).find((key) => before[key] !== pins[key]);
+        const reason = changedBindingPart(saved.conversation.bindingParts, pins);
         if (reason) return { reason };
         if (!(await host.committedRound?.({ execution, sequence: saved.sequence, checkpointId: saved.checkpointId })))
           return { reason: "missing" };

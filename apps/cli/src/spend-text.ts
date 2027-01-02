@@ -58,11 +58,21 @@ function runPrice(run: Run): string {
   return [price, gap].filter(Boolean).join(" + ") || "not recorded";
 }
 
-function conversationText({ conversation }: Run): string {
+function conversationText(run: Run, prior?: Run): string {
+  const { conversation } = run;
   if (!conversation) return "not recorded";
   if (conversation === "started") return "A new conversation started";
   if (conversation === "live_resumed") return "The agent continued its live conversation";
+  if (conversation === "program_changed" && prior?.program && run.program && prior.program !== run.program)
+    return CONVERSATION_REPORTS.provider_changed;
   return CONVERSATION_REPORTS[conversation];
+}
+
+function sameAssignment(earlier: Run, current: Run): boolean {
+  if (earlier.tryNumber !== current.tryNumber || earlier.part !== current.part || earlier.state !== "completed")
+    return false;
+  const focused = (purpose: string) => purpose === "check correctness" || purpose === "check design";
+  return focused(current.purpose) || focused(earlier.purpose) ? earlier.purpose === current.purpose : true;
 }
 
 export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Client["getTicketChat"]>>): string {
@@ -82,7 +92,7 @@ export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Clien
       "USD",
       "Conversation",
     ],
-    ...report.runs.map((run) => [
+    ...report.runs.map((run, index) => [
       run.tryNumber?.toString() ?? "—",
       run.startedAt?.slice(0, 19).replace("T", " ") ?? "not recorded",
       elapsed(run),
@@ -95,7 +105,10 @@ export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Clien
       run.cachedInputTokens ?? "—",
       run.outputTokens ?? "—",
       runPrice(run),
-      conversationText(run),
+      conversationText(
+        run,
+        report.runs.slice(0, index).findLast((earlier) => sameAssignment(earlier, run)),
+      ),
     ]),
   ];
   const widths = (rows[0] ?? []).map((_, column) =>

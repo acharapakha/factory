@@ -51,7 +51,8 @@ The database counts the held slots of a capacity pool under a lock and remembers
   When fewer than two independent providers can review, the second writer chooses among providers that have already written for the item, including interrupted attempts.
   The worker identifies the providers that wrote the change, including earlier passes of both writers when two stages write.
   A review role request prefers providers that did no writing and waits if they are eligible but out of quota.
-  Each review role request ranks candidates within that preference by remaining quota.
+  On a review after a correction, it keeps the provider, account, model and effort of that assignment's last completed review when usable within that preference.
+  Otherwise each review role request ranks candidates within that preference by remaining quota.
   A permissive review can use a writer's provider if no eligible alternative exists.
   Exact and role requests enforce explicit separation and the independent review requirement for two-stage writing, plan reviews, and delegated work.
   Delegated work and changes written in two stages can share its writers' provider when it is the sole enabled provider in the pinned release and the role and binding permit it.

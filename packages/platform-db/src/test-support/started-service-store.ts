@@ -360,6 +360,7 @@ function transaction(project: Project): ProjectTx {
       case remarksSql.remarks:
       case itemsSql.factTimes:
       case assembliesSql.reviewPlan:
+      case assembliesSql.lastAssignmentReview:
       case assembliesSql.lastReviews:
       case coreSql.head:
       case effectsSql.bodiesOfItems:

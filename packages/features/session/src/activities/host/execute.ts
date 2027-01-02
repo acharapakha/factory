@@ -426,7 +426,8 @@ export async function execute(
             requireHost(event.cliVersion === p.ready.cliVersion, "version_mismatch");
             nativeId = event.nativeSessionId;
             const resumed = restored ? (previousInputs ? "round_resumed" : "resumed") : undefined;
-            const decision = replaced ?? resumed ?? (resuming ? "live_resumed" : "started");
+            const chosen = replaced ?? resumed ?? (resuming ? "live_resumed" : "started");
+            const decision = chosen === "provider_changed" ? "program_changed" : chosen;
             await checkpoint();
             void pollRemarks();
             if (resumed) {

@@ -6,19 +6,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type ChangeSummary,
+  type LaunchContent,
   type ProjectId,
   type ReviewAnswer,
   type ReviewReturn,
   validateAssignmentId,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
+import { CONVERSATION_REPORTS } from "@acharapakha/factory-contracts/words";
 import { buildWorkItemStart, whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import { selectProfile } from "@acharapakha/factory-features/scheduling/activities";
+import {
+  completedRounds,
+  conversationParts,
+  type LaunchBinding,
+  type SessionHostOptions,
+  WORKSPACE_TOOL_NAMES,
+} from "@acharapakha/factory-features/session/activities/host";
 import { type ShipStore, shipActivities } from "@acharapakha/factory-features/ship/activities";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
-import type { Reads } from "@acharapakha/factory-platform-db";
+import type { LastReview, Reads } from "@acharapakha/factory-platform-db";
 import * as db from "@acharapakha/factory-platform-db";
 import { aRelease } from "@acharapakha/factory-testkit";
 import { ApplicationFailure } from "@temporalio/workflow";
@@ -1132,6 +1141,546 @@ describe("the whole path", () => {
           expect([item.tag, lastEscalation]).toStrictEqual(["closed", null]);
           expect(ticket.world.codeHost.main).toBe(mergeOf(commit("a")));
           expect(state.chosenProviders.map(({ stageId }) => stageId)).toStrictEqual(["implement", "review"]);
+          clean(ticket);
+        },
+        state.start,
+      );
+    });
+  });
+
+  describe("reviewers after a correction", () => {
+    let hostRoot: string | undefined;
+    afterEach(async () => {
+      if (hostRoot) await rm(hostRoot, { recursive: true, force: true });
+      hostRoot = undefined;
+    });
+
+    interface RecordedReview {
+      readonly round: number;
+      readonly assignmentId: string;
+      readonly profileId: string;
+      readonly provider: string;
+      readonly providerAccountRef: string;
+      readonly model: string;
+      readonly effort: string;
+      readonly decision: keyof typeof CONVERSATION_REPORTS | "fresh";
+      readonly report: string | undefined;
+      readonly nativeSessionId: string;
+    }
+
+    async function setupCorrectionReview(options: {
+      quota: (
+        round: number,
+        query: { provider: string; providerAccountRef: string },
+        chosenInRound: number,
+      ) => {
+        remaining: number;
+        limited?: boolean;
+      };
+    }) {
+      hostRoot = await mkdtemp(join(tmpdir(), "whole-path-reviewers-"));
+      const root = hostRoot;
+      const packs = await loadPacks();
+      const validator = packs.roles.find((r) => r.roleId === "validator");
+      if (!validator) expect.unreachable();
+      const profileSettings = {
+        "agy-code": {
+          provider: "agy",
+          account: "agy-host-login",
+          model: "agy-coder-1",
+          effort: "high",
+          modelClass: "coding",
+        },
+        "claude-review": {
+          provider: "claude",
+          account: "host-login",
+          model: "claude-opus-4-6",
+          effort: "high",
+          modelClass: "review",
+        },
+        "codex-review": {
+          provider: "codex",
+          account: "codex-host-login",
+          model: "gpt-5.4",
+          effort: "high",
+          modelClass: "review",
+        },
+        "newcomer-review": {
+          provider: "newcomer",
+          account: "newcomer-host-login",
+          model: "newcomer-reviewer-1",
+          effort: "medium",
+          modelClass: "review",
+        },
+      } as const;
+      type ProfileKey = keyof typeof profileSettings;
+      const allProfileIds = Object.keys(profileSettings) as ProfileKey[];
+      const reviewChain: ProfileKey[] = ["claude-review", "codex-review", "newcomer-review"];
+      const { manifest } = aRelease({ profiles: allProfileIds });
+      for (const entry of manifest.profiles) {
+        entry.provider = profileSettings[entry.profileId as ProfileKey].provider;
+      }
+      const values = {
+        "user.model_profiles.{id}": Object.fromEntries(
+          allProfileIds.map((id) => {
+            const { account: _, ...setting } = profileSettings[id];
+            return [id, setting];
+          }),
+        ),
+        "project.bindings.{role}": {
+          lead: { chain: ["agy-code"] },
+          validator: { chain: reviewChain },
+        },
+      };
+      const workerProfiles = manifest.profiles.map(({ profileId, provider, cli, adapter }) => ({
+        variant: "ready" as const,
+        profileId,
+        provider,
+        providerAccountRef: profileSettings[profileId as ProfileKey].account,
+        pollQuota: false,
+        cliVersion: cli.version,
+        cliDigest: cli.digest,
+        adapterVersion: adapter.version,
+        configDigest: adapter.digest,
+      }));
+
+      const routeSteps: { stageId: string; traversalId: string }[] = [];
+      const slots = new Set<string>();
+      const chosenByRun = new Map<
+        string,
+        {
+          round: number;
+          traversalId: string;
+          assignmentId: string;
+          profileId: ProfileKey;
+          provider: string;
+          providerAccountRef: string;
+        }
+      >();
+      const completedReviews: {
+        traversalId: string;
+        assignmentId: string;
+        review: LastReview;
+      }[] = [];
+      const reviews: RecordedReview[] = [];
+      let reviewRound = 0;
+      let chosenInRound = 0;
+
+      const changes: Line[] = [
+        standIn("pipeline.recordTransition.v1", (world) => async (input) => {
+          if (input.enteredStage) {
+            routeSteps.push({
+              stageId: input.enteredStage.stageId,
+              traversalId: input.enteredStage.traversalId,
+            });
+            if (input.enteredStage.stageId === "review") {
+              reviewRound += 1;
+              chosenInRound = 0;
+            }
+          }
+          return recordTransition(world)(input);
+        }),
+        standIn("releases.resolveRuntime.v1", (world) => async (input) => ({
+          ...(await run.resolveRuntime(world)(input)),
+          bigChange: true,
+        })),
+        standIn("session.workerStatus.v1", () => async (input) => ({
+          ...input,
+          profiles: workerProfiles,
+        })),
+        standIn("scheduling.chooseProfile.v1", (world) => async (input) => {
+          const base = await run.chooseProfile(world)(input);
+          if (base.variant !== "selected") return base;
+          const stage = world.known(
+            routeSteps.find((s) => s.traversalId === input.traversalId),
+            "current stage",
+          );
+          if (stage.stageId === "implement") {
+            return {
+              ...base,
+              profileId: "agy-code",
+              provider: "agy",
+              providerAccountRef: "agy-host-login",
+            };
+          }
+          const roundNow = reviewRound;
+          const seenChoices = chosenInRound++;
+          const last = completedReviews.findLast(
+            (r) => r.assignmentId === input.assignmentId && r.traversalId !== input.traversalId,
+          )?.review;
+          const choice = await selectProfile(input, {
+            manifest,
+            role: validator,
+            values,
+            pools: async (id) => {
+              const entry = profileSettings[id as ProfileKey];
+              return entry ? [{ provider: entry.provider, providerAccountRef: entry.account, totalSlots: 2 }] : [];
+            },
+            earlier: async () => undefined,
+            lastReview: async () => last,
+            writers: async () => ({ providers: ["agy"], delegated: false }),
+            explain: async () => {},
+            quota: async (query) => {
+              const state = options.quota(roundNow, query, seenChoices);
+              const observedAt = new Date().toISOString();
+              return {
+                projectId: world.projectId,
+                provider: query.provider,
+                providerAccountRef: query.providerAccountRef,
+                revision: roundNow,
+                unavailableAt: null,
+                outage: null,
+                limit: state.limited
+                  ? {
+                      observedAt,
+                      retryAt: new Date(Date.now() + 3_600_000).toISOString(),
+                      consecutiveFailures: 1,
+                    }
+                  : null,
+                readings: [
+                  {
+                    observedAt,
+                    measurementQuality: "reported" as const,
+                    evidenceRef: "reading-1",
+                    window: {
+                      kind: "week",
+                      unit: "percent" as const,
+                      remaining: state.remaining,
+                      limitReached: state.limited === true,
+                    },
+                  },
+                ],
+              };
+            },
+          });
+          if (choice.variant === "selected") {
+            chosenByRun.set(input.fence.runId, {
+              round: roundNow,
+              traversalId: input.traversalId,
+              assignmentId: input.assignmentId,
+              profileId: choice.profileId as ProfileKey,
+              provider: choice.provider,
+              providerAccountRef: choice.providerAccountRef,
+            });
+          }
+          return choice;
+        }),
+        standIn("scheduling.admit.v1", (world) => async ({ requestId, fence, assignmentId, profileId }) => {
+          const live = world.live(fence);
+          if (live.work?.assignmentId !== assignmentId)
+            return world.refuse(`run ${live.runId} does not work on ${assignmentId}`);
+          const expected = chosenByRun.get(fence.runId)?.profileId ?? "agy-code";
+          if (profileId !== expected) return world.refuse(`profile ${profileId} was not chosen`);
+          slots.add(requestId);
+          world.slot = [...slots][0] ?? null;
+          return { variant: "granted", reservationIds: [requestId], generation: 1, hostId: run.HOST };
+        }),
+        standIn("scheduling.release.v1", (world) => async ({ requestId, runId }) => {
+          world.known(world.runs.get(runId), `run ${runId}`);
+          if (!slots.delete(requestId)) return world.refuse(`slot ${requestId} was not held`);
+          world.slot = [...slots][0] ?? null;
+          return { variant: "released" };
+        }),
+        standIn("session.runTurn.v1", (world) => async (input) => {
+          const done = await run.runTurn(world)(input);
+          if (done.variant !== "completed") return done;
+          const row = world.turn(input.logicalTurn);
+          const work = world.known(world.live(input.fence).work, "run work");
+          const stage = world.known(
+            routeSteps.find((s) => s.traversalId === work.traversalId),
+            "turn stage",
+          );
+          if (stage.stageId === "implement") {
+            const head = input.logicalTurn.logicalTurnSeq === 1 ? commit("a") : commit("b");
+            row.journal = { ref: done.journalRef, digest: done.journalDigest, head };
+            return { ...done, wipCommit: head };
+          }
+
+          const { head: _, ...journalWithoutHead } = row.journal ?? expect.unreachable();
+          row.journal = journalWithoutHead;
+          const { wipCommit: __, ...withoutCommit } = done;
+          const chosen = world.known(chosenByRun.get(input.fence.runId), "chosen review profile");
+          const setting = profileSettings[chosen.profileId];
+          const pin = world.known(
+            manifest.profiles.find((p) => p.profileId === chosen.profileId),
+            "manifest profile",
+          );
+          const currentHead = world.known(world.head(work.itemId), "writer head");
+          const content: LaunchContent = {
+            model: setting.model,
+            effort: setting.effort,
+            sandboxImageDigest: digest("image"),
+            skills: [],
+            rules: "Review the change.",
+            workspace: { repository: "repo-1", baseRevision: currentHead },
+            review: {
+              baseRevision: commit("0"),
+              diffDigest: digest(currentHead),
+              journalId: done.journalRef,
+              focus: chosen.assignmentId.endsWith("-design") ? "design" : "correctness",
+            },
+          };
+          const binding: LaunchBinding = {
+            itemId: work.itemId,
+            profileId: chosen.profileId,
+            cliVersion: pin.cli.version,
+            cliDigest: pin.cli.digest,
+            adapterVersion: pin.adapter.version,
+            configDigest: pin.adapter.digest,
+            factoryTools: ["record_evidence"],
+            content,
+            receipt: {
+              projectId: input.logicalTurn.projectId,
+              assignmentId: input.logicalTurn.assignmentId,
+              sessionId: `session-${input.fence.runId}`,
+              ...input.fence,
+              provider: chosen.provider,
+              assemblyDigest: digest({ runId: input.fence.runId }),
+              launchContentDigest: digest(JSON.parse(JSON.stringify(content))),
+              authorityCeilingRef: "ceiling-1",
+            },
+          };
+          const host: Pick<
+            SessionHostOptions,
+            "root" | "hostId" | "accountKind" | "accountEmails" | "image" | "machine" | "committedRound" | "report"
+          > = {
+            root,
+            hostId: run.HOST,
+            accountKind: "host_login",
+            accountEmails: [],
+            image: "sandbox-base:local",
+            committedRound: async ({ execution: { logicalTurn }, sequence, checkpointId }) => {
+              const prior = world.turns.find(
+                (t) =>
+                  t.turn.assignmentId === logicalTurn.assignmentId &&
+                  t.turn.logicalTurnSeq === sequence &&
+                  t.state === "committed" &&
+                  t.journal !== undefined,
+              );
+              if (!prior?.journal) return false;
+              return (
+                checkpointId ===
+                `checkpoint-${digest({
+                  projectId: logicalTurn.projectId,
+                  assignmentId: logicalTurn.assignmentId,
+                  logicalTurnSeq: sequence,
+                  seal: prior.journal.digest,
+                }).slice(7)}`
+              );
+            },
+            report: () => {},
+          };
+          const parts = conversationParts(
+            host,
+            binding,
+            chosen.providerAccountRef,
+            content,
+            { hosts: [] },
+            WORKSPACE_TOOL_NAMES,
+          );
+          const round = completedRounds(host, binding, content, parts);
+          if (!round) expect.unreachable();
+          const claimed = await round.claim(input);
+          const nativeSessionId =
+            claimed.conversation?.ref.nativeSessionId ?? `native-${chosen.assignmentId}-round-${chosen.round}`;
+          const decision = claimed.conversation ? "round_resumed" : (claimed.reason ?? "fresh");
+          const report = decision === "fresh" ? undefined : CONVERSATION_REPORTS[decision];
+
+          await round.save(input, done.journalDigest, {
+            generation: input.fence.generation,
+            binding: "legacy",
+            bindingParts: parts,
+            objective: "review objective",
+            ticketDigest: digest("ticket"),
+            roundInputs: [digest(currentHead)],
+            ref: {
+              project: input.logicalTurn.projectId,
+              assignment: input.logicalTurn.assignmentId,
+              nativeSessionId,
+              promptDigest: digest("prompt"),
+              cliVersion: pin.cli.version,
+              cliDigest: pin.cli.digest,
+              configDigest: pin.adapter.digest,
+            },
+          });
+
+          row.review = chosen.round === 1 ? "ask_owner" : "approve";
+          completedReviews.push({
+            traversalId: chosen.traversalId,
+            assignmentId: chosen.assignmentId,
+            review: {
+              profileId: chosen.profileId,
+              provider: chosen.provider,
+              providerAccountRef: chosen.providerAccountRef,
+              model: setting.model,
+              effort: setting.effort,
+            },
+          });
+          reviews.push({
+            round: chosen.round,
+            assignmentId: chosen.assignmentId,
+            profileId: chosen.profileId,
+            provider: chosen.provider,
+            providerAccountRef: chosen.providerAccountRef,
+            model: setting.model,
+            effort: setting.effort,
+            decision,
+            report,
+            nativeSessionId,
+          });
+          return withoutCommit;
+        }),
+        standIn("gate.returnReview.v1", (world) => async ({ itemId }) => {
+          const roundReviews = reviews.filter((r) => r.round === reviewRound);
+          expect(roundReviews).toHaveLength(2);
+          if (reviewRound === 1) {
+            expect(world.head(itemId)).toBe(commit("a"));
+            return { variant: "returned", ref: "two-objections", number: 1 };
+          }
+          expect(world.head(itemId)).toBe(commit("b"));
+          return { variant: "not_needed" };
+        }),
+      ];
+
+      const ticketWithReview = packs.workTypes.find(({ definition }) => definition.typeId === "ticket_with_review");
+      if (!ticketWithReview) expect.unreachable();
+      const table = TABLE.map((line) => changes.find((change) => change.name === line.name) ?? line);
+      const start = async (projectId: ProjectId) => {
+        const source = await ticketSource(projectId);
+        const built = buildWorkItemStart(
+          {
+            projectId,
+            connectorInstanceId: "tickets-1",
+            allowedTeamIds: ["team-1"],
+            provider: "claude",
+            profileId: "agy-code",
+            choices: {
+              bindings: values["project.bindings.{role}"],
+              profiles: values["user.model_profiles.{id}"],
+            },
+            workType: ticketWithReview.definition.typeId,
+            riskRef: "risk-1",
+            confidenceThreshold: 1,
+            observeWindowMs: 60 * 60 * 1000,
+            values: { "item.history_soft_limit": 10_000 },
+          },
+          ticketWithReview,
+          source.ticket,
+          1,
+          true,
+        );
+        if (!built.ok) expect.unreachable(JSON.stringify(built));
+        return built.value;
+      };
+      return { table, start, reviews };
+    }
+
+    it("continues both reviewers after a correction even when another provider has more quota", async () => {
+      const state = await setupCorrectionReview({
+        quota: (round, { provider }) => ({
+          remaining: provider === "claude" ? 67 : provider === "codex" ? (round === 1 ? 50 : 95) : 40,
+        }),
+      });
+      await lab.ticket(
+        state.table,
+        async (ticket) => {
+          await ticket.start();
+          await ticket.resolve(await ticket.asked(), "approved");
+          const end = await ticket.end();
+          expect(end.item.tag).toBe("closed");
+          expect(end.edgeCounters).toMatchObject({ impl_passed: 2, review_passed: 2, ship_sent_back: 1 });
+          expect(ticket.world.codeHost.main).toBe(mergeOf(commit("b")));
+
+          const round1 = state.reviews
+            .filter((r) => r.round === 1)
+            .sort((a, b) => a.assignmentId.localeCompare(b.assignmentId));
+          const round2 = state.reviews
+            .filter((r) => r.round === 2)
+            .sort((a, b) => a.assignmentId.localeCompare(b.assignmentId));
+          expect(round1).toHaveLength(2);
+          expect(round1[1]?.assignmentId).toBe(`${round1[0]?.assignmentId}-design`);
+          expect(round2.map((r) => r.assignmentId)).toStrictEqual(round1.map((r) => r.assignmentId));
+
+          for (const [index, first] of round1.entries()) {
+            const second = round2[index];
+            if (!second) expect.unreachable();
+            expect(first.provider).toBe("claude");
+            expect(second).toMatchObject({
+              assignmentId: first.assignmentId,
+              profileId: "claude-review",
+              provider: "claude",
+              providerAccountRef: "host-login",
+              model: "claude-opus-4-6",
+              effort: "high",
+              decision: "round_resumed",
+              report: CONVERSATION_REPORTS.round_resumed,
+              nativeSessionId: first.nativeSessionId,
+            });
+          }
+          clean(ticket);
+        },
+        state.start,
+      );
+    });
+
+    it("replaces only the reviewer whose provider reached its limit and reports the provider change", async () => {
+      const state = await setupCorrectionReview({
+        quota: (round, { provider }, chosenInRound) => {
+          if (round === 1) {
+            if (provider === "claude") return { remaining: chosenInRound === 0 ? 85 : 75 };
+            if (provider === "codex") return { remaining: 80 };
+            return { remaining: 70 };
+          }
+          if (provider === "claude") return { remaining: 0, limited: true };
+          if (provider === "codex") return { remaining: 60 };
+          return { remaining: 95 };
+        },
+      });
+      await lab.ticket(
+        state.table,
+        async (ticket) => {
+          await ticket.start();
+          await ticket.resolve(await ticket.asked(), "approved");
+          const end = await ticket.end();
+          expect(end.item.tag).toBe("closed");
+          expect(end.edgeCounters).toMatchObject({ impl_passed: 2, review_passed: 2, ship_sent_back: 1 });
+          expect(ticket.world.codeHost.main).toBe(mergeOf(commit("b")));
+
+          const round1 = state.reviews.filter((r) => r.round === 1);
+          const round2 = state.reviews.filter((r) => r.round === 2);
+          expect(round1).toHaveLength(2);
+          expect(round2).toHaveLength(2);
+
+          const limitedFirst = round1.find((r) => r.provider === "claude");
+          const continuingFirst = round1.find((r) => r.provider === "codex");
+          if (!limitedFirst || !continuingFirst) expect.unreachable();
+
+          const replaced = round2.find((r) => r.assignmentId === limitedFirst.assignmentId);
+          const continued = round2.find((r) => r.assignmentId === continuingFirst.assignmentId);
+          if (!replaced || !continued) expect.unreachable();
+
+          expect(replaced).toMatchObject({
+            assignmentId: limitedFirst.assignmentId,
+            profileId: "newcomer-review",
+            provider: "newcomer",
+            providerAccountRef: "newcomer-host-login",
+            decision: "provider_changed",
+            report: "A new agent took over because another provider was chosen",
+          });
+          expect(replaced.nativeSessionId).not.toBe(limitedFirst.nativeSessionId);
+          expect(replaced.report).not.toContain("account");
+
+          expect(continued).toMatchObject({
+            assignmentId: continuingFirst.assignmentId,
+            profileId: continuingFirst.profileId,
+            provider: "codex",
+            providerAccountRef: "codex-host-login",
+            model: continuingFirst.model,
+            effort: continuingFirst.effort,
+            decision: "round_resumed",
+            report: CONVERSATION_REPORTS.round_resumed,
+            nativeSessionId: continuingFirst.nativeSessionId,
+          });
           clean(ticket);
         },
         state.start,
