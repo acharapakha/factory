@@ -19,7 +19,7 @@ const launcherHelp: readonly (readonly [string, string])[] = [
   ["connector", "Check which local connectors and agent programs are ready: factory connector list [--json]."],
   [
     "project",
-    "Inspect or maintain stored projects locally: factory project inventory | idle | abandon <project UUID> | archive <project UUID> [--command-id <id>] [--yes <digest>] | recheck <project UUID> <operation> [accept|by-hand <commit>] | place <project UUID> [sandbox|mac] [--command-id <id>] [--yes <digest>] | settings explain|history <project UUID> <key> | settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] | settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].",
+    "Inspect or maintain stored projects locally: factory project inventory | idle | abandon <project UUID> | archive <project UUID> [--command-id <id>] [--yes <digest>] | recheck <project UUID> <operation> [accept|by-hand <commit>] | place <project UUID> [sandbox|mac [--readable <path>]... [--install|--build|--test <command>]...] [--command-id <id>] [--yes <digest>] | settings explain|history <project UUID> <key> | settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] | settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].",
   ],
   [
     "return-work",

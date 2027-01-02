@@ -11,6 +11,7 @@ export function startMachine() {
   const calls: string[] = [];
   let running = "";
   const system: StartSystem = {
+    platform: "linux",
     ...offline,
     repository: root,
     nodeVersion: "26",

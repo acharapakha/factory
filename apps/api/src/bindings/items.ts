@@ -26,6 +26,7 @@ import { openVersions } from "./new-version.ts";
 import { ownBindings } from "./own.ts";
 import { planTickets } from "./plan-tickets.ts";
 import { programReach } from "./program-reach.ts";
+import { placeSources } from "./project-change.ts";
 import { backgroundModelDiscovery, readProjectModelChoices } from "./project-models.ts";
 import { projectSource } from "./project-source.ts";
 import { type ProjectReadiness, parseRunnerProjects } from "./readiness.ts";
@@ -231,6 +232,7 @@ export async function openItems(
       folder: requests,
       db,
       bootId: env.FACTORY_BOOT_ID,
+      placeSources: (file) => placeSources({ ...env, FACTORY_PROJECT_FILE: file }),
       ownsInstance,
       listProjects: (caller) => db.listProjects(caller),
     }),

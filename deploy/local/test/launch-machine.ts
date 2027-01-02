@@ -19,12 +19,14 @@ export async function runLaunch(
     installed = before,
     refresh = async () => ({ kept: {} }),
     setupFails = false,
+    platform = "linux",
   }: {
     resume?: boolean;
     before?: States;
     installed?: States;
     refresh?: (open: readonly string[]) => Promise<Models>;
     setupFails?: boolean;
+    platform?: NodeJS.Platform;
   } = {},
 ) {
   const calls: Program[] = [];
@@ -39,6 +41,7 @@ export async function runLaunch(
       scanner: "/scanner",
       dockerSocket: "/socket",
       apiEnv: {},
+      platform,
     },
     env,
     { stackRuns: true, token: "test", boardToken: "test" },
@@ -50,7 +53,14 @@ export async function runLaunch(
       config,
       env,
       {
-        machine: { build: "aaaaaaaaaaaa", image: IMAGE, scanner: "/scanner", dockerSocket: "/socket", apiEnv: {} },
+        machine: {
+          build: "aaaaaaaaaaaa",
+          image: IMAGE,
+          scanner: "/scanner",
+          dockerSocket: "/socket",
+          apiEnv: {},
+          platform,
+        },
         projects,
         commit: "a".repeat(40),
       },

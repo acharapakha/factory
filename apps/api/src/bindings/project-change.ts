@@ -1,12 +1,13 @@
-import { type CommandId, validateCommandId } from "@acharapakha/factory-contracts";
+import { type ClientPrincipal, type CommandId, validateCommandId } from "@acharapakha/factory-contracts";
 import {
   addProtectedPath,
   allowQuestions,
   archiveProject,
+  type Computer,
   PlaceRefusal,
+  type PlaceWish,
   type ProjectChange,
   QuestionRefusal,
-  type RunPlace,
   switchPlace,
 } from "@acharapakha/factory-features/projects/api";
 import { openRepositories, ProvisionError, StorageRefusal } from "@acharapakha/factory-platform-db";
@@ -30,19 +31,33 @@ export function changeOptions(words: readonly string[]) {
   return { args: named ? args.slice(0, -2) : args, commandId, yes };
 }
 
+/** What the change of a place needs of the owner's file and of this computer. */
+export const placeSources = (env: Env, platform: NodeJS.Platform = process.platform) => ({
+  async file() {
+    const file = await projectFileReader(env)();
+    if (!file) return;
+    const { project, environment, npmRegistry, approvalCode } = file;
+    return { projectId: project.projectId, environment, npmRegistry, approvalCode };
+  },
+  computer: { platform, openPort: env.FACTORY_OPEN_PORT } satisfies Computer,
+});
+
+/** `caller` is the owner's own login on another device, which asked through the API and confirmed there. */
 export async function runChange(
   input: { projectId: string; commandId: CommandId } & (
     | { operation: "add_protected_path"; path: string }
     | { operation: "allow_questions"; expectedRevision: number }
     | { operation: "archive" }
-    | { operation: "run_place"; place: RunPlace }
+    | ({ operation: "run_place" } & PlaceWish)
   ),
   env: Env,
   yes: string | undefined,
   platform: NodeJS.Platform = process.platform,
+  caller?: ClientPrincipal,
 ) {
   const { commandId } = input;
-  const owner = await ownerLogin(env);
+  const login = await ownerLogin(env);
+  const owner = caller ?? login;
   if (owner.channel !== "api" && owner.channel !== "cli") throw new SetupProblem("Use the owner's terminal login.");
   await using closing = new AsyncDisposableStack();
   const { directory, service } = await openProjectDatabase(env, closing);
@@ -62,15 +77,12 @@ export async function runChange(
       if ((await approvalCodeForProject()) !== approvalCode)
         throw new SetupProblem("The approval setting changed. Review the change again.");
       // The owner may have revoked this device while the terminal was waiting.
-      if ((await ownerLogin(env)).sessionId !== owner.sessionId) throw new ProvisionError("identity_closed");
+      if ((await ownerLogin(env)).sessionId !== login.sessionId) throw new ProvisionError("identity_closed");
       return { proof, approvalCode };
     };
     if (input.operation === "run_place") {
-      const environment = async () => {
-        const file = await read();
-        return file && { projectId: file.project.projectId, environment: file.environment };
-      };
-      const receipt = await switchPlace(db, directory, owner, input, prove, environment, platform);
+      const { file, computer } = placeSources(env, platform);
+      const receipt = await switchPlace(db, directory, owner, input, prove, file, computer);
       const message =
         input.place === "machine"
           ? "New tickets work directly on this Mac. Open tickets end where they began."

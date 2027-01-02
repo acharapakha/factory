@@ -1,0 +1,269 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
+import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
+import type { ClientPrincipal, SwitchProjectPlaceInput } from "@acharapakha/factory-contracts";
+import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import { confirmProjectChange, switchPlace } from "@acharapakha/factory-features/projects/api";
+import { isOwner, readRunPlace } from "@acharapakha/factory-platform-db";
+import {
+  memoryRepositories,
+  openMemoryProject,
+  setUpMemoryProject,
+} from "@acharapakha/factory-platform-db/started-service-store";
+import { instanceProjects } from "../src/bindings/instance-projects.ts";
+import { placeSources } from "../src/bindings/project-change.ts";
+import { controlProject } from "../src/bindings/project-control.ts";
+import { type PlaceControl, readControl, storeControl } from "../src/bindings/project-requests.ts";
+import { projectReadiness } from "../src/bindings/readiness.ts";
+import { chatOf, principal } from "./fixtures/client-sessions.ts";
+import { closeFixtures, privateRoot } from "./fixtures/folder.ts";
+import { baseUrl, serveSdk } from "./fixtures/http.ts";
+
+// Moving a project between the sandbox and the Mac over HTTP. The database is a stand-in, the files are real.
+
+const digest = `sha256:${"a".repeat(64)}` as const;
+const snapshot = JSON.parse(
+  readFileSync(
+    new URL("../../../packages/contracts/fixtures/valid/settings/SettingsSnapshotResult/machine.json", import.meta.url),
+    "utf8",
+  ),
+).value;
+
+function setup({ approvalCode = false, platform = "darwin" as NodeJS.Platform } = {}) {
+  const root = privateRoot();
+  const folder = join(root, "project-requests");
+  for (const path of [folder, join(root, "projects")]) mkdirSync(path, { mode: 0o700 });
+  const project = openMemoryProject();
+  const { projectId } = project;
+  setUpMemoryProject(project, "holder", snapshot);
+  const { database, directory, grant, grantInstance } = memoryRepositories("holder", project, []);
+  grant(1);
+  grantInstance();
+  writeFileSync(
+    join(root, "projects/docs.yaml"),
+    `projectId: ${projectId}
+provider: claude
+profileId: main
+model: a-model
+effort: high
+workType: ticket_without_validation
+allowedTeamIds: [team]
+approvalCode: ${approvalCode}
+environment: { commands: { test: make test } }
+configuration:
+  configId: config
+  repos: [{ repoId: main, codeHostInstanceId: host, externalRepoId: remote, baseRef: trunk }]
+  connectors:
+    - { port: code-host, connector: connector-github, slot: main, requiredCapabilities: [], connectorInstanceId: host, enrollmentGeneration: 1, configDigest: "${digest}" }
+    - { port: work-source, connector: connector-linear, slot: main, requiredCapabilities: [], connectorInstanceId: linear, enrollmentGeneration: 1, configDigest: "${digest}" }
+  profileImports: []
+settings: {}
+`,
+    { mode: 0o600 },
+  );
+  const env = { FACTORY_READINESS_FILE: join(root, "ready"), FACTORY_BOOT_ID: randomUUID() };
+  const published = { served: [projectId], ready: [projectId], names: { [projectId]: "docs" } };
+  writeFileSync(
+    env.FACTORY_READINESS_FILE,
+    JSON.stringify({ bootId: env.FACTORY_BOOT_ID, ...published, additions: { open: true } }),
+    { mode: 0o600 },
+  );
+  const owner = principal("holder");
+  const { channel, ...bare } = owner as Extract<ClientPrincipal, { channel: string }>;
+  const chat = chatOf(owner);
+  const callers: Record<string, ClientPrincipal> = {
+    owner,
+    chat,
+    agent: { ...chat, origin: "run" },
+    unverified: { ...bare, origin: "connector", verifiedOwnerChannel: false },
+    stranger: principal("stranger"),
+  };
+  serveSdk(
+    {
+      clientAuth: (token) => ({
+        async authenticate() {
+          const caller = callers[token.slice(6)];
+          return caller ? { ok: true, value: caller } : { ok: false, error: "unauthenticated" };
+        },
+      }),
+      checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } },
+    },
+    instanceProjects({
+      db: database,
+      data: root,
+      bootId: env.FACTORY_BOOT_ID,
+      placeSources: (file) => placeSources({ FACTORY_PROJECT_FILE: file }, platform),
+      owner: async () => owner.actor,
+      readiness: { ...projectReadiness(env), launcherGone: () => false },
+      folder,
+      ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === owner.actor.actorId,
+      listProjects: async () => [projectId],
+    }),
+  );
+  const controls = () => readdirSync(folder).filter((name) => name.endsWith(".control.json"));
+  return {
+    as: (who: string) => createClient({ baseUrl, token: `token-${who}`, projectId }),
+    controls,
+    async place() {
+      const scope = await database.resolveScope(owner.actor, projectId);
+      if (!scope.ok) expect.unreachable();
+      return readRunPlace(scope.value);
+    },
+    /** The launcher's operator: it builds the words again and takes only the digest that the owner confirmed. */
+    async carryOut() {
+      while (!controls().length) await new Promise((resolve) => setImmediate(resolve));
+      const file = join(folder, controls()[0] ?? "");
+      const control = readControl(file);
+      if (control?.variant !== "place") expect.unreachable();
+      const { principal, choice, commandId, digest } = control;
+      const { file: read, computer } = placeSources(
+        { FACTORY_PROJECT_FILE: join(root, "projects/docs.yaml") },
+        platform,
+      );
+      await switchPlace(
+        database,
+        directory,
+        principal,
+        { projectId, commandId, ...choice },
+        async (change) => {
+          const result = await confirmProjectChange(change, {
+            approvalCode: false,
+            async ownerScope(caller, ref) {
+              const scope = await database.resolveScope(caller, ref);
+              return scope.ok && isOwner(scope.value) ? scope.value : undefined;
+            },
+            review: (_words, shown) => (shown === digest ? "yes" : undefined),
+            stepUp: async () => ({
+              sampledAt: () => Date.now(),
+              challenge: async () => ({ ok: true, value: "challenge" }),
+              verify: async (challengeId, _answer, aggregateDigest) => ({
+                ok: true,
+                value: { approvalId: `project-change:${projectId}`, aggregateDigest, challengeId, method: "yes" },
+              }),
+            }),
+            readAnswer: async () => "no",
+          });
+          if (!result.ok) throw new Error(result.error);
+          return { proof: result.value, approvalCode: false };
+        },
+        read,
+        computer,
+      );
+      rmSync(file);
+    },
+  };
+}
+
+const problem = (code: string, detail?: RegExp) =>
+  expect.toSatisfy(
+    (error: unknown) =>
+      error instanceof ApiError &&
+      error.problem.code === code &&
+      (!detail || detail.test(JSON.stringify(error.problem))),
+  );
+
+describe("project place", () => {
+  afterEach(closeFixtures);
+
+  it("the owner reads the words, confirms exactly them, and the entry then says who chose the place", async () => {
+    const { as, carryOut, controls, place } = setup();
+    const owner = as("owner");
+    const wish: SwitchProjectPlaceInput = { requestId: randomUUID(), place: "machine", readable: ["/opt/jdk"] };
+    const shown = await owner.switchProjectPlace(wish);
+    expect(shown).toMatchObject({ state: "review", requestId: wish.requestId });
+    expect(shown.text).toContain('"/opt/jdk"');
+    expect(shown.text).toContain('test: "make test"');
+    expect([controls(), (await place())?.choices]).toStrictEqual([[], 0]);
+
+    const confirmed = { ...wish, expectedDigest: shown.digest ?? expect.unreachable() };
+    for (const other of [
+      { ...confirmed, readable: ["/opt"] },
+      { ...confirmed, expectedDigest: digest },
+    ])
+      await expect(owner.switchProjectPlace(other)).rejects.toThrow(problem("stale_revision"));
+    expect(controls()).toStrictEqual([]);
+
+    const moved = owner.switchProjectPlace(confirmed);
+    await carryOut();
+    expect(await moved).toStrictEqual({ requestId: wish.requestId, state: "switched" });
+    const entry = (await owner.listInstanceProjects()).projects[0];
+    expect(entry?.place).toStrictEqual({
+      current: "machine",
+      source: "owner",
+      file: "sandbox",
+      readable: ["/opt/jdk"],
+      commands: { test: "make test" },
+    });
+    // A repeat after a lost answer moves nothing again.
+    expect((await owner.switchProjectPlace(confirmed)).state).toBe("switched");
+    expect((await place())?.choices).toBe(1);
+  });
+
+  it("no other login sees the words or leaves a command for the launcher", async () => {
+    const { as, controls, place } = setup();
+    for (const who of ["chat", "agent", "unverified", "stranger"])
+      await expect(
+        as(who).switchProjectPlace({
+          requestId: randomUUID(),
+          place: "machine",
+          expectedDigest: digest,
+        }),
+      ).rejects.toBeInstanceOf(ApiError);
+    expect([controls(), (await place())?.choices]).toStrictEqual([[], 0]);
+  });
+
+  for (const [name, options, why] of [
+    ["a computer that is no Mac", { platform: "linux" }, /only on a Mac/],
+    ["a project that asks for a code", { approvalCode: true }, /authenticator code/],
+  ] as const)
+    it(`${name} is refused with that reason`, async () => {
+      const asked = setup(options).as("owner").switchProjectPlace({ requestId: randomUUID(), place: "machine" });
+      await expect(asked).rejects.toThrow(problem("invalid_request", why));
+    });
+
+  // Why: the launcher's operator may write. It must not trust that the API already checked who asked.
+  it("the operator takes a stored move only from the owner in person", async () => {
+    const root = privateRoot();
+    const folder = join(root, "project-requests");
+    for (const path of [folder, join(root, "logins")]) mkdirSync(path, { mode: 0o700 });
+    const { projectId } = openMemoryProject();
+    const login = (await deviceLogins(join(root, "logins"), fileSecretStore).create("desk"))();
+    const authenticated = await deviceLogins(join(root, "logins"), fileSecretStore).clientAuth(login).authenticate();
+    if (!authenticated.ok) expect.unreachable();
+    const owner = authenticated.value;
+    const env = {
+      FACTORY_LOGIN_ROOT: join(root, "logins"),
+      FACTORY_TOKEN: login,
+      FACTORY_BOOT_ID: randomUUID(),
+      FACTORY_PROJECTS: projectId,
+    };
+    const stored = async (principal: ClientPrincipal, bootId = env.FACTORY_BOOT_ID) => {
+      const control = {
+        variant: "place",
+        projectId,
+        bootId,
+        instanceId: principal.actor.instanceId,
+        commandId: randomUUID(),
+        principal,
+        choice: { place: "machine" },
+        digest,
+      } as PlaceControl;
+      const file = await storeControl(folder, control);
+      if (!file || !existsSync(file)) expect.unreachable();
+      const answer = await controlProject(file, env).catch((error: Error) => error.message);
+      rmSync(file);
+      return answer;
+    };
+    const invalid = "Invalid project command.";
+    const chat = { ...chatOf(owner), actor: { ...chatOf(owner).actor, instanceId: owner.actor.instanceId } };
+    expect(await stored(chat)).toBe(invalid);
+    expect(await stored({ ...chat, origin: "run" })).toBe(invalid);
+    expect(await stored({ ...owner, actor: { ...owner.actor, actorId: "stranger" } } as ClientPrincipal)).toBe(invalid);
+    expect(await stored(owner, randomUUID())).toBe(invalid);
+    // The owner's own one gets past the check, as far as the database that this test doesn't have.
+    expect(await stored(owner)).toMatch(/FACTORY_SECRETS_ROOT/);
+  });
+});

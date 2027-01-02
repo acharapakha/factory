@@ -18,6 +18,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type ChangeProjectCommand,
   type ClientPrincipal,
+  type CommandId,
   type Digest,
   formats,
   OWNER_CHANNELS,
@@ -25,7 +26,9 @@ import {
   type ProjectId,
   type ProjectRequestProblemCode,
   type RequestProjectInput,
+  type SwitchProjectPlaceInput,
   validateChangeProjectCommand,
+  validateClientPrincipal,
   validateCommandId,
   validateContract,
   validateDigest,
@@ -34,6 +37,7 @@ import {
   validateProjectId,
   validateProjectName,
   validateRequestProjectInput,
+  validateSwitchProjectPlaceInput,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import {
@@ -567,17 +571,40 @@ async function publish(file: string, text: string, key: string) {
 }
 
 // One outstanding command per project. Only this launcher may take it. The receipt lives in the database.
-export interface Control {
-  projectId: ProjectId;
-  bootId: string;
-  instanceId: string;
-  channel: Extract<ClientPrincipal, { verifiedOwnerChannel: true }>["channel"];
+type ControlBase = { projectId: ProjectId; bootId: string; instanceId: string };
+export type LifecycleControl = ControlBase & {
   commandId: string;
+  channel: Extract<ClientPrincipal, { verifiedOwnerChannel: true }>["channel"];
   expectedRevision: string;
   variant: "suspend" | "resume";
+};
+/** The owner's choice of a place with the digest of the words that they confirmed, and the login that confirmed. */
+export type PlaceControl = ControlBase & {
+  commandId: CommandId;
+  variant: "place";
+  principal: ClientPrincipal;
+  choice: Pick<SwitchProjectPlaceInput, "place" | "readable" | "commands">;
+  digest: Digest;
+};
+export type Control = LifecycleControl | PlaceControl;
+
+function isPlaceControl(value: unknown): value is PlaceControl {
+  return (
+    fields(value, ["projectId", "bootId", "instanceId", "commandId", "variant", "principal", "choice", "digest"]) &&
+    value.variant === "place" &&
+    uuid(value.projectId) &&
+    uuid(value.bootId) &&
+    validateCommandId(value.commandId) &&
+    validateClientPrincipal(value.principal) &&
+    value.instanceId === value.principal.actor.instanceId &&
+    fields(value.choice, ["place"], ["readable", "commands"]) &&
+    validateSwitchProjectPlaceInput({ ...value.choice, requestId: value.commandId }) &&
+    validateDigest(value.digest)
+  );
 }
 
 function isControl(value: unknown): value is Control {
+  if (isPlaceControl(value)) return true;
   return (
     fields(value, ["projectId", "bootId", "instanceId", "channel", "commandId", "expectedRevision", "variant"]) &&
     uuid(value.projectId) &&
@@ -591,17 +618,20 @@ function isControl(value: unknown): value is Control {
 }
 
 export function readControl(file: string) {
-  const input = readRecord(file, isControl);
+  const input = readRecord(file, isControl, changeLimit);
   if (input && basename(file) !== `${input.projectId}.control.json`) throw new Error("Wrong project control file");
   return input;
 }
 
 export async function storeControl(folder: string, input: Control) {
   privateFolder(folder);
-  if (!isControl(input)) throw new Error("Invalid lifecycle command");
+  if (!isControl(input) || Buffer.byteLength(JSON.stringify(input)) > changeLimit)
+    throw new Error("Invalid project command");
   const file = join(folder, `${input.projectId}.control.json`);
   if (await publish(file, JSON.stringify(input), input.projectId)) return file;
   const prior = readControl(file);
-  if (prior?.commandId !== input.commandId || prior.bootId !== input.bootId) return;
-  return prior.variant === input.variant && prior.expectedRevision === input.expectedRevision ? file : "conflict";
+  if (!prior || prior.commandId !== input.commandId || prior.bootId !== input.bootId) return;
+  const asked = (control: Control) =>
+    control.variant === "place" ? [control.choice, control.digest] : [control.variant, control.expectedRevision];
+  return isDeepStrictEqual(asked(prior), asked(input)) ? file : "conflict";
 }

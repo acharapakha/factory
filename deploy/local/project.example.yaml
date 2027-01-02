@@ -93,6 +93,7 @@ settings:
 # or can't finish.
 # run: machine runs the agents' commands on this Mac without a container. See the README before you use it.
 # readable names the folders of your own tools that such commands may read. Only you write run and readable.
+# A move with `factory project place` holds over run, readable and commands for the tickets after it.
 # environment:
 #   run: container
 #   dockerfile: Dockerfile
