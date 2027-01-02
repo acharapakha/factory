@@ -8,6 +8,7 @@ export interface UsageCounts {
   readonly cachedInputTokens: number;
   readonly outputTokens: number;
   readonly cacheWriteTokens?: number | null;
+  readonly atMost?: boolean;
 }
 
 export interface AttemptUsage {
@@ -48,7 +49,7 @@ export function priceAttempt(attempt: AttemptUsage, models: readonly ModelPrice[
   const output = BigInt(outputTokens);
   const writes = BigInt(written);
   const prompt = newInput + cached;
-  const unpriced = { ...emptyUsage(), tokens: prompt + output, unpricedAttempts: 1 };
+  const unpriced = { ...emptyUsage(), tokens: prompt + output, unpricedAttempts: 1, atMost: Boolean(counts.atMost) };
   const price = findModelPrice(attempt, models);
   if (!price) return unpriced;
 
@@ -69,7 +70,7 @@ export function priceAttempt(attempt: AttemptUsage, models: readonly ModelPrice[
     ...unpriced,
     pricedUsd: { ...cost, scale: cost.scale * 1_000_000n },
     unpricedAttempts: 0,
-    atMost: writes > 0n || longPrompt !== undefined,
+    atMost: unpriced.atMost || writes > 0n || longPrompt !== undefined,
   };
 }
 

@@ -102,18 +102,49 @@ async function database(home: string, id: string | undefined, cwd: string, since
   }
 }
 
+async function workPath(runDir: string) {
+  const tail = ["work"];
+  for (let current = runDir; ; ) {
+    const resolved = await realpath(current).catch(() => undefined);
+    if (resolved !== undefined) return join(resolved, ...tail);
+    const parent = dirname(current);
+    if (parent === current) return join(current, ...tail);
+    tail.unshift(basename(current));
+    current = parent;
+  }
+}
+
+function maxIndex(db: DatabaseSync): number {
+  const idx = db.prepare("select max(idx) as idx from gen_metadata").get()?.idx;
+  if (idx === null || idx === undefined) return -1;
+  if (typeof idx !== "number" || !Number.isSafeInteger(idx) || idx < 0) throw new Error("invalid_usage_record");
+  return idx;
+}
+
+export type AgyUsageReading =
+  { readonly kind: "measured"; readonly usage: Required<Omit<Usage, "cacheWriteTokens">> } | { readonly kind: "empty" };
+
 export async function agyCheckpoint(home: string, runDir: string, id: string | undefined) {
   const since = Date.now() - 1_000;
-  const cwd = join(await realpath(dirname(runDir)), basename(runDir), "work");
+  const cwd = await workPath(runDir);
   const path = id && (await database(home, id, cwd, since));
-  const index = path ? read(path, (db) => db.prepare("select max(idx) as idx from gen_metadata").get()?.idx) : -1;
+  const index = path ? read(path, maxIndex) : -1;
   // A continuation without a readable baseline cannot attribute the old model calls.
   if (id && index === undefined) return;
   return JSON.stringify({ id, cwd, since, index: index ?? -1 });
 }
 
-export async function readAgyUsage(home: string, checkpoint: string): Promise<Usage | undefined> {
-  const cursor: unknown = JSON.parse(checkpoint);
+export async function readAgyRecord(
+  home: string,
+  checkpoint: string | undefined,
+): Promise<AgyUsageReading | undefined> {
+  if (checkpoint === undefined) return;
+  let cursor: unknown;
+  try {
+    cursor = JSON.parse(checkpoint);
+  } catch {
+    return;
+  }
   if (
     !isFields(cursor) ||
     (cursor.id !== undefined && !isConversationId(cursor.id)) ||
@@ -138,6 +169,12 @@ export async function readAgyUsage(home: string, checkpoint: string): Promise<Us
       outputTokens += usage.output;
       cachedTokens += usage.cached;
     }
-    if (measured) return { inputTokens, outputTokens, cachedTokens };
+    if (measured) return { kind: "measured", usage: { inputTokens, outputTokens, cachedTokens } };
+    if (index < 0 || maxIndex(db) === index) return { kind: "empty" };
   });
+}
+
+export async function readAgyUsage(home: string, checkpoint: string): Promise<Usage | undefined> {
+  const reading = await readAgyRecord(home, checkpoint);
+  return reading?.kind === "measured" ? reading.usage : undefined;
 }

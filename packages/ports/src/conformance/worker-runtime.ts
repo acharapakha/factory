@@ -145,6 +145,7 @@ export function orderProblem<V extends RuntimeValues>(events: readonly RuntimeEv
         open.delete(event.callId);
         break;
       case "usage":
+        if (!["exact", "upper_bound", "estimated"].includes(event.quality)) return "usage carries an unknown quality";
         for (const count of [event.inputTokens, event.outputTokens, event.cachedTokens, event.cacheWriteTokens])
           if (count !== undefined && !(Number.isSafeInteger(count) && count >= 0)) return "usage holds a bad count";
         break;

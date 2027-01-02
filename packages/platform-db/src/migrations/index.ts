@@ -47,6 +47,7 @@ import { ticketChat } from "./ticket-chat.ts";
 import { trackerUpdates } from "./tracker-updates.ts";
 import { turnMeter } from "./turn-meter.ts";
 import { turnUsage } from "./turn-usage.ts";
+import { turnUsageBounds } from "./turn-usage-bounds.ts";
 import { watchTiming } from "./watch-timing.ts";
 
 export const migrations: readonly Expansion[] = [
@@ -105,4 +106,5 @@ export const migrations: readonly Expansion[] = [
   remarkReach,
   handoffs,
   runConversation,
+  turnUsageBounds,
 ];

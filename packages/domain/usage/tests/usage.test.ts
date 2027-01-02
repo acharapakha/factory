@@ -107,9 +107,22 @@ describe("usage", () => {
       const usage = priceAttempt({ provider: attemptProvider, model, counts }, modelPrices);
       expect(usage.unpricedAttempts).toBe(1);
       expect(usage.tokens).toBe(65_000n);
+      expect(usage.atMost).toBe(false);
       expect(assessLimit(usage, { cap: usd("1"), warnThresholds: [] }).state).toBe("unknown");
       expect(assessLimit(usage, { cap: tokens(65_000), warnThresholds: [] }).state).toBe("reached");
     }
+    const fallbackUnpriced = priceAttempt(
+      {
+        provider: "agy",
+        model: "gemini-4.1-hydrogen-low",
+        counts: { ...counts, cacheWriteTokens: null, atMost: true },
+      },
+      modelPrices,
+    );
+    expect(fallbackUnpriced.unpricedAttempts).toBe(1);
+    expect(fallbackUnpriced.tokens).toBe(65_000n);
+    expect(fallbackUnpriced.atMost).toBe(true);
+    expect(sumUsage([fallbackUnpriced]).atMost).toBe(true);
   });
 
   it("without a split all new input may be cache writes, and the bound counts toward a money limit", () => {
@@ -119,6 +132,8 @@ describe("usage", () => {
     expect(assessLimit(usage, { cap: usd("0.388"), warnThresholds: [] }).state).toBe("reached");
     expect(assessLimit(usage, { cap: usd("0.39"), warnThresholds: [] }).state).toBe("below");
     expect(price(standard, { ...counts, newInputTokens: 0, cacheWriteTokens: null }).atMost).toBe(false);
+    expect(price(standard, { ...counts, newInputTokens: 0, cacheWriteTokens: null, atMost: true }).atMost).toBe(true);
+    expect(price(standard, { ...counts, atMost: true }).atMost).toBe(true);
   });
 
   it("group sums round once and preserve gaps and upper bounds", () => {

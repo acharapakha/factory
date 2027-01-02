@@ -37,6 +37,8 @@ export interface Control {
   /** Printed to standard error after the lines, with exit code 3. */
   complaint?: string | undefined;
   usage?: unknown;
+  /** Native answer usage rows written to the conversation database during the launch. */
+  generations?: readonly { readonly input: number; readonly cached: number; readonly output: number }[] | undefined;
   /** What it prints as its list of models. Without it nobody is signed in. */
   models?: string | undefined;
 }

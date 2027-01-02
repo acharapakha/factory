@@ -21,8 +21,11 @@ The domain has no clock or I/O.
 ## Interface
 
 - `findModelPrice` matches the exact provider and model. Unlisted pairs are unpriced.
-- `priceAttempt` subtracts writes from new input and charges cache reads separately. Missing or invalid counts leave a gap. Without a split it prices all new input at the higher write rate and marks a nonzero bound as `atMost`.
-- `sumUsage` combines attempts or group totals. It carries the count of missing reports and unpriced attempts, and propagates the upper-bound flag on the priced subtotal.
+- `priceAttempt` subtracts writes from new input and charges cache reads separately.
+  Missing or invalid counts leave a gap.
+  Without a split it prices all new input at the higher write rate and marks upper-bound counts or a nonzero bound as `atMost`, including on unpriced models.
+- `sumUsage` combines attempts or group totals.
+  It carries the count of missing reports and unpriced attempts, and propagates the upper-bound flag across attempts.
 - `rollupSpend` groups one project's rows by connector and source object, keeping each start and its limit separate. Unlinked items contribute to the project. UTC months follow admission, then receipt, then unknown. Pending and missing attempts stay separate from legacy turns with gaps. Both supported ticket types use their 500,000-token soft limit when the cap is off.
 - `formatUsd` rounds the sum half up to two decimals for display.
 - `assessLimit` uses the enabled USD or token cap, or the caller's soft token budget when the cap is off. It compares unrounded amounts, including upper bounds, and returns all distinct crossed positive warning fractions, including equality. A limit that the known part already reaches is reached. Below it, missing counts make the assessment unknown. An unpriced model with valid counts can still be assessed against a token limit.
@@ -44,4 +47,4 @@ None.
 ## Language
 
 - **Priced subtotal** includes only attempts with a calculated price. Unpriced attempts are counted separately.
-- **Upper bound** uses the highest applicable listed rates when the report lacks the detail needed to choose a lower rate.
+- **Upper bound** uses the highest applicable listed rates when the report lacks the detail needed to choose a lower rate, or prices counts that are themselves an upper bound.

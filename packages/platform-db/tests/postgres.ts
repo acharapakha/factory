@@ -9390,8 +9390,39 @@ describe("platform-db", () => {
     const counts = attempts[0]?.counts;
     if (!(counts && (counts.cacheWriteTokens === 0 || counts.cacheWriteTokens === 7))) expect.unreachable();
     expect(counts.outputTokens).toBe(counts.cacheWriteTokens + 1);
+    expect(counts.atMost).toBe(undefined);
+    const bounded = await startRun(project, "bounded");
+    await session.recordTurnUsage(context, {
+      runId: bounded.runId,
+      generation: bounded.fence.generation,
+      turn: bounded.logicalTurn.logicalTurnSeq,
+      newInputTokens: 12,
+      cachedInputTokens: 30,
+      outputTokens: 8,
+      atMost: true,
+    });
+    const boundedAttempts = await session.readTogether(context, (read) => read.itemAttemptUsage(bounded.itemId));
+    expect(boundedAttempts[0]?.counts).toStrictEqual({
+      newInputTokens: 12,
+      cachedInputTokens: 30,
+      outputTokens: 8,
+      atMost: true,
+    });
+    const storedItemUsage = await session.readTogether(context, (read) => read.itemUsage(bounded.itemId));
+    expect(storedItemUsage.attempts).toStrictEqual([
+      {
+        runId: bounded.runId,
+        generation: bounded.fence.generation,
+        turn: bounded.logicalTurn.logicalTurnSeq,
+        newInputTokens: 12,
+        cachedInputTokens: 30,
+        outputTokens: 8,
+        atMost: true,
+      },
+    ]);
     const other = await openProject();
     expect(await other.asOwner("select * from public.turn_usage_detail")).toStrictEqual([]);
+    expect(await other.asOwner("select * from public.turn_usage_bounds")).toStrictEqual([]);
   });
 
   // A repeated intake must not multiply usage, and an item can be waiting for its first transition.

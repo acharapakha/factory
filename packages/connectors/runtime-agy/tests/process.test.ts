@@ -50,12 +50,12 @@ async function play(control: Partial<Control>, change: Partial<SessionPlan> = {}
   return events;
 }
 
-const usage = (times: number) => ({
+const usage = (times: number, quality: "exact" | "upper_bound" = "exact") => ({
   type: "usage",
   inputTokens: 100 * times,
   outputTokens: 15 * times,
   cachedTokens: 60 * times,
-  quality: "exact",
+  quality,
 });
 const working = { type: "working" };
 const completed = { type: "turn.completed", stopReason: "end" };
@@ -113,7 +113,7 @@ describe("process", () => {
         working,
         { type: "assistant.text", text: "The word is heron." },
         { type: "assistant.text", text: "\n", dropped: true },
-        usage(2),
+        usage(2, "upper_bound"),
         completed,
       ]);
     });
@@ -136,7 +136,7 @@ describe("process", () => {
         working,
         { type: "assistant.text", text: "Nothing." },
         { type: "assistant.text", text: "\n", dropped: true },
-        usage(2),
+        usage(2, "upper_bound"),
         completed,
       ]);
     });
@@ -144,12 +144,12 @@ describe("process", () => {
     // Why: the host waits, asks for a login or starts again by these. One taken for another wastes a run or a day.
     for (const [scenario, last, used] of [
       ["rate-limit", { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" }],
-      ["login-refused", error("auth", "login_refused"), usage(0)],
+      ["login-refused", error("auth", "login_refused"), usage(0, "upper_bound")],
       // These two end before a session. The host takes such a refusal only when it is the whole turn.
       ["no-login", error("auth", "login_refused")],
       ["wrong-model", error("adapter_incompatible", "start_settings_refused")],
       // The program would let the model go on without its tools and call that a success.
-      ["no-server", error("transient", "tool_server_unavailable"), usage(2)],
+      ["no-server", error("transient", "tool_server_unavailable"), usage(2, "upper_bound")],
       // The program would ask again without end. This recording stops before its sum, so what it used is unknown.
       ["empty-answers", error("transient", "empty_answers")],
     ] as const)
@@ -271,7 +271,18 @@ describe("process", () => {
       const next = step(11, "agent_response", "DONE", { text_delta: "Recovered." });
       const heard: string[] = [];
       const events = await play(
-        { lines: [init, answer, tool(1, name, "ACTIVE"), tool(1, name, "DONE"), begun, broken, next, end()] },
+        {
+          lines: [
+            init,
+            answer,
+            tool(1, name, "ACTIVE"),
+            tool(1, name, "DONE"),
+            begun,
+            broken,
+            next,
+            end({ usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 } }),
+          ],
+        },
         {
           heard: (from, text) => {
             if (from === "model") heard.push(text);
@@ -284,7 +295,7 @@ describe("process", () => {
         { type: "assistant.text", text: "Partly discarded.", dropped: true },
         { type: "assistant.text", text: "Recovered." },
       ]);
-      expect<unknown>(events.slice(-2)).toStrictEqual([usage(1), completed]);
+      expect<unknown>(events.slice(-2)).toStrictEqual([usage(1, "upper_bound"), completed]);
       expect(heard).toStrictEqual(["Done.\n", "Partly", " discarded.", "Recovered."]);
     });
 
@@ -397,7 +408,9 @@ describe("process", () => {
         step(9, "agent_response", "ACTIVE", counts),
         step(9, "agent_response", "DONE", { ...counts, text_delta: "Done." }),
       ];
-      expect<unknown>((await play({ lines: [...lines, end()] })).at(-2)).toStrictEqual(usage(1));
+      expect<unknown>(
+        (await play({ lines: [...lines, end({ status: "ERROR", error: "said" })], exit: 0 })).at(-2),
+      ).toStrictEqual(usage(1));
     });
 
     it("withdraws running counts after an incomplete answer", async () => {
@@ -414,7 +427,7 @@ describe("process", () => {
       expect(latest).toEqual({});
     });
 
-    it("leaves usage for native recovery when more cached input hides less fresh input", async () => {
+    it("reports a smaller complete terminal total as an upper bound when the native record cannot be read", async () => {
       const counts = { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 };
       const told = step(9, "agent_response", "DONE", { text_delta: "Done.", usage: counts });
       const sum = { ...counts, input_tokens: 30, cache_read_tokens: 80 };
@@ -425,19 +438,35 @@ describe("process", () => {
         reports.push(counts);
       });
       const events = await Array.fromAsync(handle.turn(input));
-      expect(events.some((event) => event.type === "usage")).toBe(false);
+      expect(events.at(-2)).toEqual({
+        type: "usage",
+        inputTokens: 110,
+        cachedTokens: 80,
+        outputTokens: 15,
+        quality: "upper_bound",
+      });
       expect(reports).toEqual([{ inputTokens: 100, cachedTokens: 60, outputTokens: 15 }]);
     });
 
-    it("keeps the answer counts when the result is smaller or incomplete", async () => {
+    it("always uses the program's total marked as an upper bound on a completed turn without a native record, also when smaller or zero", async () => {
       const told = step(9, "agent_response", "DONE", {
         text_delta: "Done.",
         usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 },
       });
-      for (const sum of [{ input_tokens: 1, output_tokens: 2, cache_read_tokens: 0 }, { input_tokens: 1 }]) {
-        const events = await play({ lines: [init, told, end({ usage: sum })] });
-        expect<unknown>(events.at(-2)).toStrictEqual(usage(1));
-      }
+      const smaller = await play({
+        lines: [init, told, end({ usage: { input_tokens: 1, output_tokens: 2, cache_read_tokens: 0 } })],
+      });
+      expect<unknown>(smaller.at(-2)).toStrictEqual({
+        type: "usage",
+        inputTokens: 1,
+        outputTokens: 2,
+        cachedTokens: 0,
+        quality: "upper_bound",
+      });
+      const zeroAfterAnswer = await play({ lines: [init, told, end()] });
+      expect<unknown>(zeroAfterAnswer.at(-2)).toStrictEqual(usage(0, "upper_bound"));
+      const zeroWithoutAnswerUsage = await play({ lines: [init, answer, end()] });
+      expect<unknown>(zeroWithoutAnswerUsage.at(-2)).toStrictEqual(usage(0, "upper_bound"));
     });
 
     // Why: a spending limit takes a report as the whole. The answer that was cut off may have used the rest of it.
@@ -459,9 +488,9 @@ describe("process", () => {
         const events = await play({ lines: [init, ...lines, end({ status: "ERROR", error })], exit: 0 });
         return events.filter(({ type }) => type === "usage");
       };
-      expect<unknown>(await used("said: Error 429, Message: said")).toStrictEqual([usage(0)]);
+      expect<unknown>(await used("said: Error 429, Message: said")).toStrictEqual([usage(0, "upper_bound")]);
       const retry = step(1, "error_message", "DONE");
-      expect<unknown>(await used("said: Error 429, Message: said", retry)).toStrictEqual([usage(0)]);
+      expect<unknown>(await used("said: Error 429, Message: said", retry)).toStrictEqual([usage(0, "upper_bound")]);
       const broken = step(1, "agent_response", "CANCELED");
       const shortened = step(1, "checkpoint", "DONE");
       const unread = step(1, "something_new", "DONE");

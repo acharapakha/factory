@@ -158,7 +158,9 @@ The machine definitions live in `machines/` and their generated tables live in `
 - `readTogether` offers `itemTiming(itemId)` with the item's work intervals and the turn samples of its runs, each in order of start, as stored milliseconds and identities. The item's own start and end aren't part of it. For an item that was closed after its delivery, `deliveredAt(itemId)` says when it was delivered.
 - `recordRunConversation(context, turn, decision)` records a fixed decision code for an attempt that held the exact turn.
   Another invocation of the same live conversation preserves the turn’s existing decision.
-- `recordTurnUsage(context, usage)` records the first counts and their receipt time together for each attempt that held a turn, even after replacement. Cache writes are part of new input. A duplicate leaves older reports without detail unchanged.
+- `recordTurnUsage(context, usage)` records the first counts, any upper-bound marker and the receipt time together for each attempt that held a turn, even after replacement.
+  Cache writes are part of new input.
+  A duplicate leaves older reports without detail or bounds unchanged.
 - `recordCitation(context, identity, citation, provenance)` checks the authenticated actor and the verified channel retained at scope resolution. It appends the citation and its evidence node together. `listCitations(context, itemId)` reads through a scoped view.
 
 ### Stage turns

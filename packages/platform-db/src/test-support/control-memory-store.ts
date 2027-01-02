@@ -251,18 +251,29 @@ export class ControlMemory {
         ) || undefined,
       ),
     );
-    on(runs.saveUsage, (d, _, runId, generation, seq, newInputTokens, cachedInputTokens, outputTokens) => {
-      d.usage.set(key(runId, generation, seq), {
-        runId: runId as C.RunId,
-        generation,
-        turn: seq,
-        provider: required(d.identities.get(runId))[3] as C.Id,
-        model: "m",
-        counts: { newInputTokens, cachedInputTokens, outputTokens },
-        receivedAt: new Date(at),
-      });
-      return [];
-    });
+    on(
+      runs.saveUsage,
+      (d, _, runId, generation, seq, newInputTokens, cachedInputTokens, outputTokens, cacheWriteTokens, atMost) => {
+        const id = key(runId, generation, seq);
+        if (d.usage.has(id)) return [];
+        d.usage.set(id, {
+          runId: runId as C.RunId,
+          generation,
+          turn: seq,
+          provider: required(d.identities.get(runId))[3] as C.Id,
+          model: "m",
+          counts: {
+            newInputTokens,
+            cachedInputTokens,
+            outputTokens,
+            ...(cacheWriteTokens !== null && { cacheWriteTokens }),
+            ...(atMost && { atMost: true }),
+          },
+          receivedAt: new Date(at),
+        });
+        return [];
+      },
+    );
     on(runs.itemOfRun, (d, run) => (d.identities.has(run) ? [itemId] : []));
     on(assemblies.activeItem, (_, item, traversal) =>
       item === itemId && traversal === traversalId ? ["item-manifest"] : [],

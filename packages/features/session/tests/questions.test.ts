@@ -582,10 +582,11 @@ describe("questions", () => {
       },
     });
     expect(await live.used({ ...used, outputTokens: 1e10 })).toBe(true);
+    expect(await live.used({ ...used, atMost: true })).toBe(true);
     for (const cacheWriteTokens of [-1, 0.5, used.newInputTokens + 1])
       await expect(live.used({ ...used, cacheWriteTokens })).rejects.toThrow(Refusal);
     await expect(live.used({ ...used, outputTokens: 1e10 + 1 })).rejects.toThrow(Refusal);
-    expect(asked).toStrictEqual(["used"]);
+    expect(asked).toStrictEqual(["used", "used"]);
     for (const turn of [2, 3]) await expect(live.used({ ...used, turn })).rejects.toThrow(Refusal);
     await expect(live.used({ ...used, turn: 4 })).rejects.toThrow(
       expect.toSatisfy(
@@ -622,7 +623,13 @@ describe("questions", () => {
       if ((await post(`${url}/host/v1/ended`, wrong)).status !== 400) expect.unreachable();
     if ((await post(`${url}/host/v1/open`, runs)).status !== 400) expect.unreachable();
     // Only numbers and the run's ID may leave the runner this way.
-    for (const wrong of [{ ...used, text: "said" }, { ...used, outputTokens: "20" }, { ...used, turn: -1 }, runs])
+    for (const wrong of [
+      { ...used, text: "said" },
+      { ...used, outputTokens: "20" },
+      { ...used, turn: -1 },
+      { ...used, atMost: false },
+      runs,
+    ])
       if ((await post(`${url}/host/v1/used`, wrong)).status !== 400) expect.unreachable();
     const large = await post(`${url}/host/v1/binding`, "x".repeat(300_000)).then(
       ({ status }) => status,

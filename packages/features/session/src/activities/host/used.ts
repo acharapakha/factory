@@ -17,8 +17,9 @@ interface Source {
 type Reread = (profileId: string, checkpoint: string) => Promise<TokenCounts | undefined>;
 
 function add(
-  { cacheWriteTokens: previousWrites, ...used }: TurnUsed,
+  { cacheWriteTokens: previousWrites, atMost: previousAtMost, ...used }: TurnUsed,
   { inputTokens, cachedTokens, cacheWriteTokens, outputTokens }: TokenCounts,
+  atMost = false,
 ): TurnUsed | undefined {
   if (
     inputTokens === undefined ||
@@ -32,6 +33,7 @@ function add(
         cacheWriteTokens > inputTokens - cachedTokens))
   )
     return undefined;
+  const upperBound = previousAtMost === true || atMost;
   const total = {
     ...used,
     newInputTokens: used.newInputTokens + (inputTokens - cachedTokens),
@@ -41,6 +43,7 @@ function add(
       cacheWriteTokens !== undefined && {
         cacheWriteTokens: previousWrites + cacheWriteTokens,
       }),
+    ...(upperBound && { atMost: true as const }),
   };
   return isUsage(total) ? total : undefined;
 }
@@ -257,9 +260,9 @@ export function attemptUsage(
       // Only a measurement of this invocation can make the combined total publishable.
       reported = false;
       let source: Source | undefined;
-      async function snapshot(counts: TokenCounts, final = false) {
+      async function snapshot(counts: TokenCounts, final?: "exact" | "upper_bound") {
         if (!before || !total) return;
-        const measured = add(before, counts);
+        const measured = add(before, counts, final === "upper_bound");
         if (!measured) {
           // Withdraw the earlier snapshot, keeping the native checkpoint for recovery.
           if (!reported) return;
@@ -286,7 +289,7 @@ export function attemptUsage(
           // Without a native checkpoint, a crash must not expose the earlier total.
           await discard();
         },
-        final: (counts: TokenCounts) => snapshot(counts, true),
+        final: (counts: TokenCounts, quality: "exact" | "upper_bound" = "exact") => snapshot(counts, quality),
         async finish(runtime: WorkerRuntime<Values>, unsent: boolean) {
           if (!total) return;
           if (unsent) {
@@ -307,9 +310,9 @@ export function attemptUsage(
         },
       };
     },
-    async observe(event: TokenCounts) {
+    async observe(event: TokenCounts, atMost = false) {
       if (!total) return;
-      total = add(total, event);
+      total = add(total, event, atMost);
       if (total) await save();
       else await discard();
       reported = true;

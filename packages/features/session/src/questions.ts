@@ -88,6 +88,8 @@ export interface TurnUsed {
   readonly cacheWriteTokens?: number;
   readonly cachedInputTokens: number;
   readonly outputTokens: number;
+  /** The program reported an upper bound that can include earlier turns. */
+  readonly atMost?: true;
 }
 export const MAX_RUNS = 100;
 export interface SplitPart {
@@ -272,9 +274,10 @@ const reportsChecks = (value: unknown): value is ProfileChecks =>
 const COUNTS = ["generation", "turn", "newInputTokens", "cachedInputTokens", "outputTokens"];
 export const isUsage = (value: unknown): value is TurnUsed => {
   if (!isObject(value)) return false;
-  const { runId, cacheWriteTokens, ...counts } = Object.fromEntries(Object.entries(value));
+  const { runId, cacheWriteTokens, atMost, ...counts } = Object.fromEntries(Object.entries(value));
   return (
     validateRunId(runId) &&
+    (atMost === undefined || atMost === true) &&
     Object.keys(counts).length === COUNTS.length &&
     COUNTS.every(
       (name) =>

@@ -234,6 +234,81 @@ describe("host journal", () => {
     });
   }
 
+  it("replaces running snapshots with upper-bound or smaller exact finals on completed turns without restarting", async () => {
+    for (const kind of ["upper_bound", "smaller_upper_bound", "zero_upper_bound", "revised_exact"] as const) {
+      const f = fixtureHost();
+      const sent: unknown[] = [];
+      let report: UsageReport | undefined;
+      let recovered = false;
+      const open = f.options.createRuntime;
+      f.options.createRuntime = (options) => {
+        const runtime = open(options);
+        return {
+          ...runtime,
+          async start(spec) {
+            return {
+              ...(await runtime.start(spec)),
+              async measureUsage(observe) {
+                report = observe;
+                return "native-record";
+              },
+            };
+          },
+          async readUsage(checkpoint) {
+            expect(checkpoint).toBe("native-record");
+            recovered = true;
+            return undefined;
+          },
+        };
+      };
+      f.options.used = async (used) => {
+        sent.push(used);
+        return true;
+      };
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        if (kind === "upper_bound") {
+          await report?.({ ...measurement, outputTokens: 1 });
+          await report?.(measurement);
+          yield { ...measurement, outputTokens: 5, quality: "upper_bound" };
+          yield terminal;
+        } else if (kind === "smaller_upper_bound") {
+          await report?.({ inputTokens: 100, cachedTokens: 60, outputTokens: 15 });
+          yield { type: "usage", inputTokens: 110, cachedTokens: 80, outputTokens: 15, quality: "upper_bound" };
+          yield terminal;
+        } else if (kind === "zero_upper_bound") {
+          yield { type: "usage", inputTokens: 0, cachedTokens: 0, outputTokens: 0, quality: "upper_bound" };
+          yield terminal;
+        } else {
+          await report?.({ inputTokens: 30, cachedTokens: 20, outputTokens: 20 });
+          await report?.({ inputTokens: 30, cachedTokens: 20, outputTokens: 15 });
+          yield { type: "usage", inputTokens: 30, cachedTokens: 20, outputTokens: 15, quality: "exact" };
+          yield terminal;
+        }
+      };
+      const host = await f.open();
+      await host.ready();
+      expect((await host.run(execution)).variant).toBe("completed");
+      await host.end();
+      const { cacheWriteTokens: _, ...withoutSplit } = counts;
+      expect(recovered).toBe(false);
+      expect(await fs.readdir(spool(f))).toEqual([]);
+      if (kind === "upper_bound") {
+        expect(sent).toEqual([{ ...counts, outputTokens: 5, atMost: true }]);
+      } else if (kind === "smaller_upper_bound") {
+        expect(sent).toEqual([
+          { ...withoutSplit, newInputTokens: 30, cachedInputTokens: 80, outputTokens: 15, atMost: true },
+        ]);
+      } else if (kind === "zero_upper_bound") {
+        expect(sent).toEqual([
+          { ...withoutSplit, newInputTokens: 0, cachedInputTokens: 0, outputTokens: 0, atMost: true },
+        ]);
+      } else {
+        expect(sent).toEqual([{ ...withoutSplit, newInputTokens: 10, cachedInputTokens: 20, outputTokens: 15 }]);
+      }
+    }
+  });
+
   it("usage recovery discards unusable records and reports fixed codes once", async () => {
     const f = fixtureHost();
     const dir = spool(f);

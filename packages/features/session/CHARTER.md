@@ -23,6 +23,7 @@ tables:
       turn_usage,
       turn_meter,
       turn_usage_detail,
+      turn_usage_bounds,
       turn_timing,
       agent_checkpoints,
       handoffs,
@@ -625,6 +626,7 @@ The read-only researcher can also return a triage finding or a single test for t
   The host reads the native record when the invocation ends without usable counts or when recovering its checkpoint on startup.
   Without a measurement the counts stay missing.
   A final measurement replaces that invocation's snapshot, and a second invocation adds its own total to the attempt.
+  An upper-bound final measurement marks the attempt total as `atMost`.
   An omitted cache-write count in any invocation leaves the total cache-write count unknown.
   The host sends one total for the attempt to the store.
   The activity waits for the request afterward, up to cancellation or the host's deadline.
