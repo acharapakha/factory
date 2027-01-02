@@ -10,9 +10,11 @@ const fixture = (path: string) =>
   JSON.parse(readFileSync(new URL(`../../../packages/contracts/fixtures/valid/${path}.json`, import.meta.url), "utf8"))
     .value;
 
-function workPage(rows: readonly (readonly [string, string])[]) {
+type ListedRow = readonly [itemId: string, status: string, extra?: Record<string, unknown>];
+
+function workPage(rows: readonly ListedRow[]) {
   const [row] = fixture("work/WorkList/two-items").items;
-  const items = rows.map(([itemId, status]) => ({
+  const items = rows.map(([itemId, status, extra]) => ({
     ticket: { ...row.ticket, key: itemId.toUpperCase(), title: `Title of ${itemId}` },
     startedAt: row.startedAt,
     status: {
@@ -23,6 +25,7 @@ function workPage(rows: readonly (readonly [string, string])[]) {
       tasks: { variant: "unknown" },
       openSteers: { variant: "unknown" },
       spend: { variant: "unknown" },
+      ...extra,
     },
     reason: { projectId: "proj-1", itemId },
     progress: { projectId: "proj-1", itemId, pullRequest: { variant: "none" } },
@@ -53,11 +56,7 @@ function inboxPage() {
 }
 
 /** A service with one page of work, a row for each `[itemId, status]`. Its inbox drops the connection unless told. */
-async function listOf(
-  rows: readonly (readonly [string, string])[],
-  inbox: "lost" | "answers" = "lost",
-  openCount?: string,
-) {
+async function listOf(rows: readonly ListedRow[], inbox: "lost" | "answers" = "lost", openCount?: string) {
   const page = workPage(rows);
   let inboxReads = 0;
   const cursors: (string | null)[] = [];
@@ -186,5 +185,101 @@ Older items: node apps/cli/src/main.ts list --after aXRlbS0x
     expect({ status, stdout }).toStrictEqual({ status: 1, stdout: "" });
     expect(JSON.parse(stderr).code).toBe("request_failed");
     expect(inboxReads()).toBe(1);
+  });
+
+  // Why: without reading conversations, the list still has to point the owner to talk rather than to cancelling.
+  it("points an open writer question to the talk command without looking up the conversation", async () => {
+    const { run } = await listOf(
+      [
+        [
+          "item-question",
+          "running",
+          {
+            lastTransitionAt: "2026-01-02T03:04:05.000Z",
+            stage: { stageId: "implement", traversalSeq: 1, state: "running" },
+            tasks: {
+              variant: "known",
+              items: [
+                {
+                  assignmentId: "task-1",
+                  state: "waiting_answer",
+                  run: { runId: "run-1", phase: "awaiting_input" },
+                },
+              ],
+              omitted: 0,
+            },
+          },
+        ],
+        [
+          "item-permission",
+          "running",
+          {
+            stage: { stageId: "implement", traversalSeq: 1, state: "running" },
+            tasks: {
+              variant: "known",
+              items: [
+                {
+                  assignmentId: "task-1",
+                  state: "waiting_answer",
+                  run: { runId: "run-1", phase: "awaiting_approval" },
+                },
+              ],
+              omitted: 0,
+            },
+          },
+        ],
+      ],
+      "answers",
+    );
+    const { status, stdout, stderr } = await run();
+    expect(status, stderr).toBe(0);
+    const [, question = "", permission = ""] = stdout.split(/^ITEM-(?:QUESTION|PERMISSION) /m);
+    expect(question).toContain("  The agent has a question.\n");
+    expect(question).toContain("  Next: somebody has to read it and answer. Writer questions were not checked.\n");
+    expect(question).toContain("    Read and answer it: node apps/cli/src/main.ts talk item-question\n");
+    expect(question).not.toContain("can't be answered");
+    expect(question).not.toContain("End the item now:");
+    expect(permission).toContain("  The agent asks for permission.\n");
+    expect(permission).toContain("can't be answered in the terminal, on the board or in an app yet.");
+    const [first] = JSON.parse((await run("--json")).stdout).items;
+    expect(first).toMatchObject({
+      now: "The agent has a question.",
+      next: "somebody has to read it and answer. Writer questions were not checked.",
+      notMoving: { waitingFor: "The agent has a question. Next: somebody has to read it and answer." },
+    });
+  });
+
+  // Why: a passing review can advance without asking for an approval, and an objecting one returns to the writer.
+  it("describes what follows a review without claiming that an approval is always asked for", async () => {
+    const { run } = await listOf(
+      [
+        [
+          "item-review",
+          "running",
+          {
+            stage: { stageId: "review", traversalSeq: 2, state: "running" },
+            tasks: {
+              variant: "known",
+              items: [{ assignmentId: "task-1", state: "running", run: { runId: "run-2", phase: "in_turn" } }],
+              omitted: 0,
+            },
+          },
+        ],
+      ],
+      "answers",
+    );
+    const { status, stdout, stderr } = await run();
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain("  An agent is reviewing the change.\n");
+    expect(stdout).toContain(
+      "  Next: if the review passes, the change goes on; if not, it goes back to the writer. Writer questions were not checked.\n",
+    );
+    expect(stdout).not.toMatch(/approval/i);
+    const [item] = JSON.parse((await run("--json")).stdout).items;
+    expect(item).toMatchObject({
+      now: "An agent is reviewing the change.",
+      next: "if the review passes, the change goes on; if not, it goes back to the writer. Writer questions were not checked.",
+    });
+    expect(JSON.stringify(item)).not.toMatch(/approval/i);
   });
 });

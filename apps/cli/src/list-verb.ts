@@ -1,6 +1,5 @@
 import {
   commandLine,
-  notMoving,
   PROGRAM,
   reasonText,
   type TakeoverActor,
@@ -11,7 +10,16 @@ import type { Client, createCommands } from "./commands.ts";
 import { READ_CHANGE } from "./diff-verb.ts";
 import type { Verb } from "./index.ts";
 import { openApprovals } from "./open-approvals.ts";
-import { age, endWord, summary, takeoverBy, trackerLine, withTrackerStatus, workText } from "./status-text.ts";
+import {
+  age,
+  endWord,
+  listNotMoving,
+  listSummary,
+  takeoverBy,
+  trackerLine,
+  withTrackerStatus,
+  workText,
+} from "./status-text.ts";
 
 type Row = Awaited<ReturnType<Client["listWork"]>>["items"][number];
 
@@ -106,8 +114,8 @@ export function listVerb(commands: ReturnType<typeof createCommands>): Verb {
           const openApprovals = approvalsOf(work.itemId)?.length ?? null;
           const facts = { work, reports: scope.reports, reason, progress, openApprovals };
           const clock = Date.now();
-          const { now, next } = summary(facts, clock);
-          const stalled = notMoving(facts, clock);
+          const { now, next } = listSummary(facts, clock);
+          const stalled = listNotMoving(facts, clock);
           return {
             ...row,
             status: withTrackerStatus(work, observations[index], actors[index]),
