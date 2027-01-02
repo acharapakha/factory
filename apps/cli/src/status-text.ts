@@ -1,5 +1,6 @@
 import {
   type AgentReport,
+  agentTask,
   commandLine,
   isMerged,
   minute,
@@ -148,8 +149,33 @@ export function trackerLine({ status, trackerStatus }: WorkWithTracker): string 
   return `Tracker status was ${state} when read at ${minute(readAt)}.`;
 }
 
+const NO_ANSWER_NEXT =
+  "it can't be answered in the terminal, on the board or in an app yet. You can wait or end the item.";
+const WRITER_QUESTION_NEXT = "somebody has to read it and answer.";
+const REVIEW_NEXT = "an approval is asked for, whatever the review says.";
+const LIST_REVIEW_NEXT = "if the review passes, the change goes on; if not, it goes back to the writer.";
+
+type SentenceFacts = Parameters<typeof statusSentence>[0];
+
+function listSentence(facts: SentenceFacts, clock: number): ReturnType<typeof statusSentence> {
+  const sentence = statusSentence(facts, clock);
+  if (
+    facts.openQuestion !== false &&
+    agentTask(facts.work)?.run?.phase === "awaiting_input" &&
+    sentence.next === NO_ANSWER_NEXT
+  )
+    return { ...sentence, next: WRITER_QUESTION_NEXT, action: "talk" };
+  if (facts.work.stage?.stageId === "review" && sentence.next.startsWith(REVIEW_NEXT))
+    return { ...sentence, next: `${LIST_REVIEW_NEXT}${sentence.next.slice(REVIEW_NEXT.length)}` };
+  return sentence;
+}
+
 /** A list doesn't read conversations or steps. Never promise that nobody needs to act without checking. */
-export function summary(facts: Parameters<typeof statusSentence>[0], clock: number) {
+function uncheckedSummary(
+  facts: SentenceFacts,
+  clock: number,
+  describe: (facts: SentenceFacts, clock: number) => ReturnType<typeof statusSentence>,
+) {
   const { status } = facts.work;
   const missing =
     status === "received"
@@ -157,9 +183,25 @@ export function summary(facts: Parameters<typeof statusSentence>[0], clock: numb
       : facts.openQuestion === undefined && (status === "running" || status === "paused")
         ? "Writer questions"
         : undefined;
-  if (!missing) return statusSentence(facts, clock);
-  const sentence = statusSentence({ ...facts, openQuestion: null }, clock);
+  if (!missing) return describe(facts, clock);
+  const sentence = describe({ ...facts, openQuestion: null }, clock);
   return { ...sentence, next: `${sentence.next} ${missing} were not checked.` };
+}
+
+export function summary(facts: SentenceFacts, clock: number) {
+  return uncheckedSummary(facts, clock, statusSentence);
+}
+
+export function listSummary(facts: SentenceFacts, clock: number) {
+  return uncheckedSummary(facts, clock, listSentence);
+}
+
+export function listNotMoving(facts: SentenceFacts, clock: number) {
+  const stalled = notMoving(facts, clock);
+  if (!stalled) return undefined;
+  if (facts.progress.waitsFor?.kind !== "workflow_missing" && facts.openApprovals) return stalled;
+  const { now, next } = listSentence(facts, clock);
+  return { since: stalled.since, waitingFor: `${now} Next: ${next}` };
 }
 
 /** The command that cancels the item at the revision shown, or undefined when a cancel isn't offered. */
@@ -182,7 +224,7 @@ export function cancelCommand(
 /** What the owner reads. The first line says what happens now, and the second what comes next or who has to act. */
 export function workText(facts: Facts, clock = Date.now()): string {
   const { work, progress, review } = facts;
-  const describe = facts.summaryOnly ? summary : statusSentence;
+  const describe = facts.summaryOnly ? listSummary : statusSentence;
   const sentenceFacts = {
     work,
     progress,
@@ -193,7 +235,7 @@ export function workText(facts: Facts, clock = Date.now()): string {
     step: facts.step,
   };
   const { now, next, action } = describe(sentenceFacts, clock);
-  const stalled = notMoving(sentenceFacts, clock);
+  const stalled = (facts.summaryOnly ? listNotMoving : notMoving)(sentenceFacts, clock);
   const missing = action === "workflow_missing";
   const end = !missing && endWord(work) !== undefined;
   const offer =
