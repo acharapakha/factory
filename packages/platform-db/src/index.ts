@@ -136,6 +136,7 @@ export {
   readActiveRelease,
   readProjectSetup,
   readProjectStatus,
+  readRunPlace,
   type StoredSetup,
 } from "./repositories/projects.ts";
 export { readQuotaAccount, recordQuotaActivity } from "./repositories/quota.ts";

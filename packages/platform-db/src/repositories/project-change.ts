@@ -18,6 +18,7 @@ import {
   insertChange,
   moveProject,
   type OwnerLayer,
+  placeChoice,
   type StoredSetup,
   storedSetup,
 } from "../statements/projects.ts";
@@ -44,7 +45,12 @@ export type ProjectChangeRequest = CommandRequest &
     | { operationName: "add_protected_path"; payload: { path: string } }
     | { operationName: "allow_questions"; payload: { expectedRevision: number } }
     | { operationName: "archive"; payload: { variant: "archive" } }
+    | { operationName: "run_place"; payload: { place: RunPlace } }
   );
+
+/** Where the agents of a project's new tickets work: in the sandbox, or directly on this computer. */
+export type RunPlace = "sandbox" | "machine";
+const placeOperation = { machine: "run_on_machine", sandbox: "run_in_sandbox" } as const;
 
 export interface QuestionGuard {
   instance: ProjectContext;
@@ -73,6 +79,7 @@ export type CheckProjectChange = (current: {
       resolve(layers: SnapshotLayers): Pick<SettingsSnapshot, "values" | "provenance">;
     }
   | { subjectDigest: string; subject: { lifecycle: "archived" } }
+  | { subjectDigest: string; subject: { place: RunPlace; choices: number } }
   | undefined;
 
 function pinned(ref: Ref | undefined, layer: SettingsLayerRevision) {
@@ -104,6 +111,11 @@ export function applyChange(
       Object.keys(request.payload).length === 1
     ) &&
       !(request.operationName === "archive" && request.payload?.variant === "archive") &&
+      !(
+        request.operationName === "run_place" &&
+        Object.hasOwn(placeOperation, request.payload?.place) &&
+        Object.keys(request.payload).length === 1
+      ) &&
       !(request.operationName === "add_protected_path" && typeof request.payload?.path === "string"))
   )
     invalid("Invalid project change request");
@@ -161,14 +173,20 @@ export function applyChange(
     );
     if (!checked || checked.subjectDigest !== aggregateDigest) stale();
     const at = new Date(now).toISOString();
-    const recordUse = async (before: number, after: number, oldSnapshot: string | null, newSnapshot: string | null) => {
+    const recordUse = async (
+      before: number,
+      after: number,
+      oldSnapshot: string | null,
+      newSnapshot: string | null,
+      operation: string = request.operationName,
+    ) => {
       const [used] = await tx.query(
         insertChange,
         projectId,
         key,
         principal.actor.actorId,
         at,
-        request.operationName,
+        operation,
         before,
         after,
         oldSnapshot,
@@ -190,6 +208,25 @@ export function applyChange(
           id: projectId,
           revision: String(row.version + 1),
           schemaId: "urn:factory:projects:ProjectLifecycleCommand:1",
+          labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+          provenanceRef: request.commandId,
+        },
+      };
+    }
+    if (request.operationName === "run_place") {
+      const { place } = request.payload;
+      const choices = (await tx.query(placeChoice))[0]?.choices ?? 0;
+      if (!("place" in checked.subject) || checked.subject.place !== place || checked.subject.choices !== choices)
+        stale();
+      await recordUse(choices, choices + 1, null, null, placeOperation[place]);
+      return {
+        variant: "applied",
+        resultingRef: {
+          projectId,
+          kind: "project_place",
+          id: projectId,
+          revision: String(choices + 1),
+          schemaId: "urn:factory:projects:ProjectPlaceCommand:1",
           labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
           provenanceRef: request.commandId,
         },

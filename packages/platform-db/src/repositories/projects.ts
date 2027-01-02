@@ -22,7 +22,7 @@ import * as sql from "../statements/projects.ts";
 import { active, hasOpenItem, openItemId } from "../statements/releases.ts";
 import { connect, type Options, principalKey, type Tx } from "../transaction.ts";
 import { rejectNul, repository } from "./activity.ts";
-import { openTicket } from "./intakes.ts";
+import { openTicket, runPlaceIn } from "./intakes.ts";
 import {
   applyChange,
   type CheckProjectChange,
@@ -46,6 +46,14 @@ export function isProjectActive(ctx: ProjectContext): Promise<boolean> {
 /** What the operator set up for this project. Undefined for a project that was made another way. */
 export async function readProjectSetup(ctx: ProjectContext): Promise<sql.StoredSetup | undefined> {
   return repository(ctx).run(async (tx) => (await tx.query(sql.readSetup))[0]);
+}
+
+/**
+ * Where the agents of the project's new tickets work. The owner's last confirmed choice holds over the file, whose
+ * place setup stored. Undefined for a project without setup.
+ */
+export async function readRunPlace(ctx: ProjectContext) {
+  return repository(ctx).run((tx) => runPlaceIn(tx));
 }
 
 export async function readActiveRelease(ctx: ProjectContext) {

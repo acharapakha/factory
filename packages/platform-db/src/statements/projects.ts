@@ -233,6 +233,19 @@ export const finishStep = declare<[string | null, string | null, string | null],
   () => true,
 );
 
+/** The owner's last confirmed choice of where agents work, and how many choices there were. */
+export const placeChoice = declare<[], { place: "sandbox" | "machine"; choices: number }>(
+  "private",
+  `select operation,new_revision from public.project_changes
+   where operation in ('run_on_machine','run_in_sandbox') order by new_revision desc limit 1`,
+  ({ operation, new_revision: choices }) => {
+    const place = operation === "run_on_machine" ? "machine" : operation === "run_in_sandbox" ? "sandbox" : undefined;
+    const count = Number(choices);
+    if (!place || !Number.isSafeInteger(count) || count < 1) throw new Error("Invalid place choice");
+    return { place, choices: count };
+  },
+);
+
 export const insertChange = declare<
   [string, string, string, string, string, number, number, string | null, string | null, string, string],
   boolean

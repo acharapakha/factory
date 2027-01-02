@@ -21,7 +21,7 @@ import { installedPool } from "../statements/capacity.ts";
 import * as sql from "../statements/intakes.ts";
 import { item, pendingShipment } from "../statements/items.ts";
 import { projectActive } from "../statements/project-active.ts";
-import { readSetup } from "../statements/projects.ts";
+import { placeChoice, readSetup } from "../statements/projects.ts";
 import type { QuotaAccount } from "../statements/quota.ts";
 import { release as storedRelease } from "../statements/releases.ts";
 import { itemLabels } from "../statements/run-evidence.ts";
@@ -175,6 +175,15 @@ async function agentPlaces(tx: Tx, active: Active, maxOpen: number) {
   return Math.max(0, limit - occupied);
 }
 
+/** Where new tickets work: the owner's last confirmed choice, else what the file said at setup. */
+export async function runPlaceIn(tx: Tx) {
+  const [setup] = await tx.query(readSetup);
+  if (!setup) return undefined;
+  const file = setup.setup.run === "machine" ? "machine" : "sandbox";
+  const chosen = (await tx.query(placeChoice))[0];
+  return { place: chosen?.place ?? file, file, choices: chosen?.choices ?? 0, chosen: !!chosen } as const;
+}
+
 /**
  * May this project open another ticket now? Start, the automatic starter, status and a return ask here.
  * A machine project takes another only when no ticket is open, also none in delivery or verification. That is a
@@ -182,7 +191,7 @@ async function agentPlaces(tx: Tx, active: Active, maxOpen: number) {
  * nothing. The repair of a failed main branch is the exception: it opens beside the ticket, as it exceeds any limit.
  */
 async function ticketRoom(tx: Tx, active: Active) {
-  const machine = (await tx.query(readSetup))[0]?.setup.run === "machine";
+  const machine = (await runPlaceIn(tx))?.place === "machine";
   const maxOpen = machine ? 1 : (await policy(tx)).maxOpen;
   const { working, count } = await takenPlaces(tx, active);
   // Delivery and verification free a place, but not the machine's one.
