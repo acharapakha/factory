@@ -199,11 +199,12 @@ export function roundText(text: string, before: readonly string[], deliveries: r
                 const key = hash(JSON.stringify([name === "earlierCommitMessages" ? "commitMessages" : name, entry]));
                 const occurrence = (counts.get(key) ?? 0) + 1;
                 counts.set(key, occurrence);
-                return remember(occurrence === 1 ? key : hash(JSON.stringify([key, occurrence])));
+                const fresh = remember(occurrence === 1 ? key : hash(JSON.stringify([key, occurrence])));
+                return name === "commitMessages" || fresh;
               });
               return [name, added] as const;
             });
-            return updated.some(([, list]) => list.length)
+            return updated.some(([name, list]) => name === "commitMessages" || list.length)
               ? [`${frame}\n${JSON.stringify(Object.fromEntries(updated))}`]
               : [];
           }

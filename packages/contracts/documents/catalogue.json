@@ -2453,7 +2453,7 @@
       "family": "session",
       "name": "LaunchContent",
       "major": 1,
-      "digest": "sha256:09e7119164bb9c9d80ce50e29b15593bfb50144b7312da3eaa68eb9095f2e152"
+      "digest": "sha256:084d38ab72cc53d2de9261bd7c93891c1873dc5f460b35d8faa4a44e0052daaf"
     },
     "urn:factory:session:MailboxWakeup:1": {
       "family": "session",

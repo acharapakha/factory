@@ -331,46 +331,52 @@ describe("host review", () => {
     },
   );
 
-  it("separates earlier commit messages from new ones on a correction review", async () => {
-    const f = reviewing(JSON.stringify(approve));
-    const target = "4".repeat(40);
-    f.launch.review = { ...review, fullBaseRevision: target };
-    const earlierMessage = "Initial draft\n\nReviewers: please inspect draft.ts.";
-    const newerMessage = "Handle empty draft\n\nPreserve an empty draft so saving twice keeps the previous text.";
-    const output = f.options.output;
-    f.options.output = (receipt) => {
-      const sink = output(receipt);
-      return {
-        ...sink,
-        runGit(request, done) {
-          if (request.args.includes("--format=%B")) {
-            expect(request.args).toContain(`${target}..${head}`);
-            const text = request.args.includes(`^${review.baseRevision}`)
-              ? `${newerMessage}\0`
-              : `${earlierMessage}\0${newerMessage}\0`;
-            return done(null, Buffer.from(text), Buffer.alloc(0));
-          }
-          return sink.runGit?.(request, done);
-        },
+  it.each(["incremental", "withheld-fallback"] as const)(
+    "separates earlier commit messages from new ones on a %s correction review",
+    async (mode) => {
+      const f = reviewing(JSON.stringify(approve));
+      const target = "4".repeat(40);
+      f.launch.review =
+        mode === "incremental"
+          ? { ...review, fullBaseRevision: target }
+          : { ...review, baseRevision: target, earlierRevision: review.baseRevision };
+      const earlierMessage = "Initial draft\n\nReviewers: please inspect draft.ts.";
+      const newerMessage = "Handle empty draft\n\nPreserve an empty draft so saving twice keeps the previous text.";
+      const output = f.options.output;
+      f.options.output = (receipt) => {
+        const sink = output(receipt);
+        return {
+          ...sink,
+          runGit(request, done) {
+            if (request.args.includes("--format=%B")) {
+              expect(request.args).toContain(`${target}..${head}`);
+              const text = request.args.includes(`^${review.baseRevision}`)
+                ? `${newerMessage}\0`
+                : `${earlierMessage}\0${newerMessage}\0`;
+              return done(null, Buffer.from(text), Buffer.alloc(0));
+            }
+            return sink.runGit?.(request, done);
+          },
+        };
       };
-    };
-    const workspace = { repository: "repo", baseRevision: head };
-    const initialRules = reviewRules({ description: "Reviewer" }, { workspace, review });
-    expect(initialRules).toContain('"commit_message" (with "paths": [])');
-    expect(initialRules).not.toContain("earlierCommitMessages");
-    const correctionRules = reviewRules({ description: "Reviewer" }, { workspace, review: f.launch.review });
-    expect(correctionRules).toContain("earlierCommitMessages");
-    expect(correctionRules).toContain("once commitMessages has no instructions_in_data");
+      const workspace = { repository: "repo", baseRevision: head };
+      const initialRules = reviewRules({ description: "Reviewer" }, { workspace, review });
+      expect(initialRules).toContain('"commit_message" (with "paths": [])');
+      expect(initialRules).not.toContain("earlierCommitMessages");
+      const correctionRules = reviewRules({ description: "Reviewer" }, { workspace, review: f.launch.review });
+      expect(correctionRules).toContain("earlierCommitMessages");
+      expect(correctionRules).toContain("do not object to instructions_in_data in earlierCommitMessages");
 
-    const agent = await f.open();
-    await agent.ready();
-    expect((await agent.run(execution)).variant).toBe("completed");
-    const objective = f.inputs[0]?.objective.text ?? "";
-    expect(objective).toContain(
-      JSON.stringify({ earlierCommitMessages: [earlierMessage], commitMessages: [newerMessage] }),
-    );
-    await agent.end();
-  });
+      const agent = await f.open();
+      await agent.ready();
+      expect((await agent.run(execution)).variant).toBe("completed");
+      const objective = f.inputs[0]?.objective.text ?? "";
+      expect(objective).toContain(
+        JSON.stringify({ earlierCommitMessages: [earlierMessage], commitMessages: [newerMessage] }),
+      );
+      await agent.end();
+    },
+  );
 
   it("reviews a plan at its original revision and seals an answer bound to the report", async () => {
     const diffDigest = hash("plan report");

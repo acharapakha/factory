@@ -99,6 +99,10 @@ properties:
     required: [baseRevision, diffDigest, journalId]
     properties:
       baseRevision: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+      earlierRevision:
+        description: Commit from an earlier pass whose ancestor commit messages predate this correction.
+        type: string
+        pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
       fullBaseRevision:
         description: Original base for generated file attributes and recreating a conflicted tree.
         type: string

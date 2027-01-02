@@ -84,6 +84,10 @@ export interface LaunchContent {
   review?: {
     baseRevision: string;
     /**
+     * Commit from an earlier pass whose ancestor commit messages predate this correction.
+     */
+    earlierRevision?: string;
+    /**
      * Original base for generated file attributes and recreating a conflicted tree.
      */
     fullBaseRevision?: string;

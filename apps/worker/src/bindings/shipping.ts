@@ -405,8 +405,11 @@ export function shipping(
     const prior = rows[0];
     if (!prior || (second && prior.headRevision !== headRevision)) return {};
     const base = prior.headRevision;
+    const joins = await joinsOf(read, itemId);
+    const earlierCommit = !change.joinedMirror ? (joins.find((j) => j.headRevision === base)?.from ?? base) : base;
+    const earlierRevision = !second && earlierCommit !== headRevision ? earlierCommit : undefined;
     const previous = base === headRevision ? summary : await read.changeSummary(itemId, base);
-    if (previous?.repository !== repoId || previous.headRevision !== base) return {};
+    if (previous?.repository !== repoId || previous.headRevision !== base) return { earlierRevision };
 
     const objected = rows.some(({ answer }) => answer?.answer === "ask_owner");
     const quoted =
@@ -432,10 +435,10 @@ export function shipping(
           answer.diffDigest !== previous.diffDigest,
       )
     )
-      return { quoted };
+      return { quoted, earlierRevision };
     // A replacement may have selected its runtime without reaching assembly.
     const selected = await read.selectedRun(itemId, prior.traversalId);
-    if (!rows.some((row) => row.runId === selected)) return { quoted };
+    if (!rows.some((row) => row.runId === selected)) return { quoted, earlierRevision };
     const pair = rows.length === 2 || !!prior.other;
     const comparison = { baseRevision: base, fullBaseRevision: baseRevision };
     if (second) return { quoted, comparison };
@@ -455,7 +458,6 @@ export function shipping(
     const identical = !objected && previous.diffDigest === summary.diffDigest;
     // The host hashes the complete binary patch with full blob IDs and modes. This proves identity only on the same base.
     if (identical && sameBase) return { quoted, planOfReview: { ...input, kind: "mechanical" as const } };
-    const joins = await joinsOf(read, itemId);
     const proved = !sameBase && joins.find((j) => j.proof?.approved === base && j.proof.target === baseRevision);
     const start = proved ? proved.headRevision : base;
     const moved = !sameBase && !proved;
@@ -464,7 +466,7 @@ export function shipping(
       priorJoin?.mirror ?? (start !== headRevision ? await read.changeJournal(itemId, start) : undefined);
     if (!previousMirror && start !== headRevision) {
       joining.report("No sealed copy of the previous review. Reviewing the full change.");
-      return { quoted, pair };
+      return { quoted, pair, earlierRevision };
     }
     const before = previous.files;
     async function decide(): Promise<Plan> {
@@ -1126,7 +1128,11 @@ export function shipping(
       const writers = await writersOf(change, read);
       if (!writers) return undefined;
       const second = traversalId.startsWith(SECOND_LOOK);
-      const { quoted, comparison, planOfReview, pair } = await previousReview(change, traversalId, read);
+      const { quoted, comparison, planOfReview, pair, earlierRevision } = await previousReview(
+        change,
+        traversalId,
+        read,
+      );
       const correction = quoted && planOfReview?.kind === "item";
       return {
         writers,
@@ -1139,6 +1145,7 @@ export function shipping(
         review: {
           baseRevision,
           ...comparison,
+          ...(!comparison && earlierRevision && { earlierRevision }),
           diffDigest: summary.diffDigest,
           journalId,
           ...(joinedMirror && { joinedMirror }),

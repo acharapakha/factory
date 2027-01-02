@@ -449,7 +449,8 @@ export async function prepare(
       const messages = await git.messages(target, revision).catch(() => undefined);
       if (!messages?.length) brief = `The pull request brief was unavailable from the ${location}.`;
       else {
-        const reviewed = review.mergeHead ?? (review.fullBaseRevision ? review.baseRevision : undefined);
+        const reviewed =
+          review.earlierRevision ?? review.mergeHead ?? (review.fullBaseRevision ? review.baseRevision : undefined);
         const newer =
           reviewed && objectId(reviewed, target.length) && reviewed !== target && reviewed !== revision
             ? await git.messages(target, revision, reviewed).catch(() => undefined)

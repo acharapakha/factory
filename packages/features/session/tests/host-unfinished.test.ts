@@ -240,10 +240,12 @@ describe("completed round conversations", () => {
           ? undefined
           : sequence <= 3
             ? `${commitFrame}\n${JSON.stringify({ commitMessages: ["First message"] })}`
-            : `${commitFrame}\n${JSON.stringify({
-                earlierCommitMessages: ["First message"],
-                commitMessages: [sequence === 5 ? "Second message" : "First message"],
-              })}`;
+            : sequence === 5
+              ? `${commitFrame}\n${JSON.stringify({
+                  earlierCommitMessages: ["First message"],
+                  commitMessages: ["Second message"],
+                })}`
+              : `${commitFrame}\n${JSON.stringify({ commitMessages: ["First message"] })}`;
       const brief = {
         objective: [
           "Original ticket",
@@ -349,9 +351,7 @@ describe("completed round conversations", () => {
     expect(correctness.inputs[0]?.objective.text).toContain(
       JSON.stringify({ earlierCommitMessages: [], commitMessages: ["Second message"] }),
     );
-    expect(design.inputs[0]?.objective.text).toContain(
-      JSON.stringify({ earlierCommitMessages: [], commitMessages: ["First message"] }),
-    );
+    expect(design.inputs[0]?.objective.text).toContain(JSON.stringify({ commitMessages: ["First message"] }));
     const changed = await round(8, "writer", { changed: true, uncommitted: true });
     expect(changed.inputs[0]?.objective.text).toContain("Original ticket");
     expect(changed.advice.some((line) => line?.includes("permissions changed"))).toBe(true);
