@@ -315,7 +315,21 @@ export type ProjectChange = {
       readonly prior: readonly string[];
       readonly effective: readonly string[];
     }
+  | {
+      readonly operation: "run_place";
+      /** Where the agents of new tickets work: in the sandbox, or directly on this computer. */
+      readonly place: RunPlace;
+      readonly current: RunPlace;
+      /** The owner's earlier choices of a place. This one is the next. */
+      readonly choices: number;
+      /** What the owner is shown: the folders that commands on this computer may read, and the project's commands. */
+      readonly readable: readonly string[];
+      readonly commands: readonly string[];
+    }
 );
+
+export type RunPlace = "sandbox" | "machine";
+const isPlace = (value: unknown): value is RunPlace => value === "sandbox" || value === "machine";
 
 /** Hash this value in the feature. Only the project layer's entries belong in the patch. */
 export function projectChangeSubject(input: ProjectChange) {
@@ -368,6 +382,13 @@ export function projectChangeSubject(input: ProjectChange) {
     layerRevisionRefs,
   } as const;
   if (input.operation === "archive") return { ...subject, operation: "archive", lifecycle: "archived" } as const;
+  if (input.operation === "run_place") {
+    const { place, current, choices, readable, commands } = input;
+    if (!isPlace(place) || !isPlace(current) || place === current || !isWithin(choices, 0, Number.MAX_SAFE_INTEGER))
+      return undefined;
+    if (!strings(readable) || !strings(commands)) return undefined;
+    return { ...subject, operation: "run_place", place, current, choices, readable, commands } as const;
+  }
   if (input.operation === "allow_questions") {
     const { prior, removals } = input;
     const removable = (entry: string) => entry === QUESTION_DENY || entry.startsWith("skill:");
