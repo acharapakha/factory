@@ -43,6 +43,7 @@ The database counts the held slots of a capacity pool under a lock and remembers
   Of all that can write, the one with the most quota left for the time until its reset does the writing.
   The window with the least for that time decides, and an unknown reset counts as a week away.
   One with less than half of an even share until a known reset is saved: it comes after one that has told nothing.
+  A plan billed by usage is measured on the same 0–100% scale by what is left of its spending limit, or 100% when it has no limit, paced over a week for writing without a saved threshold.
   Other roles than writer and reviewer take the one of the first two of the draw with more quota left.
   When comparing quota, an unknown remaining quota ranks last and equal quota keeps the drawn order.
   The choice of a writer stores one line for the status before the run waits for a slot.
@@ -57,7 +58,11 @@ The database counts the held slots of a capacity pool under a lock and remembers
   Exact and role requests enforce explicit separation and the independent review requirement for two-stage writing, plan reviews, and delegated work.
   Delegated work and changes written in two stages can share its writers' provider when it is the sole enabled provider in the pinned release and the role and binding permit it.
   An unknown writer precludes review.
-- A blocked binding returns the first time a candidate can try again. Admission checks the release and quota again. After a refusal, an outage or a used-up window, the account can hold only one trial across its pools until a success or a newer reading. An old or missing reading alone limits nothing.
+- A blocked binding returns the first time a candidate can try again.
+  Admission checks the release and quota again.
+  A reached spending limit on a usage-billed plan retries after the short initial delay so a raised or reset cap is noticed promptly, while status still shows the reported reset date.
+  After a refusal, an outage or a used-up window, the account can hold only one trial across its pools until a success or a newer reading.
+  An old or missing reading alone limits nothing.
 
 ## Limits
 

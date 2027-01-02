@@ -449,8 +449,9 @@ describe("session", () => {
     for (const result of [
       { subtype: "error_max_turns" },
       { api_error_status: 400, api_error_type: "rate_limit_error" },
+      { api_error_status: 400, api_error_type: "billing_error" },
     ])
-      it(`a rejection preserves the unrelated failure ${result.subtype ?? result.api_error_status}`, async () => {
+      it(`a rejection preserves the unrelated failure ${result.subtype ?? `${result.api_error_type}_${result.api_error_status}`}`, async () => {
         const events = await play(
           quotaTurn(
             [rateLimit({ status: "rejected", rateLimitType: "five_hour" })],
@@ -463,6 +464,39 @@ describe("session", () => {
         );
         expect(events.at(-1)).toStrictEqual({ type: "error", errorClass: "transient", detail: "turn_failed" });
       });
+
+    it("treats mid-turn spending limit refusals as quota limits", async () => {
+      const overageEvent = await play(
+        quotaTurn(
+          [
+            rateLimit({
+              status: "rejected",
+              overageStatus: "rejected",
+              overageDisabledReason: "org_level_disabled",
+              overageResetsAt: "2100-01-03T00:00:00Z",
+            }),
+          ],
+          { is_error: true, api_error_status: 429 },
+          1,
+        ),
+      );
+      expect(overageEvent.at(-1)).toStrictEqual({
+        type: "turn.limit",
+        kind: "quota",
+        resetsAt: null,
+        detail: "provider_limit",
+      });
+
+      const billingRefusal = await play(
+        quotaTurn([], { is_error: true, api_error_status: 402, api_error_type: "billing_error" }, 1),
+      );
+      expect(billingRefusal.at(-1)).toStrictEqual({
+        type: "turn.limit",
+        kind: "quota",
+        resetsAt: null,
+        detail: "provider_limit",
+      });
+    });
 
     it("a past reset is absent from both the window and the terminal limit", async () => {
       const events = await play(

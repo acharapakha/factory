@@ -182,4 +182,35 @@ describe("activities", () => {
     expect((await stored())?.limit?.retryAt).toBe(at(185));
     if ((await state(125)).availability !== "limited") expect.unreachable();
   });
+
+  it("a usage-billed poll supersedes older overage readings and releases a wait when a spending limit is removed", async () => {
+    const { observe, record, stored, turn } = await setup();
+    await observe({
+      ...poll(10),
+      origin: "stream",
+      windows: [{ kind: "overage", unit: "percent", remaining: 0, limitReached: true, resetsAt: at(3600) }],
+    });
+    await record({ ...turn(1, 10, "limit"), resetsAt: at(3600) });
+    // An older usage poll cannot erase or dilute the newer stream rejection.
+    expect(
+      await observe({
+        ...poll(5),
+        origin: "cli_command",
+        windows: [{ kind: "usage", unit: "unknown", limitReached: false }],
+      }),
+    ).toStrictEqual({ variant: "superseded", currentRevision: 2 });
+    expect((await stored())?.readings.map((r) => r.window.kind)).toStrictEqual(["overage"]);
+    expect((await stored())?.limit?.retryAt).toBe(at(3600));
+    // Removing the spending limit two minutes later supersedes the old overage reading and opens an early trial.
+    await observe({
+      ...poll(135),
+      origin: "cli_command",
+      windows: [{ kind: "usage", unit: "unknown", limitReached: false }],
+    });
+    expect((await stored())?.readings.map((r) => r.window)).toStrictEqual([
+      { kind: "usage", unit: "unknown", limitReached: false },
+    ]);
+    expect((await stored())?.limit?.retryAt).toBe(at(135));
+    expect((await stored())?.limit?.earlyTrial).toBe(true);
+  });
 });

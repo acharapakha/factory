@@ -77,11 +77,21 @@ async function observe(
       const prior = readings.get(window.kind);
       if (prior?.evidenceRef === evidenceRef) continue;
       duplicate = false;
-      if (prior && prior.observedAt >= observedAt) continue;
+      const supersededByPlan =
+        window.kind === "usage"
+          ? [...readings.values()].some((r) => r.observedAt >= observedAt)
+          : window.kind !== "overage" && (readings.get("usage")?.observedAt ?? "") >= observedAt;
+      if (supersededByPlan || (prior && prior.observedAt >= observedAt)) continue;
       readings.set(window.kind, { window, observedAt, evidenceRef, measurementQuality });
       changed = true;
     }
     if (!changed) return { variant: duplicate ? "duplicate" : "superseded", currentRevision };
+    const hasUsage = input.windows.some((w) => w.kind === "usage");
+    const hasTimeWindow = input.windows.some((w) => w.kind !== "usage" && w.kind !== "overage");
+    for (const [kind, existing] of readings) {
+      if (existing.observedAt >= observedAt) continue;
+      if ((hasUsage && kind !== "usage") || (hasTimeWindow && kind === "usage")) readings.delete(kind);
+    }
     account.readings = [...readings.values()];
     const { limit } = account;
     if (

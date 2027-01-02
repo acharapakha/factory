@@ -329,7 +329,15 @@ export interface PoolModel {
 /** How much of the login's plan is left. `unavailable`: the program gave no answer, for example because nobody is signed in. */
 export type PlanReading =
   | { readonly variant: "unavailable" }
-  | { readonly variant: "observed"; readonly windows: readonly { readonly limitReached: boolean }[] };
+  | {
+      readonly variant: "observed";
+      readonly windows: readonly {
+        readonly kind?: string;
+        readonly remaining?: number;
+        readonly unit?: "percent" | "tokens" | "requests" | "unknown";
+        readonly limitReached: boolean;
+      }[];
+    };
 
 /** USD per million tokens. */
 type TokenRates = readonly [

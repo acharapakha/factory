@@ -59,7 +59,9 @@ export function quotaActivities(io: Calls, projectId: ProjectId, interrupted: ()
     const state = await io.quotaState(account);
     requireValid(sameAccount(account, state));
     // A turn can report a window without its share or its reset. The provider may tell both when it is asked.
-    const partial = state.windows.some((w) => !w.limitReached && (w.remaining === undefined || !w.resetsAt));
+    const partial = state.windows.some(
+      (w) => !w.limitReached && w.kind !== "usage" && (w.remaining === undefined || !w.resetsAt),
+    );
     if (state.freshness !== "fresh" || (partial && patched("ask-partial-quota")))
       await schedule(() => poll(hostId, account));
   }

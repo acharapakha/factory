@@ -145,4 +145,92 @@ describe("activities", () => {
       }),
     ).rejects.toMatchObject(invalid);
   });
+
+  it("reports usage-billed subscriptions as available with or without a spending limit and limited when exhausted", async () => {
+    const at = async (window: QuotaAccount["readings"][number]["window"]) =>
+      createQuotaStateActivity(
+        async () => ({
+          ...query,
+          revision: 1,
+          limit: null,
+          outage: null,
+          unavailableAt: null,
+          readings: [{ observedAt: AT, window, evidenceRef: "usage-poll", measurementQuality: "reported" }],
+        }),
+        () => "2026-12-22T12:01:00.000Z",
+      ).run(query);
+
+    const unlimited = await at({ kind: "usage", unit: "unknown", limitReached: false });
+    expect(unlimited.availability).toBe("available");
+    expect(unlimited.freshness).toBe("fresh");
+    expect(unlimited.windows).toStrictEqual([{ kind: "usage", unit: "unknown", limitReached: false }]);
+    expect(validateContract("urn:factory:usage:QuotaState:1", unlimited).ok).toBeTruthy();
+
+    const limited = await at({
+      kind: "usage",
+      unit: "percent",
+      remaining: 45.72,
+      limitReached: false,
+      resetsAt: "2027-01-01T00:00:00.000Z",
+    });
+    expect(limited.availability).toBe("available");
+    expect(limited.freshness).toBe("fresh");
+    expect(validateContract("urn:factory:usage:QuotaState:1", limited).ok).toBeTruthy();
+
+    const exhausted = await createQuotaStateActivity(
+      async () => ({
+        ...query,
+        revision: 1,
+        limit: null,
+        outage: null,
+        unavailableAt: null,
+        readings: [
+          {
+            observedAt: AT,
+            window: {
+              kind: "usage",
+              unit: "percent",
+              remaining: 0,
+              limitReached: true,
+              resetsAt: "2027-01-16T12:00:00.000Z",
+            },
+            evidenceRef: "usage-poll",
+            measurementQuality: "reported",
+          },
+        ],
+      }),
+      () => "2026-12-22T12:00:10.000Z",
+    ).run(query);
+    expect(exhausted.availability).toBe("limited");
+    expect(exhausted.windows[0]?.resetsAt).toBe("2027-01-16T12:00:00.000Z");
+    expect(validateContract("urn:factory:usage:QuotaState:1", exhausted).ok).toBeTruthy();
+
+    // After 30 seconds, an exhausted usage reading becomes stale so the next short retry polls anew for a raised cap.
+    const dueForRepoll = await createQuotaStateActivity(
+      async () => ({
+        ...query,
+        revision: 1,
+        limit: null,
+        outage: null,
+        unavailableAt: null,
+        readings: [
+          {
+            observedAt: AT,
+            window: {
+              kind: "usage",
+              unit: "percent",
+              remaining: 0,
+              limitReached: true,
+              resetsAt: "2026-12-25T12:00:00.000Z",
+            },
+            evidenceRef: "usage-poll",
+            measurementQuality: "reported",
+          },
+        ],
+      }),
+      () => "2026-12-22T12:00:30.000Z",
+    ).run(query);
+    expect(dueForRepoll.freshness).toBe("stale");
+    expect(dueForRepoll.availability).toBe("unknown");
+  });
 });

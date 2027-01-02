@@ -101,12 +101,29 @@ export const questionArguments = (
 ];
 
 /** A question that the program answers itself, without a model turn. `--disable-slash-commands` would turn it off. */
-export const commandArguments = (command: "/usage" | `/model ${string}`): readonly string[] => [
+export const commandArguments = (command: `/model ${string}`): readonly string[] => [
   ...["--print", command],
   ...["--output-format", "json"],
   ...["--tools", ""],
   "--strict-mcp-config",
   ...["--setting-sources", ""],
+  "--no-chrome",
+  "--no-session-persistence",
+];
+
+/** Asks the program for its structured plan and usage limits without opening a model turn. */
+export const USAGE_REQUEST =
+  '{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}\n';
+
+export const usageArguments = (): readonly string[] => [
+  "--print",
+  ...["--input-format", "stream-json"],
+  ...["--output-format", "stream-json"],
+  "--verbose",
+  ...["--tools", ""],
+  "--strict-mcp-config",
+  ...["--setting-sources", ""],
+  "--disable-slash-commands",
   "--no-chrome",
   "--no-session-persistence",
 ];

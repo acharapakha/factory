@@ -70,7 +70,17 @@ export const providerEntry = (provider: ProviderConnector<unknown>): Connector =
         return { state: "unclear", detail: "its login offers no model that the factory can use within the plan" };
       const plan = await provider.quota(program, signal);
       if (plan.variant === "unavailable") return { state: "ready", detail: "how much of its plan is left is unknown" };
-      return { state: plan.windows.some(({ limitReached }) => limitReached) ? "used_up" : "ready" };
+      const usage = plan.windows.length === 1 && plan.windows[0]?.kind === "usage" ? plan.windows[0] : undefined;
+      if (plan.windows.some(({ limitReached }) => limitReached))
+        return usage ? { state: "used_up", detail: "spending limit reached" } : { state: "used_up" };
+      if (usage) {
+        const detail =
+          usage.unit === "percent" && usage.remaining !== undefined
+            ? `billed by usage, ${usage.remaining}% of spending limit left`
+            : "billed by usage, no spending limit";
+        return { state: "ready", detail };
+      }
+      return { state: "ready" };
     } catch (error) {
       // Never the text of another error: it could quote the program's answer.
       const reason = error instanceof RuntimeFault ? error.reason : "no_answer";

@@ -59,6 +59,7 @@ export type Frame =
       /** The status of the provider's answer when that is what failed. */
       readonly status: number | undefined;
       readonly rateLimited: boolean;
+      readonly billingLimited: boolean;
       readonly loggedOut: boolean;
       readonly usage: Usage;
     }
@@ -216,6 +217,9 @@ function result(fields: Fields): Frame {
     terminalReason: typeof fields.terminal_reason === "string" ? fields.terminal_reason : undefined,
     status: count(fields, "api_error_status"),
     rateLimited: fields.api_error_type === "rate_limit_error",
+    billingLimited:
+      fields.api_error_type === "billing_error" &&
+      (fields.api_error_status === undefined || fields.api_error_status === 402 || fields.api_error_status === 429),
     loggedOut: fields.api_error === "no_credential",
     usage: counts(usage),
   };
@@ -250,7 +254,7 @@ const MAX_INSTANT_MS = 253_402_300_799_999;
 const RFC_3339 = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
 
 /** Converts Unix seconds, 13-digit Unix milliseconds or an RFC 3339 timestamp with an explicit offset to the canonical UTC wire instant. */
-function parseReset(value: unknown): string | undefined {
+export function parseReset(value: unknown): string | undefined {
   if (typeof value === "number") {
     if (!Number.isFinite(value) || value <= 0) return undefined;
     const ms = Math.round(value >= 1e12 ? value : value * 1_000);
@@ -288,6 +292,9 @@ function rateLimit(fields: Fields): Frame {
   if ((name !== undefined && window === undefined) || (snakeWindow !== undefined && snakeWindow !== window))
     return ignored;
 
+  const overageRejected =
+    (info.overageStatus ?? info.overage_status) === "rejected" ||
+    typeof (info.overageDisabledReason ?? info.overage_disabled_reason) === "string";
   const camelReset = info.resetsAt ?? undefined;
   const snakeReset = info.resets_at ?? undefined;
   const parsed = parseReset(camelReset ?? snakeReset);
@@ -325,7 +332,7 @@ function rateLimit(fields: Fields): Frame {
     window,
     reset,
     remaining,
-    creditsRequired: errorCode === "credits_required",
+    creditsRequired: errorCode === "credits_required" || overageRejected,
   };
 }
 /** Whether a line names its session. Another session's was refused before. */

@@ -18,14 +18,23 @@ interface Facts {
   /** The providers whose quota is used up for an hour. */
   empty?: string[];
   /** The percentage left at a provider, with the hours until its reset where it told one. */
-  left?: Record<string, number | [percent: number, hours: number]>;
+  left?: Record<
+    string,
+    | number
+    | readonly [percent: number, hours: number]
+    | readonly [shortPercent: number, shortHours: number, longPercent: number, longHours: number]
+  >;
+  /** Usage-billed allowance at a provider: unlimited, exhausted, or remaining percentage with optional reset hours. */
+  usage?: Record<string, "unlimited" | "exhausted" | number | readonly [percent: number, hours: number]>;
+  /** Explicit window readings per provider (for example time windows alongside a streamed overage window). */
+  windows?: Record<string, readonly { kind: string; remaining: number; hours?: number }[]>;
   /** Takes the line for the status. */
   told?: string[];
   /** The provider that the binding lets write. */
   pinned?: string;
-  role?: "lead" | "validator";
+  role?: "lead" | "validator" | "researcher";
   /** The providers of the configured profiles. */
-  among?: string[];
+  among?: readonly string[];
   /** The provider that is switched off. */
   off?: string;
   reviewAmong?: string[];
@@ -72,7 +81,7 @@ const workerStatus = {
 };
 const at = (seconds: number) => new Date(Date.now() + 1000 * seconds).toISOString();
 const roles = Object.fromEntries(
-  ["lead", "validator"].map((id) => {
+  ["lead", "validator", "researcher"].map((id) => {
     const role: unknown = parse(
       readFileSync(new URL(`../../../packs/pack-core/roles/${id}.yaml`, import.meta.url), "utf8"),
     );
@@ -88,6 +97,8 @@ async function choose(...cases: Facts[]) {
         wrote,
         empty = [],
         left = {},
+        usage = {},
+        windows = {},
         told,
         pinned,
         role = "lead",
@@ -101,8 +112,20 @@ async function choose(...cases: Facts[]) {
         lastReview,
         traversalId = "traversal",
         accounts = {},
-        extraProfiles = {},
+        extraProfiles: givenExtraProfiles = {},
       }) => {
+        const extraProfiles =
+          role === "researcher"
+            ? {
+                ...Object.fromEntries(
+                  among.map((provider) => [
+                    `${provider}-research`,
+                    { provider, model: "model", effort: "high", modelClass: "research" },
+                  ]),
+                ),
+                ...givenExtraProfiles,
+              }
+            : givenExtraProfiles;
         const definition = roles[role];
         if (!definition || !validateItemId(itemId)) throw new Error(itemId);
         const [basePin] = manifest.profiles;
@@ -143,11 +166,14 @@ async function choose(...cases: Facts[]) {
             values: {
               "user.model_profiles.{id}": { ...profiles, ...extraProfiles },
               "project.bindings.{role}": {
-                lead: { chain: pinned ? [pinned] : among },
+                lead: { chain: pinned ? [pinned] : [...among] },
                 validator: {
-                  chain: [...reviewAmong.map((id) => `${id}-review`), ...Object.keys(extraProfiles)],
+                  chain: [...reviewAmong.map((id) => `${id}-review`), ...Object.keys(givenExtraProfiles)],
                   ...(distinct && { distinct_provider_from: "lead" }),
                 },
+                ...(role === "researcher" && {
+                  researcher: { chain: among.map((id) => `${id}-research`) },
+                }),
               },
               ...Object.fromEntries(
                 ["claude", "codex", "agy"].map((id) => [
@@ -177,7 +203,58 @@ async function choose(...cases: Facts[]) {
             quota: async (query) => {
               const provider = query.provider;
               const rest = left[provider];
-              if (!empty.includes(provider) && rest === undefined) return undefined;
+              const usageRest = usage[provider];
+              const customWindows = windows[provider];
+              if (
+                !empty.includes(provider) &&
+                rest === undefined &&
+                usageRest === undefined &&
+                customWindows === undefined
+              )
+                return undefined;
+              const usageReading = (): db.QuotaReading[] => {
+                if (usageRest === undefined) return [];
+                if (usageRest === "unlimited")
+                  return [
+                    {
+                      observedAt: at(-60),
+                      measurementQuality: "reported",
+                      evidenceRef: "usage",
+                      window: { kind: "usage", unit: "unknown", limitReached: false },
+                    },
+                  ];
+                if (usageRest === "exhausted")
+                  return [
+                    {
+                      observedAt: at(-5),
+                      measurementQuality: "reported",
+                      evidenceRef: "usage",
+                      window: {
+                        kind: "usage",
+                        unit: "percent",
+                        remaining: 0,
+                        limitReached: true,
+                        resetsAt: at(3600),
+                      },
+                    },
+                  ];
+                const remaining = typeof usageRest === "number" ? usageRest : usageRest[0];
+                const hours = typeof usageRest === "number" ? undefined : usageRest[1];
+                return [
+                  {
+                    observedAt: at(remaining === 0 ? -5 : -60),
+                    measurementQuality: "reported",
+                    evidenceRef: "usage",
+                    window: {
+                      kind: "usage",
+                      unit: "percent",
+                      remaining,
+                      limitReached: remaining === 0,
+                      ...(hours !== undefined && { resetsAt: at(3600 * hours) }),
+                    },
+                  },
+                ];
+              };
               return {
                 ...query,
                 revision: 1,
@@ -187,20 +264,49 @@ async function choose(...cases: Facts[]) {
                   ? { observedAt: at(-60), retryAt: at(3600), consecutiveFailures: 1 }
                   : null,
                 readings:
-                  rest === undefined
-                    ? []
-                    : (typeof rest === "number" ? [100, rest] : [100, rest[0]]).map((remaining, n) => ({
+                  customWindows !== undefined
+                    ? customWindows.map(({ kind, remaining, hours }) => ({
                         observedAt: at(-60),
                         measurementQuality: "reported" as const,
                         evidenceRef: "reading",
                         window: {
-                          kind: `w${n}`,
+                          kind,
                           unit: "percent" as const,
                           remaining,
-                          limitReached: false,
-                          ...(typeof rest !== "number" && n === 1 && { resetsAt: at(3600 * rest[1]) }),
+                          limitReached: remaining === 0,
+                          ...(hours !== undefined && { resetsAt: at(3600 * hours) }),
                         },
-                      })),
+                      }))
+                    : usageRest !== undefined
+                      ? usageReading()
+                      : rest === undefined
+                        ? []
+                        : (typeof rest === "number"
+                            ? ([
+                                [100, undefined],
+                                [rest, undefined],
+                              ] as const)
+                            : rest.length === 2
+                              ? ([
+                                  [100, undefined],
+                                  [rest[0], rest[1]],
+                                ] as const)
+                              : ([
+                                  [rest[0], rest[1]],
+                                  [rest[2], rest[3]],
+                                ] as const)
+                          ).map(([remaining, hours], n) => ({
+                            observedAt: at(-60),
+                            measurementQuality: "reported" as const,
+                            evidenceRef: "reading",
+                            window: {
+                              kind: `w${n}`,
+                              unit: "percent" as const,
+                              remaining,
+                              limitReached: false,
+                              ...(hours !== undefined && { resetsAt: at(3600 * hours) }),
+                            },
+                          })),
               };
             },
           },
@@ -520,5 +626,198 @@ describe("choose profile", () => {
         },
       ),
     ).toStrictEqual(["codex-review", "claude-review"]);
+  });
+
+  it("a sole usage-billed provider writes, reviews and researches, and status shows its usage state rather than unknown", async () => {
+    for (const [plan, pattern] of [
+      ["unlimited", /claude billed by usage, no spending limit\.$/],
+      [[45.72, 600], /claude 45\.72% of spending limit left, reset \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/],
+      [60, /claude 60% of spending limit left\.$/],
+    ] as const) {
+      const told: string[] = [];
+      const sole = { among: ["claude"], usage: { claude: plan } } as const;
+      expect(await choose({ ...sole, told })).toStrictEqual(["claude"]);
+      expect(await choose({ ...sole, role: "validator", wrote: "claude" })).toStrictEqual(["claude-review"]);
+      expect(await choose({ ...sole, role: "researcher" })).toStrictEqual(["claude-research"]);
+      expect(told[0]).toMatch(pattern);
+      expect(told[0]).not.toContain("unknown");
+    }
+  });
+
+  it("chooses side by side between time-windowed and usage-billed plans under one rule across roles", async () => {
+    const among = ["claude", "codex"];
+    const writers = async (facts: Facts) =>
+      new Set(await choose(...ITEMS.map((itemId) => ({ itemId, among, ...facts }))));
+
+    // Unlimited usage-billed (100% paced over a week) beats unknown quota in every role.
+    expect(await writers({ usage: { claude: "unlimited" } })).toStrictEqual(new Set(["claude"]));
+    expect(
+      new Set(
+        await choose(
+          ...ITEMS.map((itemId) => ({
+            itemId,
+            among: ["claude", "codex", "agy"],
+            role: "validator" as const,
+            wrote: "agy",
+            usage: { claude: "unlimited" as const },
+          })),
+        ),
+      ),
+    ).toStrictEqual(new Set(["claude-review"]));
+    expect(
+      new Set(
+        await choose(
+          ...ITEMS.map((itemId) => ({
+            itemId,
+            among,
+            role: "researcher" as const,
+            usage: { claude: "unlimited" as const },
+          })),
+        ),
+      ),
+    ).toStrictEqual(new Set(["claude-research"]));
+
+    // Included window quota resetting soon (100% over 5h and 80% over 3 days > 100% over 7 days) writes first; unlimited usage reviews.
+    expect(await writers({ usage: { claude: "unlimited" }, left: { codex: [100, 5, 80, 72] } })).toStrictEqual(
+      new Set(["codex"]),
+    );
+    expect(
+      await choose({
+        among,
+        role: "validator",
+        wrote: "codex",
+        usage: { claude: "unlimited" },
+        left: { codex: [100, 5, 80, 72] },
+      }),
+    ).toStrictEqual(["claude-review"]);
+
+    // Unlimited usage-billed writes ahead of slower or saved window quota, and the saved window still reviews.
+    expect(await writers({ usage: { claude: "unlimited" }, left: { codex: [100, 5, 60, 144] } })).toStrictEqual(
+      new Set(["claude"]),
+    );
+    const savedTold: string[] = [];
+    expect(
+      await writers({ usage: { claude: "unlimited" }, left: { codex: [100, 5, 28, 144] }, told: savedTold }),
+    ).toStrictEqual(new Set(["claude"]));
+    expect(savedTold[0]).toMatch(
+      /^claude, because codex is saved until its reset\. .*claude billed by usage, no spending limit/,
+    );
+    expect(
+      await choose({
+        among,
+        role: "validator",
+        wrote: "claude",
+        usage: { claude: "unlimited" },
+        left: { codex: [100, 5, 28, 144] },
+      }),
+    ).toStrictEqual(["codex-review"]);
+
+    // A monthly spending limit 25 days from reset (600h) paces by its remaining percentage without a false saved penalty.
+    expect(await writers({ usage: { claude: [45.72, 600] }, left: { codex: [100, 5, 35, 144] } })).toStrictEqual(
+      new Set(["claude"]),
+    );
+    expect(await writers({ usage: { claude: [45.72, 600] } })).toStrictEqual(new Set(["claude"]));
+    expect(await writers({ usage: { claude: [45.72, 600] }, left: { codex: [100, 5, 70, 144] } })).toStrictEqual(
+      new Set(["codex"]),
+    );
+    expect(await writers({ usage: { claude: [19.5, 600] }, left: { codex: 19.75 } })).toStrictEqual(new Set(["codex"]));
+    expect(await writers({ usage: { claude: [0.5, 600] }, left: { codex: 0.75 } })).toStrictEqual(new Set(["codex"]));
+    expect(
+      new Set(
+        await choose(
+          ...ITEMS.map((itemId) => ({
+            itemId,
+            among,
+            role: "researcher" as const,
+            usage: { claude: [45.72, 600] as [number, number] },
+            left: { codex: [100, 5, 35, 144] as [number, number, number, number] },
+          })),
+        ),
+      ),
+    ).toStrictEqual(new Set(["claude-research"]));
+
+    // Full 100% paced over a week and an unlimited usage plan (100% over a week) are level: the draw decides.
+    const levelTold: string[] = [];
+    const level = await writers({ usage: { claude: "unlimited" }, left: { codex: 100 }, told: levelTold });
+    expect(level).toStrictEqual(new Set(["claude", "codex"]));
+    expect(levelTold[0]).toMatch(/a draw decided between it and (claude|codex), which are level/);
+  });
+
+  it("treats a reached spending limit like used-up quota by failing over or waiting", async () => {
+    const told: string[] = [];
+    expect(
+      await choose({
+        among: ["claude", "codex"],
+        usage: { claude: "exhausted" },
+        left: { codex: 50 },
+        told,
+      }),
+    ).toStrictEqual(["codex"]);
+    expect(told[0]).toMatch(/claude not usable until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+
+    expect(
+      await choose({
+        among: ["claude", "codex"],
+        role: "validator",
+        wrote: "agy",
+        usage: { claude: "exhausted" },
+        left: { codex: 50 },
+      }),
+    ).toStrictEqual(["codex-review"]);
+
+    expect(await choose({ among: ["claude"], usage: { claude: "exhausted" } })).toStrictEqual(["binding_exhausted 0"]);
+    expect(
+      await choose({ among: ["claude", "codex"], role: "validator", wrote: "codex", usage: { claude: "exhausted" } }),
+    ).toStrictEqual(["binding_exhausted 0"]);
+
+    // A reached monthly spending limit 25 days out shows the reported reset date in status while waiting with short retries.
+    const monthlyTold: string[] = [];
+    const expectedDay = at(3600 * 600).slice(0, 10);
+    expect(
+      await choose({
+        among: ["claude", "codex"],
+        usage: { claude: [0, 600] },
+        left: { codex: 50 },
+        told: monthlyTold,
+      }),
+    ).toStrictEqual(["codex"]);
+    expect(monthlyTold[0]).toContain(`claude not usable until ${expectedDay}`);
+    expect(await choose({ among: ["claude"], usage: { claude: [0, 600] } })).toStrictEqual(["binding_exhausted 0"]);
+  });
+
+  it("time-windowed plans with streamed overage readings keep their reset-paced writer selection", async () => {
+    const among = ["claude", "codex"];
+    const writers = async (facts: Facts) =>
+      new Set(await choose(...ITEMS.map((itemId) => ({ itemId, among, ...facts }))));
+
+    // 40% overage over 2 days (140%/week) alongside faster windows still outranks a provider paced at 70%/week.
+    expect(
+      await writers({
+        windows: {
+          claude: [
+            { kind: "five_hour", remaining: 80, hours: 5 },
+            { kind: "seven_day", remaining: 90, hours: 72 },
+            { kind: "overage", remaining: 40, hours: 48 },
+          ],
+        },
+        left: { codex: [100, 5, 70, 168] },
+      }),
+    ).toStrictEqual(new Set(["claude"]));
+
+    // 90% weekly over 3 days and 20% overage resetting in 1 hour still outranks a provider paced at 50%/week.
+    const told: string[] = [];
+    expect(
+      await writers({
+        windows: {
+          claude: [
+            { kind: "seven_day", remaining: 90, hours: 72 },
+            { kind: "overage", remaining: 20, hours: 1 },
+          ],
+        },
+        left: { codex: 50 },
+        told,
+      }),
+    ).toStrictEqual(new Set(["claude"]));
+    expect(told[0]).toMatch(/20% of overage left, reset \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
   });
 });

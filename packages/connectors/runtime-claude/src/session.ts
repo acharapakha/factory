@@ -113,13 +113,20 @@ function checkInit(init: Init, plan: SessionPlan, program: Program): void {
 }
 
 /** The provider turned the request down, so it did no work for it. */
-const turnedDown = ({ failed, loggedOut, rateLimited, status }: Result) =>
-  failed && (loggedOut || status === 401 || status === 403 || status === 429 || (status === undefined && rateLimited));
+const turnedDown = ({ failed, loggedOut, rateLimited, billingLimited, status }: Result) =>
+  failed &&
+  (loggedOut ||
+    billingLimited ||
+    status === 401 ||
+    status === 403 ||
+    status === 429 ||
+    (status === undefined && rateLimited));
 
 /** How the turn ended by what the program said. Only a plain success with a normal stop completes it. */
 function verdict(result: Result, rejected: readonly ActiveLimit[]): Ended {
   if (result.loggedOut) return failure("auth", "login_missing");
   if (result.status === 401 || result.status === 403) return failure("auth", "login_refused");
+  if (result.failed && result.billingLimited) return limitVerdict(rejected.length ? rejected : [{ kind: "quota" }]);
   if (result.status === 429 || (result.status === undefined && result.failed && result.rateLimited))
     return limitVerdict(rejected);
   if (result.status !== undefined && result.status >= 500) return failure("transient", "provider_unavailable");

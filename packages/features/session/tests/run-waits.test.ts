@@ -21,6 +21,7 @@ import {
   nonNative,
   ownLab,
   parent,
+  pollable,
   projectId,
   received,
   refuseHost,
@@ -354,6 +355,97 @@ describe("run waits", () => {
     if (result.variant !== "failed") expect.unreachable();
     if (calls !== 2) expect.unreachable();
     if (f.releases.length !== 0) expect.unreachable();
+  });
+
+  it("re-polls a sole usage-billed provider on short retries and resumes promptly when the spending cap is raised", async () => {
+    const lab = await ownLab();
+    const f = fixture();
+    const run = roleRun(f);
+    f.snapshot.values["project.bindings.{role}"].lead = { chain: ["profile"] };
+    pollable(f);
+    let polls = 0;
+    let storedObservedAt: number | undefined;
+    let limitReached = true;
+    const quota = f.fakes["usage.quotaState.v1"];
+    if (!quota) expect.unreachable();
+    f.fakes["usage.quotaState.v1"] = async (account) => {
+      const nowMs = await lab.env.currentTimeMs();
+      const base = await quota(account);
+      if (storedObservedAt === undefined)
+        return {
+          ...base,
+          ...account,
+          revision: 0,
+          observedAt: new Date(nowMs).toISOString(),
+          freshness: "unknown",
+          availability: "unknown",
+          evidenceRef: "quota-unknown",
+          windows: [],
+        };
+      const age = nowMs - storedObservedAt;
+      const expired = limitReached && age >= 30_000;
+      return {
+        ...base,
+        ...account,
+        observedAt: new Date(storedObservedAt).toISOString(),
+        freshness: expired ? "stale" : "fresh",
+        availability: expired ? "unknown" : limitReached ? "limited" : "available",
+        windows: expired
+          ? []
+          : [
+              {
+                kind: "usage",
+                unit: "percent",
+                remaining: limitReached ? 0 : 60,
+                limitReached,
+                resetsAt: new Date(storedObservedAt + 25 * 86_400_000).toISOString(),
+              },
+            ],
+      };
+    };
+    f.fakes["session.pollQuota.v1"] = async ({ provider, providerAccountRef }) => {
+      polls++;
+      const nowMs = await lab.env.currentTimeMs();
+      // The owner raises the spending cap before the third poll.
+      limitReached = polls < 3;
+      return {
+        variant: "observed",
+        provider,
+        providerAccountRef,
+        observedAt: new Date(nowMs).toISOString(),
+        origin: "cli_command",
+        measurementQuality: "reported",
+        evidenceRef: `poll-${polls}`,
+        windows: [
+          {
+            kind: "usage",
+            unit: "percent",
+            remaining: limitReached ? 0 : 60,
+            limitReached,
+            resetsAt: new Date(nowMs + 25 * 86_400_000).toISOString(),
+          },
+        ],
+      };
+    };
+    f.fakes["usage.observe.v1"] = async (observation) => {
+      storedObservedAt = Date.parse(observation.observedAt);
+      return { variant: "accepted", revision: polls };
+    };
+    f.fakes["scheduling.chooseProfile.v1"] = async () => {
+      if (limitReached) {
+        return {
+          variant: "binding_exhausted",
+          retryAt: new Date((storedObservedAt ?? 0) + 30_000).toISOString(),
+          skipped: [{ profileId: "profile", reason: "quota_exhausted" }],
+        };
+      }
+      return { ...selected, skipped: [] };
+    };
+    const startedAt = await lab.env.currentTimeMs();
+    const { result } = await lab.run(run);
+    expect(result).toMatchObject({ variant: "completed" });
+    expect(polls).toBe(3);
+    expect((await lab.env.currentTimeMs()) - startedAt).toBeLessThan(5 * 60_000);
   });
 
   // The owner can still end a carried wait immediately, without a new attempt or a host.
