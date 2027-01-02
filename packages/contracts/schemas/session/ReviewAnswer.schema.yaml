@@ -34,6 +34,17 @@ properties:
             - private_text
             - instructions_in_data
             - unsure
+        place:
+          type: string
+          x-factory-open: true
+          pattern: "^[a-z][a-z0-9_]{0,63}$"
+          enum:
+            - commit_message
+            - file
+            - ticket
+            - comment
+            - website
+            - other
         text: { type: string, minLength: 1, maxLength: 2000 }
         paths: { type: array, maxItems: 100, items: { type: string, minLength: 1, maxLength: 1024 } }
   lookedAt: { type: array, maxItems: 100, items: { type: string, minLength: 1, maxLength: 2000 } }

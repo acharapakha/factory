@@ -101,6 +101,20 @@ describe("session contracts", () => {
     // The six characters of the escape are plain text.
     const spelled = { ...approve, summary: "a\\u0000b" };
     expect<unknown>(verifyReviewAnswer(launch, spelled)).toStrictEqual(spelled);
+    for (const place of ["commit_message", "file", "ticket", "comment", "website", "other", "code"]) {
+      const placed = {
+        ...ask,
+        reasons: [{ code: "instructions_in_data" as const, place, text: "Addresses reviewers.", paths: [] }],
+      };
+      expect<unknown>(verifyReviewAnswer(launch, placed)).toStrictEqual(placed);
+    }
+    for (const place of ["", "Commit", "commit message", "a\u0000b"]) {
+      const bad = {
+        ...ask,
+        reasons: [{ code: "instructions_in_data" as const, place, text: "Addresses reviewers.", paths: [] }],
+      };
+      expect(verifyReviewAnswer(launch, bad), place).toBe(undefined);
+    }
     const { review: _, ...work } = launch;
     expect(verifyReviewAnswer(work, approve)).toBe(undefined);
   });

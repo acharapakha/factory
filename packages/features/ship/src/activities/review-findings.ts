@@ -2,14 +2,20 @@ import { type ChangeSummary, type ReviewAnswer, validateReviewAnswer } from "@ac
 
 export const MAX_REVIEW_FINDING_BYTES = 16_384;
 
+type Reason = ReviewAnswer["reasons"][number];
+
 // Any other code, also one that is added later, stays with whoever approves.
-const CORRECTABLE: ReadonlySet<ReviewAnswer["reasons"][number]["code"]> = new Set([
+const CORRECTABLE: ReadonlySet<Reason["code"]> = new Set([
   "not_the_ticket",
   "outside_ticket",
   "risky_behaviour",
   "weaker_test",
   "unsure",
 ]);
+
+export function commitMessageInstruction({ code, place, paths }: Pick<Reason, "code" | "place" | "paths">): boolean {
+  return code === "instructions_in_data" && place === "commit_message" && paths.length === 0;
+}
 
 /**
  * The finding for the writer, or null when the objection is not the writer's to correct. It is JSON text, because
@@ -26,14 +32,16 @@ export function reviewFinding(
     answer.headRevision !== headRevision ||
     answer.diffDigest !== diffDigest ||
     !answer.reasons.length ||
-    !answer.reasons.every(({ code }) => CORRECTABLE.has(code))
+    !answer.reasons.every((reason) => CORRECTABLE.has(reason.code) || commitMessageInstruction(reason))
   )
     return null;
   const { summary, reasons } = answer;
   const cut = (kept: number) =>
     JSON.stringify({
       summary,
-      reasons: reasons.slice(0, kept).map(({ code, text, paths }) => ({ code, text, paths })),
+      reasons: reasons
+        .slice(0, kept)
+        .map(({ code, text, paths, place }) => ({ code, text, paths, ...(place !== undefined && { place }) })),
       omittedReasons: reasons.length - kept,
     });
   // The longest summary that the contract allows fits without any reason.

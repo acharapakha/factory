@@ -40,6 +40,7 @@ import {
 import type { AssemblyHost } from "@acharapakha/factory-features/session/activities";
 import { reviewChanges } from "@acharapakha/factory-features/session/activities/host";
 import {
+  commitMessageInstruction,
   type JoinedChange,
   joinedMirrors,
   joinLabels,
@@ -378,7 +379,14 @@ export function shipping(
       known = joinLabels(known, labels);
     }
     const reasons = rows.flatMap(({ phase, answer }) => (phase === "completed" ? (answer?.reasons ?? []) : []));
-    if (!reasons.length || reasons.some(({ code }) => code === "private_text" || code === "instructions_in_data"))
+    if (
+      !reasons.length ||
+      reasons.some(
+        (reason) =>
+          reason.code === "private_text" ||
+          (reason.code === "instructions_in_data" && !commitMessageInstruction(reason)),
+      )
+    )
       return;
     const text = JSON.stringify(reasons);
     if (await cleanFinding(Buffer.from(text), accountEmails, joining.scanner)) return { text, labels: known };

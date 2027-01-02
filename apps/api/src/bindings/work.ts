@@ -508,8 +508,16 @@ async function reviewOf(
     (wentOn || approvedPlan || deliveredPlan) &&
     ((!approvedPlan && !deliveredPlan) || (await clean?.(answer)))
   ) {
-    const { schemaVersion: _, ...said } = answer;
-    return { ...scope, review: { variant: "answered", runId, ...said } };
+    const { schemaVersion: _, reasons, ...said } = answer;
+    return {
+      ...scope,
+      review: {
+        variant: "answered",
+        runId,
+        ...said,
+        reasons: reasons.map(({ code, text, paths }) => ({ code, text, paths })),
+      },
+    };
   }
   // A run that broke keeps its phase, but the item goes on without it, or ends in that stage.
   const over = wentOn || !item || OVER.includes(item.status) || (ENDED.includes(phase) && !given);
@@ -566,7 +574,7 @@ async function reviewHistoryOf(
       ...identity,
       ...said,
       variant: "answered",
-      reasons: reasons.map((reason) => ({ ...reason, ...(settledBy && { settledBy }) })),
+      reasons: reasons.map(({ code, text, paths }) => ({ code, text, paths, ...(settledBy && { settledBy }) })),
     };
   });
   return { projectId: context.projectId, itemId, untrusted: true, reviews };

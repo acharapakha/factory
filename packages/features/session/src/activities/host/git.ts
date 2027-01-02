@@ -478,9 +478,9 @@ export function mirror(cwd: string, length: number, run: RunGit = execute) {
   }
 
   /** The messages of a change's commits, first one first. */
-  async function messages(base: string, head: string) {
+  async function messages(base: string, head: string, exclude?: string) {
     const log = ["log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--format=%B"] as const;
-    const all = text(await git([...log, `${base}..${head}`, "--"])).split("\0");
+    const all = text(await git([...log, `${base}..${head}`, ...(exclude ? [`^${exclude}`] : []), "--"])).split("\0");
     return all.map((message) => message.trim()).filter(Boolean);
   }
 

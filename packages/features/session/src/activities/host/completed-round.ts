@@ -133,6 +133,7 @@ export async function removeEndedRounds(root: string, ended: (runs: readonly Run
 const lists = new Set([
   "commitMessages",
   "decisions",
+  "earlierCommitMessages",
   "earlierFindings",
   "handoffs",
   "omitted",
@@ -192,10 +193,10 @@ export function roundText(text: string, before: readonly string[], deliveries: r
         if (value && typeof value === "object" && !Array.isArray(value)) {
           const entries = Object.entries(value);
           if (entries.length && entries.every(([name, list]) => lists.has(name) && Array.isArray(list))) {
+            const counts = new Map<string, number>();
             const updated = entries.map(([name, list]) => {
-              const counts = new Map<string, number>();
               const added = (list as unknown[]).filter((entry) => {
-                const key = hash(JSON.stringify([name, entry]));
+                const key = hash(JSON.stringify([name === "earlierCommitMessages" ? "commitMessages" : name, entry]));
                 const occurrence = (counts.get(key) ?? 0) + 1;
                 counts.set(key, occurrence);
                 return remember(occurrence === 1 ? key : hash(JSON.stringify([key, occurrence])));

@@ -401,6 +401,11 @@ async function runWriter(
       assert.equal(await again(), true);
       reason.code = "instructions_in_data";
       assert.equal(await again(), undefined);
+      Object.assign(reason, { place: "file", paths: ["source.ts"] });
+      assert.equal(await again(), undefined);
+      Object.assign(reason, { place: "commit_message", paths: [] });
+      assert.equal(await again(), undefined);
+      delete (reason as { place?: string }).place;
       reason.code = "weaker_test";
       assert.equal(await again(), undefined);
       history.push({ kind: "review_return" });

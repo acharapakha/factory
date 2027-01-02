@@ -1,5 +1,5 @@
 import { afterEach, expect, it, mock, spyOn } from "bun:test";
-import { validateProjectId, validateWorkReviewHistory } from "@acharapakha/factory-contracts";
+import { validateProjectId, validateWorkReview, validateWorkReviewHistory } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import * as db from "@acharapakha/factory-platform-db";
 import { workBindings } from "../src/bindings/work.ts";
@@ -12,6 +12,7 @@ it.each(["correctness", "design"])("settles earlier objections after a verified 
   if (!validateProjectId(projectId)) expect.unreachable();
   const itemId = "item-1";
   const objection = { code: "not_the_ticket", text: "Include the CLI output", paths: [] };
+  const placedObjection = { ...objection, code: "instructions_in_data", place: "commit_message" };
   const reviewed = {
     schemaVersion: 1,
     headRevision: "second-head",
@@ -53,7 +54,7 @@ it.each(["correctness", "design"])("settles earlier objections after a verified 
       headRevision: "first-head",
       focus: null,
       runId: "run-first",
-      answer: { ...reviewed, headRevision: "first-head", answer: "ask_owner", reasons: [objection] },
+      answer: { ...reviewed, headRevision: "first-head", answer: "ask_owner", reasons: [placedObjection] },
     },
     correctness,
     objector,
@@ -61,19 +62,38 @@ it.each(["correctness", "design"])("settles earlier objections after a verified 
   ];
   let passed = false;
   const reads = {
-    item: async () => ({ status: "running", route: [{ stageId: "review", traversalId: corrected.traversalId }] }),
+    item: async () => ({
+      status: "running",
+      route: [
+        { stageId: "review", traversalId: "first-review" },
+        { stageId: "review", traversalId: corrected.traversalId },
+      ],
+    }),
     reviewHistory: async () => runs,
     reviewLabels: async () => null,
-    review: async (_id: string, _evenRevoked: boolean, selection: { traversalId: string }) =>
-      passed && selection.traversalId === returning.traversalId
-        ? { ...returning, other: { runId: correctness.runId, answer: approval } }
-        : null,
+    researchReport: async () => null,
+    review: async (_id: string, _evenRevoked?: boolean, selection?: { traversalId?: string }) =>
+      !selection
+        ? runs[0]
+        : passed && selection.traversalId === returning.traversalId
+          ? { ...returning, other: { runId: correctness.runId, answer: approval } }
+          : null,
   } as unknown as db.Reads;
   spyOn(db, "readTogether").mockImplementation(async (_context, read) => read(reads));
-  const handler = new Map(workBindings({ resolveScope: async () => ({ ok: true, value: { projectId } }) }, "test")).get(
-    "GetWorkReviewHistory",
+  const bindings = new Map(workBindings({ resolveScope: async () => ({ ok: true, value: { projectId } }) }, "test"));
+  const handler = bindings.get("GetWorkReviewHistory");
+  const getReview = bindings.get("GetWorkReview");
+  if (!handler || !getReview) expect.unreachable();
+  const currentReview = await getReview(
+    principal("owner"),
+    {},
+    { projectId, id: itemId },
+    undefined,
+    undefined,
+    async () => true,
   );
-  if (!handler) expect.unreachable();
+  if (!validateWorkReview(currentReview) || currentReview.review.variant !== "answered") expect.unreachable();
+  expect(currentReview.review.reasons).toEqual([{ code: "instructions_in_data", text: objection.text, paths: [] }]);
 
   const reasons = async () => {
     const history = await handler(
@@ -94,10 +114,12 @@ it.each(["correctness", "design"])("settles earlier objections after a verified 
     return history.reviews.flatMap((review) => (review.variant === "answered" ? review.reasons : []));
   };
 
-  expect<unknown>((await reasons())[0]).toEqual(objection);
+  const projectedPlaced = { code: "instructions_in_data", text: objection.text, paths: [] };
+  expect<unknown>((await reasons())[0]).toEqual(projectedPlaced);
   passed = true;
+  const settledPlaced = { ...projectedPlaced, settledBy: returning.runId };
   const settled = { ...objection, settledBy: returning.runId };
-  expect<unknown>(await reasons()).toEqual([settled, settled]);
+  expect<unknown>(await reasons()).toEqual([settledPlaced, settled]);
   runs[1] = { ...correctness, revoked: true };
-  expect<unknown>(await reasons()).toEqual([objection, objection]);
+  expect<unknown>(await reasons()).toEqual([projectedPlaced, objection]);
 });

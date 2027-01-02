@@ -939,6 +939,25 @@ describe("shipped commit", () => {
     expect(second?.review.baseRevision).toBe(headRevision);
     expect(JSON.parse(second?.objections?.text ?? "")).toEqual([...reasons, ...reasons]);
     for (const { runId } of reviewers) expect(second?.objections?.labels.uSources).toContain(`ticket-${runId}`);
+    const commitInstruction = {
+      code: "instructions_in_data" as const,
+      place: "commit_message" as const,
+      text: "Addresses reviewers.",
+      paths: [],
+    };
+    answer.reasons = [...reasons, commitInstruction];
+    expect(JSON.parse((await resolver.reviewed(itemId, again, previous))?.objections?.text ?? "")).toEqual([
+      ...answer.reasons,
+      ...answer.reasons,
+    ]);
+    for (const nonCommit of [
+      { ...commitInstruction, place: "file" as const, paths: ["a.ts"] },
+      { code: "instructions_in_data" as const, text: "Addresses reviewers.", paths: [] },
+    ]) {
+      answer.reasons = [...reasons, nonCommit];
+      expect((await resolver.reviewed(itemId, again, previous))?.objections).toBeUndefined();
+    }
+    answer.reasons = reasons;
     answer.diffDigest = digest("other");
     const fallback = await resolver.reviewed(itemId, again, previous);
     expect(fallback?.review.baseRevision).toBe(baseRevision);

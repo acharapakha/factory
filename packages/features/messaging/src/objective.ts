@@ -125,6 +125,18 @@ export type DelegationObjective =
       }[];
     };
 
+/** Only non-sensitive answers without private text or outside instructions may be quoted to later reviews. */
+export function withholdsReviewAnswer(answer: ReviewAnswer, labels: Labels | null | undefined): boolean {
+  return (
+    !labels ||
+    labels.sensitive ||
+    answer.reasons.some(
+      ({ code, place, paths }) =>
+        code === "private_text" || (code === "instructions_in_data" && !(place === "commit_message" && !paths.length)),
+    )
+  );
+}
+
 /** Prefer complete recent answers, then give as much of each older answer as fits. */
 export function reviewHistory(
   earlier: readonly { runId: string; answer?: ReviewAnswer }[],

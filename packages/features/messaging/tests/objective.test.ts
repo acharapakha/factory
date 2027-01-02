@@ -3,7 +3,13 @@ import { describe, expect, it } from "bun:test";
 import { type Citation, validateItemId, validateTurnContent } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { aFence, aLogicalTurn } from "@acharapakha/factory-testkit";
-import { earlierReviews, objectiveContent, returnReason, reviewHistory } from "../src/activities/index.ts";
+import {
+  earlierReviews,
+  objectiveContent,
+  returnReason,
+  reviewHistory,
+  withholdsReviewAnswer,
+} from "../src/activities/index.ts";
 
 const itemId = "item";
 if (!validateItemId(itemId)) expect.unreachable();
@@ -110,6 +116,35 @@ it("keeps the recent review's findings and names older details that do not fit",
   expect(history.omittedHandoffs).toEqual([
     { handoffId: "old-handoff", reason: "Handoff exceeded the reference limit" },
   ]);
+  const cleanLabels = { untrusted: true, sensitive: false, uSources: ["review"], sSources: [] };
+  expect(withholdsReviewAnswer(prior, cleanLabels)).toBe(false);
+  expect(
+    withholdsReviewAnswer(
+      {
+        ...prior,
+        reasons: [
+          ...prior.reasons,
+          { code: "instructions_in_data", place: "commit_message", text: "Addresses reviewers.", paths: [] },
+        ],
+      },
+      cleanLabels,
+    ),
+  ).toBe(false);
+  for (const withheldReason of [
+    { code: "private_text" as const, text: "Private name.", paths: [] },
+    { code: "instructions_in_data" as const, place: "file" as const, text: "Addresses reviewers.", paths: ["save.ts"] },
+    { code: "instructions_in_data" as const, text: "Addresses reviewers.", paths: [] },
+    {
+      code: "instructions_in_data" as const,
+      place: "commit_message" as const,
+      text: "Addresses reviewers.",
+      paths: ["save.ts"],
+    },
+  ]) {
+    expect(withholdsReviewAnswer({ ...prior, reasons: [withheldReason] }, cleanLabels)).toBe(true);
+  }
+  expect(withholdsReviewAnswer(prior, { ...cleanLabels, sensitive: true, sSources: ["secret"] })).toBe(true);
+  expect(withholdsReviewAnswer(prior, null)).toBe(true);
 });
 
 describe("objective", () => {
