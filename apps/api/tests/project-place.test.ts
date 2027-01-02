@@ -219,6 +219,8 @@ describe("project place", () => {
     const waiting = owner.switchProjectPlace(confirmed).catch((error: unknown) => error);
     while (!controls().length) await new Promise((resolve) => setImmediate(resolve));
     expect((await owner.switchProjectPlace(wish)).state).toBe("review");
+    // A new answer doesn't join the old one, which is refused. It can be sent again.
+    await expect(owner.switchProjectPlace(confirmed)).rejects.toThrow(problem("POLICY_STORE_UNAVAILABLE"));
     await expect(carryOut()).rejects.toThrow(/confirmation is closed/);
     expect(await waiting).toBeInstanceOf(ApiError);
     expect((await place())?.choices).toBe(0);

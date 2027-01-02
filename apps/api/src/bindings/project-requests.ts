@@ -645,6 +645,8 @@ export async function storeControl(folder: string, input: Control) {
   if (await publish(file, JSON.stringify(input), input.projectId)) return file;
   const prior = readControl(file);
   if (!prior || prior.commandId !== input.commandId || prior.bootId !== input.bootId) return;
+  // A newer answer to the same words has to wait until the older one is through.
+  if (prior.variant === "place" && input.variant === "place" && prior.challengeId !== input.challengeId) return;
   const asked = (control: Control) =>
     control.variant === "place" ? [control.choice, control.digest] : [control.variant, control.expectedRevision];
   return isDeepStrictEqual(asked(prior), asked(input)) ? file : "conflict";

@@ -874,6 +874,7 @@ export async function factory({ settingsReadback = false, machinePool = false } 
         channel: "api",
       },
       choice: { place: "machine" },
+      challengeId: crypto.randomUUID(),
       digest: `sha256:${"a".repeat(64)}`,
     };
     const asked = variant === "place" ? confirmed : { channel: "cli", expectedRevision: "2" };
