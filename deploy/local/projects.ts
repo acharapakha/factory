@@ -208,16 +208,8 @@ export function readProjects(
       }
       throw new Error(`${file} changed during startup. Start again.`);
     };
-    return {
-      file,
-      label,
-      project,
-      claims: { repositories, teams },
-      ...launch,
-      ...(legacyHosts && { legacyHosts }),
-      allowedHosts,
-      checkFile,
-    };
+    const base = { file, label, project, claims: { repositories, teams }, ...launch, allowedHosts, checkFile };
+    return legacyHosts ? { ...base, legacyHosts } : base;
   });
   if (draft) {
     const archived = "replaces" in draft && draft.archived;
