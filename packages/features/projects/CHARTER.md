@@ -49,9 +49,9 @@ The repair of a failed main branch is the exception and opens beside the ticket.
 
 Both parsers treat an absent `internet` as `listed` and validate `allowedHosts` against the runner's hostname grammar in that mode.
 With `internet: open` they ignore the list.
-`parseProjectFileWithLaunch(text, defaults)` returns the same setup result alongside the launch switches.
+`parseProjectFileWithLaunch(source, defaults)` returns the same setup result alongside the launch switches and accepts a pre-parsed YAML document.
 The caller decides whether to supply the legacy host list when a listed project omits it.
-`networkOfFile(text, projectId, legacyHosts)` reads that internet policy on its own for comparing an edited file against a running project.
+`readProjectFileSummary(text, projectId, fallbackHosts)` parses a project file once to read its live internet policy, ticket settings and environment summary together.
 Both parsers validate the optional `npmRegistry` grant for container environments and keep it out of stored setup.
 
 The parsers accept `merge: direct`, `merge: queue` and files that omit `merge`.

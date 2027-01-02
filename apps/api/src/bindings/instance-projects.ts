@@ -16,12 +16,10 @@ import {
 } from "@acharapakha/factory-contracts";
 import {
   currentProposal,
-  environmentOfFile,
-  networkOfFile,
-  type ProjectNetworkReach,
+  type ParsedProjectYaml,
   projectEnvironment,
+  readProjectFileSummary,
   repositoryPath,
-  ticketSettingsOfFile,
 } from "@acharapakha/factory-features/projects/api";
 import { environmentBuildFile, parseEnvironmentBuild } from "@acharapakha/factory-features/session/activities/host";
 import {
@@ -190,13 +188,6 @@ function problemOf(
   };
 }
 
-function sameNetworkReach(a: ProjectNetworkReach, b: ProjectNetworkReach): boolean {
-  if (a.internet === "open" || b.internet === "open") return a.internet === b.internet;
-  return (
-    a.allowedHosts.length === b.allowedHosts.length && a.allowedHosts.every((host) => b.allowedHosts.includes(host))
-  );
-}
-
 function foundOf(found: ProjectRequestFound): NonNullable<Row["found"]> {
   const { repository, account, baseBranch, team, profile, model, effort, workType, skippedPaths } = found;
   return {
@@ -244,6 +235,7 @@ export function instanceProjects({
   owner,
   readiness,
   folder,
+  legacyAllowedHosts,
   ownsInstance,
   listProjects,
   db,
@@ -257,7 +249,7 @@ export function instanceProjects({
   readonly trackers?: readonly TrackerEntry[];
   readonly teamReader?: (projectId: string, entry: TrackerEntry) => TrackerEntry["readTeams"];
   readonly modelChoices?: (
-    text: string,
+    source: string | ParsedProjectYaml,
     projectId: ProjectId,
     installed?: NonNullable<StoredSetup["snapshot"]>["values"],
   ) => Promise<Row["modelChoices"]>;
@@ -270,6 +262,7 @@ export function instanceProjects({
   readonly readiness: Pick<ProjectReadiness, "publication" | "launcherGone">;
   /** Where the launcher looks for requests. Without it nobody carries one out. */
   readonly folder: string | undefined;
+  readonly legacyAllowedHosts?: string | undefined;
   readonly ownsInstance: (who: ActorRef | ClientPrincipal) => Promise<boolean>;
   /** The served projects this caller can open. */
   readonly listProjects: (caller: ClientPrincipal) => Promise<readonly ProjectId[]>;
@@ -631,15 +624,42 @@ export function instanceProjects({
       }
       const activeChange = changing(projectId);
       const pendingModels = activeChange?.state?.modelWaiting ? activeChange.request.change.modelSelection : undefined;
+      const mayOpen = visible.includes(projectId);
+      const canSeeHosts = owner && !isChat(caller) && mayOpen;
+      const maySeeSettings = canSeeHosts && !(activeChange && pendingModels === undefined);
       const running =
         current.ready.includes(projectId) &&
-        (project.state === "ready" || (project.state === "checking" && project.modelPoolWaiting === true));
-      const publishedReach = running ? current.network?.[projectId] : undefined;
-      if (!owner || isChat(caller) || !visible.includes(projectId) || (activeChange && pendingModels === undefined)) {
-        if (publishedReach && visible.includes(projectId))
-          project.network = { current: { internet: publishedReach.internet } };
-        continue;
+        (project.state === "ready" || (project.state === "checking" && project.changeOf === projectId));
+      if (!maySeeSettings && !(mayOpen && running)) continue;
+      // The launcher keeps the legacy file alongside projects/ and project-requests/.
+      let savedAt: string | undefined;
+      let parsedFile: ReturnType<typeof readProjectFileSummary>;
+      if (folder) {
+        const home = dirname(folder);
+        try {
+          const legacyPath = join(home, "project.yaml");
+          const namedPath = join(home, "projects", `${project.name}.yaml`);
+          const legacy = project.name === "factory" ? readPrivateText(legacyPath, 65536, "legacy") : undefined;
+          const text = legacy ?? readPrivateText(namedPath, 65536, "named");
+          if (text) {
+            if (maySeeSettings)
+              savedAt = lstatSync(legacy === undefined ? namedPath : legacyPath, {
+                throwIfNoEntry: false,
+              })?.mtime.toISOString();
+            parsedFile = readProjectFileSummary(
+              text,
+              projectId,
+              legacy !== undefined ? (legacyAllowedHosts ?? "") : [],
+            );
+          }
+        } catch {
+          console.error(`Could not read the file of project ${projectId}.`);
+        }
       }
+      if (running && mayOpen && parsedFile?.network) {
+        project.network = canSeeHosts ? parsedFile.network : { internet: parsedFile.network.internet };
+      }
+      if (!maySeeSettings) continue;
       const down = project.state === "down" ? current.down[projectId] : undefined;
       if (down) {
         const { notice, output } = down;
@@ -652,37 +672,7 @@ export function instanceProjects({
             project.downReason = `${notice}. What it said is withheld because it did not pass the secret scan.`;
         }
       }
-      // The launcher keeps the legacy file alongside projects/ and project-requests/.
-      let text: string | undefined;
-      let savedAt: string | undefined;
-      let next: ReturnType<typeof ticketSettingsOfFile>;
-      if (folder) {
-        const home = dirname(folder);
-        try {
-          const legacyPath = join(home, "project.yaml");
-          const namedPath = join(home, "projects", `${project.name}.yaml`);
-          const legacy = project.name === "factory" ? readPrivateText(legacyPath, 65536, "legacy") : undefined;
-          text = legacy ?? readPrivateText(namedPath, 65536, "named");
-          if (text)
-            savedAt = lstatSync(legacy === undefined ? namedPath : legacyPath, {
-              throwIfNoEntry: false,
-            })?.mtime.toISOString();
-          if (text && setup && !setup.failedStep) next = ticketSettingsOfFile(text, projectId);
-        } catch {
-          console.error(`Could not read the file of project ${projectId}.`);
-        }
-      }
-      if (publishedReach) {
-        const activeReach: ProjectNetworkReach =
-          publishedReach.internet === "open"
-            ? { internet: "open" }
-            : { internet: "listed", allowedHosts: [...publishedReach.allowedHosts] };
-        const fileReach = text ? networkOfFile(text, projectId, publishedReach.legacyHosts) : undefined;
-        project.network = {
-          current: activeReach,
-          ...(fileReach && !sameNetworkReach(activeReach, fileReach) && { next: fileReach }),
-        };
-      }
+      const next = setup && !setup.failedStep ? parsedFile?.ticketSettings : undefined;
       if (setup && !setup.failedStep) {
         const origins = {};
         if (folder) {
@@ -743,8 +733,8 @@ export function instanceProjects({
           );
         }
       }
-      if (text && modelChoices && project.state !== "paused") {
-        const choices = await modelChoices(text, projectId, setup?.snapshot?.values).catch(() => undefined);
+      if (parsedFile && modelChoices && project.state !== "paused") {
+        const choices = await modelChoices(parsedFile.yaml, projectId, setup?.snapshot?.values).catch(() => undefined);
         if (choices) {
           const pending =
             pendingModels === undefined
@@ -777,8 +767,7 @@ export function instanceProjects({
         }
       }
       try {
-        if (!text) continue;
-        const file = environmentOfFile(text, projectId);
+        const file = parsedFile?.environment;
         if (!file) continue;
         const { environment, repository, revision } = file;
         if (data && savedAt && revision) {
@@ -824,12 +813,7 @@ export function instanceProjects({
       }
     }
     await Promise.all(teamSettings);
-    if (
-      projects.some(
-        ({ modelChoices, settings, network }) =>
-          modelChoices || settings?.teams || network?.current.allowedHosts || network?.next,
-      )
-    )
+    if (projects.some(({ modelChoices, settings, network }) => modelChoices || settings?.teams || network))
       await checkLogin?.();
     return {
       acceptsProjects: because === undefined,

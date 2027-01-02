@@ -143,8 +143,6 @@ export function launch(
   const down = falls(now, say);
   /** Whether even the last project that falls is started again. Otherwise its end is the end of the factory. */
   let restarting = !trial && !updating;
-  /** Ready projects that take no ticket for the moment, while their programs go on. */
-  const held = new Set<string>();
   /** The agent places of projects that were started later. */
   const laterPlaces = new Map<string, number | undefined>();
   const publish = (ready: string[]) => {
@@ -152,33 +150,10 @@ export function launch(
     const names = Object.fromEntries(
       known.flatMap(({ projectId, label }) => (served.includes(projectId) ? [[projectId, label]] : [])),
     );
-    const active = trial ? [] : ready;
-    const network = Object.fromEntries(
-      known.flatMap(({ projectId, internet = "listed", allowedHosts, legacyHosts }) =>
-        served.includes(projectId) && (active.includes(projectId) || (!trial && held.has(projectId)))
-          ? [
-              [
-                projectId,
-                internet === "open"
-                  ? { internet, ...(legacyHosts && { legacyHosts }) }
-                  : { internet, allowedHosts: [...new Set(allowedHosts)], ...(legacyHosts && { legacyHosts }) },
-              ],
-            ]
-          : [],
-      ),
-    );
     const texts = down.texts();
     write(
       file,
-      JSON.stringify({
-        bootId,
-        served,
-        ready: active,
-        names,
-        ...(Object.keys(network).length && { network }),
-        ...(texts && { down: texts }),
-        additions,
-      }),
+      JSON.stringify({ bootId, served, ready: trial ? [] : ready, names, ...(texts && { down: texts }), additions }),
     );
   };
   /** The last word of this start. Whoever publishes late changes nothing any more. */
@@ -429,6 +404,8 @@ export function launch(
       return [];
     },
   ];
+  /** Ready projects that take no ticket for the moment, while their programs go on. */
+  const held = new Set<string>();
   /** Projects that a change keeps closed, also if their programs only come back meanwhile. */
   const closing = new Set<string>();
   /** What an addition may do to a running factory. Repeating a call changes nothing. */

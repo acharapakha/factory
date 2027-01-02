@@ -49,7 +49,6 @@ const ALLOWED_ENV: ReadonlySet<string> = new Set([
   "FACTORY_HELPERS",
   "FACTORY_HOME",
   "FACTORY_HOST_ID",
-  "FACTORY_INTERNET",
   "FACTORY_MCP_URL",
   "FACTORY_NAMESPACE_MODE",
   "FACTORY_OTLP_TRACES_URL",
@@ -122,7 +121,6 @@ export interface HostSettings {
   readonly accountFile: string;
   /** With an empty list of hosts a sandbox reaches no network at all. A run of an earlier start may have had some. */
   readonly proxy?: {
-    readonly internet?: "open" | "listed";
     readonly hosts: readonly string[];
     readonly idFile: string;
     readonly portFile?: string;
@@ -202,20 +200,10 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
   }
   const environment = projectEnvironment(raw);
   if (typeof environment === "string") throw new Error(environment);
-  const internet = env.FACTORY_INTERNET;
-  if (internet !== undefined && internet !== "open" && internet !== "listed")
-    throw new Error("FACTORY_INTERNET must be open or listed.");
   const hosts = allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "");
-  if (internet === "open" && hosts.length > 0)
-    throw new Error("FACTORY_ALLOWED_HOSTS cannot be set with FACTORY_INTERNET=open.");
   const portFile = env.FACTORY_PROXY_PORT_FILE === undefined ? undefined : path("FACTORY_PROXY_PORT_FILE");
   const proxy =
-    internet !== undefined ||
-    hosts.length > 0 ||
-    portFile ||
-    env.FACTORY_PROXY_ID_FILE ||
-    env.FACTORY_PROXY_SETTINGS ||
-    env.FACTORY_PROJECT_FILE;
+    hosts.length > 0 || portFile || env.FACTORY_PROXY_ID_FILE || env.FACTORY_PROXY_SETTINGS || env.FACTORY_PROJECT_FILE;
   const build = env.FACTORY_WORKFLOW_BUILD;
   const url = env.FACTORY_OTLP_TRACES_URL;
   const port = url && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/v1\/traces$/.exec(url)?.[1];
@@ -243,7 +231,6 @@ export function parseHostSettings(env: Readonly<Record<string, string | undefine
     accountFile: path("FACTORY_ACCOUNT_FILE"),
     ...(proxy && {
       proxy: {
-        ...(internet && { internet }),
         hosts,
         idFile: path("FACTORY_PROXY_ID_FILE"),
         ...(portFile && { portFile }),
@@ -267,8 +254,6 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
   if (raw === undefined) {
     if (projectIds.length > 1 && allowedHosts(env.FACTORY_ALLOWED_HOSTS ?? "").length > 0)
       throw new Error("FACTORY_ALLOWED_HOSTS is for one project. Give each project its hosts in FACTORY_PROJECT_HOSTS");
-    if (projectIds.length !== 1 && env.FACTORY_INTERNET !== undefined)
-      throw new Error("FACTORY_INTERNET is for one project. Use FACTORY_PROJECT_HOSTS.");
     if (projectIds.length !== 1 && env.FACTORY_ENVIRONMENT !== undefined)
       throw new Error("FACTORY_ENVIRONMENT is for one project. Use FACTORY_PROJECT_HOSTS.");
     return parseHostSettings(env);
@@ -277,7 +262,6 @@ export function parseHosts(env: NodeJS.ProcessEnv, { projectIds }: RunnerShellCo
   const shared = [
     "FACTORY_ENVIRONMENT",
     "FACTORY_PROFILES",
-    "FACTORY_INTERNET",
     "FACTORY_ALLOWED_HOSTS",
     // One switch for all would give some projects other tools than their release names.
     "FACTORY_HELPERS",

@@ -139,20 +139,11 @@ export interface InstanceProjects {
       matches?: ProjectTeamMatch[];
     };
     /**
-     * Active outbound internet policy of a running project and any pending difference in its project file. Omitted when the project is not running or its policy is unknown. Host lists and pending file edits are included only when the caller can read the project's settings.
+     * Active outbound internet policy of a running project. Omitted when the project is not running or its policy cannot be read. Host lists are included only when the caller can read the project's settings.
      */
     network?: {
-      current: {
-        internet: "open" | "listed" | (string & {});
-        allowedHosts?: string[];
-      };
-      /**
-       * Pending outbound internet policy in the project file when it differs from the running policy.
-       */
-      next?: {
-        internet: "open" | "listed" | (string & {});
-        allowedHosts?: string[];
-      };
+      internet: "open" | "listed" | (string & {});
+      allowedHosts?: string[];
     };
     /**
      * The installed project settings and any different values in its file for the next successful setup. Only the owner's own login gets them.

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A running project row from `listInstanceProjects()` can include `network` when the factory knows its outbound reach. `network.current` carries `internet` (`open` or `listed`) and, for logins that can read the project's settings, `allowedHosts` in `listed` mode. When the project file has a different valid policy awaiting restart, `network.next` carries that policy in the same shape.
+- A running project row from `listInstanceProjects()` can include `network` with `internet` (`open` or `listed`) and, for logins that can read the project's settings, `allowedHosts` in `listed` mode. The field is omitted when the project does not run or its policy cannot be read.
 - `getWorkReason()` and the work lists can report a failure streak in `endReason`. The code is `round_failure:<count>:<first>:<latest>:<reason>`, optionally inside the existing `round_retry:<next>:` prefix. The count is decimal, first and latest are Unix milliseconds in base 36, and next is Unix milliseconds in decimal. The shared `readRoundFailure` helper returns ISO timestamps and the reason. An older response can still carry a scheduled retry without a streak.
 
 ## 1.15.0

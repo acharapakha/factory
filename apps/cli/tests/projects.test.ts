@@ -292,35 +292,39 @@ describe("projects", () => {
     expect(JSON.parse(json.stdout).projects[0].settings).toStrictEqual(row.settings);
   });
 
-  it("lists active internet policies, pending file differences and omits unknown policies", async () => {
+  it("lists running internet policies, restricts host names when omitted and omits unknown policies", async () => {
     const secondId = "00000000-0000-4000-8000-000000000002";
     const thirdId = "00000000-0000-4000-8000-000000000003";
     const fourthId = "00000000-0000-4000-8000-000000000004";
+    const fifthId = "00000000-0000-4000-8000-000000000005";
     const listed: Partial<Row>[] = [
       {
         name: "open-app",
         projectId,
         state: "ready",
-        network: {
-          current: { internet: "open" },
-          next: { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] },
-        },
+        network: { internet: "open" },
+      },
+      {
+        name: "listed-app",
+        projectId: secondId,
+        state: "ready",
+        network: { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] },
       },
       {
         name: "isolated",
-        projectId: secondId,
+        projectId: thirdId,
         state: "ready",
-        network: { current: { internet: "listed", allowedHosts: [] } },
+        network: { internet: "listed", allowedHosts: [] },
       },
       {
         name: "chat-view",
-        projectId: thirdId,
+        projectId: fourthId,
         state: "ready",
-        network: { current: { internet: "listed" } },
+        network: { internet: "listed" },
       },
       {
         name: "unknown-reach",
-        projectId: fourthId,
+        projectId: fifthId,
         state: "ready",
       },
     ];
@@ -328,7 +332,7 @@ describe("projects", () => {
     const { status, stdout } = await owner.run("project", "list");
     expect(status).toBe(0);
     expect(stdout).toContain("Internet: open (any public internet address).");
-    expect(stdout).toContain("Internet in the project file: listed (registry.npmjs.org, docs.example.org).");
+    expect(stdout).toContain("Internet: listed (registry.npmjs.org, docs.example.org).");
     expect(stdout).toContain("Internet: listed (no hosts).");
     expect(stdout).toContain("Internet: listed (named hosts).");
     const unknownLine = stdout.split("\n").find((line) => line.includes('"unknown-reach"'));

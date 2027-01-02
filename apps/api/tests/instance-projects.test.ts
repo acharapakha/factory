@@ -10,6 +10,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest as digestOf } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import * as projectsApi from "@acharapakha/factory-features/projects/api";
 import { machineDefaults, newProjectFile, setupHeader } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { instanceProjects } from "../src/bindings/instance-projects.ts";
@@ -60,21 +61,19 @@ async function setup(
       ready = served,
       names = { [first]: "factory", [second]: "docs" },
       down,
-      network,
       file = "",
     }: {
       served?: string[];
       ready?: string[];
       names?: Record<string, string>;
       down?: Record<string, { notice: string; output?: string }>;
-      network?: Record<string, unknown>;
       /** An ending. A file that ends with .next takes its place during the next list. */
       file?: string;
     } = {},
   ) =>
     writeFileSync(
       env.FACTORY_READINESS_FILE + file,
-      JSON.stringify({ bootId: env.FACTORY_BOOT_ID, served, ready, names, down, network, additions }),
+      JSON.stringify({ bootId: env.FACTORY_BOOT_ID, served, ready, names, down, additions }),
       { mode: 0o600 },
     );
   publish({ open: true });
@@ -138,6 +137,7 @@ async function setup(
       },
       readiness: { ...readiness, launcherGone: () => gone },
       folder: settings.FACTORY_PROJECT_REQUESTS,
+      legacyAllowedHosts: extra.FACTORY_ALLOWED_HOSTS,
       ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === person.actor.actorId,
       listProjects: async () => {
         // What the launcher writes while the database is asked.
@@ -961,111 +961,161 @@ configuration:
     ]);
   });
 
-  // Why: callers need the active outbound policy of each running project without guessing or leaking host lists.
-  it("lists open, listed and unknown internet policies, flags later file edits and restricts host lists", async () => {
+  // Why: callers need the live outbound policy of each running project without guessing, leaking hosts or reparsing files.
+  it("lists open, listed and unknown internet policies from each project's file once per request", async () => {
     const third = "00000000-0000-4000-8000-000000000003";
-    const { as, folder, publish } = await setup();
+    const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+    const validFile = (projectId: string, tail: string) =>
+      `${newProjectFile(
+        {
+          projectId,
+          codeHost: {
+            connector: "connector-github",
+            connectorInstanceId: "github:gh:github.com:octo",
+            externalRepoId: "octo:docs",
+            baseRef: "trunk",
+          },
+          tracker: {
+            connector: "connector-linear",
+            connectorInstanceId: "linear:agent:org:example",
+            allowedTeamIds: ["docs"],
+          },
+        },
+        defaults,
+      ).replace("internet: open\n", "")}${tail}`;
+
+    const readChoices = readProjectModelChoices({}, () => ({
+      models: [{ id: "claude-opus-4", name: "Claude Opus 4", provider: "claude", efforts: ["medium"] }],
+      providerProblems: [],
+      checkedAt: since,
+      offered: [],
+      retryOnRead: false,
+    }));
+    const choiceSources: string[] = [];
+    const { as, folder, publish } = await setup(
+      { FACTORY_ALLOWED_HOSTS: "legacy.example.org" },
+      (source, projectId, installed) => {
+        choiceSources.push(typeof source);
+        return readChoices(source, projectId, installed);
+      },
+    );
     const home = dirname(folder);
     const projects = join(home, "projects");
     mkdirSync(projects, { mode: 0o700 });
-    writeFileSync(join(home, "project.yaml"), `projectId: ${first}\ninternet: open\n`, { mode: 0o600 });
     writeFileSync(
-      join(projects, "docs.yaml"),
-      `projectId: ${second}\nallowedHosts: [registry.npmjs.org, docs.example.org]\n`,
+      join(home, "project.yaml"),
+      validFile(first, 'internet: open\nenvironment: { instructions: "RUN true" }\n'),
       { mode: 0o600 },
     );
-    // Even with a project file on disk, an unpublished policy is unknown and never guessed.
-    writeFileSync(join(projects, "site.yaml"), `projectId: ${third}\ninternet: open\n`, { mode: 0o600 });
+    writeFileSync(
+      join(projects, "docs.yaml"),
+      validFile(
+        second,
+        'allowedHosts: [registry.npmjs.org, docs.example.org, registry.npmjs.org]\nenvironment: { instructions: "RUN true" }\n',
+      ),
+      { mode: 0o600 },
+    );
+    // Missing or invalid project files omit `network` for that project only and never guess open or listed.
 
     const served = [first, second, third];
     const names = { [first]: "factory", [second]: "docs", [third]: "site" };
-    const network = {
-      [first]: { internet: "open", legacyHosts: ["legacy.example.org"] },
-      [second]: { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] },
-    };
-    publish({ open: true }, { served, names, network });
+    publish({ open: true }, { served, names });
 
-    const ownerList = await as("owner").listInstanceProjects();
-    expect(ownerList.projects.map(({ name, network: each }) => [name, each])).toStrictEqual([
-      ["factory", { current: { internet: "open" } }],
-      ["docs", { current: { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] } }],
-      ["site", undefined],
-    ]);
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const summarySpy = spyOn(projectsApi, "readProjectFileSummary");
+    try {
+      const ownerList = await as("owner").listInstanceProjects();
+      expect(ownerList.projects.map(({ name, network: each }) => [name, each])).toStrictEqual([
+        ["factory", { internet: "open" }],
+        ["docs", { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] }],
+        ["site", undefined],
+      ]);
+      // Two existing files are read and parsed once each across network, modelChoices and environment.
+      expect(summarySpy).toHaveBeenCalledTimes(2);
+      expect(choiceSources).toStrictEqual(["object", "object"]);
+      expect(ownerList.projects[0]?.modelChoices).toBeDefined();
+      expect(ownerList.projects[0]?.environment).toContain("RUN true");
 
-    const chatList = await as("chat").listInstanceProjects();
-    expect(chatList.projects.map(({ name, network: each }) => [name, each])).toStrictEqual([
-      ["factory", { current: { internet: "open" } }],
-      ["docs", { current: { internet: "listed" } }],
-      ["site", undefined],
-    ]);
+      const chatList = await as("chat").listInstanceProjects();
+      expect(chatList.projects.map(({ name, network: each }) => [name, each])).toStrictEqual([
+        ["factory", { internet: "open" }],
+        ["docs", { internet: "listed" }],
+        ["site", undefined],
+      ]);
 
-    // Later file edits do not replace the running policy; differences appear under `next` for the owner only.
-    writeFileSync(join(home, "project.yaml"), `projectId: ${first}\ninternet: listed\n`, { mode: 0o600 });
-    writeFileSync(
-      join(projects, "docs.yaml"),
-      `projectId: ${second}\ninternet: open\nallowedHosts: [ignored.example.org]\n`,
-      { mode: 0o600 },
-    );
-    const afterEdits = await as("owner").listInstanceProjects();
-    expect(afterEdits.projects.map(({ name, network: each }) => [name, each])).toStrictEqual([
-      [
-        "factory",
-        {
-          current: { internet: "open" },
-          next: { internet: "listed", allowedHosts: ["legacy.example.org"] },
-        },
-      ],
-      [
-        "docs",
-        {
-          current: { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] },
-          next: { internet: "open" },
-        },
-      ],
-      ["site", undefined],
-    ]);
-    expect((await as("chat").listInstanceProjects()).projects.map(({ network: each }) => each)).toStrictEqual([
-      { current: { internet: "open" } },
-      { current: { internet: "listed" } },
-      undefined,
-    ]);
+      // Live edits take effect immediately for the next sandbox and list read; legacy project.yaml inherits FACTORY_ALLOWED_HOSTS.
+      writeFileSync(join(home, "project.yaml"), validFile(first, "internet: listed\n"), { mode: 0o600 });
+      writeFileSync(
+        join(projects, "docs.yaml"),
+        validFile(second, "internet: open\nallowedHosts: [ignored.example.org]\n"),
+        { mode: 0o600 },
+      );
+      expect(
+        (await as("owner").listInstanceProjects()).projects.map(({ name, network: each }) => [name, each]),
+      ).toStrictEqual([
+        ["factory", { internet: "listed", allowedHosts: ["legacy.example.org"] }],
+        ["docs", { internet: "open" }],
+        ["site", undefined],
+      ]);
+      expect((await as("chat").listInstanceProjects()).projects.map(({ network: each }) => each)).toStrictEqual([
+        { internet: "listed" },
+        { internet: "open" },
+        undefined,
+      ]);
 
-    // Reordering or repeating the same host set does not report a pending difference.
-    writeFileSync(
-      join(projects, "docs.yaml"),
-      `projectId: ${second}\nallowedHosts: [docs.example.org, registry.npmjs.org, docs.example.org]\n`,
-      { mode: 0o600 },
-    );
-    expect(row(await as("owner").listInstanceProjects(), "docs")[0]?.network).toStrictEqual({
-      current: { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] },
-    });
+      // Invalid internet, host list, registry grant or unsafe permissions omit `network` for that project only.
+      for (const bad of [
+        `projectId: ${third}\ninternet: maybe\n`,
+        `projectId: ${third}\nallowedHosts: [https://bad.example.org]\n`,
+        `projectId: ${third}\ninternet: open\nnpmRegistry: { url: "https://pkg.example.org", credential: "../bad", privateNetwork: true }\n`,
+      ]) {
+        writeFileSync(join(projects, "site.yaml"), bad, { mode: 0o600 });
+        expect(row(await as("owner").listInstanceProjects(), "site")[0]?.network).toBeUndefined();
+      }
+      writeFileSync(join(projects, "site.yaml"), validFile(third, "internet: listed\n"), { mode: 0o600 });
+      expect(row(await as("owner").listInstanceProjects(), "site")[0]?.network).toStrictEqual({
+        internet: "listed",
+        allowedHosts: [],
+      });
+      chmodSync(join(projects, "site.yaml"), 0o644);
+      expect(row(await as("owner").listInstanceProjects(), "site")[0]?.network).toBeUndefined();
+      chmodSync(join(projects, "site.yaml"), 0o600);
 
-    // Malformed published entries count as unknown, and non-running projects omit `network`.
-    publish(
-      { open: true },
-      {
-        served,
-        ready: [first, third],
-        names,
-        network: {
-          ...network,
-          [third]: { internet: "open", allowedHosts: [] },
-        },
-      },
-    );
-    const partial = await as("owner").listInstanceProjects();
-    expect(partial.projects.map(({ name, state, network: each }) => [name, state, each])).toStrictEqual([
-      [
-        "factory",
-        "ready",
-        {
-          current: { internet: "open" },
-          next: { internet: "listed", allowedHosts: ["legacy.example.org"] },
-        },
-      ],
-      ["docs", "down", undefined],
-      ["site", "ready", undefined],
-    ]);
+      // Active `checking` change holds keep reporting live reach while the project is still running.
+      const change = changes(folder);
+      const hold = change({ state: "checking" });
+      expect(row(await as("owner").listInstanceProjects(), "docs")[0]).toMatchObject({
+        state: "checking",
+        changeOf: second,
+        network: { internet: "open" },
+      });
+      expect(row(await as("chat").listInstanceProjects(), "docs")[0]).toMatchObject({
+        state: "checking",
+        changeOf: second,
+        network: { internet: "open" },
+      });
+      hold.done();
+      const settingUp = change({ state: "setting_up" });
+      expect(row(await as("owner").listInstanceProjects(), "docs")[0]?.network).toBeUndefined();
+      settingUp.done();
+
+      // Non-running projects omit `network`.
+      publish({ open: true }, { served, ready: [first], names });
+      expect(
+        (await as("owner").listInstanceProjects()).projects.map(({ name, state, network: each }) => [
+          name,
+          state,
+          each,
+        ]),
+      ).toStrictEqual([
+        ["factory", "ready", { internet: "listed", allowedHosts: ["legacy.example.org"] }],
+        ["docs", "down", undefined],
+        ["site", "down", undefined],
+      ]);
+    } finally {
+      summarySpy.mockRestore();
+      log.mockRestore();
+    }
 
     await expect(as("leaving").listInstanceProjects()).rejects.toMatchObject({
       problem: { code: "unauthenticated" },

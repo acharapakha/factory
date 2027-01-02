@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:e714b366aace19a0ecd775a397295e4a6d5e57cab8d83aed2f4918d0e9504f7c",
-    "http/v1/openapi.instance.v1.json": "sha256:0589cfbdb028767f05264127110df97d53685066855d35be67fa339fe2b34b72",
-    "compat/v1/openapi.compat.v1.json": "sha256:6cf29050f281f0a43db095a230888607adc33bc1465ce8812712051f5b957ea7"
+    "http/v1/openapi.instance.v1.json": "sha256:af9b96cf9b240d691d52f0c41e6555aa2a0b40597ca8bcc8ac282fa92cfe35d7",
+    "compat/v1/openapi.compat.v1.json": "sha256:4f1f90841b520cd45202429ac6973cab36c661e22caacc7fbc66d776454108eb"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:ddffcc09d86a260705999592d145a7196ab99d5cd1f199953523b9784fc71b65",
+          "digest": "sha256:234cc56fc38e1022184fb74691acd38c3fdf1559f653bb7c3ac062873f3d97b9",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9536,52 +9536,23 @@
                       "description": "The project has a validated model change awaiting the end of open tickets."
                     },
                     "network": {
-                      "description": "Active outbound internet policy of a running project and any pending difference in its project file. Omitted when the project is not running or its policy is unknown. Host lists and pending file edits are included only when the caller can read the project's settings.",
+                      "description": "Active outbound internet policy of a running project. Omitted when the project is not running or its policy cannot be read. Host lists are included only when the caller can read the project's settings.",
                       "type": "object",
                       "x-factory-open": true,
-                      "required": ["current"],
+                      "required": ["internet"],
                       "properties": {
-                        "current": {
-                          "type": "object",
+                        "internet": {
+                          "type": "string",
                           "x-factory-open": true,
-                          "required": ["internet"],
-                          "properties": {
-                            "internet": {
-                              "type": "string",
-                              "x-factory-open": true,
-                              "x-extensible-enum": ["open", "listed"]
-                            },
-                            "allowedHosts": {
-                              "type": "array",
-                              "uniqueItems": true,
-                              "items": {
-                                "type": "string",
-                                "maxLength": 253,
-                                "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
-                              }
-                            }
-                          }
+                          "x-extensible-enum": ["open", "listed"]
                         },
-                        "next": {
-                          "description": "Pending outbound internet policy in the project file when it differs from the running policy.",
-                          "type": "object",
-                          "x-factory-open": true,
-                          "required": ["internet"],
-                          "properties": {
-                            "internet": {
-                              "type": "string",
-                              "x-factory-open": true,
-                              "x-extensible-enum": ["open", "listed"]
-                            },
-                            "allowedHosts": {
-                              "type": "array",
-                              "uniqueItems": true,
-                              "items": {
-                                "type": "string",
-                                "maxLength": 253,
-                                "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
-                              }
-                            }
+                        "allowedHosts": {
+                          "type": "array",
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 253,
+                            "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
                           }
                         }
                       }

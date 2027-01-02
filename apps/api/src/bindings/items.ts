@@ -229,6 +229,7 @@ export async function openItems(
       owner: logins.owner,
       readiness,
       folder: requests,
+      legacyAllowedHosts: env.FACTORY_ALLOWED_HOSTS,
       db,
       bootId: env.FACTORY_BOOT_ID,
       ownsInstance,

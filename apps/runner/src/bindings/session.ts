@@ -363,12 +363,6 @@ export async function openSessionHost(
   const runtime = (approved: string) =>
     dockerRuntime({ ...docker, imagePolicy: { mode: "manifest", approvedDigests: { "sandbox-base": [approved] } } });
   const images = projectImages(settings, root, readers, runtime, report);
-  const pinnedNetwork = proxy?.internet
-    ? await sandboxNetwork(proxy, projectId).catch((error: Error) => {
-        report(error.message);
-        throw error;
-      })
-    : undefined;
   const containers = runtime(image);
   if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
 
@@ -446,12 +440,10 @@ export async function openSessionHost(
     ...sandbox,
     async repository(id) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
-      const network =
-        pinnedNetwork ??
-        (await sandboxNetwork(proxy, projectId).catch((error: Error) => {
-          report(error.message);
-          throw error;
-        }));
+      const network = await sandboxNetwork(proxy, projectId).catch((error: Error) => {
+        report(error.message);
+        throw error;
+      });
       return { path: join(dataRoot, "sources", projectId, id), ...network };
     },
     skill: (id, digest) => readSkill(id, digest, ownRoot ? pathToFileURL(join(ownRoot, "skills")) : undefined),

@@ -4,7 +4,7 @@ import type { InstanceProjects } from "./commands.ts";
 
 type Row = InstanceProjects["projects"][number];
 type Problem = NonNullable<Row["problem"]>;
-type NetworkReach = NonNullable<Row["network"]>["current"];
+type NetworkReach = NonNullable<Row["network"]>;
 
 function describeNetworkReach({ internet, allowedHosts }: NetworkReach): string {
   if (internet === "open") return "open (any public internet address)";
@@ -53,10 +53,7 @@ export function shownProject(
       ? `The project's programs don't run. ${row.downReason}`
       : projectText({ ...shown, ...(found && { found }) }, closedBecause),
   ];
-  if (row.network) {
-    now.push(`Internet: ${describeNetworkReach(row.network.current)}.`);
-    if (row.network.next) now.push(`Internet in the project file: ${describeNetworkReach(row.network.next)}.`);
-  }
+  if (row.network) now.push(`Internet: ${describeNetworkReach(row.network)}.`);
   if (row.settings) {
     const { allowedTeamIds, teams, workType } = row.settings;
     const names = (ids: string[], choices: NonNullable<typeof teams>["current"] | undefined) => {

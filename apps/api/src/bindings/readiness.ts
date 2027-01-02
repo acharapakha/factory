@@ -30,60 +30,14 @@ export interface Down {
   readonly output?: string;
 }
 
-export type PublishedNetwork =
-  | { readonly internet: "open"; readonly legacyHosts?: readonly string[] }
-  | {
-      readonly internet: "listed";
-      readonly allowedHosts: readonly string[];
-      readonly legacyHosts?: readonly string[];
-    };
-
 export interface Publication {
   readonly served: readonly ProjectId[];
   readonly ready: readonly ProjectId[];
   /** What the owner calls each project. */
   readonly names: Readonly<Record<string, string>>;
   readonly down: Readonly<Record<string, Down>>;
-  readonly network?: Readonly<Record<string, PublishedNetwork>>;
   /** Whether the launcher takes requests for projects. Undefined if it doesn't say so in a way this version knows. */
   readonly additions: ProjectAdditions | undefined;
-}
-
-const isHostName = (name: unknown): name is string =>
-  typeof name === "string" &&
-  name.length <= 253 &&
-  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
-
-function networkIn(value: object, ready: readonly ProjectId[]): Readonly<Record<string, PublishedNetwork>> {
-  if (
-    !("network" in value) ||
-    typeof value.network !== "object" ||
-    value.network === null ||
-    Array.isArray(value.network)
-  )
-    return {};
-  return Object.fromEntries(
-    Object.entries(value.network).flatMap(([id, entry]: [string, unknown]): [string, PublishedNetwork][] => {
-      if (!ready.includes(id as ProjectId) || typeof entry !== "object" || entry === null || Array.isArray(entry))
-        return [];
-      const rawLegacy = "legacyHosts" in entry ? entry.legacyHosts : undefined;
-      const legacyHosts =
-        rawLegacy !== undefined && Array.isArray(rawLegacy) && rawLegacy.every(isHostName)
-          ? [...new Set(rawLegacy)]
-          : undefined;
-      const internet = "internet" in entry ? entry.internet : undefined;
-      if (internet === "open") {
-        if ("allowedHosts" in entry && entry.allowedHosts !== undefined) return [];
-        return [[id, { internet, ...(legacyHosts && { legacyHosts }) }]];
-      }
-      if (internet === "listed") {
-        const rawHosts = "allowedHosts" in entry ? entry.allowedHosts : undefined;
-        if (!Array.isArray(rawHosts) || !rawHosts.every(isHostName)) return [];
-        return [[id, { internet, allowedHosts: [...new Set(rawHosts)], ...(legacyHosts && { legacyHosts }) }]];
-      }
-      return [];
-    }),
-  );
 }
 
 function namesIn(value: object): Publication["names"] {
@@ -139,15 +93,7 @@ function published(file: string, boot: string): Publication | undefined {
     if (!projectIds(served) || !projectIds(ready) || !ready.every((id) => served.includes(id))) return undefined;
     // Neither field may keep a project from being served, so a bad one only counts as absent.
     const additions = "additions" in value && isProjectAdditions(value.additions) ? value.additions : undefined;
-    const network = networkIn(value, ready);
-    return {
-      served,
-      ready,
-      names: namesIn(value),
-      down: downIn(value),
-      ...(Object.keys(network).length && { network }),
-      additions,
-    };
+    return { served, ready, names: namesIn(value), down: downIn(value), additions };
   } finally {
     closeSync(fd);
   }

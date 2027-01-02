@@ -204,9 +204,7 @@ export interface Project {
   readonly profiles: WorkerProfiles;
   /** The profiles come from the models of this machine, not from the file. */
   readonly fromModels?: boolean;
-  readonly internet?: "open" | "listed";
   readonly allowedHosts?: readonly string[];
-  readonly legacyHosts?: readonly string[];
   readonly trackerStatus?: { readonly connectorInstanceId: string; readonly teamIds: readonly string[] };
   /** Whether the owner confirms a merge with a code from their authenticator, or with a plain yes. */
   readonly approvalCode: boolean;
@@ -428,6 +426,8 @@ export function programs(
       const permissions = projects.flatMap(({ projectId, trackerStatus }) =>
         trackerStatus && !recoveryOnly ? [{ projectId, ...trackerStatus }] : [],
       );
+      const legacy = projects.some((p) => p.file === projectFile(at));
+      const fallback = legacy ? env.FACTORY_ALLOWED_HOSTS?.split(",").flatMap((host) => host.trim() || []) : undefined;
       return {
         name: "API",
         // Allow the active tracker call and its read-back to finish, including their quota checks.
@@ -447,6 +447,7 @@ export function programs(
           FACTORY_DATA_ROOT: data,
           FACTORY_LOGIN_ROOT: logins,
           FACTORY_PROJECT_REQUESTS: requestFolder(at),
+          ...(fallback?.every(isAllowedHost) && { FACTORY_ALLOWED_HOSTS: fallback.join(",") }),
           ...ownEnv(at),
           ...database,
           FACTORY_SECRETS_ROOT: apiSecrets(at),
@@ -592,27 +593,13 @@ export function programs(
 
 export type Programs = ReturnType<typeof programs>;
 
-function runnerProfiles(
-  { profiles, helpers, environment, internet, allowedHosts }: Project,
-  env: NodeJS.ProcessEnv,
-  legacy: boolean,
-): Env {
-  const mode = internet ?? "listed";
+function runnerProfiles({ profiles, helpers, environment }: Project, env: NodeJS.ProcessEnv, legacy: boolean): Env {
   const fallback = legacy ? env.FACTORY_ALLOWED_HOSTS?.split(",").flatMap((host) => host.trim() || []) : undefined;
-  const hosts =
-    mode === "open"
-      ? undefined
-      : allowedHosts !== undefined
-        ? allowedHosts
-        : fallback?.every(isAllowedHost)
-          ? fallback
-          : undefined;
   return {
     FACTORY_PROFILES: JSON.stringify(profiles),
-    FACTORY_INTERNET: mode,
     ...(environment && { FACTORY_ENVIRONMENT: JSON.stringify(environment) }),
     ...(helpers && { FACTORY_HELPERS: "on" }),
-    ...(hosts?.length && { FACTORY_ALLOWED_HOSTS: [...new Set(hosts)].join(",") }),
+    ...(fallback?.every(isAllowedHost) && { FACTORY_ALLOWED_HOSTS: fallback.join(",") }),
   };
 }
 

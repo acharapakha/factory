@@ -20,6 +20,7 @@ import {
 import { kindOfWork } from "@acharapakha/factory-domain/work";
 import { isMap, isNode, isScalar, stringify } from "yaml";
 import { projectEnvironment } from "../environment.ts";
+import { environmentOfFile, environmentOfInput } from "../environment-file.ts";
 import { mergeWayOf } from "../merge-way.ts";
 import { parseWorkerProfiles } from "../models.ts";
 import { namesNoModel, profilesKey, readProfiles } from "../profiles.ts";
@@ -45,11 +46,11 @@ export {
   setupHeader,
 } from "../environment.ts";
 
-/** Read the choices in a file independently of the installed setup. Setup still validates the full file. */
-export function ticketSettingsOfFile(text: string, projectId: string) {
-  const parsed = readProjectYaml(text);
-  if (!parsed.ok) return;
-  const input: unknown = parsed.value.doc.toJS();
+export type ParsedProjectYaml = Extract<ReturnType<typeof readProjectYaml>, { ok: true }>["value"] & {
+  readonly input?: unknown;
+};
+
+function ticketSettingsOfInput(input: unknown, projectId: string) {
   if (!mapping(input) || input.projectId !== projectId) return;
   const { allowedTeamIds, workType } = input;
   if (
@@ -66,28 +67,59 @@ export function ticketSettingsOfFile(text: string, projectId: string) {
   return { allowedTeamIds, workType, tracker };
 }
 
+/** Read the choices in a file independently of the installed setup. Setup still validates the full file. */
+export function ticketSettingsOfFile(text: string, projectId: string) {
+  const parsed = readProjectYaml(text);
+  if (!parsed.ok) return;
+  return ticketSettingsOfInput(parsed.value.doc.toJS(), projectId);
+}
+
 export type ProjectNetworkReach =
   { readonly internet: "open" } | { readonly internet: "listed"; readonly allowedHosts: string[] };
 
-/** Read the internet policy in a file independently of the rest of the setup. */
-export function networkOfFile(
+function networkOfInput(
+  input: unknown,
+  projectId: string,
+  fallbackHosts: string | readonly string[] | undefined = [],
+): ProjectNetworkReach | undefined {
+  if (!mapping(input) || input.projectId !== projectId) return;
+  const internet = !("internet" in input) ? "listed" : internetOf(input);
+  if (!internet) return;
+  if (
+    "npmRegistry" in input &&
+    (!npmRegistryOf(input.npmRegistry) || (mapping(input.environment) && input.environment.run === "machine"))
+  )
+    return;
+  if (internet === "open") return { internet };
+  if ("allowedHosts" in input) {
+    const raw = input.allowedHosts;
+    if (!Array.isArray(raw) || !raw.every(isAllowedHost)) return;
+    return { internet, allowedHosts: [...new Set(raw)] };
+  }
+  const inherited =
+    typeof fallbackHosts === "string" ? fallbackHosts.split(",").flatMap((host) => host.trim() || []) : fallbackHosts;
+  if (!inherited?.every(isAllowedHost)) return;
+  return { internet, allowedHosts: [...new Set(inherited)] };
+}
+
+/** Parse a project file once and read its live internet policy, ticket settings and environment summary. */
+export function readProjectFileSummary(
   text: string,
   projectId: string,
-  legacyHosts: readonly string[] = [],
-): ProjectNetworkReach | undefined {
+  fallbackHosts: string | readonly string[] | undefined = [],
+) {
   const parsed = readProjectYaml(text);
   if (!parsed.ok) return;
   const input: unknown = parsed.value.doc.toJS();
   if (!mapping(input) || input.projectId !== projectId) return;
-  const internet = internetOf(input);
-  if (!internet) return;
-  if (internet === "open") return { internet };
-  const raw = input.allowedHosts;
-  if (raw !== undefined && (!Array.isArray(raw) || !raw.every(isAllowedHost))) return;
-  return { internet, allowedHosts: [...new Set(raw ?? legacyHosts)] };
+  const yaml: ParsedProjectYaml = { ...parsed.value, input };
+  return {
+    yaml,
+    network: networkOfInput(input, projectId, fallbackHosts),
+    ticketSettings: ticketSettingsOfInput(input, projectId),
+    environment: environmentOfInput(input, projectId),
+  };
 }
-
-export { environmentOfFile } from "../environment-file.ts";
 
 export type { MergeWay } from "../merge-way.ts";
 export {
@@ -127,7 +159,6 @@ export {
   setUpProject,
 } from "../store.ts";
 export { criticalPathsIn } from "../switches.ts";
-
 export { archiveProject } from "./archive.ts";
 export type { ProjectFileChange } from "./change.ts";
 export { editableModel, generatedModel, generatedReviewer } from "./change.ts";
@@ -140,6 +171,7 @@ export {
   readEffectiveSettings,
   readProjectSetting,
 } from "./settings.ts";
+export { environmentOfFile };
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const fields = [
@@ -195,17 +227,17 @@ export function checkActiveBindings(
   if (!checked.ok) return firstRefusal ?? checked.error.code.toLowerCase();
 }
 
-export function parseProjectFile(text: string, defaults: ResolutionInputs) {
-  const parsed = parseProjectFileWithLaunch(text, defaults);
+export function parseProjectFile(source: string | ParsedProjectYaml, defaults: ResolutionInputs) {
+  const parsed = parseProjectFileWithLaunch(source, defaults);
   return parsed.ok ? ok(parsed.value.project) : parsed;
 }
 
 export function parseProjectFileWithLaunch(
-  text: string,
+  source: string | ParsedProjectYaml,
   defaults: ResolutionInputs,
   refusedWorkTypes?: ReadonlyMap<string, string>,
 ) {
-  const read = readProjectYaml(text);
+  const read = typeof source === "string" ? readProjectYaml(source) : ok(source);
   if (!read.ok) return read;
   const { doc, lines } = read.value;
   function line(...path: string[]) {
@@ -226,7 +258,7 @@ export function parseProjectFileWithLaunch(
     if (typeof extra === "string") path.push(extra);
     return fail(`invalid_${field}`, field, ...path);
   }
-  const input: unknown = doc.toJS();
+  const input: unknown = typeof source !== "string" && "input" in source ? source.input : doc.toJS();
   if (!mapping(input)) return fail("expected_project");
   const { projectId, workType, allowedTeamIds, configuration } = input;
   // The start of the factory reads its switches each time. Setup stores none of them, so they can change.

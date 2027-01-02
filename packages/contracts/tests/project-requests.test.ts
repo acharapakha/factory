@@ -217,73 +217,21 @@ describe("project requests", () => {
     expect(accepts("project_files_invalid")).toBeTruthy();
   });
 
-  // Why: Running projects report their active reach and any pending file difference without exposing hosts to restricted callers.
-  it("validates running project internet reach and pending file differences", () => {
+  // Why: Running projects report their active reach without exposing hosts to restricted callers.
+  it("validates running project internet reach", () => {
     const readyRow = { name: "docs", state: "ready", projectId };
-    const waitingModels = { name: "docs", state: "checking", projectId, changeOf: projectId, modelPoolWaiting: true };
+    const checkingChange = { name: "docs", state: "checking", projectId, changeOf: projectId };
     const manyHosts = Array.from({ length: 16 }, (_, i) => `host-${i}.example.org`);
-    expect(list([{ ...readyRow, network: { current: { internet: "open" } } }])).toBeTruthy();
-    expect(list([{ ...readyRow, network: { current: { internet: "listed" } } }])).toBeTruthy();
-    expect(list([{ ...readyRow, network: { current: { internet: "listed", allowedHosts: manyHosts } } }])).toBeTruthy();
+    expect(list([{ ...readyRow, network: { internet: "open" } }])).toBeTruthy();
+    expect(list([{ ...readyRow, network: { internet: "listed" } }])).toBeTruthy();
+    expect(list([{ ...readyRow, network: { internet: "listed", allowedHosts: manyHosts } }])).toBeTruthy();
     expect(
-      list([
-        {
-          ...waitingModels,
-          network: {
-            current: { internet: "listed", allowedHosts: ["registry.npmjs.org"] },
-            next: { internet: "open" },
-          },
-        },
-      ]),
+      list([{ ...checkingChange, network: { internet: "listed", allowedHosts: ["registry.npmjs.org"] } }]),
     ).toBeTruthy();
 
     for (const state of ["starting", "down", "paused", "archived"])
-      expect(list([{ ...row, state, network: { current: { internet: "open" } } }])).toBeFalsy();
-    expect(list([{ ...request, network: { current: { internet: "open" } } }])).toBeFalsy();
-    expect(list([{ ...readyRow, network: { current: { internet: "open", allowedHosts: [] } } }])).toBeFalsy();
-    expect(
-      list([
-        {
-          ...readyRow,
-          network: {
-            current: { internet: "listed", allowedHosts: ["registry.npmjs.org"] },
-            next: { internet: "open", allowedHosts: [] },
-          },
-        },
-      ]),
-    ).toBeFalsy();
-    expect(
-      list([
-        {
-          ...readyRow,
-          network: {
-            current: { internet: "listed", allowedHosts: ["registry.npmjs.org"] },
-            next: { internet: "listed" },
-          },
-        },
-      ]),
-    ).toBeFalsy();
-    expect(
-      list([
-        {
-          ...readyRow,
-          network: {
-            current: { internet: "listed" },
-            next: { internet: "open" },
-          },
-        },
-      ]),
-    ).toBeFalsy();
-    expect(
-      list([
-        {
-          ...readyRow,
-          network: {
-            current: { internet: "listed", allowedHosts: ["a.example.org", "b.example.org"] },
-            next: { internet: "listed", allowedHosts: ["b.example.org", "a.example.org"] },
-          },
-        },
-      ]),
-    ).toBeFalsy();
+      expect(list([{ ...row, state, network: { internet: "open" } }])).toBeFalsy();
+    expect(list([{ ...request, network: { internet: "open" } }])).toBeFalsy();
+    expect(list([{ ...readyRow, network: { internet: "open", allowedHosts: [] } }])).toBeFalsy();
   });
 });

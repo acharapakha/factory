@@ -1249,7 +1249,7 @@ describe("a change of a project's settings", () => {
       await next.stop();
     });
 
-  it("reports running internet reach, shows pending file edits and refreshes reach when a stopped project starts", async () => {
+  it("reports running internet reach from each project's file and omits stopped projects", async () => {
     const { at, launch, projectFile, control, client, chatClient } = await factory({ settingsReadback: true });
     projectFile(2, (text) => `${text}\ninternet: open\n`);
     const up = await launch();
@@ -1261,12 +1261,12 @@ describe("a change of a project's settings", () => {
         Object.fromEntries((await chat.listInstanceProjects()).projects.map((p) => [p.name, p.network]));
 
       expect(await ownerReach()).toStrictEqual({
-        factory: { current: { internet: "listed", allowedHosts: ["legacy.example.org"] } },
-        repo2: { current: { internet: "open" } },
+        factory: { internet: "listed", allowedHosts: ["legacy.example.org"] },
+        repo2: { internet: "open" },
       });
       expect(await chatReach()).toStrictEqual({
-        factory: { current: { internet: "listed" } },
-        repo2: { current: { internet: "open" } },
+        factory: { internet: "listed" },
+        repo2: { internet: "open" },
       });
 
       const file = join(at.home, "projects/repo2.yaml");
@@ -1275,27 +1275,20 @@ describe("a change of a project's settings", () => {
         `${readFileSync(file, "utf8").replace("internet: open", "internet: listed")}\nallowedHosts: [docs.example.org]\n`,
       );
       expect(await ownerReach()).toStrictEqual({
-        factory: { current: { internet: "listed", allowedHosts: ["legacy.example.org"] } },
-        repo2: {
-          current: { internet: "open" },
-          next: { internet: "listed", allowedHosts: ["docs.example.org"] },
-        },
+        factory: { internet: "listed", allowedHosts: ["legacy.example.org"] },
+        repo2: { internet: "listed", allowedHosts: ["docs.example.org"] },
       });
       expect(await chatReach()).toStrictEqual({
-        factory: { current: { internet: "listed" } },
-        repo2: { current: { internet: "open" } },
+        factory: { internet: "listed" },
+        repo2: { internet: "listed" },
       });
 
       await control(id(2), "suspend", up.text);
       expect((await ownerReach()).repo2).toBeUndefined();
       await control(id(2), "resume", up.text);
       expect(await ownerReach()).toStrictEqual({
-        factory: { current: { internet: "listed", allowedHosts: ["legacy.example.org"] } },
-        repo2: { current: { internet: "listed", allowedHosts: ["docs.example.org"] } },
-      });
-      expect(await chatReach()).toStrictEqual({
-        factory: { current: { internet: "listed" } },
-        repo2: { current: { internet: "listed" } },
+        factory: { internet: "listed", allowedHosts: ["legacy.example.org"] },
+        repo2: { internet: "listed", allowedHosts: ["docs.example.org"] },
       });
     } finally {
       await up.stop();

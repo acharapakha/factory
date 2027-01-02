@@ -179,15 +179,13 @@ export function readProjects(
     if (!teams)
       throw new Error(`${file}: configuration.connectors has a work-source with an invalid connectorInstanceId.`);
 
-    const legacyList = file === legacy ? legacyAllowedHosts.split(",").flatMap((host) => host.trim() || []) : [];
-    const legacyHosts = legacyList.length && legacyList.every(isAllowedHost) ? [...new Set(legacyList)] : undefined;
-    let allowedHosts = [...new Set(launch.allowedHosts ?? [])];
+    let allowedHosts = launch.allowedHosts ?? [];
     if (launch.ignoredAllowedHosts)
       notices.push(`Project ${JSON.stringify(label)} ignores allowedHosts with internet: open.`);
     if (launch.internet !== "open" && file === legacy && launch.allowedHosts === undefined) {
-      if (!legacyList.every(isAllowedHost))
+      allowedHosts = legacyAllowedHosts.split(",").flatMap((host) => host.trim() || []);
+      if (!allowedHosts.every(isAllowedHost))
         throw new Error(`${file}: FACTORY_ALLOWED_HOSTS contains an invalid hostname.`);
-      allowedHosts = legacyHosts ?? [];
       if (!single && allowedHosts.length)
         notices.push(`${file} inherits its allowed hosts from FACTORY_ALLOWED_HOSTS.`);
     }
@@ -208,8 +206,7 @@ export function readProjects(
       }
       throw new Error(`${file} changed during startup. Start again.`);
     };
-    const base = { file, label, project, claims: { repositories, teams }, ...launch, allowedHosts, checkFile };
-    return legacyHosts ? { ...base, legacyHosts } : base;
+    return { file, label, project, claims: { repositories, teams }, ...launch, allowedHosts, checkFile };
   });
   if (draft) {
     const archived = "replaces" in draft && draft.archived;
