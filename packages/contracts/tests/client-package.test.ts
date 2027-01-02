@@ -74,9 +74,11 @@ describe("client package", () => {
       check("1.10.0", change)();
     }
     for (const status of [{}, null, { ...words.status, idle: null }, { ...words.status, done: "Done" }]) {
-      expect(check("1.10.0", { words: { status } })).toThrow(
-        /words\.status.* is lost since the release 1\.9\.0\. Restore it, or raise the version in packages\/contracts\/client-release\.json to a new major version\./,
-      );
+      for (const candidate of ["1.9.0", "1.9.1", "1.10.0"]) {
+        expect(check(candidate, { words: { status } })).toThrow(
+          /words\.status.* is lost since the release 1\.9\.0\. Restore it, or raise the version in packages\/contracts\/client-release\.json to a new major version\./,
+        );
+      }
       check("2.0.0", { words: { status } })();
     }
   });
@@ -143,31 +145,34 @@ describe("client package", () => {
     }
     expect(readFileSync(kept, "utf8")).toBe("stale");
 
-    // Removing a released text fails with the exact same finding as the pull request check.
+    // Removing a released text fails with the exact same finding as the pull request check, both at the released version and a higher minor.
     const removedWords = { prefixes: words.prefixes, status: { done: words.status.done } };
-    let prError: unknown;
-    let writerError: unknown;
-    try {
-      await runClientPackage(["check"], { contracts, build: buildWith(removedWords), pause: 0, extract });
-    } catch (error) {
-      prError = error;
+    for (const candidate of ["1.9.0", "1.10.0"]) {
+      writeFileSync(join(contracts, "client-release.json"), JSON.stringify({ version: candidate }));
+      let prError: unknown;
+      let writerError: unknown;
+      try {
+        await runClientPackage(["check"], { contracts, build: buildWith(removedWords), pause: 0, extract });
+      } catch (error) {
+        prError = error;
+      }
+      try {
+        await runClientPackage(["check", "--allow-unfetched"], {
+          contracts,
+          build: buildWith(removedWords),
+          pause: 0,
+          extract,
+        });
+      } catch (error) {
+        writerError = error;
+      }
+      expect(prError).toBeInstanceOf(Error);
+      expect(writerError).toBeInstanceOf(Error);
+      expect((writerError as Error).message).toBe((prError as Error).message);
+      expect((writerError as Error).message).toMatch(
+        /^words\.status\.idle: words\.status\.idle is lost since the release 1\.9\.0\. Restore it, or raise the version in packages\/contracts\/client-release\.json to a new major version\.$/,
+      );
     }
-    try {
-      await runClientPackage(["check", "--allow-unfetched"], {
-        contracts,
-        build: buildWith(removedWords),
-        pause: 0,
-        extract,
-      });
-    } catch (error) {
-      writerError = error;
-    }
-    expect(prError).toBeInstanceOf(Error);
-    expect(writerError).toBeInstanceOf(Error);
-    expect((writerError as Error).message).toBe((prError as Error).message);
-    expect((writerError as Error).message).toMatch(
-      /^words\.status\.idle: words\.status\.idle is lost since the release 1\.9\.0\. Restore it, or raise the version in packages\/contracts\/client-release\.json to a new major version\.$/,
-    );
 
     // Without network, the pull request check still fails while --allow-unfetched logs one line and passes.
     fakeFetch(async () => {

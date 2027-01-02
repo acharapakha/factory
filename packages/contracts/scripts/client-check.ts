@@ -163,8 +163,6 @@ export function checkVersion(released: string, built: string): void {
   const version: string = read(built, "package.json").version;
   const order = compareVersions(version, before);
   if (order < 0) throw new Error(`Client version ${version} is behind the released ${before}. ${RAISE}.`);
-  if (order === 0 && !isDeepStrictEqual(contents(released), contents(built)))
-    throw new Error(`The client package changed since its release ${before}. ${RAISE}.`);
   const [major, minor] = versionParts(version);
   const [oldMajor, oldMinor] = versionParts(before);
   if (major !== oldMajor) return;
@@ -178,6 +176,8 @@ export function checkVersion(released: string, built: string): void {
         `${path}: ${lost} is lost since the release ${before}. Restore it, or ${RAISE.toLowerCase()} to a new major version.`,
       );
   }
+  if (order === 0 && !isDeepStrictEqual(contents(released), contents(built)))
+    throw new Error(`The client package changed since its release ${before}. ${RAISE}.`);
   if (minor !== oldMinor) return;
   const http = "http/openapi.public.v1.json";
   const added =

@@ -67,6 +67,7 @@ describe("check changed contracts", () => {
         "packages/contracts/documents/schema-validators.ts",
         "packages/contracts/documents/sdk.ts",
         "packages/contracts/fixtures/clients/board-cases.json",
+        "packages/contracts/fixtures/valid/settings/ProjectEffectiveSettings/settings.json",
         "packages/contracts/fixtures/valid/work/WorkList/two-items.json",
         "packages/contracts/src/sdk.ts",
         "packages/contracts/src/words/en.json",
@@ -81,6 +82,8 @@ describe("check changed contracts", () => {
         "apps/cli/src/send-back.ts",
         "packages/contracts/CHARTER.md",
         "packages/contracts/events/events.yaml",
+        "packages/contracts/fixtures/valid/session/SessionProbeResult/basic.json",
+        "packages/contracts/fixtures/valid/ship/ChangeSummary/with-checks.json",
         "packages/contracts/mcp/tools.yaml",
         "packages/contracts/published/baseline.json",
         "packages/contracts/temporal/activities/work.example.v1.yaml",
@@ -88,22 +91,31 @@ describe("check changed contracts", () => {
       ),
     ).toBe(true);
 
-    // Follows newly extracted runtime imports while ignoring type-only imports in runtime scripts.
+    // Follows static and dynamic runtime imports while ignoring type-only imports in runtime scripts.
     const virtual = new Map<string, string>([
       [
         resolve(ROOT, "scripts/apple-words.ts"),
         [
           'import type { Ignored } from "../apps/cli/src/commands.ts";',
           'import { type AlsoIgnored } from "../apps/cli/src/send-back.ts";',
+          'type DynamicTypeOnly = typeof import("../apps/cli/src/attach.ts");',
+          'type ImportedMember = import("../apps/cli/src/talk.ts").Talk;',
           'import { extraWord } from "../apps/cli/src/extra-word.ts";',
+          'const loaded = await import("../apps/cli/src/dynamic-word.ts");',
         ].join("\n"),
       ],
       [resolve(ROOT, "apps/cli/src/extra-word.ts"), "export const extraWord = 'ok';\n"],
+      [resolve(ROOT, "apps/cli/src/dynamic-word.ts"), 'export const nested = await import("./nested-word.ts");\n'],
+      [resolve(ROOT, "apps/cli/src/nested-word.ts"), "export const phrase = 'hello';\n"],
     ]);
     const virtualPaths = clientPackagePaths(ROOT, (path) => virtual.get(path));
     expect(touchesAny(["apps/cli/src/extra-word.ts"], virtualPaths)).toBe(true);
+    expect(touchesAny(["apps/cli/src/dynamic-word.ts"], virtualPaths)).toBe(true);
+    expect(touchesAny(["apps/cli/src/nested-word.ts"], virtualPaths)).toBe(true);
     expect(touchesAny(["apps/cli/src/commands.ts"], virtualPaths)).toBe(false);
     expect(touchesAny(["apps/cli/src/send-back.ts"], virtualPaths)).toBe(false);
+    expect(touchesAny(["apps/cli/src/attach.ts"], virtualPaths)).toBe(false);
+    expect(touchesAny(["apps/cli/src/talk.ts"], virtualPaths)).toBe(false);
   });
 
   it("skips the client comparison when the change does not touch the client package", () => {
@@ -112,13 +124,18 @@ describe("check changed contracts", () => {
       calls: [],
     });
 
-    // Non-client contract changes run only the contract checks, not the client package comparison.
-    const internalContract = runWith(["packages/contracts/temporal/activities/work.example.v1.yaml"]);
-    expect(internalContract.status).toBe(0);
-    expect(internalContract.calls.map((call) => call.args)).toStrictEqual([
-      ["run", "check"],
-      ["run", "compat", "--base", BASE, "--allow-missing-oasdiff"],
-    ]);
+    // Non-client contract changes (including valid fixtures for internal schemas) run only the contract checks.
+    for (const internalPath of [
+      "packages/contracts/temporal/activities/work.example.v1.yaml",
+      "packages/contracts/fixtures/valid/ship/ChangeSummary/with-checks.json",
+    ]) {
+      const internalContract = runWith([internalPath]);
+      expect(internalContract.status).toBe(0);
+      expect(internalContract.calls.map((call) => call.args)).toStrictEqual([
+        ["run", "check"],
+        ["run", "compat", "--base", BASE, "--allow-missing-oasdiff"],
+      ]);
+    }
   });
 
   it("runs the client comparison without a login when client inputs change and continues with the rest", () => {

@@ -21,7 +21,6 @@ const CLIENT_FIXED_PATHS = [
   "packages/contracts/client-release.json",
   "packages/contracts/documents/openapi.public.v1.json",
   "packages/contracts/fixtures/clients/board-cases.json",
-  "packages/contracts/fixtures/valid",
   "packages/contracts/generated",
   "packages/contracts/http",
   "packages/contracts/package.json",
@@ -30,6 +29,26 @@ const CLIENT_FIXED_PATHS = [
   "packages/contracts/settings",
   "packages/contracts/tsconfig.json",
 ] as const;
+
+function publicExamplePaths(root: string, readText: (path: string) => string | undefined): string[] {
+  const openapi = readText(join(root, "packages/contracts/documents/openapi.public.v1.json"));
+  const validators = readText(join(root, "packages/contracts/documents/schema-validators.ts"));
+  if (openapi === undefined || validators === undefined) return [];
+  let components: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(openapi) as { components?: { schemas?: Record<string, unknown> } };
+    components = parsed.components?.schemas ?? {};
+  } catch {
+    return [];
+  }
+  const paths: string[] = [];
+  for (const [, family, name, major] of validators.matchAll(/"urn:factory:([^:"]+):([^:"]+):(\d+)":/g)) {
+    if (family && name && major && Object.hasOwn(components, `${name}_v${major}`)) {
+      paths.push(`packages/contracts/fixtures/valid/${family}/${name}`);
+    }
+  }
+  return paths;
+}
 
 const WORKSPACE_ENTRIES: Readonly<Record<string, string>> = {
   "@acharapakha/factory-contracts/kernel": "packages/contracts/kernel/src/index.ts",
@@ -51,17 +70,21 @@ const ONLY_TYPE_BRACES =
   /^\{\s*type\s+[\w$]+(?:\s+as\s+[\w$]+)?(?:\s*,\s*type\s+[\w$]+(?:\s+as\s+[\w$]+)?)*\s*,?\s*\}$/;
 
 function specifiersIn(source: string, includeTypes: boolean): string[] {
+  const uncommented = source.replace(/^[ \t]*\/\/.*$/gm, "");
   const found: string[] = [];
-  for (const [, typeKeyword, bindings, specifier] of source.matchAll(STATEMENT)) {
+  for (const [, typeKeyword, bindings, specifier] of uncommented.matchAll(STATEMENT)) {
     if (!specifier) continue;
     const typeOnly = Boolean(typeKeyword) || (bindings !== undefined && ONLY_TYPE_BRACES.test(bindings.trim()));
     if (typeOnly && !includeTypes) continue;
     found.push(specifier);
   }
-  if (includeTypes) {
-    for (const [, specifier] of source.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) {
-      if (specifier) found.push(specifier);
-    }
+  const forDynamic = includeTypes
+    ? uncommented
+    : uncommented
+        .replace(/\btypeof\s+import\(\s*["'][^"']+["']\s*\)/g, "")
+        .replace(/^[ \t]*(?:export\s+)?type\s+[\w$]+[^;\n]*\bimport\(\s*["'][^"']+["']\s*\)/gm, "");
+  for (const [, specifier] of forDynamic.matchAll(/(?<![.\w$])import\(\s*["']([^"']+)["']\s*\)/g)) {
+    if (specifier) found.push(specifier);
   }
   return found;
 }
@@ -118,6 +141,7 @@ export function clientPackagePaths(
   return [
     ...new Set([
       ...CLIENT_FIXED_PATHS,
+      ...publicExamplePaths(root, readText),
       ...walkImports(root, ["packages/contracts/src/sdk.ts", "packages/contracts/src/words/index.ts"], true, readText),
       ...walkImports(root, ["scripts/apple-words.ts", "packages/contracts/scripts/client-package.ts"], false, readText),
     ]),
