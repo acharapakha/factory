@@ -1,6 +1,7 @@
 import {
   checkRules,
   type ProjectConfiguration,
+  type ProjectId,
   QUESTION_DENY,
   type SettingsValues,
   validateId,
@@ -18,7 +19,8 @@ import {
   validateBindingChains,
 } from "@acharapakha/factory-domain/settings";
 import { kindOfWork } from "@acharapakha/factory-domain/work";
-import { type Document, isMap, isNode, isScalar, type LineCounter, stringify } from "yaml";
+import { isMap, isNode, isScalar, LineCounter, parseDocument, stringify } from "yaml";
+import { sandboxNetworkOfDocument } from "../activities/host/network.ts";
 import { projectEnvironment } from "../environment.ts";
 import { environmentOfFile, environmentOfInput } from "../environment-file.ts";
 import { mergeWayOf } from "../merge-way.ts";
@@ -74,14 +76,31 @@ export function ticketSettingsOfFile(text: string, projectId: string) {
   return ticketSettingsOfInput(parsed.value.doc.toJS(), projectId);
 }
 
-/** Summarize ticket settings and environment from an already parsed project YAML document. */
-export function summarizeProjectDocument(doc: Document, lines: LineCounter, projectId: string) {
+/** Parse a project file once and read its live internet policy, ticket settings and environment summary. */
+export function summarizeProjectText(
+  text: string,
+  projectId: ProjectId,
+  fallbackHosts: readonly string[] | undefined = [],
+) {
+  const lines = new LineCounter();
+  const doc = parseDocument(text, { lineCounter: lines, prettyErrors: false, stringKeys: true });
+  let network:
+    | { readonly internet: "open" }
+    | { readonly internet: "listed"; readonly allowedHosts: string[] }
+    | undefined;
+  try {
+    const { hosts } = sandboxNetworkOfDocument(doc, projectId, fallbackHosts);
+    network = hosts === "any" ? { internet: "open" } : { internet: "listed", allowedHosts: [...new Set(hosts)] };
+  } catch {
+    // Omitted when the sandbox network validator refuses the file.
+  }
   const checked = checkProjectYamlDocument(doc, lines);
-  if (!checked.ok) return;
+  if (!checked.ok) return { network };
   const input: unknown = doc.toJS();
-  if (!mapping(input) || input.projectId !== projectId) return;
+  if (!mapping(input) || input.projectId !== projectId) return { network };
   const yaml: ParsedProjectYaml = { doc, lines, input };
   return {
+    network,
     yaml,
     ticketSettings: ticketSettingsOfInput(input, projectId),
     environment: environmentOfInput(input, projectId),

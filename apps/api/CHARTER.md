@@ -356,7 +356,7 @@ The list names a served project only to a caller who can open it, also when it c
 
 The readiness file may also hold `"names":{"<project uuid>":"<name>"}` and `"additions":{"open":true}` or `{"open":false,"because":"maintenance"}`.
 A wrong value there counts as absent and never keeps a project from being served.
-For callers who can read a listed project's settings, `ListInstanceProjects` reads and parses its file once with the sandbox network reader, reports `network`, and omits `network` when that reader refuses the file.
+When `ListInstanceProjects` reads a project's file for its owner settings, it parses that text once to report `network` alongside those settings and omits `network` when the file text is absent or refused.
 
 ### Login for chats
 

@@ -23,10 +23,7 @@ Check project files and set up projects from them.
 
 ## Boundary
 
-The caller supplies host and pack defaults.
-The feature binds the owner's proof to the proposed change.
-Provisioning opens no files here: the app passes the steps that reach Temporal, folders, the repository host and the installed programs, while `./activities/host` reads the local owner file for live sandbox network grants.
-The app chooses the implementation of the work-source port.
+The caller supplies host and pack defaults. The feature binds the owner's proof to the proposed change. No files are opened here: the app passes the steps that reach Temporal, folders, the repository host and the installed programs. The app chooses the implementation of the work-source port.
 
 ## Interface
 
@@ -54,7 +51,7 @@ Both parsers treat an absent `internet` as `listed` and validate `allowedHosts` 
 With `internet: open` they ignore the list.
 `parseProjectFileWithLaunch(source, defaults)` returns the same setup result alongside the launch switches and accepts a pre-parsed YAML document.
 The caller decides whether to supply the legacy host list when a listed project omits it.
-`./activities/host` reads the owner's project file once and validates its live `internet`, `allowedHosts` and `npmRegistry` policy for both new sandboxes and the project list, while `summarizeProjectDocument` reads ticket settings and the environment summary from that parsed YAML document.
+`sandboxNetworkOfDocument` validates a parsed YAML document's `internet`, `allowedHosts` and `npmRegistry` policy for both new sandboxes and `summarizeProjectText`, which parses project text once to read that policy alongside ticket settings and the environment summary.
 Both parsers validate the optional `npmRegistry` grant for container environments and keep it out of stored setup.
 
 The parsers accept `merge: direct`, `merge: queue` and files that omit `merge`.

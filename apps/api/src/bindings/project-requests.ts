@@ -428,29 +428,15 @@ function loneLegacyProject(home: string) {
 }
 
 // The launcher installs a named project by linking its draft and keeps both names.
-function linkedDraftStat(file: string, project: { readonly dev: bigint; readonly ino: bigint }) {
+function linkedDraft(file: string, fd: number) {
   const folder = join(dirname(dirname(file)), "project-requests");
   privateFolder(folder);
+  const project = fstatSync(fd, { bigint: true });
   return readdirSync(folder).some((name) => {
     if (!/^[0-9a-f]{64}\.draft\.yaml$/.test(name)) return false;
     const draft = lstatSync(join(folder, name), { bigint: true, throwIfNoEntry: false });
     return draft?.dev === project.dev && draft.ino === project.ino && draft.nlink === 2n;
   });
-}
-
-function linkedDraft(file: string, fd: number) {
-  return linkedDraftStat(file, fstatSync(fd, { bigint: true }));
-}
-
-export function isPrivateProjectFile(
-  file: string,
-  stat: { readonly dev: bigint; readonly ino: bigint; readonly mode: bigint; readonly nlink: bigint },
-  kind: "named" | "legacy",
-) {
-  const mode = Number(stat.mode) & 0o7777;
-  if (mode !== 0o600 && !(kind === "legacy" && legacyProjectMode(mode) && loneLegacyProject(dirname(file))))
-    return false;
-  return stat.nlink <= 1n || (kind === "named" && stat.nlink === 2n && linkedDraftStat(file, stat));
 }
 
 export function readPrivateText(file: string, limit: number, kind: "record" | "named" | "legacy" = "record") {
