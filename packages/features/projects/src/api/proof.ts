@@ -51,15 +51,16 @@ function placePreview(subject: Extract<Subject, { operation: "run_place" }>) {
   const open = "Open tickets end where they began.";
   if (place === "sandbox")
     return `From the next ticket on, the agents of ${projectId} work in the sandbox again. ${open}${count}`;
+  // Quoted, so that no character of a name or a command can hide or imitate a line of these words.
+  const folders = readable.map((path) => JSON.stringify(path)).join(", ");
+  const given = Object.entries(commands).map(([name, command]) => `${name}: ${JSON.stringify(command)}`);
   return (
     [
       `From the next ticket on, the agents of ${projectId} work directly on this Mac, without a container. ${open}`,
-      `Their commands can read the ticket's checkout, the system and developer tools, Homebrew without its etc and var, and ${readable.length ? readable.join(", ") : "nothing else you named"}.`,
+      `Their commands can read the ticket's checkout, the system and developer tools, Homebrew without its etc and var, and ${folders || "nothing else you named"}.`,
       "They have none of your logins, so a tool or a private registry that needs one fails.",
       "An agent that writes code can't call a server it starts itself. A test that reproduces a bug can reach every program here that listens on a port from 49152 up.",
-      commands.length
-        ? `The project file gives these commands: ${commands.join("; ")}.`
-        : "The project file gives no commands.",
+      given.length ? `The factory gives them these commands: ${given.join("; ")}.` : "They get no commands.",
     ].join("\n") + count
   );
 }
@@ -78,23 +79,31 @@ function instant(value: number): value is Instant {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
+/** The words for the owner and the digest that binds them. A retry can generate a new command ID, so it isn't in it. */
+export function projectChangePreview(change: ProjectChange) {
+  const subject = projectChangeSubject(change);
+  if (!subject) return undefined;
+  const { commandId: _, ...scope } = subject;
+  return { text: preview(subject), digest: subjectDigest(scope) };
+}
+
 /** The connector consumes the challenge even if the write later rolls back. */
 export async function confirmProjectChange(
   change: ProjectChange,
   host: ProofHost,
 ): Promise<Result<Verified, StepUpError["kind"] | "not_owner" | "invalid_change">> {
   const subject = projectChangeSubject(change);
-  if (!subject) return err("invalid_change");
-  const { principal, projectId } = subject;
+  const shown = projectChangePreview(change);
+  if (!subject || !shown) return err("invalid_change");
+  const { principal, projectId, commandId } = subject;
   const aggregateDigest = subjectDigest(subject);
   const owner = await host.ownerScope(principal, "_instance");
   if (!owner || projectId === owner.projectId || !(await host.ownerScope(principal, projectId)))
     return err("not_owner");
 
-  // A retry can generate a new command ID. The challenge still binds the whole subject.
-  const { commandId, ...scope } = subject;
-  const text = preview(subject);
-  const reviewed = host.review?.(text, subjectDigest(scope));
+  // The challenge binds the whole subject, with its command ID.
+  const { text } = shown;
+  const reviewed = host.review?.(text, shown.digest);
   const { approvalCode } = host;
   const connector = await host.stepUp(owner);
   const approvalId = projectChangeId(projectId);

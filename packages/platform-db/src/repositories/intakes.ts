@@ -181,7 +181,7 @@ export async function runPlaceIn(tx: Tx) {
   if (!setup) return undefined;
   const file = setup.setup.run === "machine" ? "machine" : "sandbox";
   const chosen = (await tx.query(placeChoice))[0];
-  return { place: chosen?.place ?? file, file, choices: chosen?.choices ?? 0, chosen: !!chosen } as const;
+  return { place: chosen?.place ?? file, file, choices: chosen?.choices ?? 0, chosen } as const;
 }
 
 /**

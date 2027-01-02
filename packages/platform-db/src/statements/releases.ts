@@ -35,6 +35,13 @@ export const holdQuestions = declare<[string, number], void>(
    select $1,item_id,$2 from (${OPEN_WORK}) work on conflict do nothing`,
   () => {},
 );
+/** Every open ticket stays in the place it began in. An earlier switch already holds the older ones. */
+export const holdPlaces = declare<[string, number], void>(
+  "private",
+  `insert into public.place_holds (project_id,item_id,choice)
+   select $1,item_id,$2 from (${OPEN_WORK}) work on conflict do nothing`,
+  () => {},
+);
 export const questionsHeld = declare<[string], boolean>(
   "callback",
   "select from public.question_holds where item_id=$1",

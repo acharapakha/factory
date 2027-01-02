@@ -36,7 +36,7 @@ export function readProjectStatus(ctx: ProjectContext) {
   return repository(ctx).run(async (tx) => (await tx.query(projectStatus))[0]);
 }
 
-export type { OwnerLayer, ProjectSetup, StoredSetup } from "../statements/projects.ts";
+export type { OwnerLayer, PlaceAccess, ProjectSetup, StoredSetup } from "../statements/projects.ts";
 
 /** An owner can still open a suspended or archived project for its history. */
 export function isProjectActive(ctx: ProjectContext): Promise<boolean> {
@@ -54,6 +54,14 @@ export async function readProjectSetup(ctx: ProjectContext): Promise<sql.StoredS
  */
 export async function readRunPlace(ctx: ProjectContext) {
   return repository(ctx).run((tx) => runPlaceIn(tx));
+}
+
+/**
+ * The owner's choice that counts for this ticket: the one it began under. Undefined when it began before the first
+ * choice, so that the project file says it.
+ */
+export async function readTicketPlace(ctx: ProjectContext, itemId: string) {
+  return repository(ctx).run(async (tx) => (await tx.query(sql.ticketPlace, itemId))[0]);
 }
 
 export async function readActiveRelease(ctx: ProjectContext) {

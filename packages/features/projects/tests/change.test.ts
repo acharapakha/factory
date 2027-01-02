@@ -329,7 +329,7 @@ it("keeps the paths that only the owner names and refuses to alter them", () => 
     [file, ["/opt/jdk"]],
   ] as const)
     expect(changeProjectFile(text, { environment: { ...environment, readable } }, [], defaults).ok).toBe(false);
-  // Without a container commands reach more of this computer, so no change moves a project there or away.
+  // Without a container commands reach more of this computer, so no change of the file moves a project there or away.
   const machine = `${file}environment:\n  run: machine\n`;
   for (const [text, change] of [
     [file, { run: "machine" }],

@@ -238,7 +238,7 @@ describe("project change", () => {
       current: "sandbox",
       choices: 0,
       readable: ["~/Projects/shared"],
-      commands: ["test: make test"],
+      commands: { test: "make test" },
     } as const;
     const proof = verified("totp", undefined, hash(place));
     if (!verifiedProjectChange(projectId, hash(place), proof, at(10))) expect.unreachable();
@@ -246,9 +246,9 @@ describe("project change", () => {
       { ...place, place: "sandbox", current: "machine" },
       { ...place, choices: 1 },
       { ...place, readable: [] },
-      { ...place, commands: ["test: make check"] },
+      { ...place, commands: { test: "make check" } },
     ] as const)
       expect(verifiedProjectChange(projectId, hash(input), proof, at(10))).toBe(false);
-    expect(projectChangeSubject({ ...place, current: "machine" })).toBe(undefined);
+    expect(projectChangeSubject({ ...place, place: "sandbox" })).toBe(undefined);
   });
 });

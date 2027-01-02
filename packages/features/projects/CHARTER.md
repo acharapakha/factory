@@ -7,7 +7,7 @@ imports: []
 entries: ["./api", "./activities/host"]
 host_activities: { imports: [contracts, kernel] }
 tables:
-  owns: [project_setups, project_changes, question_holds, project_deny_sources]
+  owns: [project_setups, project_changes, question_holds, project_deny_sources, place_choices, place_holds]
 external:
   - name: yaml
     verdict: direct
@@ -133,13 +133,18 @@ The owner confirms with `yes` when the host reads `approvalCode` as false from t
 The caller must pass the verified state and the project's choice to `checkedProjectChange` with freshly read inputs and database time under the project lock.
 Only the returned subject may be applied.
 
-`switchPlace(repositories, directory, owner, { projectId, commandId, place }, prove, read, platform)` is the only way to move a project's new tickets between the sandbox (`sandbox`) and this computer (`machine`).
-It refuses off macOS, for the place that new tickets already have and for a project that isn't active.
-The preview says in plain words what agents can do on this computer, names the folders of `environment.readable` and the commands of the owner's file, and counts the owner's choices of a place.
+`switchPlace(repositories, directory, owner, wish, prove, read, computer)` is the only way to move a project's new tickets between the sandbox (`sandbox`) and this computer (`machine`), or to other folders and commands on it.
+The `wish` is `{ projectId, commandId, place, readable?, commands? }`.
+Folders and commands that it leaves out are those of the owner's file, which `read` returns.
+`computer` gives the platform and, in `openPort`, a port of the factory from 49152 up that a test run could reach.
+It refuses with a `PlaceRefusal`, whose `sentence` is for the owner: off macOS, with an open port, for a file with `npmRegistry`, for folders or commands that the file's own rules refuse, and when new tickets already work that way.
+It also refuses a project that isn't active.
+`reviewPlace(repositories, owner, wish, read, computer)` makes the same checks and gives only the words to confirm with their digest, or the receipt of a command that was carried out.
+The preview says in plain words what agents can do on this computer, quotes the folders and the commands, and counts the owner's choices of a place.
 The subject binds the place, those folders and commands, the login and the pinned setup, so the owner confirms exactly what was shown.
 The file is read again after the confirmation, and the operator checks the subject and the number of choices under the project lock.
 Open tickets keep the place they began in.
-`readPlace(repositories, owner, projectId)` gives the owner of the installation and the project the place of new tickets, the file's place and whether the owner chose.
+`readPlace(repositories, owner, projectId)` gives the owner of the installation and the project the place of new tickets, the file's place and the owner's last choice with its folders and commands.
 
 `archiveProject` replays the owner’s command before requesting proof. A new archive needs an active or suspended standard project with no outstanding work or live connector binding. It checks the confirmed version and snapshot again under lock and takes the permanent archive transition. Setup and history stay readable.
 
@@ -153,6 +158,9 @@ A protected path addition or permission to ask links the old and new project lay
 An archive records the old and new project versions.
 Services can read the project's history without the challenge ID or subject digest.
 A choice of a place is a row `run_on_machine` or `run_in_sandbox` whose revisions count the choices.
+`place_choices` keeps what each choice said, with its folders and commands.
 The last one holds over the file, also after a restart.
+`place_holds` keeps for each open ticket the choice it began under, where zero is the time before the first one.
+Services only read both tables.
 
 Setup appends the file's deny entries and its own additions to `project_deny_sources`. The command records open tickets in `question_holds` with the previous layer revision. These tickets keep running without the tool.

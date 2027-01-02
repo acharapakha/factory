@@ -324,7 +324,7 @@ export type ProjectChange = {
       readonly choices: number;
       /** What the owner is shown: the folders that commands on this computer may read, and the project's commands. */
       readonly readable: readonly string[];
-      readonly commands: readonly string[];
+      readonly commands: Readonly<Record<string, string>>;
     }
 );
 
@@ -384,9 +384,10 @@ export function projectChangeSubject(input: ProjectChange) {
   if (input.operation === "archive") return { ...subject, operation: "archive", lifecycle: "archived" } as const;
   if (input.operation === "run_place") {
     const { place, current, choices, readable, commands } = input;
-    if (!isPlace(place) || !isPlace(current) || place === current || !isWithin(choices, 0, Number.MAX_SAFE_INTEGER))
-      return undefined;
-    if (!strings(readable) || !strings(commands)) return undefined;
+    if (!isPlace(place) || !isPlace(current) || !isWithin(choices, 0, Number.MAX_SAFE_INTEGER)) return undefined;
+    // On this computer another choice can name other folders or commands. The sandbox has nothing to choose again.
+    if (place === "sandbox" && current === "sandbox") return undefined;
+    if (!strings(readable) || !strings(Object.values(commands))) return undefined;
     return { ...subject, operation: "run_place", place, current, choices, readable, commands } as const;
   }
   if (input.operation === "allow_questions") {

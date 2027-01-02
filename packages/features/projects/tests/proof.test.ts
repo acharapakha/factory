@@ -180,15 +180,15 @@ describe("proof", () => {
       current: "sandbox",
       choices: 0,
       readable: ["~/Projects/shared"],
-      commands: ["test: swift test"],
+      commands: { test: "swift test" },
     } as const;
     const { host, preview } = terminal({ approvalCode: false, code: "yes" });
     const result = await confirmProjectChange(mac, host);
     if (!result.ok) expect.unreachable();
     expect(preview()).toContain(`the agents of ${projectId} work directly on this Mac, without a container`);
-    expect(preview()).toContain("Homebrew without its etc and var, and ~/Projects/shared.");
+    expect(preview()).toContain('Homebrew without its etc and var, and "~/Projects/shared".');
     expect(preview()).toContain("They have none of your logins");
-    expect(preview()).toContain("The project file gives these commands: test: swift test.");
+    expect(preview()).toContain('The factory gives them these commands: test: "swift test".');
     expect(preview()).toMatch(/Open tickets end where they began\.[\s\S]*\nPlace choice 0 → 1\nCommand change-1/);
     const subject = checkedProjectChange(mac, result.value, result.value.verifiedAt, false)?.subject;
     if (!(subject?.operation === "run_place" && subject.place === "machine")) expect.unreachable();

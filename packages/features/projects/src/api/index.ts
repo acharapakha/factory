@@ -143,7 +143,16 @@ export { criticalPathsIn } from "../switches.ts";
 export { archiveProject } from "./archive.ts";
 export type { ProjectFileChange } from "./change.ts";
 export { editableModel, generatedModel, generatedReviewer } from "./change.ts";
-export { type EnvironmentReader, PlaceRefusal, type RunPlace, readPlace, switchPlace } from "./place.ts";
+export {
+  type Computer,
+  type EnvironmentReader,
+  PlaceRefusal,
+  type PlaceWish,
+  type RunPlace,
+  readPlace,
+  reviewPlace,
+  switchPlace,
+} from "./place.ts";
 export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
 export {
   addProtectedPath,
@@ -453,6 +462,7 @@ export function parseProjectFileWithLaunch(
       reviewApproval,
       helpers,
       ...(environment && { environment }),
+      ...(input.npmRegistry !== undefined && { npmRegistry: true as const }),
       criticalPaths,
       ...(input.internet !== undefined && { internet }),
       ...(internet === "open" && input.allowedHosts !== undefined && { ignoredAllowedHosts: true }),

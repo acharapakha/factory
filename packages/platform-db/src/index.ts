@@ -127,6 +127,7 @@ export {
   hasOpenItems,
   isProjectActive,
   type OwnerLayer,
+  type PlaceAccess,
   type ProjectClaim,
   type ProjectDirectory,
   type ProjectIdentities,
@@ -137,6 +138,7 @@ export {
   readProjectSetup,
   readProjectStatus,
   readRunPlace,
+  readTicketPlace,
   type StoredSetup,
 } from "./repositories/projects.ts";
 export { readQuotaAccount, recordQuotaActivity } from "./repositories/quota.ts";
