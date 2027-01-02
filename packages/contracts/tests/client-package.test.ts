@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkVersion, lastReleased } from "../scripts/client-check.ts";
+import { runClientPackage } from "../scripts/client-package.ts";
 
 import { deadlines, expire, fakeFetch } from "./network.ts";
 
@@ -73,9 +74,138 @@ describe("client package", () => {
       check("1.10.0", change)();
     }
     for (const status of [{}, null, { ...words.status, idle: null }, { ...words.status, done: "Done" }]) {
-      expect(check("1.10.0", { words: { status } })).toThrow(/words\.status.* is lost .*new major/);
+      for (const candidate of ["1.9.0", "1.9.1", "1.10.0"]) {
+        expect(check(candidate, { words: { status } })).toThrow(
+          /words\.status.* is lost since the release 1\.9\.0\. Restore it, or raise the version in packages\/contracts\/client-release\.json to a new major version\./,
+        );
+      }
       check("2.0.0", { words: { status } })();
     }
+  });
+
+  // Writers run the same comparison without a login, and an unreachable release reports one line instead of blocking.
+  it("runs without login and skips cleanly in one line when the release cannot be fetched", async () => {
+    const words = { prefixes: [{ start: "a", text: "A" }], status: { done: "Done in {time}", idle: "Idle" } };
+    const http = { info: { version: "1.0.0" }, paths: { "/v1/work": {} }, components: {} };
+    const contracts = join(root, "contracts");
+    mkdirSync(contracts);
+    writeFileSync(join(contracts, "client-release.json"), JSON.stringify({ version: "1.10.0" }));
+
+    const releasedArchive = async (releasedWords = words) =>
+      Buffer.from(
+        await new Bun.Archive(
+          {
+            "package/package.json": JSON.stringify({ name: "@acharapakha/factory-client", version: "1.9.0" }),
+            "package/words/words.json": JSON.stringify(releasedWords),
+            "package/http/openapi.public.v1.json": JSON.stringify(http),
+          },
+          { compress: "gzip" },
+        ).bytes(),
+      );
+    const extract = async (file: string, folder: string) => {
+      await new Bun.Archive(Bun.file(file)).extract(folder);
+    };
+    const buildWith =
+      (currentWords: object) =>
+      async (folder: string, _scratch: string, version: string): Promise<void> => {
+        mkdirSync(join(folder, "words"), { recursive: true });
+        mkdirSync(join(folder, "http"), { recursive: true });
+        writeFileSync(join(folder, "package.json"), JSON.stringify({ name: "@acharapakha/factory-client", version }));
+        writeFileSync(join(folder, "words/words.json"), JSON.stringify(currentWords));
+        writeFileSync(join(folder, "http/openapi.public.v1.json"), JSON.stringify(http));
+      };
+
+    const tarball = await releasedArchive();
+    const digest = `sha256:${createHash("sha256").update(tarball).digest("hex")}`;
+    const seenHeaders: HeadersInit[] = [];
+    fakeFetch(async (url: string, init?: RequestInit) => {
+      seenHeaders.push(init?.headers ?? {});
+      if (url.startsWith("https://api.github.com/"))
+        return Response.json([
+          { tag_name: "client-v1.9.0", draft: false, assets: [{ name: "factory-client-1.9.0.tgz", digest }] },
+        ]);
+      return new Response(tarball);
+    });
+
+    const kept = join(root, "ignored-archive.tgz");
+    writeFileSync(kept, "stale");
+    const addedWords = { ...words, status: { ...words.status, added: "Added text" } };
+    const addedLog: string[] = [];
+    await runClientPackage(["check", "--allow-unfetched"], {
+      contracts,
+      build: buildWith(addedWords),
+      pause: 0,
+      extract,
+      env: { GH_TOKEN: "should-not-be-sent", CLIENT_ARCHIVE: kept },
+      log: (line) => addedLog.push(line),
+    });
+    expect(addedLog).toStrictEqual(["Client version 1.10.0 fits its changes."]);
+    for (const headers of seenHeaders) {
+      expect(new Headers(headers).get("authorization")).toBeNull();
+    }
+    expect(readFileSync(kept, "utf8")).toBe("stale");
+
+    // Removing a released text fails with the exact same finding as the pull request check, both at the released version and a higher minor.
+    const removedWords = { prefixes: words.prefixes, status: { done: words.status.done } };
+    for (const candidate of ["1.9.0", "1.10.0"]) {
+      writeFileSync(join(contracts, "client-release.json"), JSON.stringify({ version: candidate }));
+      let prError: unknown;
+      let writerError: unknown;
+      try {
+        await runClientPackage(["check"], { contracts, build: buildWith(removedWords), pause: 0, extract });
+      } catch (error) {
+        prError = error;
+      }
+      try {
+        await runClientPackage(["check", "--allow-unfetched"], {
+          contracts,
+          build: buildWith(removedWords),
+          pause: 0,
+          extract,
+        });
+      } catch (error) {
+        writerError = error;
+      }
+      expect(prError).toBeInstanceOf(Error);
+      expect(writerError).toBeInstanceOf(Error);
+      expect((writerError as Error).message).toBe((prError as Error).message);
+      expect((writerError as Error).message).toMatch(
+        /^words\.status\.idle: words\.status\.idle is lost since the release 1\.9\.0\. Restore it, or raise the version in packages\/contracts\/client-release\.json to a new major version\.$/,
+      );
+    }
+
+    // Without network, the pull request check still fails while --allow-unfetched logs one line and passes.
+    fakeFetch(async () => {
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error("offline"), { code: "ENETUNREACH" }) });
+    });
+    await expect(
+      runClientPackage(["check"], { contracts, build: buildWith(removedWords), pause: 0, extract }),
+    ).rejects.toThrow(/ENETUNREACH/);
+    const offlineLog: string[] = [];
+    await runClientPackage(["check", "--allow-unfetched"], {
+      contracts,
+      build: buildWith(removedWords),
+      pause: 0,
+      extract,
+      log: (line) => offlineLog.push(line),
+    });
+    expect(offlineLog).toHaveLength(1);
+    expect(offlineLog[0]).not.toContain("\n");
+    expect(offlineLog[0]).toMatch(
+      /^Skipped client package comparison with the last release \(Cannot read the last client release: ENETUNREACH from https:\/\/api\.github\.com\/.*\)\.$/,
+    );
+
+    // A downloaded archive whose checksum differs from the release still fails even with --allow-unfetched.
+    fakeFetch(async (url: string) =>
+      url.startsWith("https://api.github.com/")
+        ? Response.json([
+            { tag_name: "client-v1.9.0", draft: false, assets: [{ name: "factory-client-1.9.0.tgz", digest }] },
+          ])
+        : new Response("corrupted"),
+    );
+    await expect(
+      runClientPackage(["check", "--allow-unfetched"], { contracts, build: buildWith(addedWords), pause: 0, extract }),
+    ).rejects.toThrow(/The checksum of factory-client-1\.9\.0\.tgz/);
   });
 
   // The comparison is only worth something against the newest release, and nothing else may pass for "none yet".
