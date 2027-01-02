@@ -54,31 +54,23 @@ export function priceAttempt(attempt: AttemptUsage, models: readonly ModelPrice[
   if (!price) return unpriced;
 
   const longPrompt = price.longPrompt && prompt > price.longPrompt.aboveInputTokens ? price.longPrompt : undefined;
-  const [inputRate, shortWriteRate, writeRate, readRate, outputRate] = (longPrompt ?? price).rates;
-  const freshDecimal = parseDecimal(inputRate);
-  const shortWriteDecimal = parseDecimal(shortWriteRate);
-  const writeDecimal = parseDecimal(writeRate);
-  const readDecimal = parseDecimal(readRate);
-  const outputDecimal = parseDecimal(outputRate);
-  if (!freshDecimal || !shortWriteDecimal || !writeDecimal || !readDecimal || !outputDecimal) return unpriced;
+  const [inputRate, , writeRate, readRate, outputRate] = (longPrompt ?? price).rates;
   let cost = whole(0n);
-  for (const [tokens, decimal] of [
-    [newInput - writes, freshDecimal],
-    [writes, writeDecimal],
-    [cached, readDecimal],
-    [output, outputDecimal],
+  for (const [tokens, rate] of [
+    [newInput - writes, inputRate],
+    [writes, writeRate],
+    [cached, readRate],
+    [output, outputRate],
   ] as const) {
+    const decimal = parseDecimal(rate);
+    if (!decimal) return unpriced;
     cost = add(cost, { coefficient: tokens * decimal.coefficient, scale: decimal.scale });
   }
-  const sameRate = (a: Decimal, b: Decimal) => a.coefficient * b.scale === b.coefficient * a.scale;
-  const higherWriteRate =
-    writes > 0n &&
-    (!sameRate(writeDecimal, shortWriteDecimal) || (cacheWriteTokens == null && !sameRate(writeDecimal, freshDecimal)));
   return {
     ...unpriced,
     pricedUsd: { ...cost, scale: cost.scale * 1_000_000n },
     unpricedAttempts: 0,
-    atMost: Boolean(counts.atMost) || higherWriteRate || longPrompt !== undefined,
+    atMost: Boolean(counts.atMost) || writes > 0n || longPrompt !== undefined,
   };
 }
 
