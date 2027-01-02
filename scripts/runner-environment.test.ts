@@ -10,6 +10,8 @@ import {
 } from "../packages/features/session/src/activities/host/index.ts";
 import { email, fixtureHost, hash } from "../packages/features/session/tests/host-fixture.ts";
 
+const fileSays = async () => ({ place: {} });
+
 // Why: neither a build nor a commands-only start may use unchecked project text.
 it("checks each project once and refuses every start without quoting unsafe text", async () => {
   await using cleanup = new AsyncDisposableStack();
@@ -21,14 +23,24 @@ it("checks each project once and refuses every start without quoting unsafe text
     { commands: { install: "scan fails" } },
     { commands: { test: "make test" } },
   ]) {
-    const { root, options, receipt } = fixtureHost(undefined, undefined, undefined, cleanup);
+    const { root, options, receipt, pins, launch } = fixtureHost(undefined, undefined, undefined, cleanup);
     const log: string[] = [];
     const images = projectImages(
       { image, dockerSocket: "/unused", environment: { run: "container", ...fields } },
       root,
-      { readLaunch: async () => expect.unreachable("the launch is refused first") },
+      {
+        readLaunch: async () => ({
+          ...pins,
+          itemId: target.itemId,
+          receipt,
+          content: launch,
+          profileId: "profile",
+          factoryTools: [],
+        }),
+      },
       () => expect.unreachable(),
       (line) => log.push(line),
+      fileSays,
     );
     let scans = 0;
     await images.serve(
@@ -86,6 +98,7 @@ it("starts a ticket of a project on this computer without a pinned image", async
     },
     () => expect.unreachable("no image to build or approve"),
     () => expect.unreachable("nothing to report"),
+    fileSays,
   );
   await images.serve({ ...options, image }, { scan: async () => ok([]) }, "runner-key", cleanup);
   expect(await requestEnvironment(root, target)).toBe(true);
@@ -102,6 +115,36 @@ it("starts a ticket of a project on this computer without a pinned image", async
   expect(launched.checkCommands).toEqual(["make", "make test"]);
 });
 
+// Why: the owner confirmed these commands for the Mac. The file's own, and its image, are for the sandbox.
+it("gives a ticket that the owner moved to this computer the confirmed commands and no image", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { root, options, receipt, pins, launch } = fixtureHost(undefined, undefined, undefined, cleanup);
+  const image = `sandbox-base@${hash("base")}`;
+  const moved = { place: "machine" as const, readable: [], commands: { test: "swift test" } };
+  const images = projectImages(
+    { image, dockerSocket: "/unused", environment: { run: "container", commands: { test: "make test" } } },
+    root,
+    {
+      readLaunch: async () => ({
+        ...pins,
+        itemId: "work",
+        receipt,
+        content: launch,
+        profileId: "profile",
+        factoryTools: [],
+      }),
+    },
+    () => expect.unreachable("no image to build or approve"),
+    () => expect.unreachable("nothing to report"),
+    async () => ({ place: {}, chosen: moved }),
+  );
+  await images.serve({ ...options, image }, { scan: async () => ok([]) }, "runner-key", cleanup);
+  const launched = await images.readLaunch(receipt);
+  expect(launched.environment).toBeUndefined();
+  expect(launched.brief).toBe("The owner gives these commands.\ntest: swift test");
+  expect(launched.checkCommands).toEqual(["swift test"]);
+});
+
 // Why: adding an environment must leave open tickets on the base image. Their changes must pass the commands all the same.
 it("uses the factory base only for an absent pin and reports it once per item", async () => {
   await using cleanup = new AsyncDisposableStack();
@@ -115,6 +158,7 @@ it("uses the factory base only for an absent pin and reports it once per item", 
     { readLaunch: async () => ({ ...pins, itemId, receipt, content: launch, profileId: "profile", factoryTools: [] }) },
     () => expect.unreachable(),
     (line) => log.push(line),
+    fileSays,
   );
   await images.serve({ ...options, image }, { scan: async () => ok([]) }, "runner-key", cleanup);
   const launched = await images.readLaunch(receipt);
@@ -163,6 +207,7 @@ async function buildFixture(
     { readLaunch: async () => expect.unreachable() },
     () => expect.unreachable(),
     (line) => log.push(line),
+    fileSays,
     async ([command], _env, _signal, file) => {
       if (file) files.push(file);
       if (command === "network")

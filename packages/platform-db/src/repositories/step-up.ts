@@ -122,5 +122,14 @@ export function stepUpStore(ctx: ProjectContext) {
       });
     },
   };
-  return { store, now, monotonicNow: now };
+  /** The challenge that this login got for exactly this content and hasn't answered, and the time now. It can be expired. */
+  async function waiting(approvalId: string, aggregateDigest: string, session: string) {
+    return store.transact(({ pending }) => {
+      for (const [challengeId, p] of pending)
+        if (p.approvalId === approvalId && p.aggregateDigest === aggregateDigest && p.session === session)
+          return { challengeId, issuedAt: p.issuedAt, at: now() };
+      return undefined;
+    });
+  }
+  return { store, now, monotonicNow: now, waiting };
 }

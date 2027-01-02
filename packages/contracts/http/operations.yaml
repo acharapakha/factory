@@ -1927,6 +1927,32 @@ operations:
     inputSchemaId: urn:factory:projects:RequestProjectInput:1
     outputSchemaId: urn:factory:projects:RequestProjectResult:1
 
+  - operationId: SwitchProjectPlace
+    draft: true
+    plainJson: true
+    method: POST
+    path: /v1/projects/{projectId}/place
+    actors: [human_owner]
+    scope: project
+    idempotency: C
+    problems:
+      [
+        unauthenticated,
+        invalid_request,
+        access_denied,
+        unsupported_version,
+        client_too_old,
+        POLICY_STORE_UNAVAILABLE,
+        project_required,
+        IDEMPOTENCY_CONFLICT,
+        stale_revision,
+        quarantined,
+        scan_timeout,
+      ]
+    status: 202
+    inputSchemaId: urn:factory:projects:SwitchProjectPlaceInput:1
+    outputSchemaId: urn:factory:projects:SwitchProjectPlaceResult:1
+
   - operationId: ListInstanceProjects
     method: GET
     path: /v1/instance/projects

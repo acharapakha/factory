@@ -112,6 +112,7 @@ describe("entries", () => {
       "readRunAdmission",
       "readRunEvidence",
       "readRunItem",
+      "readRunPlace",
       "readRunSettings",
       "readRunState",
       "readRunTransition",
@@ -122,6 +123,7 @@ describe("entries", () => {
       "readSetupDenials",
       "readStageOutputs",
       "readStageRuntime",
+      "readTicketPlace",
       "readTicketReturns",
       "readTogether",
       "readTrackerVersion",
@@ -204,6 +206,7 @@ describe("entries", () => {
       "ItemStartStore",
       "memoryRepositories",
       "openMemoryProject",
+      "setUpMemoryProject",
     ]);
   });
 

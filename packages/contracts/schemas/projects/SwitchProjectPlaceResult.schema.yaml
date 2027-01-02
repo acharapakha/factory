@@ -1,0 +1,15 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:SwitchProjectPlaceResult:1
+title: SwitchProjectPlaceResult
+$comment: "lifecycle: draft."
+description: Either the words that the owner has to confirm with their digest, or that the choice was made.
+type: object
+additionalProperties: false
+required: [requestId, state]
+properties:
+  requestId: { type: string, format: uuid }
+  state: { type: string, enum: [review, switched] }
+  text:
+    description: What agents can do there, in plain words. Present with review.
+    type: string
+  digest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

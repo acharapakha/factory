@@ -12,6 +12,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import type { ProjectId } from "@acharapakha/factory-contracts/kernel";
 import { grantKind, instanceProject, lifecycle, live, projectKind, setupLock } from "../directory.ts";
+import { counter } from "./core.ts";
 import { declare } from "./declare.ts";
 import { OPEN_WORK } from "./releases.ts";
 import { deliveries, shipments } from "./work.ts";
@@ -231,6 +232,56 @@ export const finishStep = declare<[string | null, string | null, string | null],
      owner_layer=coalesce($3::jsonb,owner_layer),updated_at=clock_timestamp()
    returning true`,
   () => true,
+);
+
+/** What the owner confirmed: on this computer with the folders that commands may read and the project's commands. */
+export type PlaceAccess =
+  | { readonly place: "sandbox" }
+  | {
+      readonly place: "machine";
+      readonly readable: readonly string[];
+      readonly commands: Readonly<Partial<Record<"install" | "build" | "test", string>>>;
+    };
+export type PlaceChoice = PlaceAccess & { readonly choices: number };
+
+const text = (value: unknown): value is string => typeof value === "string" && value !== "";
+
+/** Stored data is checked again, because it decides what a command on this computer may read. */
+function placeChoiceOf({ place, readable, commands, choice }: Readonly<Record<string, unknown>>): PlaceChoice {
+  const choices = counter(choice);
+  if (place === "sandbox") return { place, choices };
+  if (
+    place === "machine" &&
+    Array.isArray(readable) &&
+    readable.every(text) &&
+    commands &&
+    typeof commands === "object" &&
+    Object.entries(commands).every(([name, value]) => ["install", "build", "test"].includes(name) && text(value))
+  )
+    return { place, readable, commands, choices };
+  throw new Error("Invalid place choice");
+}
+
+/** The owner's last confirmed choice of where agents work, and how many choices there were. */
+export const placeChoice = declare<[], PlaceChoice>(
+  "callback",
+  "select place,readable,commands,choice from public.place_choices order by choice desc limit 1",
+  placeChoiceOf,
+);
+
+/** The choice that counts for one ticket: the one it began under, or else the last. None before the first choice. */
+export const ticketPlace = declare<[string], PlaceChoice>(
+  "callback",
+  `select place,readable,commands,choice from public.place_choices where choice=coalesce(
+     (select h.choice from public.place_holds h where h.item_id=$1),
+     (select max(c.choice) from public.place_choices c))`,
+  placeChoiceOf,
+);
+
+export const insertPlace = declare<[string, number, string, string, string], void>(
+  "private",
+  "insert into public.place_choices (project_id,choice,place,readable,commands) values ($1,$2,$3,$4,$5)",
+  () => {},
 );
 
 export const insertChange = declare<

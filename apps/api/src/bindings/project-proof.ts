@@ -1,5 +1,9 @@
 import { localConfirmation, localStepUp } from "@acharapakha/factory-connectors/stepup-local";
-import { confirmProjectChange, type ProjectChange } from "@acharapakha/factory-features/projects/api";
+import {
+  confirmProjectChange,
+  offerProjectChange,
+  type ProjectChange,
+} from "@acharapakha/factory-features/projects/api";
 import { isOwner, type openRepositories, stepUpStore } from "@acharapakha/factory-platform-db";
 import { type Env, SetupProblem, setting } from "./project-operator.ts";
 import { createProcessTerminal, loadStepUpCredentials, StepUpSetupError, stepUpError } from "./step-up.ts";
@@ -15,48 +19,74 @@ const refusals = {
   unavailable: "Could not verify the confirmation. Check the database and try again.",
 };
 
+type Repositories = Pick<ReturnType<typeof openRepositories>, "resolveScope">;
+type Host = Parameters<typeof confirmProjectChange>[1];
+
+/** Who owns the change and where its challenges are. `seed` is there only for a project that asks for a code. */
+export function confirmationHost(
+  repositories: Repositories,
+  seed?: () => Promise<Uint8Array>,
+): Pick<Host, "ownerScope" | "stepUp"> {
+  return {
+    async ownerScope(principal, ref) {
+      const scope = await repositories.resolveScope(principal, ref);
+      return scope.ok && isOwner(scope.value) ? scope.value : undefined;
+    },
+    async stepUp(owner) {
+      const { waiting, ...clock } = stepUpStore(owner);
+      // The store exposes the sample only during the connector's transaction.
+      let sample = Number.NaN;
+      const options = {
+        ...clock,
+        now() {
+          sample = clock.now();
+          return sample;
+        },
+      };
+      const connector = seed
+        ? localStepUp({ ...options, seed: await seed(), recoveryHashes: [] })
+        : localConfirmation(options);
+      return { ...connector, waiting, sampledAt: () => sample };
+    },
+  };
+}
+
 export async function proveProjectChange(
   change: ProjectChange,
-  repositories: Pick<ReturnType<typeof openRepositories>, "resolveScope">,
+  repositories: Repositories,
   env: Env,
-  { approvalCode, yes }: { approvalCode: boolean; yes: string | undefined },
+  {
+    approvalCode,
+    yes,
+    challengeId,
+  }: { approvalCode: boolean; yes: string | undefined; challengeId?: string | undefined },
   terminal = createProcessTerminal(),
 ) {
+  const seed = async () => (await loadStepUpCredentials(setting(env, "FACTORY_SECRETS_ROOT"))).seed;
+  const host = confirmationHost(repositories, approvalCode ? seed : undefined);
+  const place = change.operation === "run_place";
+  const again = place ? `--command-id ${change.commandId} --yes <digest>` : "--yes <digest>";
   try {
+    // The five minutes start when the words are shown, so the later answer needs the challenge of this call.
+    if (place && !approvalCode && !terminal.isTTY && yes === undefined) {
+      const offered = await offerProjectChange(change, host);
+      if (!offered.ok) throw new SetupProblem(refusals[offered.error]);
+    }
     const result = await confirmProjectChange(change, {
       approvalCode,
-      async ownerScope(principal, ref) {
-        const scope = await repositories.resolveScope(principal, ref);
-        return scope.ok && isOwner(scope.value) ? scope.value : undefined;
-      },
+      challengeId,
+      ...host,
       review(preview, digest) {
         if (terminal.isTTY && yes === undefined) return;
         terminal.write(`${preview}\nDigest: ${digest}\n`);
         if (approvalCode)
           throw new SetupProblem("Enter the authenticator code in an interactive terminal without --yes.");
-        if (yes === undefined) throw new SetupProblem("Review the change and repeat with --yes <digest>.");
-        if (yes !== digest) throw new SetupProblem("The digest differs. Review the current change.");
+        if (yes === undefined) throw new SetupProblem(`Review the change and repeat with ${again}.`);
+        if (yes !== digest)
+          throw new SetupProblem(
+            `The digest differs. Review the current change${place ? " by repeating the command without --yes" : ""}.`,
+          );
         return "yes";
-      },
-      async stepUp(owner) {
-        const clock = stepUpStore(owner);
-        // The store exposes the sample only during the connector's transaction.
-        let sample = Number.NaN;
-        const options = {
-          ...clock,
-          now() {
-            sample = clock.now();
-            return sample;
-          },
-        };
-        const connector = approvalCode
-          ? localStepUp({
-              ...options,
-              seed: (await loadStepUpCredentials(setting(env, "FACTORY_SECRETS_ROOT"))).seed,
-              recoveryHashes: [],
-            })
-          : localConfirmation(options);
-        return { ...connector, sampledAt: () => sample };
       },
       async readAnswer(preview) {
         terminal.write(preview);

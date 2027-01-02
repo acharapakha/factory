@@ -399,6 +399,7 @@ export function httpHandler(
     const scansResult =
       route.operationId === "ListInstanceProjects" ||
       route.operationId === "ChangeProject" ||
+      route.operationId === "SwitchProjectPlace" ||
       route.operationId === "AskTicket" ||
       route.operationId === "GetRunCommand" ||
       researchRead ||

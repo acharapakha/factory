@@ -180,7 +180,7 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
     if (o.plainJson) {
       if (
         method !== "POST" ||
-        scope !== "instance" ||
+        (scope !== "instance" && scope !== "project") ||
         !input ||
         !jsonRequestId(authored.get(input), authored.get(output)) ||
         o.idempotency !== "C" ||
@@ -196,7 +196,7 @@ function lint(rows: Operation[], schemas: readonly Authored[], report: (line: st
         fail(
           "plain-json",
           "has an invalid plain JSON declaration",
-          "Use an instance POST returning its result with 202 and require a UUID requestId in both schemas",
+          "Use an instance or project POST returning its result with 202 and require a UUID requestId in both schemas",
         );
     } else if (method === "GET") {
       if (o.status !== 200 || o.idempotency !== "R" || resultSchemaId || o.requiresRevision)

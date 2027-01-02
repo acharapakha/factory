@@ -73,6 +73,14 @@ export interface ProjectQuestion {
 export interface ItemQuestion extends ProjectQuestion {
   readonly itemId: ItemId;
 }
+/** The owner's choice for one ticket: in the sandbox, or on this computer with what the owner confirmed. */
+export type TicketPlace =
+  | { readonly place: "sandbox" }
+  | {
+      readonly place: "machine";
+      readonly readable: readonly string[];
+      readonly commands: Readonly<Partial<Record<"install" | "build" | "test", string>>>;
+    };
 interface CurrentTicket {
   readonly text: string;
   readonly labels: Labels;
@@ -191,6 +199,8 @@ export interface HostQuestions {
   roundScope?(question: { execution: TurnExecution; decision?: string }): Promise<string | null>;
   /** The task text of the item's ticket as its tracker has it now, or null for work without a ticket. */
   ticket?(question: ItemQuestion): Promise<CurrentTicket | null>;
+  /** Where the owner's choice puts the item's work, or null when the project file says it. */
+  place?(question: ItemQuestion): Promise<TicketPlace | null>;
   output?(question: OutputSample): Promise<true>;
   activity?(question: ActivityBatch): Promise<true>;
   timing?(question: TimingSample): Promise<true>;
@@ -233,6 +243,7 @@ export async function readJson(body: AsyncIterable<unknown>): Promise<unknown> {
 
 const isList = (value: unknown): value is unknown[] => Array.isArray(value);
 const isObject = (value: unknown): value is object => typeof value === "object" && value !== null;
+const isText = (value: unknown) => typeof value === "string" && value !== "";
 const isIdentity = (value: unknown): value is RequestIdentity =>
   validateContract("urn:factory:common:RequestIdentity:1", value).ok;
 
@@ -346,6 +357,20 @@ export const answers = {
       "labels" in value &&
       validateLabels(value.labels) &&
       value.labels.untrusted),
+  place: (value: unknown): value is TicketPlace | null =>
+    value === null ||
+    (isObject(value) &&
+      "place" in value &&
+      (value.place === "sandbox" ||
+        (value.place === "machine" &&
+          "readable" in value &&
+          isList(value.readable) &&
+          value.readable.every(isText) &&
+          "commands" in value &&
+          isObject(value.commands) &&
+          Object.entries(value.commands).every(
+            ([name, command]) => ["install", "build", "test"].includes(name) && isText(command),
+          )))),
   accepted: (value: unknown): value is true => value === true,
 };
 
@@ -371,6 +396,8 @@ export function ask(
   if (name === "open") return asksForProject(question) && matches(question.projectId) ? host.open(question) : undefined;
   if (name === "ticket")
     return asksForItem(question) && matches(question.projectId) ? host.ticket?.(question) : undefined;
+  if (name === "place")
+    return asksForItem(question) && matches(question.projectId) ? host.place?.(question) : undefined;
   if (name === "output")
     return isOutput(question) && matches(question.logicalTurn.projectId) ? host.output?.(question) : undefined;
   if (name === "activity")

@@ -1565,7 +1565,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:c55e0de384e68c0ea7a7dab833a17c60977fc0203e8299d771db2f96d37061d9"
+      "digest": "sha256:a029c8da073a687bc6cab57f7c36dc40eb653f5c2b4a9d0ad971a89e97baef74"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -1607,7 +1607,7 @@
       "family": "projects",
       "name": "ProjectOperationId",
       "major": 1,
-      "digest": "sha256:c32bc632153b3438a460c88eb9657958c78853dad99ad8b21efb063cf056e627"
+      "digest": "sha256:7c0b0241ad876c239b0d928e888f91544d0cddaca796808f4888c294f9be13a2"
     },
     "urn:factory:projects:ProjectRepository:1": {
       "family": "projects",
@@ -1644,6 +1644,18 @@
       "name": "RequestProjectResult",
       "major": 1,
       "digest": "sha256:294c965761614e4f7a24955cb0866cfbee0b2804f38576ef34a8cd5dac4601a5"
+    },
+    "urn:factory:projects:SwitchProjectPlaceInput:1": {
+      "family": "projects",
+      "name": "SwitchProjectPlaceInput",
+      "major": 1,
+      "digest": "sha256:4731ef9cba1842ca0a0c7bbe083940cb40242784131ec8dcf85b9e67a0a81c0c"
+    },
+    "urn:factory:projects:SwitchProjectPlaceResult:1": {
+      "family": "projects",
+      "name": "SwitchProjectPlaceResult",
+      "major": 1,
+      "digest": "sha256:5ad822d69f8f9c3e0dfdf212ffe31cdd6064209387a1d74181564098f329d2ca"
     },
     "urn:factory:publication:Publication:1": {
       "family": "publication",
@@ -8616,7 +8628,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:c55e0de384e68c0ea7a7dab833a17c60977fc0203e8299d771db2f96d37061d9"
+      "outputDigest": "sha256:a029c8da073a687bc6cab57f7c36dc40eb653f5c2b4a9d0ad971a89e97baef74"
     },
     {
       "operationId": "ListLeases",
@@ -9263,6 +9275,35 @@
       "outputSchemaId": "urn:factory:commands:CommandReceipt:1",
       "inputDigest": "sha256:450e4bf11a3a9dda2c7419584fd67b1bf9c17c5fcfdb00ad5fd2b96ef2318585",
       "outputDigest": "sha256:1ba61c42494cce854bade8f05872776c9ef9ab532b786ddf5841450776befde6"
+    },
+    {
+      "operationId": "SwitchProjectPlace",
+      "draft": true,
+      "plainJson": true,
+      "method": "POST",
+      "path": "/v1/projects/{projectId}/place",
+      "actors": ["human_owner"],
+      "scope": "project",
+      "idempotency": "C",
+      "problems": [
+        "unauthenticated",
+        "invalid_request",
+        "access_denied",
+        "unsupported_version",
+        "client_too_old",
+        "POLICY_STORE_UNAVAILABLE",
+        "project_required",
+        "IDEMPOTENCY_CONFLICT",
+        "stale_revision",
+        "quarantined",
+        "scan_timeout",
+        "login_unavailable"
+      ],
+      "status": 202,
+      "inputSchemaId": "urn:factory:projects:SwitchProjectPlaceInput:1",
+      "outputSchemaId": "urn:factory:projects:SwitchProjectPlaceResult:1",
+      "inputDigest": "sha256:4731ef9cba1842ca0a0c7bbe083940cb40242784131ec8dcf85b9e67a0a81c0c",
+      "outputDigest": "sha256:5ad822d69f8f9c3e0dfdf212ffe31cdd6064209387a1d74181564098f329d2ca"
     },
     {
       "operationId": "TakeOverWork",

@@ -272,6 +272,8 @@ export type { ProjectTeamMatch } from "./types/projects/ProjectTeamMatch.ts";
 export type { ProjectTeamName } from "./types/projects/ProjectTeamName.ts";
 export type { RequestProjectInput } from "./types/projects/RequestProjectInput.ts";
 export type { RequestProjectResult } from "./types/projects/RequestProjectResult.ts";
+export type { SwitchProjectPlaceInput } from "./types/projects/SwitchProjectPlaceInput.ts";
+export type { SwitchProjectPlaceResult } from "./types/projects/SwitchProjectPlaceResult.ts";
 export type { Publication } from "./types/publication/Publication.ts";
 export type { PublicationDisposition } from "./types/publication/PublicationDisposition.ts";
 export type { PublicationRef } from "./types/publication/PublicationRef.ts";
@@ -921,6 +923,8 @@ export {
   validateProjectTeamName,
   validateRequestProjectInput,
   validateRequestProjectResult,
+  validateSwitchProjectPlaceInput,
+  validateSwitchProjectPlaceResult,
 } from "./validators/projects.js";
 export {
   validatePublication,

@@ -143,6 +143,7 @@ export {
   type ProjectChange,
   projectChangeId,
   projectChangeSubject,
+  type RunPlace,
   type SettingsWriteContext,
   type SettingsWriteViolation,
   verifiedProjectChange,

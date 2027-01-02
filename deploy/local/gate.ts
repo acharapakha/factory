@@ -1,4 +1,4 @@
-// The proxy as a program of this computer, for a project whose work runs without a container.
+// The proxy as a program of this computer, for a project whose work runs without a container or may be moved there.
 import { writeFile } from "node:fs/promises";
 import type { Env } from "./command.ts";
 import type { Program } from "./supervisor.ts";

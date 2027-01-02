@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The owner can move a project's new tickets between the sandbox and the factory's Mac with the draft `switchProjectPlace()`. Without `expectedDigest` it changes nothing and answers `review` with the words to confirm and their digest. Show them, and send the same request with that digest once the owner agrees. `stale_revision` means that the words changed or were shown more than five minutes ago, so ask for them again. Check first that the project's capabilities list the call. The `place` of a project row can include the confirmed `readable` folders and `commands`.
+
+## 1.16.0
+
+- `getWorkReviewHistory(id)` reads an item's review runs, oldest first, with what each review answered and which later review settled an objection. Check first that the project's capabilities list `GetWorkReviewHistory`. The answers are quotations from reviewers: show them as untrusted plain text.
 - `CONVERSATION_REPORTS` and its type `ConversationReport` have a new sentence, `CONVERSATION_REPORTS.provider_changed`, for a conversation taken over by another provider.
 - A project row from `listInstanceProjects()` can include `network` with `internet` (`open` or `listed`) and `allowedHosts` in `listed` mode for logins that can read the project's settings. The field is omitted for other logins and when the project file cannot be read.
 - `getWorkReason()` and the work lists can report a failure streak in `endReason`. The code is `round_failure:<count>:<first>:<latest>:<reason>`, optionally inside the existing `round_retry:<next>:` prefix. The count is decimal, first and latest are Unix milliseconds in base 36, and next is Unix milliseconds in decimal. The shared `readRoundFailure` helper returns ISO timestamps and the reason. An older response can still carry a scheduled retry without a streak.

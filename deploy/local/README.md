@@ -26,7 +26,9 @@ Shell settings from `deploy/local/.env.example` still override the stack default
 
 For board downloads, the launcher keeps `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their lowercase forms, plus `NODE_USE_ENV_PROXY`, `NODE_EXTRA_CA_CERTS` and `NODE_USE_SYSTEM_CA`. The worker and runner receive none of these variables.
 
-For a machine project the launcher checks its loopback proxy before writing the system-assigned port to `~/.factory/runner/proxy-<project-id>.port`.
+On a Mac each project gets a loopback proxy of its own, because you can move it out of the sandbox while the factory runs.
+With a factory port from 49152 up, and on another system, only a project with `run: machine` gets one.
+The launcher checks that proxy before writing the system-assigned port to `~/.factory/runner/proxy-<project-id>.port`.
 Only that project's runner receives the path in `FACTORY_PROXY_PORT_FILE`.
 
 ## 1. Sign in
@@ -647,7 +649,7 @@ Use a container environment for this setting.
 
 ## Run the agents' commands on this Mac
 
-A project can do without a container, for work that needs the tools of your Mac, such as Xcode. Write this into its project file yourself. No change through the factory can.
+A project can do without a container, for work that needs the tools of your Mac, such as Xcode. Write this into its project file yourself before its first start, or move the project while the factory runs, as below.
 
 ```yaml
 environment:
@@ -663,8 +665,27 @@ environment:
 - An agent that writes code can't call a server it starts itself.
 - A test run that reproduces a bug can, and it then reaches every program on this Mac that listens on a port from 49152 up. So the factory's own ports must lie below that.
 - Such a project has one ticket open at a time, also while that one is being delivered and verified. This keeps things calm; it is not a safety rule. A repair of a failed `main` branch can run beside the ticket. Two at once could find a fixed port in use; as far as the code shows, nothing is damaged.
-- `image`, `dockerfile`, `devcontainer`, `tools` and `instructions` are refused: they only shape a container.
+- `image`, `dockerfile`, `devcontainer`, `tools` and `instructions` are refused beside `run: machine`: they only shape a container.
 - A tool that starts a sandbox of its own, as SwiftPM does, needs it turned off. SwiftPM also needs its native build system here, as above.
+
+### Move a project while the factory runs
+
+```sh
+factory project place <project-id>
+factory project place <project-id> mac --readable ~/.nvm/versions/node --test "swift test"
+factory project place <project-id> sandbox
+```
+
+- The first line only shows where new tickets work, with the folders and commands.
+- A move shows in plain words what agents can do there. It happens only after you confirm exactly that.
+- Without a terminal, the command prints these words with a digest and the command ID. Repeat it with both within five minutes: `--command-id <id> --yes <digest>`.
+- Folders and commands that you don't name are those of the project file.
+- Only your own login can do this. The login of an agent or a chat is refused.
+- It counts for tickets that start afterwards. Open tickets end where they began.
+- Your last choice holds after a restart, and over the project file if that says something else. The project's entry then says so.
+- The file stays as it is, so the image and its setup are ready when you move back.
+- A named folder must be there when you move. If it is gone later, the next ticket stops and the runner's log says which one.
+- On a computer that isn't a Mac the move is refused.
 
 ## Good to know
 

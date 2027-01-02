@@ -1,4 +1,10 @@
-export { checkedProfile, profileCheck } from "../../questions.ts";
+export {
+  checkedProfile,
+  type HostQuestions,
+  type ItemQuestion,
+  profileCheck,
+  type TicketPlace,
+} from "../../questions.ts";
 export { readAccountEmails } from "./accounts.ts";
 export {
   type AgentCorrection,

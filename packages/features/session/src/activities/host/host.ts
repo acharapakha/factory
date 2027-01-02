@@ -702,9 +702,15 @@ export async function createSessionHost(options: SessionHostOptions) {
   const files = agentFiles(root);
   async function observeAgents(report: (line: string) => void, signal: AbortSignal) {
     const observedAt = Date.now();
-    const found = host.machine
-      ? undefined
-      : await host.containers.listManaged({ projectId: host.projectId, kind: "sandbox" });
+    const inContainer = ({ active, pending }: Run) => {
+      const plan = (active?.resources ?? pending)?.plan;
+      return !!plan && !plan.machine;
+    };
+    // Work on this computer needs no Docker, so ask it only when a run uses it.
+    const found =
+      host.machine && ![...runs.values()].some(inContainer)
+        ? undefined
+        : await host.containers.listManaged({ projectId: host.projectId, kind: "sandbox" });
     if (found && !found.ok) throw new Error("Sandbox inventory unavailable");
     const containers = (found?.value.containers ?? []).flatMap(({ id, labels, kind, projectId }) => {
       const runId = labels["factory.run_id"];

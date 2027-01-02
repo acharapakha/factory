@@ -229,4 +229,26 @@ describe("project change", () => {
       { rule: "deny_entry_dropped", key: "policy.hard_deny", entries: ["tool:pipeline_ask"] },
     ]);
   });
+
+  it("a proof for a place covers the place and exactly what the owner was shown", () => {
+    const place = {
+      ...change,
+      operation: "run_place",
+      place: "machine",
+      current: "sandbox",
+      choices: 0,
+      readable: ["~/Projects/shared"],
+      commands: { test: "make test" },
+    } as const;
+    const proof = verified("totp", undefined, hash(place));
+    if (!verifiedProjectChange(projectId, hash(place), proof, at(10))) expect.unreachable();
+    for (const input of [
+      { ...place, place: "sandbox", current: "machine" },
+      { ...place, choices: 1 },
+      { ...place, readable: [] },
+      { ...place, commands: { test: "make check" } },
+    ] as const)
+      expect(verifiedProjectChange(projectId, hash(input), proof, at(10))).toBe(false);
+    expect(projectChangeSubject({ ...place, place: "sandbox" })).toBe(undefined);
+  });
 });

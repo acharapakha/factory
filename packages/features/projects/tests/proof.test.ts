@@ -61,6 +61,7 @@ function terminal({ approvalCode = true, code = "012345", delay = 1, approval = 
       let expected = "";
       return {
         sampledAt: () => (verified ? 100 + delay : 100),
+        waiting: async () => undefined,
         async challenge(id, hash, session) {
           expect(id).toBe(`project-change:${projectId}`);
           expect(session).toBe(principal.sessionId);
@@ -68,7 +69,8 @@ function terminal({ approvalCode = true, code = "012345", delay = 1, approval = 
           return { ok: true, value: "challenge" };
         },
         async verify(challengeId, answer, aggregateDigest) {
-          expect(answer).toBe(approvalCode ? "012345" : "yes");
+          // Like the connectors: only the one expected answer verifies.
+          if (answer !== (approvalCode ? "012345" : "yes")) return { ok: false, error: { kind: "invalid_input" } };
           if (!text.includes(change.commandId)) expect.unreachable();
           if (aggregateDigest !== expected) expect.unreachable();
           verified = true;
@@ -169,5 +171,43 @@ describe("proof", () => {
     for (const code of ["yes", "recovery-code", ""])
       if ((await confirmProjectChange(allow, terminal({ code }).host)).ok !== false) expect.unreachable();
     expect(checkedProjectChange(allow, proof, proof.challenge.expiresAt)).toBe(undefined);
+  });
+
+  it("moving to the Mac needs a yes to the words of what agents can do there, from the owner alone", async () => {
+    const mac = {
+      ...change,
+      operation: "run_place",
+      place: "machine",
+      current: "sandbox",
+      choices: 0,
+      readable: ["~/Projects/shared"],
+      commands: { test: "swift test" },
+    } as const;
+    const { host, preview } = terminal({ approvalCode: false, code: "yes" });
+    const result = await confirmProjectChange(mac, host);
+    if (!result.ok) expect.unreachable();
+    expect(preview()).toContain(`the agents of ${projectId} work directly on this Mac, without a container`);
+    expect(preview()).toContain('Homebrew without its etc and var, and "~/Projects/shared".');
+    expect(preview()).toContain("They have none of your logins");
+    expect(preview()).toContain('The factory gives them these commands: test: "swift test".');
+    expect(preview()).toMatch(/Open tickets end where they began\.[\s\S]*\nPlace choice 0 → 1\nCommand change-1/);
+    const subject = checkedProjectChange(mac, result.value, result.value.verifiedAt, false)?.subject;
+    if (!(subject?.operation === "run_place" && subject.place === "machine")) expect.unreachable();
+    expect(checkedProjectChange({ ...mac, readable: [] }, result.value, result.value.verifiedAt, false)).toBe(
+      undefined,
+    );
+
+    // Without the owner's yes nothing is confirmed, and no other login gets as far as the words.
+    for (const code of ["", "no"])
+      expect(await confirmProjectChange(mac, terminal({ approvalCode: false, code }).host)).toStrictEqual({
+        ok: false,
+        error: "invalid_input",
+      });
+    const other = terminal({ approvalCode: false, code: "yes", missing: "_instance" });
+    expect(await confirmProjectChange(mac, other.host)).toStrictEqual({ ok: false, error: "not_owner" });
+    const agent = { ...mac, principal: { ...principal, verifiedOwnerChannel: false } } as unknown as ProjectChange;
+    const refused = terminal({ approvalCode: false, code: "yes" });
+    expect(await confirmProjectChange(agent, refused.host)).toStrictEqual({ ok: false, error: "invalid_change" });
+    expect(other.preview() + refused.preview()).toBe("");
   });
 });

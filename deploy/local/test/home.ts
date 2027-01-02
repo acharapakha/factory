@@ -642,6 +642,7 @@ export function recoveryHome(
       return step.value;
     };
     const system: StartSystem = {
+      platform: "linux",
       repository: root,
       packs: fixturePacks,
       nodeVersion: "26",

@@ -86,6 +86,7 @@ const machine: Machine = {
   dockerSocket: "/d",
   image: `sandbox-base@sha256:${"a".repeat(64)}`,
   scanner: "/scanner",
+  platform: "linux",
 };
 
 function home(): string {

@@ -67,7 +67,12 @@ describe("devices", () => {
         return store.put(name, value);
       },
     }));
+    const login = await logins.clientAuth(token).authenticate();
+    if (!login.ok) expect.unreachable();
+    expect(await logins.stands(login.value)).toBe(true);
+    expect(await logins.stands({ ...login.value, sessionId: "earlier" })).toBe(false);
     await writer.revoke("desk");
+    expect(await logins.stands(login.value)).toBe(false);
     expect(await logins.clientAuth(token).authenticate()).toStrictEqual({ ok: false, error: "unauthenticated" });
     if ((await logins.list())[0]?.revoked !== true) expect.unreachable();
   });

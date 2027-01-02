@@ -149,6 +149,8 @@ tables:
   work_intervals: { owner: pipeline, scope: tenant }
   project_setups: { owner: projects, scope: tenant }
   question_holds: { owner: projects, scope: tenant, readers: [session] }
+  place_choices: { owner: projects, scope: tenant }
+  place_holds: { owner: projects, scope: tenant }
   project_deny_sources: { owner: projects, scope: tenant }
   project_changes: { owner: projects, scope: tenant }
   intakes: { owner: intake, scope: tenant }

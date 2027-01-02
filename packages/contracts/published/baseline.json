@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:e714b366aace19a0ecd775a397295e4a6d5e57cab8d83aed2f4918d0e9504f7c",
-    "http/v1/openapi.instance.v1.json": "sha256:33925b535829608451c973d681117ce11f24f3b71a24e410a46094464f49012f",
-    "compat/v1/openapi.compat.v1.json": "sha256:0e9d30e7865bce28d94f334611b971aeb552f9b9b46eeff550c87db27f096010"
+    "http/v1/openapi.instance.v1.json": "sha256:1eeb4762c8affea069a6ad9f197c3b4ee5cbba69ce955de309f2146aace87634",
+    "compat/v1/openapi.compat.v1.json": "sha256:e6967982823786c2f679f6220525d891c73d9b1736964fcf62ca1e4edc57a18f"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:d74f6897759f647038b1fbb84aa186d3e0124c7d0bf93a48580c9e59214a3bce",
+          "digest": "sha256:f2069ac8e897c90d478740a3131f6e2fc99c023135f91db8164144f6ac5ffa23",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9553,6 +9553,40 @@
                             "type": "string",
                             "maxLength": 253,
                             "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+                          }
+                        }
+                      }
+                    },
+                    "place": {
+                      "description": "Where the agents of new tickets work: in the sandbox, or directly on this computer. The owner's last confirmed choice holds over the project file; `file` is present only when the file says otherwise. Only the owner's own login gets it.",
+                      "type": "object",
+                      "x-factory-open": true,
+                      "required": ["current", "source"],
+                      "properties": {
+                        "current": {
+                          "type": "string",
+                          "x-factory-open": true,
+                          "x-extensible-enum": ["sandbox", "machine"]
+                        },
+                        "source": { "type": "string", "x-factory-open": true, "x-extensible-enum": ["file", "owner"] },
+                        "file": {
+                          "type": "string",
+                          "x-factory-open": true,
+                          "x-extensible-enum": ["sandbox", "machine"]
+                        },
+                        "readable": {
+                          "description": "With the owner's choice of this computer, the folders that commands may read besides the fixed list.",
+                          "type": "array",
+                          "items": { "type": "string" }
+                        },
+                        "commands": {
+                          "description": "With the owner's choice of this computer, the project's commands there.",
+                          "type": "object",
+                          "x-factory-open": true,
+                          "properties": {
+                            "install": { "type": "string" },
+                            "build": { "type": "string" },
+                            "test": { "type": "string" }
                           }
                         }
                       }

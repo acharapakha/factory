@@ -83,6 +83,7 @@ export type ProjectOperationId =
   | "RemoveHandoff"
   | "SubmitIntake"
   | "SubmitSteer"
+  | "SwitchProjectPlace"
   | "TakeOverWork"
   | "UpdateProjectSettings"
   | "UploadEnrollmentSecret"

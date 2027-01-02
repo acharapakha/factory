@@ -10,15 +10,22 @@ import {
   type ProjectId,
   type RequestProjectInput,
   type RequestProjectResult,
+  type SwitchProjectPlaceResult,
   validateChangeProjectCommand,
+  validateCommandId,
   validateProjectLifecycleCommand,
   validateRequestProjectInput,
+  validateSwitchProjectPlaceInput,
 } from "@acharapakha/factory-contracts";
 import {
   currentProposal,
+  offerProjectChange,
   type ParsedProjectYaml,
+  PlaceRefusal,
+  projectChangeOffered,
   projectEnvironment,
   repositoryPath,
+  reviewPlace,
   summarizeProjectText,
 } from "@acharapakha/factory-features/projects/api";
 import { environmentBuildFile, parseEnvironmentBuild } from "@acharapakha/factory-features/session/activities/host";
@@ -28,15 +35,21 @@ import {
   isOwner,
   readProjectSetup,
   readProjectStatus,
+  readRunPlace,
   replayCommand,
+  StorageRefusal,
   type StoredSetup,
 } from "@acharapakha/factory-platform-db";
 import { isChat } from "./chat-login.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
+import type { placeSources as placeSourcesOf } from "./project-change.ts";
+import { confirmationHost } from "./project-proof.ts";
 import {
   type AdditionRequest,
   type ChangeRequest,
+  type Control,
+  controlFile,
   isChange,
   nameOf,
   type ProjectRequest,
@@ -45,6 +58,7 @@ import {
   type ProjectRequestState,
   type ProjectSettingsChange,
   privateFolder,
+  readControl,
   readPrivateText,
   readRequest,
   readState,
@@ -229,6 +243,17 @@ function replacement(text: string): Pick<ProjectSettingsChange, "environment" | 
   return { environment };
 }
 
+/** The launcher keeps the legacy file alongside projects/ and project-requests/. */
+function projectPaths(folder: string, name: string) {
+  const home = dirname(folder);
+  return { legacyPath: join(home, "project.yaml"), namedPath: join(home, "projects", `${name}.yaml`) };
+}
+
+function projectFile(folder: string, name: string) {
+  const { legacyPath, namedPath } = projectPaths(folder, name);
+  return name === "factory" && existsSync(legacyPath) ? legacyPath : namedPath;
+}
+
 export function instanceProjects({
   data,
   tree,
@@ -239,6 +264,8 @@ export function instanceProjects({
   listProjects,
   db,
   bootId,
+  owned,
+  placeSources,
   modelChoices,
   trackers = [],
   teamReader,
@@ -256,6 +283,10 @@ export function instanceProjects({
   readonly tree?: Parameters<typeof branchDevcontainer>[2];
   readonly db?: Repositories;
   readonly bootId?: string | undefined;
+  /** As `db`, and it opens the installation too, which only its owner may. A change of a place asks for both. */
+  readonly owned?: Repositories;
+  /** The owner's file in force and this computer, for the choice of where agents work. */
+  readonly placeSources?: (file: string) => ReturnType<typeof placeSourcesOf>;
   /** Asked each time, because the first login can come after the start. */
   readonly owner: () => Promise<ActorRef | undefined>;
   readonly readiness: Pick<ProjectReadiness, "publication" | "launcherGone">;
@@ -306,21 +337,26 @@ export function instanceProjects({
     await checkLogin?.();
     if (prior) return prior;
     if (!folder || !bootId || closedBecause(readiness.publication())) throw unavailable();
-    const file = await storeControl(folder, {
-      projectId,
-      bootId,
-      instanceId: caller.actor.instanceId,
-      channel: caller.channel,
-      commandId,
-      expectedRevision,
-      variant,
-    }).catch(() => undefined);
+    const { instanceId } = caller.actor;
+    const { channel } = caller;
+    const asked = { projectId, bootId, instanceId, channel, commandId, expectedRevision, variant };
+    return carriedOut(folder, asked, receipt, checkLogin);
+  };
+
+  /** Hands the command to the launcher's operator, who alone may write it, and waits for its receipt. */
+  async function carriedOut<T>(
+    folder: string,
+    command: Control,
+    receipt: () => Promise<T>,
+    checkLogin: CheckCommand | undefined,
+  ) {
+    const file = await storeControl(folder, command).catch(() => undefined);
     if (!file) throw unavailable();
     if (file === "conflict") throw new OperationProblem("IDEMPOTENCY_CONFLICT");
     // A long addition may still own the queue. Never claim a refusal when the outcome is unknown.
     const until = Date.now() + 20_000;
     // The launcher keeps the file until the programs run, but the answer is stored long before.
-    let result: Awaited<ReturnType<typeof receipt>>;
+    let result: T;
     for (;;) {
       const last = !existsSync(file) || Date.now() >= until || readiness.launcherGone();
       result = await receipt();
@@ -329,8 +365,81 @@ export function instanceProjects({
     }
     await checkLogin?.();
     if (result) return result;
-    if (existsSync(file)) throw new Error("Lifecycle command has no answer yet");
+    if (existsSync(file)) throw new Error("Project command has no answer yet");
     throw unavailable();
+  }
+
+  /**
+   * The owner in person moves the project's new tickets. Without a digest the answer is only the words to confirm. The
+   * launcher's operator makes the change, and only if the same words still hold.
+   */
+  const switchPlace: Binding[1] = async (caller, input, params, _stepUp, check, clean, checkLogin) => {
+    if (!db || isChat(caller) || !caller.verifiedOwnerChannel || !(await ownsInstance(caller))) return;
+    const context = await openForOwner(db, caller, params.projectId);
+    if (!context) return;
+    if (!validateSwitchProjectPlaceInput(input) || !validateCommandId(input.requestId))
+      throw new OperationProblem("invalid_request");
+    await check?.();
+    const { projectId } = context;
+    const { requestId, expectedDigest, ...choice } = input;
+    const publication = readiness.publication();
+    const name = publication?.names[projectId];
+    if (!folder || !bootId || !owned || !placeSources || !name || closedBecause(publication)) throw unavailable();
+    const { file, computer } = placeSources(projectFile(folder, name));
+    const wish = { projectId, commandId: requestId, ...choice };
+    const review = () =>
+      reviewPlace(owned, caller, wish, file, computer).catch((error: unknown) => {
+        if (error instanceof PlaceRefusal) throw new OperationProblem("invalid_request", error.sentence);
+        if (error instanceof StorageRefusal && error.code === "IDEMPOTENCY_CONFLICT")
+          throw new OperationProblem("IDEMPOTENCY_CONFLICT");
+        throw unavailable();
+      });
+    const shown = await review();
+    await checkLogin?.();
+    const switched = { requestId, state: "switched" } satisfies SwitchProjectPlaceResult;
+    if ("receipt" in shown) return switched;
+    if ((await file())?.approvalCode !== false)
+      throw new OperationProblem(
+        "invalid_request",
+        "This project asks for an authenticator code. Move it with factory project place in a terminal.",
+      );
+    const { text, digest } = shown;
+    if (!(await clean?.(text))) throw new OperationProblem("quarantined");
+    const host = confirmationHost(owned);
+    if (!expectedDigest) {
+      const offered = await offerProjectChange(shown.change, host).catch(() => undefined);
+      if (!offered?.ok) throw unavailable();
+      return { requestId, state: "review", text, digest } satisfies SwitchProjectPlaceResult;
+    }
+    if (expectedDigest !== digest) throw new OperationProblem("stale_revision");
+    const answered = await projectChangeOffered(shown.change, host).catch(() => {
+      throw unavailable();
+    });
+    // The operator uses up the challenge before it writes, so an earlier send of this request may still be on its way.
+    const sent = answered ? undefined : readControl(controlFile(folder, projectId));
+    const challengeId = answered ?? (sent?.variant === "place" ? sent.challengeId : undefined);
+    if (!challengeId) {
+      if ("receipt" in (await review())) return switched;
+      throw new OperationProblem("stale_revision");
+    }
+    const { instanceId } = caller.actor;
+    const command = {
+      projectId,
+      bootId,
+      instanceId,
+      commandId: requestId,
+      principal: caller,
+      choice,
+      digest,
+      challengeId,
+    };
+    const receipt = async () => {
+      // Once it is carried out the words no longer hold, so only the receipt says what came of it.
+      const now = await review().catch(() => undefined);
+      return now && "receipt" in now ? now.receipt : undefined;
+    };
+    await carriedOut(folder, { ...command, variant: "place" }, receipt, checkLogin);
+    return switched;
   };
 
   function answer(entry: Entry): RequestProjectResult {
@@ -585,6 +694,7 @@ export function instanceProjects({
       const { projectId } = project;
       let owner = !db;
       let setup: Awaited<ReturnType<typeof readProjectSetup>>;
+      let place: Awaited<ReturnType<typeof readRunPlace>>;
       if (db) {
         // Setup of a change can close the project at any moment, also between these two.
         const status = await open(db, caller, projectId)
@@ -598,8 +708,10 @@ export function instanceProjects({
               !isChat(caller) &&
               visible.includes(projectId) &&
               (!changing(projectId) || changing(projectId)?.state?.modelWaiting)
-            )
+            ) {
               setup = await readProjectSetup(context);
+              place = await readRunPlace(context);
+            }
             return status;
           })
           .catch((error: unknown) => {
@@ -624,6 +736,19 @@ export function instanceProjects({
       const pendingModels = activeChange?.state?.modelWaiting ? activeChange.request.change.modelSelection : undefined;
       if (!owner || isChat(caller) || !visible.includes(projectId) || (activeChange && pendingModels === undefined))
         continue;
+      // The owner's last choice holds over the file, and the entry says so when the file says otherwise.
+      const confirmed = place?.chosen?.place === "machine" ? place.chosen : undefined;
+      const access =
+        confirmed && (await clean?.({ readable: confirmed.readable, commands: confirmed.commands }))
+          ? confirmed
+          : undefined;
+      if (place)
+        project.place = {
+          current: place.place,
+          source: place.chosen ? "owner" : "file",
+          ...(place.file !== place.place && { file: place.file }),
+          ...(access && { readable: [...access.readable], commands: access.commands }),
+        };
       const down = project.state === "down" ? current.down[projectId] : undefined;
       if (down) {
         const { notice, output } = down;
@@ -636,14 +761,11 @@ export function instanceProjects({
             project.downReason = `${notice}. What it said is withheld because it did not pass the secret scan.`;
         }
       }
-      // The launcher keeps the legacy file alongside projects/ and project-requests/.
       let savedAt: string | undefined;
       let parsedFile: ReturnType<typeof summarizeProjectText> | undefined;
       if (folder) {
-        const home = dirname(folder);
         try {
-          const legacyPath = join(home, "project.yaml");
-          const namedPath = join(home, "projects", `${project.name}.yaml`);
+          const { legacyPath, namedPath } = projectPaths(folder, project.name);
           const legacy = project.name === "factory" ? readPrivateText(legacyPath, 65536, "legacy") : undefined;
           const text = legacy ?? readPrivateText(namedPath, 65536, "named");
           if (text) {
@@ -809,6 +931,7 @@ export function instanceProjects({
 
   return [
     ["ControlProjectLifecycle", control],
+    ["SwitchProjectPlace", switchPlace],
     ["ChangeProject", ask],
     ["RequestProject", request],
     ["ListInstanceProjects", list],

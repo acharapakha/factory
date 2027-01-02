@@ -362,6 +362,7 @@ describe("sdk", () => {
       "submitDirection",
       "submitIntake",
       "submitSteer",
+      "switchProjectPlace",
       "takeOverWork",
       "undoOwn",
       "updateMachineSettings",

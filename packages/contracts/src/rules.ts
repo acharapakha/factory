@@ -3256,6 +3256,13 @@ const GROWING_ANSWERS = {
       environmentBuild: { state: true, since: true, untrustedOutput: true },
       proposedDevcontainer: true,
       network: { internet: true, allowedHosts: true },
+      place: {
+        current: true,
+        source: true,
+        file: true,
+        readable: true,
+        commands: { install: true, build: true, test: true },
+      },
       settings: {
         allowedTeamIds: { current: { value: true, source: true }, next: true },
         teams: { current: { id: true, name: true }, next: { id: true, name: true }, notice: true },

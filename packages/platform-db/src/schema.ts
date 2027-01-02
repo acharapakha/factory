@@ -130,7 +130,11 @@ function validateFacts(step: Expansion, known: Map<string, Table>, routines: Map
       }
     }
     if (kind === "replace_check") {
-      requireValid(fact.length === 4 && subject && schema && name && known.get(subject)?.checks?.includes(schema));
+      const table = subject ? known.get(subject) : undefined;
+      const checks = table?.checks;
+      requireValid(fact.length === 4 && subject && table && checks && schema && name && checks.includes(schema));
+      // A later step may replace the same check again, starting from this one.
+      known.set(subject, { ...table, checks: checks.map((check) => (check === schema ? name : check)) });
       continue;
     }
     if (kind === "index") {

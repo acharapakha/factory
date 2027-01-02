@@ -459,6 +459,12 @@ export function additionEffects({
       const { projectId } = input;
       const project = added.served().find((p) => p.projectId === projectId);
       if (!project || input.bootId !== added.bootId || signal.aborted) return;
+      if (input.variant === "place") {
+        // The running programs ask for the place at each ticket, so none of them starts again. A repeat finds the receipt.
+        await sameBuild();
+        await programs.start(`control-${projectId}`, [rehearse(jobs.control(project, file, added.bootId))]);
+        return;
+      }
       // The operator must finish before the launcher touches the pair. Even a failed child may have committed.
       if (!again) {
         try {
