@@ -44,8 +44,29 @@ export function checkedProjectChange(change: ProjectChange, proof: StepUpState, 
   return { subject, subjectDigest: hash };
 }
 
+/** What agents can do on this computer, in the words that the runner says at each start of such a project. */
+function placePreview(subject: Extract<Subject, { operation: "run_place" }>) {
+  const { projectId, place, choices, readable, commands } = subject;
+  const count = `\nPlace choice ${choices} → ${choices + 1}`;
+  const open = "Open tickets end where they began.";
+  if (place === "sandbox")
+    return `From the next ticket on, the agents of ${projectId} work in the sandbox again. ${open}${count}`;
+  return (
+    [
+      `From the next ticket on, the agents of ${projectId} work directly on this Mac, without a container. ${open}`,
+      `Their commands can read the ticket's checkout, the system and developer tools, Homebrew without its etc and var, and ${readable.length ? readable.join(", ") : "nothing else you named"}.`,
+      "They have none of your logins, so a tool or a private registry that needs one fails.",
+      "An agent that writes code can't call a server it starts itself. A test that reproduces a bug can reach every program here that listens on a port from 49152 up.",
+      commands.length
+        ? `The project file gives these commands: ${commands.join("; ")}.`
+        : "The project file gives no commands.",
+    ].join("\n") + count
+  );
+}
+
 function preview(subject: Subject) {
   const { projectId, projectVersion, expectedRevision } = subject;
+  if (subject.operation === "run_place") return placePreview(subject);
   return subject.operation === "archive"
     ? `Archive ${projectId} permanently. Earlier tickets and changes stay readable.\nProject version ${projectVersion} → ${projectVersion + 1}`
     : subject.operation === "allow_questions"

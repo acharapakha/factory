@@ -35,14 +35,16 @@ Success includes ownerProof requirements with source lines.
 Failure gives a code and line without echoing file values.
 
 The optional `environment` launch switch selects a container image source, tools described in the owner's words, extra instructions and project commands.
-With `run: machine` there is no container: it takes only commands and `readable`, and no change of the project moves it there or away.
+With `run: machine` there is no container: it takes only commands and `readable`.
+A change of the file through the factory doesn't move a project there or away: only the owner's `switchPlace` below moves its new tickets.
 A change with only `tools` keeps the source, manual instructions and commands and replaces any generated setup.
 Approval writes the proposal into `instructions` only if its header still matches the description and build inputs.
 After approval the first digest in the header identifies the description, so the owner can edit the following lines.
 The runner imports the validator and `setupProposal` through `./activities/host`, which imports no project provisioning or storage code.
 The runner supplies the model question, scans, build and private proposal storage for [sandbox setup](setup.md).
 The switch stays out of stored setup.
-Only `run: machine` is stored with it, so that admission gives the project one open ticket at a time.
+Only `run: machine` is stored with it.
+Admission gives a project one open ticket at a time while its new tickets work on this computer, by the owner's last choice or else by this stored value.
 That is a default for calm, not a safety rule.
 Two tickets at once could find a fixed port in use, and as far as the code shows damage nothing.
 The repair of a failed main branch is the exception and opens beside the ticket.
@@ -125,11 +127,19 @@ Setup stores explicit bindings in the project layer and configured profiles in t
 - Owner settings that change after setup don't reach the project in the first version: its services read the copy made by the last setup that finished.
 - A changed file takes an active project back into provisioning, so it never looks active with settings it doesn't have. While a ticket is open it is refused before anything is written. Once a ticket was started, the whole `configuration` and the profile ID are fixed. The copy of a repository that a ticket may have used is never replaced. An archived UUID cannot be used again.
 
-`confirmProjectChange(change, host)` checks both owner scopes for a protected path addition, the removal of denials of agent questions and shipped skills or permanent archive.
+`confirmProjectChange(change, host)` checks both owner scopes for a protected path addition, the removal of denials of agent questions and shipped skills, permanent archive or the place of new tickets.
 It builds the terminal preview and challenge from the same subject, including the project, command, login, setup and pinned revisions.
 The owner confirms with `yes` when the host reads `approvalCode` as false from the project file, otherwise with a six-digit authenticator code.
 The caller must pass the verified state and the project's choice to `checkedProjectChange` with freshly read inputs and database time under the project lock.
 Only the returned subject may be applied.
+
+`switchPlace(repositories, directory, owner, { projectId, commandId, place }, prove, read, platform)` is the only way to move a project's new tickets between the sandbox (`sandbox`) and this computer (`machine`).
+It refuses off macOS, for the place that new tickets already have and for a project that isn't active.
+The preview says in plain words what agents can do on this computer, names the folders of `environment.readable` and the commands of the owner's file, and counts the owner's choices of a place.
+The subject binds the place, those folders and commands, the login and the pinned setup, so the owner confirms exactly what was shown.
+The file is read again after the confirmation, and the operator checks the subject and the number of choices under the project lock.
+Open tickets keep the place they began in.
+`readPlace(repositories, owner, projectId)` gives the owner of the installation and the project the place of new tickets, the file's place and whether the owner chose.
 
 `archiveProject` replays the owner’s command before requesting proof. A new archive needs an active or suspended standard project with no outstanding work or live connector binding. It checks the confirmed version and snapshot again under lock and takes the permanent archive transition. Setup and history stay readable.
 
@@ -137,6 +147,12 @@ Only the returned subject may be applied.
 
 `project_setups` holds one row per project. The settings and release tables belong to other features and are written through the database's own functions.
 
-`project_changes` records one use of an owner challenge per project and links it to the command receipt. Only the operator writes it. A protected path addition or permission to ask links the old and new project layer revisions and their settings snapshots. An archive records the old and new project versions. Services can read the project's history without the challenge ID or subject digest.
+`project_changes` records one use of an owner challenge per project and links it to the command receipt.
+Only the operator writes it.
+A protected path addition or permission to ask links the old and new project layer revisions and their settings snapshots.
+An archive records the old and new project versions.
+Services can read the project's history without the challenge ID or subject digest.
+A choice of a place is a row `run_on_machine` or `run_in_sandbox` whose revisions count the choices.
+The last one holds over the file, also after a restart.
 
 Setup appends the file's deny entries and its own additions to `project_deny_sources`. The command records open tickets in `question_holds` with the previous layer revision. These tickets keep running without the tool.

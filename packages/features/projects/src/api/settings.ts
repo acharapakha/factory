@@ -327,7 +327,8 @@ function settingsChange(
   { principal, projectId, projectVersion, request, stored, layer }: Omit<Current, "now">,
   removals: readonly string[],
 ) {
-  if (request.operationName === "archive") throw new StorageRefusal("invalid_input");
+  if (request.operationName === "archive" || request.operationName === "run_place")
+    throw new StorageRefusal("invalid_input");
   const { snapshotRef, layerRevisionRefs, values } = stored.snapshot;
   return {
     principal,
@@ -450,7 +451,8 @@ async function writeSetting(
     removals,
   );
   const subject = projectChangeSubject(change);
-  if (!subject || subject.operation === "archive") throw new StorageRefusal("invalid_input");
+  if (!subject || subject.operation === "archive" || subject.operation === "run_place")
+    throw new StorageRefusal("invalid_input");
 
   const patch =
     subject.operation === "allow_questions"
@@ -497,6 +499,8 @@ async function writeSetting(
     const checked = checkedProjectChange(settingsChange(locked, removals), proof, locked.now, approvalCode);
     if (
       !checked ||
+      checked.subject.operation === "archive" ||
+      checked.subject.operation === "run_place" ||
       checked.subject.operation !== subject.operation ||
       !isDeepStrictEqual(locked.stored, stored) ||
       !isDeepStrictEqual(locked.layer, layer)
