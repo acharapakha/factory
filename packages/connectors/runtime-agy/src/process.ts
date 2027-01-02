@@ -124,7 +124,19 @@ async function checkServers(urls: ServerUrls, token: string, signal: AbortSignal
   if (!open.every(Boolean)) throw new HostProblem("transient", "tool_server_unavailable");
 }
 
+type Amounts = Required<Omit<Usage, "cacheWriteTokens">>;
 type Counted = Usage & { readonly quality: "exact" | "upper_bound" };
+
+function larger(first: Amounts | undefined, second: Amounts | undefined): Amounts | undefined {
+  if (!first) return second;
+  if (!second) return first;
+  const firstTotal = first.inputTokens + first.outputTokens;
+  const secondTotal = second.inputTokens + second.outputTokens;
+  if (firstTotal !== secondTotal) return firstTotal > secondTotal ? first : second;
+  const firstFresh = first.inputTokens - first.cachedTokens + first.outputTokens;
+  const secondFresh = second.inputTokens - second.cachedTokens + second.outputTokens;
+  return firstFresh >= secondFresh ? first : second;
+}
 
 /**
  * The tokens of one turn. The program tells them after each answer of the model, keeps each answer in its conversation
@@ -175,54 +187,22 @@ function meter(report?: UsageReport) {
       return { inputTokens, cachedTokens, outputTokens };
     },
     /** `readable`: every line was understood. Another one could stand for work. */
-    total(readable: boolean, recorded?: AgyUsageReading): Counted | undefined {
-      const complete = (usage: Usage): usage is Required<Omit<Usage, "cacheWriteTokens">> =>
-        usage.inputTokens !== undefined &&
-        usage.cachedTokens !== undefined &&
-        usage.outputTokens !== undefined &&
-        usage.inputTokens >= usage.cachedTokens;
-      const covers = (usage: Required<Omit<Usage, "cacheWriteTokens">>) => {
-        const running = this.running();
-        return (
-          usage.inputTokens - usage.cachedTokens >= running.inputTokens - running.cachedTokens &&
-          usage.cachedTokens >= running.cachedTokens &&
-          usage.outputTokens >= running.outputTokens
-        );
-      };
-      if (
-        recorded?.kind === "measured" &&
-        !incomplete.size &&
-        recorded.answers >= answers.size &&
-        covers(recorded.usage)
-      )
-        return { ...recorded.usage, quality: "exact" };
-      // A lagging native read while the process is stopping must not overwrite a fuller running snapshot.
-      if (recorded && (answers.size || incomplete.size) && result?.kind !== "completed")
-        return result && !report && !incomplete.size && answers.size
-          ? { ...this.running(), quality: "exact" }
-          : undefined;
-      if (result === undefined) return undefined;
-      const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);
-      const { usage: sum } = result;
-      const nonzero = complete(sum) && Boolean(sum.inputTokens || sum.outputTokens);
-      if (
-        recorded?.kind === "empty" &&
-        !answers.size &&
-        !incomplete.size &&
-        ((refused && readable && !begun) || (result.kind === "completed" && complete(sum) && !nonzero))
-      )
-        return { inputTokens: 0, cachedTokens: 0, outputTokens: 0, quality: "exact" };
-      if (result.kind === "completed") {
-        if (nonzero) return { ...sum, quality: "upper_bound" };
-        if (answers.size || incomplete.size)
-          return report || incomplete.size ? undefined : { ...this.running(), quality: "exact" };
-        return Object.values(sum).some(Boolean) || complete(sum) ? { ...sum, quality: "upper_bound" } : undefined;
+    total(interrupted: boolean, readable: boolean, recorded?: AgyUsageReading): Counted | undefined {
+      const end = result;
+      const native = recorded?.kind === "measured" ? recorded.usage : undefined;
+      if (!interrupted && end?.kind === "completed")
+        return native ? { ...native, quality: "exact" } : { ...end.usage, quality: "upper_bound" };
+      const refused = !interrupted && end?.kind === "failed" && ["quota", "rate", "login"].includes(end.cause);
+      if (refused && readable && !begun) {
+        if (native) return { ...native, quality: "exact" };
+        if (recorded?.kind === "empty") return { inputTokens: 0, cachedTokens: 0, outputTokens: 0, quality: "exact" };
+        return { ...end.usage, quality: "upper_bound" };
       }
-      if (nonzero && !incomplete.size && covers(sum)) return { ...sum, quality: "upper_bound" };
-      if (answers.size || incomplete.size)
-        return report || incomplete.size ? undefined : { ...this.running(), quality: "exact" };
-      if (Object.values(sum).some(Boolean) || (complete(sum) && refused && readable && !begun))
-        return { ...sum, quality: "upper_bound" };
+      const streamed = !incomplete.size && answers.size ? this.running() : undefined;
+      const best = larger(native, streamed);
+      if (best) return { ...best, quality: "upper_bound" };
+      if (!recorded && !incomplete.size && end && Object.values(end.usage).some(Boolean))
+        return { ...end.usage, quality: "upper_bound" };
     },
   };
 }
@@ -501,7 +481,8 @@ async function* readTurn(
   yield* output.drop();
   if (output.opened) {
     const recorded = await readAgyRecord(home, await checkpoint);
-    const usage = tokens.total(problem === undefined, recorded);
+    const interrupted = reading.state === "stopping" || reading.pausing;
+    const usage = tokens.total(interrupted, problem === undefined, recorded);
     if (usage) yield { type: "usage", ...usage };
   }
   if (problem !== undefined) throw problem;

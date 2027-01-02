@@ -122,9 +122,9 @@ The program never puts a file into the prompt only because the prompt names it, 
   Call `runCheck` for every new version of the program.
 - Cached input is part of the input, and thinking is part of the output.
   Running counts are taken from the answer steps and a repeated report replaces the counts of that step.
-  Final counts are read from the generations added to the program's native conversation database after the invocation's starting position, and the host can recover later counts from the same database.
-  When that record cannot be read, a complete total reported by the program is reported with `upper_bound` quality.
-  A measured result supersedes the running counts.
+  Final counts on a completed turn are the exact sum of the generations added to the program's native conversation database after the invocation's starting position, or otherwise the program's reported total with `upper_bound` quality.
+  When a turn is interrupted, its final counts are the larger of that native sum and the latest complete streamed answer sum, reported with `upper_bound` quality.
+  A final measurement supersedes the running counts.
   After a failure a sum of zero is told only if the provider refused at the first try, before any line that can stand for work.
 
 ## State

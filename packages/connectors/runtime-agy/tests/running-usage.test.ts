@@ -349,7 +349,7 @@ it("counts no answer twice when a turn is interrupted and continued", async () =
       inputTokens: 100,
       cachedTokens: 70,
       outputTokens: 20,
-      quality: "exact",
+      quality: "upper_bound",
     });
     if (!checkpoint) expect.unreachable();
     expect(await fake.runtime().readUsage?.(checkpoint)).toEqual({
@@ -398,7 +398,7 @@ it("counts no answer twice when a turn is interrupted and continued", async () =
   }
 });
 
-it("keeps a fuller streamed answer snapshot and open recovery checkpoint when an interrupted native read lags", async () => {
+it("uses the exact native answer sum on a completed continued turn regardless of incomplete or downward-revised stream frames", async () => {
   const fake = install();
   try {
     spyOn(globalThis, "fetch").mockImplementation(
@@ -407,7 +407,163 @@ it("keeps a fuller streamed answer snapshot and open recovery checkpoint when an
       }),
     );
     const id = "5f1c0000-0000-4000-8000-00000000000a";
-    const step = (step_index: number, state: string) =>
+    const turnInput = (sequence: number) => ({
+      sequence,
+      batch: `batch-${sequence}`,
+      objective: { ref: `objective-${sequence}`, text: "Work" },
+      messages: [],
+      possiblySeen: false,
+    });
+    const spec = (name: string) => ({
+      project: "project-1" as never,
+      assignment: "assignment-1" as never,
+      fence: { runId: "run-1" as never, attemptId: "attempt-1" as never, generation: 1 },
+      assembly: "assembly-1",
+      workspace: { kind: "clone" as const, path: "/workspace" },
+      runDir: join(fake.root, "runs", name),
+      prompt: "Keep to the rules.",
+      gatewayUrl: "http://127.0.0.1:1/factory",
+      workspaceToolsUrl: "http://127.0.0.1:1/sandbox",
+      profile: { model: "gemini-4-hydrogen-low", effort: "low" },
+      ceiling: "ceiling-1",
+    });
+    const runtime = fake.runtime();
+    fake.set({
+      lines: [
+        JSON.stringify({ event: "init", conversation_id: id }),
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: id,
+            step_index: 1,
+            state: "DONE",
+            step_type: "agent_response",
+            text_delta: "Turn 1.",
+          },
+        }),
+        JSON.stringify({
+          event: "result",
+          result: {
+            conversation_id: id,
+            status: "SUCCESS",
+            response: "Turn 1.",
+            usage: { input_tokens: 300, cache_read_tokens: 100, output_tokens: 200 },
+          },
+        }),
+      ],
+      generations: [{ input: 300, cached: 100, output: 200 }],
+    });
+    await Array.fromAsync((await runtime.start(spec("turn-1"))).turn(turnInput(1)));
+    const ref = runtime.sessionRef(id);
+
+    for (const [index, streamedUsage] of [
+      [2, { input_tokens: 40, output_tokens: 30 }],
+      [3, { input_tokens: 40 }],
+    ] as const) {
+      fake.set({
+        lines: [
+          JSON.stringify({ event: "init", conversation_id: id }),
+          JSON.stringify({
+            event: "step_update",
+            step_update: {
+              conversation_id: id,
+              step_index: index,
+              state: "DONE",
+              step_type: "agent_response",
+              text_delta: "Continued.",
+              usage: streamedUsage,
+            },
+          }),
+          JSON.stringify({
+            event: "result",
+            result: {
+              conversation_id: id,
+              status: "SUCCESS",
+              response: "Continued.",
+              usage: { input_tokens: 500, cache_read_tokens: 600, output_tokens: 350 },
+            },
+          }),
+        ],
+        generations: [{ input: 40, cached: 200, output: 30 }],
+      });
+      const events = await Array.fromAsync((await runtime.resume(ref, spec(`turn-${index}`))).turn(turnInput(index)));
+      expect(events.at(-2)).toEqual({
+        type: "usage",
+        inputTokens: 240,
+        cachedTokens: 200,
+        outputTokens: 30,
+        quality: "exact",
+      });
+    }
+
+    fake.set({
+      lines: [
+        JSON.stringify({ event: "init", conversation_id: id }),
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: id,
+            step_index: 4,
+            state: "ACTIVE",
+            step_type: "agent_response",
+            text_delta: "Draft",
+            usage: { input_tokens: 10, cache_read_tokens: 20, output_tokens: 20 },
+          },
+        }),
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: id,
+            step_index: 4,
+            state: "DONE",
+            step_type: "agent_response",
+            text_delta: ".",
+            usage: { input_tokens: 10, cache_read_tokens: 20, output_tokens: 15 },
+          },
+        }),
+        JSON.stringify({
+          event: "result",
+          result: {
+            conversation_id: id,
+            status: "SUCCESS",
+            response: "Draft.",
+            usage: { input_tokens: 510, cache_read_tokens: 620, output_tokens: 365 },
+          },
+        }),
+      ],
+      generations: [{ input: 10, cached: 20, output: 15 }],
+    });
+    const revisedHandle = await runtime.resume(ref, spec("turn-4"));
+    const runningReports: unknown[] = [];
+    await revisedHandle.measureUsage?.(async (counts) => {
+      runningReports.push(counts);
+    });
+    const revised = await Array.fromAsync(revisedHandle.turn(turnInput(4)));
+    expect(runningReports).toEqual([
+      { inputTokens: 30, cachedTokens: 20, outputTokens: 20 },
+      { inputTokens: 30, cachedTokens: 20, outputTokens: 15 },
+    ]);
+    expect(revised.at(-2)).toEqual({
+      type: "usage",
+      inputTokens: 30,
+      cachedTokens: 20,
+      outputTokens: 15,
+      quality: "exact",
+    });
+  } finally {
+    fake.dispose();
+  }
+});
+
+it("picks the larger of the native record sum and the latest streamed sum as an upper bound when interrupted", async () => {
+  const fake = install();
+  try {
+    spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(async () => Response.json({ jsonrpc: "2.0", id: 1, result: { capabilities: { tools: {} } } }), {
+        preconnect: fetch.preconnect,
+      }),
+    );
+    const step = (id: string, step_index: number, state: string, output_tokens = 2) =>
       JSON.stringify({
         event: "step_update",
         step_update: {
@@ -416,41 +572,59 @@ it("keeps a fuller streamed answer snapshot and open recovery checkpoint when an
           state,
           step_type: "agent_response",
           text_delta: "Work",
-          usage: { input_tokens: 7, cache_read_tokens: 3, output_tokens: 2 },
+          usage: { input_tokens: 7, cache_read_tokens: 3, output_tokens },
         },
       });
-    for (const trailing of [
-      [],
+    for (const [index, id, trailing, generations, expected] of [
       [
-        JSON.stringify({
-          event: "result",
-          result: {
-            conversation_id: id,
-            status: "ERROR",
-            finished_reason: "interrupted",
-            error: "interrupted",
-            usage: { input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 },
-          },
-        }),
+        0,
+        "5f1c0000-0000-4000-8000-000000000001",
+        [],
+        [{ input: 7, cached: 3, output: 2 }],
+        { inputTokens: 20, cachedTokens: 6, outputTokens: 4 },
       ],
-    ]) {
-      const directory = join(fake.home, ".gemini", "antigravity-cli", "conversations");
-      await mkdir(directory, { recursive: true });
+      [
+        1,
+        "5f1c0000-0000-4000-8000-000000000002",
+        [
+          JSON.stringify({
+            event: "result",
+            result: {
+              conversation_id: "5f1c0000-0000-4000-8000-000000000002",
+              status: "ERROR",
+              finished_reason: "interrupted",
+              error: "interrupted",
+              usage: { input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 },
+            },
+          }),
+        ],
+        [{ input: 7, cached: 3, output: 2 }],
+        { inputTokens: 20, cachedTokens: 6, outputTokens: 4 },
+      ],
+      [
+        2,
+        "5f1c0000-0000-4000-8000-000000000003",
+        [],
+        [
+          { input: 7, cached: 3, output: 2 },
+          { input: 7, cached: 3, output: 2 },
+          { input: 5, cached: 5, output: 3 },
+        ],
+        { inputTokens: 30, cachedTokens: 11, outputTokens: 7 },
+      ],
+    ] as const) {
       fake.set({
         lines: [
           JSON.stringify({ event: "init", conversation_id: id }),
-          step(1, "DONE"),
-          step(2, "INTERRUPTED"),
+          step(id, 1, "DONE"),
+          step(id, 2, "INTERRUPTED"),
           ...trailing,
         ],
-        generations: [{ input: 7, cached: 3, output: 2 }],
+        generations,
       });
-      const handle = openSession(
-        fake.plan({ runDir: join(fake.root, "runs", `lagging-${trailing.length}`) }),
-        fake.host,
-      );
+      const handle = openSession(fake.plan({ runDir: join(fake.root, "runs", `interrupted-${index}`) }), fake.host);
       let latest: unknown;
-      await handle.measureUsage?.(async (counts) => {
+      const checkpoint = await handle.measureUsage?.(async (counts) => {
         latest = counts;
       });
       const events = await Array.fromAsync(
@@ -462,8 +636,10 @@ it("keeps a fuller streamed answer snapshot and open recovery checkpoint when an
           possiblySeen: false,
         }),
       );
-      expect(events.some((event) => event.type === "usage")).toBe(false);
+      if (!checkpoint) expect.unreachable();
+      expect(await fake.runtime().readUsage?.(checkpoint)).toBeDefined();
       expect(latest).toEqual({ inputTokens: 20, cachedTokens: 6, outputTokens: 4 });
+      expect(events.at(-2)).toEqual({ type: "usage", ...expected, quality: "upper_bound" });
     }
   } finally {
     fake.dispose();

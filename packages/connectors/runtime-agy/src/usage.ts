@@ -122,8 +122,7 @@ function maxIndex(db: DatabaseSync): number {
 }
 
 export type AgyUsageReading =
-  | { readonly kind: "measured"; readonly answers: number; readonly usage: Required<Omit<Usage, "cacheWriteTokens">> }
-  | { readonly kind: "empty" };
+  { readonly kind: "measured"; readonly usage: Required<Omit<Usage, "cacheWriteTokens">> } | { readonly kind: "empty" };
 
 export async function agyCheckpoint(home: string, runDir: string, id: string | undefined) {
   const since = Date.now() - 1_000;
@@ -158,19 +157,19 @@ export async function readAgyRecord(
   if (!path) return;
   const index = cursor.index;
   return read(path, (db) => {
-    let answers = 0;
+    let measured = false;
     let inputTokens = 0,
       outputTokens = 0,
       cachedTokens = 0;
     for (const { data } of db.prepare("select data from gen_metadata where idx > ? order by idx").iterate(index)) {
       const usage = counts(data);
       if (!usage) continue;
-      answers += 1;
+      measured = true;
       inputTokens += usage.input + usage.cached;
       outputTokens += usage.output;
       cachedTokens += usage.cached;
     }
-    if (answers) return { kind: "measured", answers, usage: { inputTokens, outputTokens, cachedTokens } };
+    if (measured) return { kind: "measured", usage: { inputTokens, outputTokens, cachedTokens } };
     if (index < 0 || maxIndex(db) === index) return { kind: "empty" };
   });
 }

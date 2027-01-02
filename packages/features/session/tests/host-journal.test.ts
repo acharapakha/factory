@@ -253,8 +253,8 @@ describe("host journal", () => {
     });
   }
 
-  it("publishes upper-bound fallbacks below a running counter or at zero and preserves higher snapshots against partial exact finals", async () => {
-    for (const kind of ["smaller_upper_bound", "zero_upper_bound", "partial_exact"] as const) {
+  it("replaces running snapshots with smaller exact or upper-bound finals and publishes zero upper-bound fallbacks", async () => {
+    for (const kind of ["smaller_upper_bound", "zero_upper_bound", "revised_exact"] as const) {
       const f = fixtureHost();
       const sent: unknown[] = [];
       let report: UsageReport | undefined;
@@ -294,30 +294,28 @@ describe("host journal", () => {
           yield { type: "usage", inputTokens: 0, cachedTokens: 0, outputTokens: 0, quality: "upper_bound" };
           yield terminal;
         } else {
-          await report?.({ inputTokens: 20, cachedTokens: 6, outputTokens: 4 });
-          yield { type: "usage", inputTokens: 10, cachedTokens: 3, outputTokens: 2, quality: "exact" };
-          yield { type: "error", errorClass: "transient", detail: "interrupted_stop" };
+          await report?.({ inputTokens: 30, cachedTokens: 20, outputTokens: 20 });
+          await report?.({ inputTokens: 30, cachedTokens: 20, outputTokens: 15 });
+          yield { type: "usage", inputTokens: 30, cachedTokens: 20, outputTokens: 15, quality: "exact" };
+          yield terminal;
         }
       };
       const host = await f.open();
       await host.ready();
-      if (kind === "partial_exact") await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
-      else expect((await host.run(execution)).variant).toBe("completed");
+      expect((await host.run(execution)).variant).toBe("completed");
       await host.end();
       const { cacheWriteTokens: _, ...withoutSplit } = counts;
+      expect(recovered).toBe(false);
       if (kind === "smaller_upper_bound") {
-        expect(recovered).toBe(false);
         expect(sent).toEqual([
           { ...withoutSplit, newInputTokens: 30, cachedInputTokens: 80, outputTokens: 15, atMost: true },
         ]);
       } else if (kind === "zero_upper_bound") {
-        expect(recovered).toBe(false);
         expect(sent).toEqual([
           { ...withoutSplit, newInputTokens: 0, cachedInputTokens: 0, outputTokens: 0, atMost: true },
         ]);
       } else {
-        expect(recovered).toBe(true);
-        expect(sent).toEqual([{ ...withoutSplit, newInputTokens: 14, cachedInputTokens: 6, outputTokens: 4 }]);
+        expect(sent).toEqual([{ ...withoutSplit, newInputTokens: 10, cachedInputTokens: 20, outputTokens: 15 }]);
       }
     }
   });

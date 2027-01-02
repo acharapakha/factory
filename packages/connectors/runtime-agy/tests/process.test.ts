@@ -150,8 +150,8 @@ describe("process", () => {
       ["wrong-model", error("adapter_incompatible", "start_settings_refused")],
       // The program would let the model go on without its tools and call that a success.
       ["no-server", error("transient", "tool_server_unavailable"), usage(2, "upper_bound")],
-      // The program would ask again without end. This recording stops before its sum, so what it used is unknown.
-      ["empty-answers", error("transient", "empty_answers")],
+      // The program would ask again without end. This recording stops after six metered answers, without a native record.
+      ["empty-answers", error("transient", "empty_answers"), usage(6, "upper_bound")],
     ] as const)
       it(`${scenario} ends with its own cause`, async () => {
         const events = await play({ scenario });
@@ -271,7 +271,18 @@ describe("process", () => {
       const next = step(11, "agent_response", "DONE", { text_delta: "Recovered." });
       const heard: string[] = [];
       const events = await play(
-        { lines: [init, answer, tool(1, name, "ACTIVE"), tool(1, name, "DONE"), begun, broken, next, end()] },
+        {
+          lines: [
+            init,
+            answer,
+            tool(1, name, "ACTIVE"),
+            tool(1, name, "DONE"),
+            begun,
+            broken,
+            next,
+            end({ usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 } }),
+          ],
+        },
         {
           heard: (from, text) => {
             if (from === "model") heard.push(text);
@@ -284,7 +295,7 @@ describe("process", () => {
         { type: "assistant.text", text: "Partly discarded.", dropped: true },
         { type: "assistant.text", text: "Recovered." },
       ]);
-      expect<unknown>(events.slice(-2)).toStrictEqual([usage(1), completed]);
+      expect<unknown>(events.slice(-2)).toStrictEqual([usage(1, "upper_bound"), completed]);
       expect(heard).toStrictEqual(["Done.\n", "Partly", " discarded.", "Recovered."]);
     });
 
@@ -397,7 +408,7 @@ describe("process", () => {
         step(9, "agent_response", "ACTIVE", counts),
         step(9, "agent_response", "DONE", { ...counts, text_delta: "Done." }),
       ];
-      expect<unknown>((await play({ lines: [...lines, end()] })).at(-2)).toStrictEqual(usage(1));
+      expect<unknown>((await play({ lines, exit: 0 })).at(-2)).toStrictEqual(usage(1, "upper_bound"));
     });
 
     it("withdraws running counts after an incomplete answer", async () => {
@@ -435,7 +446,7 @@ describe("process", () => {
       expect(reports).toEqual([{ inputTokens: 100, cachedTokens: 60, outputTokens: 15 }]);
     });
 
-    it("marks a complete smaller or all-zero fallback total as an upper bound and keeps answer counts when incomplete", async () => {
+    it("always uses the program's total marked as an upper bound on a completed turn without a native record, also when smaller or zero", async () => {
       const told = step(9, "agent_response", "DONE", {
         text_delta: "Done.",
         usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 },
@@ -450,20 +461,19 @@ describe("process", () => {
         cachedTokens: 0,
         quality: "upper_bound",
       });
-      const partial = await play({ lines: [init, told, end({ usage: { input_tokens: 1 } })] });
-      expect<unknown>(partial.at(-2)).toStrictEqual(usage(1));
+      const zeroAfterAnswer = await play({ lines: [init, told, end()] });
+      expect<unknown>(zeroAfterAnswer.at(-2)).toStrictEqual(usage(0, "upper_bound"));
       const zeroWithoutAnswerUsage = await play({ lines: [init, answer, end()] });
       expect<unknown>(zeroWithoutAnswerUsage.at(-2)).toStrictEqual(usage(0, "upper_bound"));
     });
 
-    // Why: a spending limit takes a report as the whole. The answer that was cut off may have used the rest of it.
-    it("a program that ends without its sum reports no counts", async () => {
+    it("reports the latest streamed answer counts as an upper bound when interrupted without a native record", async () => {
       const counts = { usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 } };
       const told = step(9, "agent_response", "DONE", { ...counts, text_delta: "Done." });
       const used = async (...lines: string[]) =>
         (await play({ lines: [init, told, ...lines], exit: 0 })).filter(({ type }) => type === "usage");
-      expect(await used()).toStrictEqual([]);
-      expect<unknown>(await used(end({ status: "ERROR", error: "said" }))).toStrictEqual([usage(1)]);
+      expect<unknown>(await used()).toStrictEqual([usage(1, "upper_bound")]);
+      expect<unknown>(await used(end({ status: "ERROR", error: "said" }))).toStrictEqual([usage(1, "upper_bound")]);
     });
 
     // Why: an answer that breaks off can leave zeros behind. They count only when nothing was begun.
