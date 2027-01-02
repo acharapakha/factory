@@ -265,6 +265,18 @@ properties:
             current: { type: string, x-factory-open: true, enum: [sandbox, machine] }
             source: { type: string, x-factory-open: true, enum: [file, owner] }
             file: { type: string, x-factory-open: true, enum: [sandbox, machine] }
+            readable:
+              description: With the owner's choice of this computer, the folders that commands may read besides the fixed list.
+              type: array
+              items: { type: string }
+            commands:
+              description: With the owner's choice of this computer, the project's commands there.
+              type: object
+              x-factory-open: true
+              properties:
+                install: { type: string }
+                build: { type: string }
+                test: { type: string }
         environmentBuild: { $ref: "urn:factory:projects:EnvironmentBuildStatus:1" }
         proposedDevcontainer:
           description: A file on the target branch that the owner can select explicitly.

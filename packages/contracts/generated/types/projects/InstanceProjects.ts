@@ -206,6 +206,18 @@ export interface InstanceProjects {
       current: "sandbox" | "machine" | (string & {});
       source: "file" | "owner" | (string & {});
       file?: "sandbox" | "machine" | (string & {});
+      /**
+       * With the owner's choice of this computer, the folders that commands may read besides the fixed list.
+       */
+      readable?: string[];
+      /**
+       * With the owner's choice of this computer, the project's commands there.
+       */
+      commands?: {
+        install?: string;
+        build?: string;
+        test?: string;
+      };
     };
     environmentBuild?: EnvironmentBuildStatus;
     /**

@@ -1,0 +1,11 @@
+{
+  "value": {
+    "requestId": "00000000-0000-4000-8000-000000000001",
+    "place": "machine",
+    "readable": ["~/Projects/shared"],
+    "commands": {
+      "test": "swift test"
+    },
+    "expectedDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

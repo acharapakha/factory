@@ -1,0 +1,31 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: urn:factory:projects:SwitchProjectPlaceInput:1
+title: SwitchProjectPlaceInput
+$comment: "lifecycle: draft."
+description: >-
+  Choose where the agents of a project's new tickets work. Without expectedDigest nothing changes, and
+  the answer gives the words to confirm with their digest. Sent back with that digest, the same choice is made. Open tickets end where they began.
+type: object
+additionalProperties: false
+required: [requestId, place]
+properties:
+  requestId: { type: string, format: uuid }
+  place:
+    description: In the sandbox, or directly on this computer, which has to be a Mac.
+    type: string
+    enum: [sandbox, machine]
+  readable:
+    description: Folders that commands on this computer may read, each absolute or starting with ~/. Omit to use those of the project file. Only with machine.
+    type: array
+    maxItems: 64
+    uniqueItems: true
+    items: { type: string, minLength: 1, maxLength: 1024 }
+  commands:
+    description: The project's commands on this computer. Omit to use those of the project file. Only with machine.
+    type: object
+    additionalProperties: false
+    properties:
+      install: { type: string, minLength: 1, maxLength: 4096 }
+      build: { type: string, minLength: 1, maxLength: 4096 }
+      test: { type: string, minLength: 1, maxLength: 4096 }
+  expectedDigest: { $ref: "urn:factory:common:Digest:1", x-factory-digest: canonical }

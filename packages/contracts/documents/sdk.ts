@@ -49,6 +49,7 @@ import type {
   SubmitDirection,
   SubmitIntake,
   SubmitSteer,
+  SwitchProjectPlaceInput,
   TakeOverWork,
   TicketQueueInput,
   UndoOwnInput,
@@ -128,6 +129,8 @@ import {
   validateProjectLifecycleCommand,
   validateRequestProjectInput,
   validateRequestProjectResult,
+  validateSwitchProjectPlaceInput,
+  validateSwitchProjectPlaceResult,
 } from "../generated/validators/projects.js";
 import { validateSubmitApprovalDecision } from "../generated/validators/security.js";
 import {
@@ -2185,6 +2188,24 @@ export function createClient(options: ClientOptions) {
         (result) => result.requestId === body.requestId,
         body,
         { operation: "RequestProject", schemaId: "urn:factory:projects:RequestProjectResult:1" },
+      );
+    },
+    async switchProjectPlace(body: SwitchProjectPlaceInput, call?: CallOptions) {
+      if (
+        !validateSwitchProjectPlaceInput(body) ||
+        checkRules(body, { schemaId: "urn:factory:projects:SwitchProjectPlaceInput:1" }).length
+      )
+        throw new TypeError("Invalid request");
+
+      return request(
+        `/v1/projects/${segment(projectId)}/place`,
+        "POST",
+        202,
+        validateSwitchProjectPlaceResult,
+        call,
+        (result) => result.requestId === body.requestId,
+        body,
+        { operation: "SwitchProjectPlace", schemaId: "urn:factory:projects:SwitchProjectPlaceResult:1" },
       );
     },
     async listInstanceProjects(call?: CallOptions) {

@@ -11026,6 +11026,166 @@
           "login_unavailable"
         ]
       }
+    },
+    "/v1/projects/{projectId}/place": {
+      "post": {
+        "operationId": "SwitchProjectPlace",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": { "$ref": "#/components/schemas/ProjectId_v1" }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/SwitchProjectPlaceResult_v1" } }
+            }
+          },
+          "400": {
+            "description": "invalid_request, unsupported_version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "quarantined",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "access_denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT, stale_revision",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "client_too_old",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "project_required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "POLICY_STORE_UNAVAILABLE, login_unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "scan_timeout",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/BootstrapProblem_v1" },
+                    { "$ref": "#/components/schemas/Problem_v1" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-factory-actors": ["human_owner"],
+        "x-factory-scope": "project",
+        "x-factory-idempotency": "C",
+        "x-factory-problems": [
+          "unauthenticated",
+          "invalid_request",
+          "access_denied",
+          "unsupported_version",
+          "client_too_old",
+          "POLICY_STORE_UNAVAILABLE",
+          "project_required",
+          "IDEMPOTENCY_CONFLICT",
+          "stale_revision",
+          "quarantined",
+          "scan_timeout",
+          "login_unavailable"
+        ],
+        "x-factory-lifecycle": "draft",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SwitchProjectPlaceInput_v1" } } }
+        }
+      }
     }
   },
   "security": [{ "bearer": [] }],
@@ -13912,6 +14072,7 @@
           "RemoveHandoff",
           "SubmitIntake",
           "SubmitSteer",
+          "SwitchProjectPlace",
           "TakeOverWork",
           "UpdateProjectSettings",
           "UploadEnrollmentSecret",
@@ -13926,6 +14087,54 @@
         "minLength": 1,
         "maxLength": 100,
         "pattern": "^[^\\s\\p{Cc}\\p{Cs}](?:[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]{0,98}[^\\s\\p{Cc}\\p{Cs}])?$"
+      },
+      "SwitchProjectPlaceInput_v1": {
+        "title": "SwitchProjectPlaceInput",
+        "$comment": "lifecycle: draft.",
+        "description": "Choose where the agents of a project's new tickets work. Without expectedDigest nothing changes, and the answer gives the words to confirm with their digest. Sent back with that digest, the same choice is made. Open tickets end where they began.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "place"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "place": {
+            "description": "In the sandbox, or directly on this computer, which has to be a Mac.",
+            "type": "string",
+            "enum": ["sandbox", "machine"]
+          },
+          "readable": {
+            "description": "Folders that commands on this computer may read, each absolute or starting with ~/. Omit to use those of the project file. Only with machine.",
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1, "maxLength": 1024 }
+          },
+          "commands": {
+            "description": "The project's commands on this computer. Omit to use those of the project file. Only with machine.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "install": { "type": "string", "minLength": 1, "maxLength": 4096 },
+              "build": { "type": "string", "minLength": 1, "maxLength": 4096 },
+              "test": { "type": "string", "minLength": 1, "maxLength": 4096 }
+            }
+          },
+          "expectedDigest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+        }
+      },
+      "SwitchProjectPlaceResult_v1": {
+        "title": "SwitchProjectPlaceResult",
+        "$comment": "lifecycle: draft.",
+        "description": "Either the words that the owner has to confirm with their digest, or that the choice was made.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["requestId", "state"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "state": { "type": "string", "enum": ["review", "switched"] },
+          "text": { "description": "What agents can do there, in plain words. Present with review.", "type": "string" },
+          "digest": { "$ref": "#/components/schemas/Digest_v1", "x-factory-digest": "canonical" }
+        }
       },
       "HookSpec_v1": {
         "title": "HookSpec",
