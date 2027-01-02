@@ -406,6 +406,8 @@ export function instanceProjects({
     if (!(await clean?.(text))) throw new OperationProblem("quarantined");
     const host = confirmationHost(owned);
     if (!expectedDigest) {
+      // A new challenge for the same words would renew a confirmation that waits for the launcher.
+      if (existsSync(controlFile(folder, projectId))) throw unavailable();
       const offered = await offerProjectChange(shown.change, host).catch(() => undefined);
       if (!offered?.ok) throw unavailable();
       return { requestId, state: "review", text, digest } satisfies SwitchProjectPlaceResult;

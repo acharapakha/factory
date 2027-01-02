@@ -265,6 +265,7 @@ export type OwnRuntime = ProviderOpen<Values>;
 
 interface SessionDependencies {
   checkMachine?: typeof checkMachine;
+  platform?: NodeJS.Platform;
   onStop?: (notify: () => Promise<void>) => void;
   scanner?: typeof openScanner;
   createHost?: typeof createSessionHost;
@@ -321,7 +322,14 @@ export async function openSessionHost(
   const readers = contentReaders(files);
   const scanner = await (dependencies.scanner ?? openScanner)({ binaryPath: settings.scanner });
   if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
-  const places = await openPlaces(settings, projectId, answers.place, report, dependencies.checkMachine);
+  const places = await openPlaces(
+    settings,
+    projectId,
+    answers.place,
+    report,
+    dependencies.checkMachine,
+    dependencies.platform,
+  );
   const { container } = places;
   const docker = {
     dataRoot,

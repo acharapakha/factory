@@ -362,6 +362,7 @@ For a confirmed choice of this computer it also has the `readable` folders and t
 
 `SwitchProjectPlace` moves the new tickets of a project, for its owner in person only.
 Without `expectedDigest` it changes nothing and answers `review` with the words to confirm and their digest.
+While a command for the project waits for the launcher, it shows no words.
 The same request with that digest stores the command for the launcher, and the answer is `switched` once the receipt exists.
 If the words changed meanwhile, or this login was shown them more than five minutes ago or never, it answers `stale_revision`.
 A project with `approvalCode: true` is refused here, because only a terminal reads the code.

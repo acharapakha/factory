@@ -175,6 +175,9 @@ describe("project place", () => {
     expect(controls()).toStrictEqual([]);
 
     const moved = owner.switchProjectPlace(confirmed);
+    while (!controls().length) await new Promise((resolve) => setImmediate(resolve));
+    // Showing the words again would renew the confirmation that waits for the launcher.
+    await expect(owner.switchProjectPlace(wish)).rejects.toThrow(problem("POLICY_STORE_UNAVAILABLE"));
     await carryOut();
     expect(await moved).toStrictEqual({ requestId: wish.requestId, state: "switched" });
     const entry = (await owner.listInstanceProjects()).projects[0];

@@ -302,6 +302,7 @@ async function run(
           throw new Error("No observer in memory");
         },
         checkMachine: async () => null,
+        platform: "darwin",
         createHost: (options) => {
           const { createRuntime, output } = options;
           return createSessionHost({
