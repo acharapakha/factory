@@ -363,7 +363,7 @@ describe("run waits", () => {
     const f = fixture();
     f.fakes["scheduling.chooseProfile.v1"] = async () => ({
       variant: "binding_exhausted",
-      retryAt: new Date((await lab.env.currentTimeMs()) + 5 * 86_400_000).toISOString(),
+      retryAt: new Date((await lab.env.currentTimeMs()) + 4.5 * 86_400_000).toISOString(),
       skipped: [{ profileId: "profile", reason: "quota_exhausted" }],
     });
     await expect(lab.run(roleRun(f))).rejects.toSatisfy((error: unknown) => {
