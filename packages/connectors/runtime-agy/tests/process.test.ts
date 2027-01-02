@@ -144,7 +144,7 @@ describe("process", () => {
     // Why: the host waits, asks for a login or starts again by these. One taken for another wastes a run or a day.
     for (const [scenario, last, used] of [
       ["rate-limit", { type: "turn.limit", kind: "rate", resetsAt: null, detail: "provider_limit" }],
-      ["login-refused", error("auth", "login_refused"), usage(0)],
+      ["login-refused", error("auth", "login_refused"), usage(0, "upper_bound")],
       // These two end before a session. The host takes such a refusal only when it is the whole turn.
       ["no-login", error("auth", "login_refused")],
       ["wrong-model", error("adapter_incompatible", "start_settings_refused")],
@@ -414,7 +414,7 @@ describe("process", () => {
       expect(latest).toEqual({});
     });
 
-    it("leaves usage for native recovery when more cached input hides less fresh input", async () => {
+    it("reports a smaller complete terminal total as an upper bound when the native record cannot be read", async () => {
       const counts = { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 };
       const told = step(9, "agent_response", "DONE", { text_delta: "Done.", usage: counts });
       const sum = { ...counts, input_tokens: 30, cache_read_tokens: 80 };
@@ -425,19 +425,35 @@ describe("process", () => {
         reports.push(counts);
       });
       const events = await Array.fromAsync(handle.turn(input));
-      expect(events.some((event) => event.type === "usage")).toBe(false);
+      expect(events.at(-2)).toEqual({
+        type: "usage",
+        inputTokens: 110,
+        cachedTokens: 80,
+        outputTokens: 15,
+        quality: "upper_bound",
+      });
       expect(reports).toEqual([{ inputTokens: 100, cachedTokens: 60, outputTokens: 15 }]);
     });
 
-    it("keeps the answer counts when the result is smaller or incomplete", async () => {
+    it("marks a complete smaller or all-zero fallback total as an upper bound and keeps answer counts when incomplete", async () => {
       const told = step(9, "agent_response", "DONE", {
         text_delta: "Done.",
         usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 },
       });
-      for (const sum of [{ input_tokens: 1, output_tokens: 2, cache_read_tokens: 0 }, { input_tokens: 1 }]) {
-        const events = await play({ lines: [init, told, end({ usage: sum })] });
-        expect<unknown>(events.at(-2)).toStrictEqual(usage(1));
-      }
+      const smaller = await play({
+        lines: [init, told, end({ usage: { input_tokens: 1, output_tokens: 2, cache_read_tokens: 0 } })],
+      });
+      expect<unknown>(smaller.at(-2)).toStrictEqual({
+        type: "usage",
+        inputTokens: 1,
+        outputTokens: 2,
+        cachedTokens: 0,
+        quality: "upper_bound",
+      });
+      const partial = await play({ lines: [init, told, end({ usage: { input_tokens: 1 } })] });
+      expect<unknown>(partial.at(-2)).toStrictEqual(usage(1));
+      const zeroWithoutAnswerUsage = await play({ lines: [init, answer, end()] });
+      expect<unknown>(zeroWithoutAnswerUsage.at(-2)).toStrictEqual(usage(0, "upper_bound"));
     });
 
     // Why: a spending limit takes a report as the whole. The answer that was cut off may have used the rest of it.
@@ -459,9 +475,9 @@ describe("process", () => {
         const events = await play({ lines: [init, ...lines, end({ status: "ERROR", error })], exit: 0 });
         return events.filter(({ type }) => type === "usage");
       };
-      expect<unknown>(await used("said: Error 429, Message: said")).toStrictEqual([usage(0)]);
+      expect<unknown>(await used("said: Error 429, Message: said")).toStrictEqual([usage(0, "upper_bound")]);
       const retry = step(1, "error_message", "DONE");
-      expect<unknown>(await used("said: Error 429, Message: said", retry)).toStrictEqual([usage(0)]);
+      expect<unknown>(await used("said: Error 429, Message: said", retry)).toStrictEqual([usage(0, "upper_bound")]);
       const broken = step(1, "agent_response", "CANCELED");
       const shortened = step(1, "checkpoint", "DONE");
       const unread = step(1, "something_new", "DONE");

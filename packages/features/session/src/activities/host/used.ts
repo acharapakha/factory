@@ -269,6 +269,7 @@ export function attemptUsage(
           reported = false;
           return source ? save(source) : discard();
         }
+        if (final === "exact" && reported && !newer(total, measured)) return;
         if (final) source = undefined;
         if (!final && reported && (!newer(total, measured) || isDeepStrictEqual(measured, total))) return;
         reported = true;

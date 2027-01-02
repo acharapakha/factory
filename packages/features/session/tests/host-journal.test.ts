@@ -253,6 +253,75 @@ describe("host journal", () => {
     });
   }
 
+  it("publishes upper-bound fallbacks below a running counter or at zero and preserves higher snapshots against partial exact finals", async () => {
+    for (const kind of ["smaller_upper_bound", "zero_upper_bound", "partial_exact"] as const) {
+      const f = fixtureHost();
+      const sent: unknown[] = [];
+      let report: UsageReport | undefined;
+      let recovered = false;
+      const open = f.options.createRuntime;
+      f.options.createRuntime = (options) => {
+        const runtime = open(options);
+        return {
+          ...runtime,
+          async start(spec) {
+            return {
+              ...(await runtime.start(spec)),
+              async measureUsage(observe) {
+                report = observe;
+                return "native-record";
+              },
+            };
+          },
+          async readUsage(checkpoint) {
+            expect(checkpoint).toBe("native-record");
+            recovered = true;
+            return undefined;
+          },
+        };
+      };
+      f.options.used = async (used) => {
+        sent.push(used);
+        return true;
+      };
+      f.state.turn = async function* () {
+        yield { type: "session.started", nativeSessionId: "native", cliVersion: f.pins.cliVersion };
+        if (kind === "smaller_upper_bound") {
+          await report?.({ inputTokens: 100, cachedTokens: 60, outputTokens: 15 });
+          yield { type: "usage", inputTokens: 110, cachedTokens: 80, outputTokens: 15, quality: "upper_bound" };
+          yield terminal;
+        } else if (kind === "zero_upper_bound") {
+          yield { type: "usage", inputTokens: 0, cachedTokens: 0, outputTokens: 0, quality: "upper_bound" };
+          yield terminal;
+        } else {
+          await report?.({ inputTokens: 20, cachedTokens: 6, outputTokens: 4 });
+          yield { type: "usage", inputTokens: 10, cachedTokens: 3, outputTokens: 2, quality: "exact" };
+          yield { type: "error", errorClass: "transient", detail: "interrupted_stop" };
+        }
+      };
+      const host = await f.open();
+      await host.ready();
+      if (kind === "partial_exact") await expect(host.run(execution)).rejects.toMatchObject({ type: "turn_lost" });
+      else expect((await host.run(execution)).variant).toBe("completed");
+      await host.end();
+      const { cacheWriteTokens: _, ...withoutSplit } = counts;
+      if (kind === "smaller_upper_bound") {
+        expect(recovered).toBe(false);
+        expect(sent).toEqual([
+          { ...withoutSplit, newInputTokens: 30, cachedInputTokens: 80, outputTokens: 15, atMost: true },
+        ]);
+      } else if (kind === "zero_upper_bound") {
+        expect(recovered).toBe(false);
+        expect(sent).toEqual([
+          { ...withoutSplit, newInputTokens: 0, cachedInputTokens: 0, outputTokens: 0, atMost: true },
+        ]);
+      } else {
+        expect(recovered).toBe(true);
+        expect(sent).toEqual([{ ...withoutSplit, newInputTokens: 14, cachedInputTokens: 6, outputTokens: 4 }]);
+      }
+    }
+  });
+
   it("usage recovery discards unusable records and reports fixed codes once", async () => {
     const f = fixtureHost();
     const dir = spool(f);

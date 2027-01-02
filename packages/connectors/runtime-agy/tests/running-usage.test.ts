@@ -397,3 +397,75 @@ it("counts no answer twice when a turn is interrupted and continued", async () =
     fake.dispose();
   }
 });
+
+it("keeps a fuller streamed answer snapshot and open recovery checkpoint when an interrupted native read lags", async () => {
+  const fake = install();
+  try {
+    spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(async () => Response.json({ jsonrpc: "2.0", id: 1, result: { capabilities: { tools: {} } } }), {
+        preconnect: fetch.preconnect,
+      }),
+    );
+    const id = "5f1c0000-0000-4000-8000-00000000000a";
+    const step = (step_index: number, state: string) =>
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: id,
+          step_index,
+          state,
+          step_type: "agent_response",
+          text_delta: "Work",
+          usage: { input_tokens: 7, cache_read_tokens: 3, output_tokens: 2 },
+        },
+      });
+    for (const trailing of [
+      [],
+      [
+        JSON.stringify({
+          event: "result",
+          result: {
+            conversation_id: id,
+            status: "ERROR",
+            finished_reason: "interrupted",
+            error: "interrupted",
+            usage: { input_tokens: 0, cache_read_tokens: 0, output_tokens: 0 },
+          },
+        }),
+      ],
+    ]) {
+      const directory = join(fake.home, ".gemini", "antigravity-cli", "conversations");
+      await mkdir(directory, { recursive: true });
+      fake.set({
+        lines: [
+          JSON.stringify({ event: "init", conversation_id: id }),
+          step(1, "DONE"),
+          step(2, "INTERRUPTED"),
+          ...trailing,
+        ],
+        generations: [{ input: 7, cached: 3, output: 2 }],
+      });
+      const handle = openSession(
+        fake.plan({ runDir: join(fake.root, "runs", `lagging-${trailing.length}`) }),
+        fake.host,
+      );
+      let latest: unknown;
+      await handle.measureUsage?.(async (counts) => {
+        latest = counts;
+      });
+      const events = await Array.fromAsync(
+        handle.turn({
+          sequence: 1,
+          batch: "batch",
+          objective: { ref: "objective", text: "Work" },
+          messages: [],
+          possiblySeen: false,
+        }),
+      );
+      expect(events.some((event) => event.type === "usage")).toBe(false);
+      expect(latest).toEqual({ inputTokens: 20, cachedTokens: 6, outputTokens: 4 });
+    }
+  } finally {
+    fake.dispose();
+  }
+});

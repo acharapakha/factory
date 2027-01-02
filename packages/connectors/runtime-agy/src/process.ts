@@ -149,11 +149,15 @@ function meter(report?: UsageReport) {
           inputTokens !== undefined &&
           cachedTokens !== undefined &&
           outputTokens !== undefined &&
+          inputTokens >= cachedTokens &&
           (inputTokens || outputTokens)
         ) {
           incomplete.delete(frame.id);
           answers.set(frame.id, { inputTokens, cachedTokens, outputTokens });
-        } else incomplete.add(frame.id);
+        } else {
+          answers.delete(frame.id);
+          incomplete.add(frame.id);
+        }
         if (opened && report) await report(incomplete.size ? {} : this.running());
       } else if (frame.kind === "completed" || frame.kind === "failed") {
         result = frame;
@@ -172,37 +176,53 @@ function meter(report?: UsageReport) {
     },
     /** `readable`: every line was understood. Another one could stand for work. */
     total(readable: boolean, recorded?: AgyUsageReading): Counted | undefined {
-      if (recorded?.kind === "measured") return { ...recorded.usage, quality: "exact" };
+      const complete = (usage: Usage): usage is Required<Omit<Usage, "cacheWriteTokens">> =>
+        usage.inputTokens !== undefined &&
+        usage.cachedTokens !== undefined &&
+        usage.outputTokens !== undefined &&
+        usage.inputTokens >= usage.cachedTokens;
+      const covers = (usage: Required<Omit<Usage, "cacheWriteTokens">>) => {
+        const running = this.running();
+        return (
+          usage.inputTokens - usage.cachedTokens >= running.inputTokens - running.cachedTokens &&
+          usage.cachedTokens >= running.cachedTokens &&
+          usage.outputTokens >= running.outputTokens
+        );
+      };
+      if (
+        recorded?.kind === "measured" &&
+        !incomplete.size &&
+        recorded.answers >= answers.size &&
+        covers(recorded.usage)
+      )
+        return { ...recorded.usage, quality: "exact" };
+      // A lagging native read while the process is stopping must not overwrite a fuller running snapshot.
+      if (recorded && (answers.size || incomplete.size) && result?.kind !== "completed")
+        return result && !report && !incomplete.size && answers.size
+          ? { ...this.running(), quality: "exact" }
+          : undefined;
       if (result === undefined) return undefined;
       const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);
       const { usage: sum } = result;
+      const nonzero = complete(sum) && Boolean(sum.inputTokens || sum.outputTokens);
       if (
         recorded?.kind === "empty" &&
         !answers.size &&
-        ((refused && readable && !begun) || (result.kind === "completed" && !Object.values(sum).some(Boolean)))
+        !incomplete.size &&
+        ((refused && readable && !begun) || (result.kind === "completed" && complete(sum) && !nonzero))
       )
         return { inputTokens: 0, cachedTokens: 0, outputTokens: 0, quality: "exact" };
-      const upperBound = (usage: Usage): Counted => ({
-        ...usage,
-        quality: Object.values(usage).some(Boolean) ? "upper_bound" : "exact",
-      });
-      if (answers.size) {
-        const running = this.running();
-        const { inputTokens, cachedTokens, outputTokens } = sum;
-        if (
-          inputTokens !== undefined &&
-          cachedTokens !== undefined &&
-          outputTokens !== undefined &&
-          inputTokens - cachedTokens >= running.inputTokens - running.cachedTokens &&
-          cachedTokens >= running.cachedTokens &&
-          outputTokens >= running.outputTokens
-        )
-          return upperBound(sum);
-        // Leave the host free to read later native counts when the sum is unusable.
-        return report || incomplete.size ? undefined : { ...running, quality: "exact" };
+      if (result.kind === "completed") {
+        if (nonzero) return { ...sum, quality: "upper_bound" };
+        if (answers.size || incomplete.size)
+          return report || incomplete.size ? undefined : { ...this.running(), quality: "exact" };
+        return Object.values(sum).some(Boolean) || complete(sum) ? { ...sum, quality: "upper_bound" } : undefined;
       }
-      if (Object.values(sum).some(Boolean)) return upperBound(sum);
-      if (result.kind === "completed" || (refused && readable && !begun)) return { ...sum, quality: "exact" };
+      if (nonzero && !incomplete.size && covers(sum)) return { ...sum, quality: "upper_bound" };
+      if (answers.size || incomplete.size)
+        return report || incomplete.size ? undefined : { ...this.running(), quality: "exact" };
+      if (Object.values(sum).some(Boolean) || (complete(sum) && refused && readable && !begun))
+        return { ...sum, quality: "upper_bound" };
     },
   };
 }

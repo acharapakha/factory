@@ -107,9 +107,22 @@ describe("usage", () => {
       const usage = priceAttempt({ provider: attemptProvider, model, counts }, modelPrices);
       expect(usage.unpricedAttempts).toBe(1);
       expect(usage.tokens).toBe(65_000n);
+      expect(usage.atMost).toBe(false);
       expect(assessLimit(usage, { cap: usd("1"), warnThresholds: [] }).state).toBe("unknown");
       expect(assessLimit(usage, { cap: tokens(65_000), warnThresholds: [] }).state).toBe("reached");
     }
+    const fallbackUnpriced = priceAttempt(
+      {
+        provider: "agy",
+        model: "gemini-4.1-hydrogen-low",
+        counts: { ...counts, cacheWriteTokens: null, atMost: true },
+      },
+      modelPrices,
+    );
+    expect(fallbackUnpriced.unpricedAttempts).toBe(1);
+    expect(fallbackUnpriced.tokens).toBe(65_000n);
+    expect(fallbackUnpriced.atMost).toBe(true);
+    expect(sumUsage([fallbackUnpriced]).atMost).toBe(true);
   });
 
   it("without a split all new input may be cache writes, and the bound counts toward a money limit", () => {

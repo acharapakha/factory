@@ -220,4 +220,64 @@ describe("item run spend", () => {
       problem: { code: "access_denied" },
     });
   });
+
+  it("keeps the upper-bound marker on an unpriced agy model fallback", async () => {
+    const project = openMemoryProject();
+    const { projectId } = project;
+    project.spendStarts.push({
+      item_id: item,
+      identifier: "example",
+      connector_id: "tracker",
+      source_object_id: "ticket-1",
+      try_number: 1,
+      work_type: null,
+      cap: null,
+      thresholds: null,
+      entry: null,
+    });
+    project.spendRuns.push({ ...run("run-agy", "wrote", "gemini-4.1-hydrogen-low"), program: "agy" });
+    project.spendAttempts.push({
+      ...attempt("run-agy", 1, 350, "gemini-4.1-hydrogen-low"),
+      provider: "agy",
+      cached_input_tokens: "550",
+      output_tokens: "255",
+      cache_write_tokens: null,
+      at_most: true,
+    });
+    const owner = principal("owner");
+    const { database, grant } = memoryRepositories(owner.actor.actorId, project, []);
+    grant(1);
+    serveSdk(
+      {
+        visibleProjects: () => [{ projectId, name: "One" }],
+        clientAuth: () => ({ authenticate: async () => ({ ok: true, value: owner }) }),
+      },
+      spendBindings({ ...database, ...chatReach(database, async () => owner.actor) }),
+    );
+    const client = createClient({ baseUrl, projectId, token: "token-owner" });
+    const report = await client.getItemRunSpend(item);
+    expect(report.total).toMatchObject({
+      tokens: "1155",
+      pricedUsd: null,
+      unpricedAttempts: 1,
+      atMost: true,
+    });
+    expect(report.runs).toMatchObject([
+      {
+        runId: "run-agy",
+        program: "agy",
+        model: "gemini-4.1-hydrogen-low",
+        newInputTokens: "350",
+        cachedInputTokens: "550",
+        outputTokens: "255",
+        pricedUsd: null,
+        atMost: true,
+        countsComplete: true,
+        unpriced: true,
+      },
+    ]);
+    const projectCosts = await client.getProjectSpend();
+    expect(projectCosts.total.atMost).toBe(true);
+    expect(projectCosts.tickets[0]?.total.atMost).toBe(true);
+  });
 });

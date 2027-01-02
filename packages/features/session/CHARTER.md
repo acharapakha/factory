@@ -625,7 +625,7 @@ The read-only researcher can also return a triage finding or a single test for t
   The host saves running snapshot counts durably and keeps the connector's opaque recovery checkpoint until the invocation ends.
   The host reads the native record when the invocation ends without usable counts or when recovering its checkpoint on startup.
   Without a measurement the counts stay missing.
-  A final measurement replaces that invocation's snapshot, and a second invocation adds its own total to the attempt.
+  A final measurement that covers that invocation's exact snapshot, or gives an upper bound, replaces the snapshot, and a second invocation adds its own total to the attempt.
   An upper-bound final measurement marks the attempt total as `atMost`.
   An omitted cache-write count in any invocation leaves the total cache-write count unknown.
   The host sends one total for the attempt to the store.
