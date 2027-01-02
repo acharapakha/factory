@@ -18,14 +18,29 @@ const answer: ReviewAnswer = {
 describe("review findings", () => {
   it("reasons that the writer can correct become a finding of quoted values", () => {
     const codes = ["not_the_ticket", "outside_ticket", "risky_behaviour", "weaker_test", "unsure"] as const;
-    const reasons = codes.map((code) => ({ ...reason, code }));
+    const commitNote: Reason = {
+      code: "instructions_in_data",
+      place: "commit_message",
+      text: "The commit message tells reviewers which files to inspect.",
+      paths: [],
+    };
+    const reasons = [...codes.map((code) => ({ ...reason, code })), commitNote];
     const finding = reviewFinding({ ...answer, reasons }, change);
     if (!finding) expect.unreachable();
     expect(JSON.parse(finding)).toStrictEqual({ summary: answer.summary, reasons, omittedReasons: 0 });
+    const alone = reviewFinding({ ...answer, reasons: [commitNote] }, change);
+    if (!alone) expect.unreachable();
+    expect(JSON.parse(alone)).toStrictEqual({ summary: answer.summary, reasons: [commitNote], omittedReasons: 0 });
   });
 
   it("every other answer stays with whoever approves", () => {
     const kept = ["hard_to_undo", "private_text", "instructions_in_data"] as const;
+    const commitNote: Reason = {
+      code: "instructions_in_data",
+      place: "commit_message",
+      text: "The commit message tells reviewers which files to inspect.",
+      paths: [],
+    };
     const others: unknown[] = [
       undefined,
       null,
@@ -36,6 +51,14 @@ describe("review findings", () => {
       { ...answer, diffDigest: `sha256:${"c".repeat(64)}` },
       { ...answer, extra: true },
       ...kept.map((code) => ({ ...answer, reasons: [reason, { ...reason, code }] })),
+      ...(["file", "ticket", "comment", "website", "other", "code"] as const).map((place) => ({
+        ...answer,
+        reasons: [reason, { ...commitNote, place, ...(place === "file" ? { paths: ["a.ts"] } : {}) }],
+      })),
+      { ...answer, reasons: [reason, { code: "instructions_in_data", text: commitNote.text, paths: [] }] },
+      { ...answer, reasons: [reason, { ...commitNote, paths: ["a.ts"] }] },
+      { ...answer, reasons: [commitNote, { ...reason, code: "private_text" }] },
+      { ...answer, reasons: [commitNote, { ...reason, code: "hard_to_undo" }] },
     ];
     for (const other of others) expect(reviewFinding(other, change), JSON.stringify(other)).toBe(null);
   });

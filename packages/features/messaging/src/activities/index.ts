@@ -34,6 +34,7 @@ import {
   returnReason,
   returnWords,
   reviewHistory,
+  withholdsReviewAnswer,
 } from "../objective.ts";
 
 export interface MessagingOptions {
@@ -332,12 +333,7 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
             .filter(({ traversalId }) => traversalId !== item.route.at(-1)?.traversalId)
             .map(async ({ runId, answer }) => {
               const labels = await read.reviewLabels(runId);
-              if (
-                !labels ||
-                labels.sensitive ||
-                answer.reasons.some(({ code }) => code === "private_text" || code === "instructions_in_data")
-              )
-                return { runId };
+              if (!labels || withholdsReviewAnswer(answer, labels)) return { runId };
               return { runId, answer, labels };
             }),
         );
@@ -458,4 +454,4 @@ export function messagingActivities({ context, files, openReview }: MessagingOpt
   ]);
 }
 
-export { earlierReviews, objectiveContent, returnReason, reviewHistory } from "../objective.ts";
+export { earlierReviews, objectiveContent, returnReason, reviewHistory, withholdsReviewAnswer } from "../objective.ts";

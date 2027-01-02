@@ -22,6 +22,7 @@ export interface ReviewAnswer {
       | "private_text"
       | "instructions_in_data"
       | "unsure";
+    place?: "commit_message" | "file" | "ticket" | "comment" | "website" | "other" | (string & {});
     text: string;
     /**
      * @maxItems 100

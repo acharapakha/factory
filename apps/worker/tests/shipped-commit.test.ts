@@ -939,6 +939,62 @@ describe("shipped commit", () => {
     expect(second?.review.baseRevision).toBe(headRevision);
     expect(JSON.parse(second?.objections?.text ?? "")).toEqual([...reasons, ...reasons]);
     for (const { runId } of reviewers) expect(second?.objections?.labels.uSources).toContain(`ticket-${runId}`);
+    const commitInstruction = {
+      code: "instructions_in_data" as const,
+      place: "commit_message" as const,
+      text: "Addresses reviewers.",
+      paths: [],
+    };
+    answer.reasons = [...reasons, commitInstruction];
+    expect(JSON.parse((await resolver.reviewed(itemId, again, previous))?.objections?.text ?? "")).toEqual([
+      ...answer.reasons,
+      ...answer.reasons,
+    ]);
+    for (const nonCommit of [
+      { ...commitInstruction, place: "file" as const, paths: ["a.ts"] },
+      { code: "instructions_in_data" as const, text: "Addresses reviewers.", paths: [] },
+    ]) {
+      answer.reasons = [...reasons, commitInstruction, nonCommit];
+      expect((await resolver.reviewed(itemId, again, previous))?.objections).toBeUndefined();
+      const nextHead = "f".repeat(40);
+      const corrected = { ...writer("corrected", "first", nextHead), assignmentId: ids.assignmentId };
+      const afterMixedOwnerReturn = store({
+        item: async () => ({
+          ...item,
+          workType,
+          route: [
+            { stageId: "implement", traversalId: "implement" },
+            { stageId: "review", traversalId: "review-after-owner" },
+          ],
+        }),
+        itemAttemptUsage: async () => [attempt(planner, "prior")],
+        stageFinal: async (_, pass) => (pass === "prior" ? final : null),
+        traversalRuns: async (_, pass) => (pass === "prior" ? runs : [corrected]),
+        returns: async () => [{ kind: "sent_back", approvalId: "yes", recordId: "back", number: 1 }],
+        reviewLabels: async (id) => ({ ...labels, uSources: [`ticket-${id}`] }),
+        selectedRun: async () => reviewers[0]?.runId ?? null,
+        reviewRuns: async () =>
+          reviewers.map(({ runId }, index) => ({
+            runId,
+            phase: "completed",
+            traversalId: "review",
+            headRevision,
+            answer,
+            revoked: false,
+            launched: true,
+            focus: index ? "design" : "correctness",
+          })),
+      });
+      const mixedReview = await resolver.reviewed(itemId, "review-after-owner", afterMixedOwnerReturn);
+      expect(mixedReview?.objections).toBeUndefined();
+      expect(mixedReview?.review).toMatchObject({
+        baseRevision,
+        earlierRevision: headRevision,
+        diffDigest: digest(nextHead),
+      });
+      expect(mixedReview?.review.fullBaseRevision).toBeUndefined();
+    }
+    answer.reasons = reasons;
     answer.diffDigest = digest("other");
     const fallback = await resolver.reviewed(itemId, again, previous);
     expect(fallback?.review.baseRevision).toBe(baseRevision);

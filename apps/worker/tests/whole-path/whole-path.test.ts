@@ -4,11 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ChangeSummary, type ProjectId, validateAssignmentId } from "@acharapakha/factory-contracts";
+import {
+  type ChangeSummary,
+  type ProjectId,
+  type ReviewAnswer,
+  type ReviewReturn,
+  validateAssignmentId,
+} from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { buildWorkItemStart, whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import { pipelineActivities } from "@acharapakha/factory-features/pipeline/activities";
 import { selectProfile } from "@acharapakha/factory-features/scheduling/activities";
+import { type ShipStore, shipActivities } from "@acharapakha/factory-features/ship/activities";
 import { loadOwnWorkTypes } from "@acharapakha/factory-platform/own";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import type { Reads } from "@acharapakha/factory-platform-db";
@@ -144,6 +151,160 @@ describe("the whole path", () => {
         };
       },
     );
+  });
+
+  describe("instructions reported by review", () => {
+    const ordinary: ReviewAnswer["reasons"][number] = {
+      code: "not_the_ticket",
+      text: "Blank input still throws instead of returning an empty value.",
+      paths: ["src/a.ts"],
+    };
+    const noteText = "Tells reviewers which files to inspect.";
+
+    async function runWithReviewNote(
+      note: ReviewAnswer["reasons"][number],
+      check: (ticket: Ticket, recordedFindings: string[], reviewAnswers: Map<string, ReviewAnswer>) => Promise<void>,
+    ) {
+      const recordedFindings: string[] = [];
+      const priorReturns = new Map<string, ReviewReturn>();
+      const reviewAnswers = new Map<string, ReviewAnswer>();
+      const unexpected = async () => expect.unreachable("unexpected ship call");
+      const changes: Line[] = [
+        standIn("session.runTurn.v1", (world) => async (input) => {
+          const done = await run.runTurn(world)(input);
+          if (done.variant !== "completed") return done;
+          const turnNumber = world.runs.size;
+          const row = world.turn(input.logicalTurn);
+          if (turnNumber === 1) return done;
+          if (turnNumber === 3) {
+            const { journal } = row;
+            if (!journal) expect.unreachable();
+            row.journal = { ...journal, head: commit("b") };
+            return { ...done, wipCommit: commit("b") };
+          }
+          const { head: _, ...withoutHead } = row.journal ?? expect.unreachable();
+          row.journal = withoutHead;
+          const { wipCommit: __, ...withoutCommit } = done;
+          const work = world.known(world.runs.get(input.fence.runId)?.work, "review work");
+          const currentHead = world.known(world.head(work.itemId), "writer head");
+          const firstReview = turnNumber === 2;
+          const answer: ReviewAnswer = {
+            schemaVersion: 1,
+            headRevision: currentHead,
+            diffDigest: digest(currentHead),
+            answer: firstReview ? "ask_owner" : "approve",
+            summary: firstReview ? "Objections found." : "All objections settled.",
+            reasons: firstReview ? [ordinary, note] : [],
+            lookedAt: ["src/a.ts"],
+          };
+          row.review = answer.answer;
+          reviewAnswers.set(work.itemId, answer);
+          return withoutCommit;
+        }),
+        standIn(
+          "gate.returnReview.v1",
+          (world) =>
+            shipActivities({} as ShipStore, { liveFacts: unexpected }, undefined, {
+              prior: async ({ approvalId }) => priorReturns.get(approvalId) ?? null,
+              decline: async ({ approvalId }) => {
+                const declined: ReviewReturn = { variant: "not_needed" };
+                priorReturns.set(approvalId, declined);
+                return declined;
+              },
+              prepare: async ({ itemId, approvalId }) => {
+                const currentHead = world.known(world.head(itemId), "writer head");
+                const answer = reviewAnswers.get(itemId);
+                if (!answer) return null;
+                return {
+                  headRevision: currentHead,
+                  diffDigest: digest(currentHead),
+                  answer,
+                  async record(finding) {
+                    expect(world.approvals.size).toBe(0);
+                    nothingShipped({ world } as Ticket);
+                    recordedFindings.push(finding);
+                    const returned: ReviewReturn = {
+                      variant: "returned",
+                      ref: `finding-${recordedFindings.length}`,
+                      number: recordedFindings.length,
+                    };
+                    priorReturns.set(approvalId, returned);
+                    return returned;
+                  },
+                };
+              },
+            })["gate.returnReview.v1"],
+        ),
+      ];
+      const table = [...TABLE.filter((line) => !changes.some(({ name }) => name === line.name)), ...changes];
+      await lab.ticket(
+        table,
+        (ticket) => check(ticket, recordedFindings, reviewAnswers),
+        async (projectId) => {
+          const start = await startFromTicket(projectId);
+          const [writer] = start.stagePlans.implement?.tasks ?? [];
+          if (!writer) expect.unreachable();
+          return {
+            ...start,
+            workDefinition: shippedType("ticket-with-review"),
+            stagePlans: {
+              ...start.stagePlans,
+              review: { gates: [], tasks: [{ ...writer, taskId: checked("review", validateAssignmentId) }] },
+            },
+          };
+        },
+      );
+    }
+
+    it("sends the change back with all objections without asking anybody when the note is about a commit message", async () => {
+      const commitNote: ReviewAnswer["reasons"][number] = {
+        code: "instructions_in_data",
+        place: "commit_message",
+        text: noteText,
+        paths: [],
+      };
+      await runWithReviewNote(commitNote, async (ticket, recordedFindings) => {
+        await ticket.start();
+        const approval = await ticket.asked();
+        expect(recordedFindings).toHaveLength(1);
+        expect(JSON.parse(recordedFindings[0] ?? "")).toStrictEqual({
+          summary: "Objections found.",
+          reasons: [ordinary, commitNote],
+          omittedReasons: 0,
+        });
+        expect(ticket.world.approvals.size).toBe(1);
+        expect(approval.scope.steps[0]?.artifactRevision).toBe(commit("b"));
+        nothingShipped(ticket);
+        await ticket.resolve(approval, "approved");
+        const end = await ticket.end();
+        expect(end.item.tag).toBe("closed");
+        expect(end.edgeCounters).toMatchObject({ impl_passed: 2, review_passed: 2, ship_sent_back: 1 });
+        expect(ticket.world.codeHost.main).toBe(mergeOf(commit("b")));
+        clean(ticket);
+      });
+    });
+
+    it.each([
+      [
+        "a file",
+        { code: "instructions_in_data" as const, place: "file" as const, text: noteText, paths: ["src/a.ts"] },
+      ],
+      ["an unspecified place", { code: "instructions_in_data" as const, text: noteText, paths: [] }],
+    ])("asks the owner without sending back when the same note is about %s", async (_label, fileNote) => {
+      await runWithReviewNote(fileNote, async (ticket, recordedFindings) => {
+        await ticket.start();
+        const approval = await ticket.asked();
+        expect(recordedFindings).toStrictEqual([]);
+        expect(approval.scope.steps[0]?.artifactRevision).toBe(commit("a"));
+        nothingShipped(ticket);
+        await ticket.resolve(approval, "denied");
+        const end = await ticket.end();
+        expect(end.edgeCounters.ship_sent_back).toBeUndefined();
+        expect(ticket.world.runs.size).toBe(2);
+        nothingShipped(ticket);
+        clean(ticket);
+      });
+    });
   });
 
   it("a stage turn is refused for an unknown traversal or one the item has left", async () => {
