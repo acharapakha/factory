@@ -137,7 +137,8 @@ Only the returned subject may be applied.
 The `wish` is `{ projectId, commandId, place, readable?, commands? }`.
 Folders and commands that it leaves out are those of the owner's file, which `read` returns.
 `computer` gives the platform and, in `openPort`, a port of the factory from 49152 up that a test run could reach.
-It refuses with a `PlaceRefusal`, whose `sentence` is for the owner: off macOS, with an open port, for a file with `npmRegistry`, for folders or commands that the file's own rules refuse, and when new tickets already work that way.
+Its `exists` tells whether a named file or folder is there.
+It refuses with a `PlaceRefusal`, whose `sentence` is for the owner: off macOS, with an open port, for a missing folder, for a file with `npmRegistry`, for folders or commands that the file's own rules refuse, and when new tickets already work that way.
 It also refuses a project that isn't active.
 `reviewPlace(repositories, owner, wish, read, computer)` makes the same checks and gives only the words to confirm with their digest, or the receipt of a command that was carried out.
 The preview says in plain words what agents can do on this computer, quotes the folders and the commands, and counts the owner's choices of a place.

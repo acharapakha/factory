@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { type ClientPrincipal, type CommandId, validateCommandId } from "@acharapakha/factory-contracts";
 import {
   addProtectedPath,
@@ -39,7 +41,11 @@ export const placeSources = (env: Env, platform: NodeJS.Platform = process.platf
     const { project, environment, npmRegistry, approvalCode } = file;
     return { projectId: project.projectId, environment, npmRegistry, approvalCode };
   },
-  computer: { platform, openPort: env.FACTORY_OPEN_PORT } satisfies Computer,
+  computer: {
+    platform,
+    openPort: env.FACTORY_OPEN_PORT,
+    exists: (path) => existsSync(path.replace(/^~(?=\/)/, homedir())),
+  } satisfies Computer,
 });
 
 /** `caller` is the owner's own login on another device, which asked through the API and confirmed there. */

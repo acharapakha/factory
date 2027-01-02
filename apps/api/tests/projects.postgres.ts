@@ -3825,13 +3825,13 @@ helpers: true
     };
     await ticket("early");
     const commands = { test: "swift test" };
-    const mac = ["mac", "--readable", "/opt/jdk", "--test", "swift test"];
+    const mac = ["mac", "--readable", "/usr/bin", "--test", "swift test"];
     await expect(placeCommand([projectId, ...mac], env, "linux")).rejects.toThrow(/only on a Mac/);
-    expect(await move(mac, { place: "machine", readable: ["/opt/jdk"], commands }, "to-mac")).toMatchObject({
+    expect(await move(mac, { place: "machine", readable: ["/usr/bin"], commands }, "to-mac")).toMatchObject({
       disposition: "applied",
     });
     await run();
-    const access = { place: "machine", readable: ["/opt/jdk"], commands, choices: 1 };
+    const access = { place: "machine", readable: ["/usr/bin"], commands, choices: 1 };
     expect(await found("early")).toMatchObject({ project: { place: "machine", file: "sandbox" }, ticket: undefined });
     await ticket("later");
     expect<unknown>((await found("later")).ticket).toStrictEqual(access);

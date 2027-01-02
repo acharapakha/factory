@@ -171,16 +171,16 @@ describe("project place", () => {
   it("the owner reads the words, confirms exactly them, and the entry then says who chose the place", async () => {
     const { as, carryOut, controls, place } = setup();
     const owner = as("owner");
-    const wish: SwitchProjectPlaceInput = { requestId: randomUUID(), place: "machine", readable: ["/opt/jdk"] };
+    const wish: SwitchProjectPlaceInput = { requestId: randomUUID(), place: "machine", readable: ["/usr/bin"] };
     const shown = await owner.switchProjectPlace(wish);
     expect(shown).toMatchObject({ state: "review", requestId: wish.requestId });
-    expect(shown.text).toContain('"/opt/jdk"');
+    expect(shown.text).toContain('"/usr/bin"');
     expect(shown.text).toContain('test: "make test"');
     expect([controls(), (await place())?.choices]).toStrictEqual([[], 0]);
 
     const confirmed = { ...wish, expectedDigest: shown.digest ?? expect.unreachable() };
     for (const other of [
-      { ...confirmed, readable: ["/opt"] },
+      { ...confirmed, readable: ["/usr"] },
       { ...confirmed, expectedDigest: digest },
     ])
       await expect(owner.switchProjectPlace(other)).rejects.toThrow(problem("stale_revision"));
@@ -194,7 +194,7 @@ describe("project place", () => {
       current: "machine",
       source: "owner",
       file: "sandbox",
-      readable: ["/opt/jdk"],
+      readable: ["/usr/bin"],
       commands: { test: "make test" },
     });
     // A repeat after a lost answer moves nothing again.

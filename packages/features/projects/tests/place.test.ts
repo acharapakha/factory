@@ -35,7 +35,7 @@ const person = {
   channel: "cli",
 } as const satisfies ClientPrincipal;
 type Prove = Parameters<typeof switchPlace>[4];
-const mac: Computer = { platform: "darwin" };
+const mac: Computer = { platform: "darwin", exists: (path) => path !== "~/gone" };
 
 function setup() {
   const project = openMemoryProject();
@@ -204,10 +204,11 @@ describe("place", () => {
       expect(move(wish(fields), unseen, person, computer)).rejects.toThrow(
         expect.toSatisfy((error: unknown) => error instanceof PlaceRefusal && why.test(error.sentence)),
       );
-    await refused({ place: "machine" }, /only on a Mac/, { platform: "linux" });
+    await refused({ place: "machine" }, /only on a Mac/, { ...mac, platform: "linux" });
     await refused({ place: "machine" }, /uses 50000/, { ...mac, openPort: "50000" });
     await refused({ place: "sandbox" }, /already work in the sandbox/);
     await refused({ place: "sandbox", readable: ["/opt"] }, /only for work on this Mac/);
+    await refused({ place: "machine", readable: ["/opt", "~/gone"] }, /^~\/gone isn't on this Mac/);
     change({ npmRegistry: true });
     await refused({ place: "machine" }, /npmRegistry/);
     change({ npmRegistry: false, projectId: "other" });

@@ -38,6 +38,8 @@ export interface Computer {
   readonly platform: NodeJS.Platform;
   /** A port of the factory that a test run outside a container could reach, if there is one. */
   readonly openPort?: string | undefined;
+  /** Whether the owner named a file or folder that is there. It can start with `~/`. */
+  exists(path: string): boolean;
 }
 
 /** The owner's wish. Folders and commands that it leaves out are those of the project file. */
@@ -96,7 +98,7 @@ async function proposed(
   owner: ClientPrincipal,
   wish: PlaceWish,
   read: EnvironmentReader,
-  { platform, openPort }: Computer,
+  { platform, openPort, exists }: Computer,
 ) {
   const { projectId, commandId, place, readable, commands } = wish;
   const { project } = await ownerScopes(repositories, owner, projectId);
@@ -128,6 +130,8 @@ async function proposed(
   if (!status || status.suspended) throw new ProvisionError("not_available");
   if (!setup?.snapshot || !current) throw new ProvisionError("incomplete");
   const access = await accessOf(read, wish);
+  const missing = access.place === "machine" && access.readable.find((path) => !exists(path));
+  if (missing) throw new PlaceRefusal(`${missing} isn't on this Mac. Name an existing file or folder.`);
   if (place === "sandbox" && current.place === "sandbox")
     throw new PlaceRefusal("New tickets already work in the sandbox.");
   if (sameAccess(access, current.chosen))

@@ -683,7 +683,7 @@ factory project place <project-id> sandbox
 - It counts for tickets that start afterwards. Open tickets end where they began.
 - Your last choice holds after a restart, and over the project file if that says something else. The project's entry then says so.
 - The file stays as it is, so the image and its setup are ready when you move back.
-- A named folder that is missing stops the next ticket, and the runner's log says which one.
+- A named folder must be there when you move. If it is gone later, the next ticket stops and the runner's log says which one.
 - On a computer that isn't a Mac the move is refused.
 
 ## Good to know
