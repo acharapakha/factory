@@ -12,7 +12,7 @@ import { readRoundFailure, readRoundRetry, statusSentence } from "@acharapakha/f
 import * as broker from "@acharapakha/factory-features/broker/api";
 import * as db from "@acharapakha/factory-platform-db";
 import { JsonWithHeaders } from "../src/bindings/http.ts";
-import { workBindings } from "../src/bindings/work.ts";
+import { progressOf, workBindings } from "../src/bindings/work.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
 
 function listBody(answer: unknown) {
@@ -80,6 +80,7 @@ describe("work retry reads", () => {
       missingWorkflows: async () => missing,
       standstills: async () => still,
       repairWaits: async () => new Map(),
+      providerWaits: async () => new Map(),
       lastReturns: async () => new Map(last ? [[itemId, last]] : []),
     } as unknown as db.Reads;
     spyOn(db, "readTogether").mockImplementation(async (_context, read) => read(reads));
@@ -414,5 +415,22 @@ describe("work retry reads", () => {
     expect(await getReason(owner, {}, params, undefined, undefined, scan(true))).toMatchObject({
       endReason: `${scanReason}:src~other.ts`,
     });
+  });
+
+  // Why: the stored reason outlasts the wait, so only a run that still waits may show it.
+  it("gives the provider's used-up quota as the wait only while a run waits for it", () => {
+    const projectId = "proj-1";
+    const itemId = "item-1";
+    if (!validateProjectId(projectId) || !validateItemId(itemId)) expect.unreachable();
+    const providerWait = "quota:2099-01-27T00:00:00.000Z";
+    const progress = (phase: string) =>
+      progressOf(
+        { projectId } as db.ProjectContext,
+        itemId,
+        { item: { status: "running" }, runs: [{ phase }] } as unknown as Parameters<typeof progressOf>[2],
+        { waitsForSlot: false, workflowMissing: false, providerWait } as Parameters<typeof progressOf>[3],
+      ).waitsFor;
+    expect(progress("suspended")).toEqual({ kind: "provider", reason: providerWait });
+    expect(progress("in_turn")).toBeUndefined();
   });
 });

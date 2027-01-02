@@ -69,6 +69,8 @@ import {
 const MAX_FAILED_PREPARATIONS = 5;
 /** The host was away or nothing was free, the runner was full, or its container engine didn't answer. All of that passes. */
 const PASSING_CHECKS = [undefined, "host_busy", "engine_unavailable"];
+/** The run already waited as long as it may. */
+const QUOTA_WAIT_OVER = "preparation_failed:quota_wait_over";
 const isUnprepared = (reason: EndReason) => reason.split(":")[0] === "preparation_failed";
 
 function validWorkType(definition: WorkDefinition): ValidWorkType {
@@ -539,7 +541,8 @@ async function resumeStored(run: ItemRun, reason: EndReason, waited: boolean): P
  * `refusedAt` is the stage whose task was refused before its agent began. The next round puts that task together anew.
  * If the same refusal follows, no further try can help by itself, so the item stands still until somebody resumes it.
  * A failed preparation in between says nothing about the task, so the refusal still counts. The same failed preparation
- * can pass by itself, so the item stands still only once it came `MAX_FAILED_PREPARATIONS` times in a row.
+ * can pass by itself, so the item stands still only once it came `MAX_FAILED_PREPARATIONS` times in a row. Only the
+ * eight days of waiting for a used-up quota are not begun anew.
  */
 async function waitForRound(
   run: ItemRun,
@@ -571,7 +574,12 @@ async function waitForRound(
     `stage:${failedStage}`,
     headRevision !== undefined && headRevision !== last?.headRevision,
   );
-  if (!again && reason.split(":")[0] !== "scan_unavailable" && (failures ?? 0) < MAX_FAILED_PREPARATIONS)
+  if (
+    !again &&
+    reason !== QUOTA_WAIT_OVER &&
+    reason.split(":")[0] !== "scan_unavailable" &&
+    (failures ?? 0) < MAX_FAILED_PREPARATIONS
+  )
     return pauseForRetry(run, reason, round.delayMs);
   if (state.item.tag === "running") await run.item({ type: "human_pause" }, undefined, undefined, reason);
   await run.settle(allHandlersFinished);

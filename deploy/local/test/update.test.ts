@@ -460,6 +460,7 @@ describe("one command updates the factory", () => {
         openQuestions: async () => [],
         standstills: none,
         repairWaits: none,
+        providerWaits: none,
         lastReturns: none,
       } as unknown as db.Reads;
       spyOn(db, "readAfterStarts").mockImplementation(async (_context, work) => work(read, true, async () => false));

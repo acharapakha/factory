@@ -269,6 +269,7 @@ describe("board words", () => {
       // Without a reason that the client knows.
       standstill: "The factory can't tell whether what this work waits for can still come. Nothing was changed.",
       run_slot: "Waiting for a free run slot.",
+      provider: "Waiting until a provider can be used again.",
       checks: "Waiting for the checks on the pull request.",
       resume: "The agent's run on the change was stopped. It doesn't go on by itself.",
       code_host: "Waiting for the code host, which can't be read at the moment.",

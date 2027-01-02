@@ -456,6 +456,7 @@ function transaction(project: Project): ProjectTx {
       case lockSettings:
       case machinePointer:
       case intakesSql.repairWaits:
+      case assembliesSql.providerWaits:
       case itemsSql.pendingShipment:
       case itemsSql.anyShipment:
       case itemsSql.deliveryClaims:

@@ -11,6 +11,7 @@ export function database(rows: Partial<Reads>): Reads {
     canClosePublication: unexpected,
     publicationUpdates: unexpected,
     repairWaits: unexpected,
+    providerWaits: unexpected,
     lastReturns: unexpected,
     lastTryStates: unexpected,
     acceptedOnRoute: unexpected,

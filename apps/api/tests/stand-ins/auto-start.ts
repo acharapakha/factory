@@ -293,6 +293,7 @@ export async function playAutoStart(mode: string, env: NodeJS.ProcessEnv) {
         missingWorkflows: async () => new Set(),
         standstills: async () => new Map(),
         repairWaits: async () => new Map(),
+        providerWaits: async () => new Map(),
         lastReturns: async () => new Map(),
         latestApprovalId: async () => "pending-approval",
         approval: async () => ({ state: { tag: "pending" } }),

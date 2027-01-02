@@ -32,7 +32,7 @@ The host polls the provider. Accounting dates the answer by the readings and dec
 
 - `usage.observe.v1` merges a poll or stream observation by window. A missing window keeps its own date and evidence. A provider reading at least two minutes after a refusal can end a limit wait early if it shows room in every known window. Availability stays unknown for a trial.
 - `usage.quotaState.v1` reports the oldest reading's time, evidence and quality. Positive readings last two minutes at most. A missed poll, elapsed reset or retry permits no inference of free quota. Active limits survive missing readings. The published answer has no retry time. Scheduling can read both deadlines from the stored account.
-- `usage.recordQuotaTurn.v1` accepts a confirmed limit, a confirmed outage or a committed success once per run, generation and turn. Supply the original observation time on redelivery. A future reset within eight days sets the limit wait. Unknown resets and outages wait 30 seconds, doubling after each failed trial to 15 minutes. Overlapping refusals can extend a reset without raising the count. A committed trial clears elapsed retries.
+- `usage.recordQuotaTurn.v1` accepts a confirmed limit, a confirmed outage or a committed success once per run, generation and turn. Supply the original observation time on redelivery. A future reset within eight days sets the limit wait, except on a plan billed by usage, whose cap can be raised before that. Unknown resets and outages wait 30 seconds, doubling after each failed trial to 15 minutes. Overlapping refusals can extend a reset without raising the count. A committed trial clears elapsed retries.
 
 ## State
 

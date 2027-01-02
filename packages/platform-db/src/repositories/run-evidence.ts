@@ -436,6 +436,19 @@ export const recordWriterChoice = (ctx: ProjectContext, itemId: C.ItemId, provid
     async () => ({ result: { providerReason } }),
   );
 
+/** Stores why no provider can be used for the item now, for its status. The latest `askedAt`, in milliseconds, counts. */
+export const recordProviderWait = (ctx: ProjectContext, itemId: C.ItemId, reason: C.Id, askedAt: number) =>
+  recordActivity(
+    ctx,
+    {
+      workflowId: `provider-wait/${itemId}`,
+      effectSeq: askedAt,
+      operation: "scheduling.chooseProfile.v1",
+      input: { itemId },
+    },
+    async () => ({ result: { reason } }),
+  );
+
 /** A return trims the active route. The entry facts still name those earlier visits. */
 export function readWorkPath(ctx: ProjectContext, itemId: C.ItemId): Promise<C.WorkPath | undefined> {
   const { owner, ownerChannel, snapshot } = repository(ctx);

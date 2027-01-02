@@ -678,7 +678,18 @@ export async function RunWorkflow(start: wire.RunStart, carried?: Continued): Pr
     );
     const deadline = wait?.deadline ?? Date.now() + MAX_REPORTED_QUOTA_WAIT_MS;
     const retryAt = Date.now() + delay;
-    if (retryAt > deadline) return move({ type: "provision_failed" });
+    if (retryAt > deadline) {
+      const usedUp =
+        "skipped" in polling &&
+        polling.skipped.some(({ reason }) => reason === "quota_exhausted" || reason === "rate_limited");
+      if (usedUp && patched("tell-quota-wait-over"))
+        told = ApplicationFailure.nonRetryable(
+          "The quota was still used up when the wait for it was over",
+          PREPARATION_FAILED,
+          "quota_wait_over",
+        );
+      return move({ type: "provision_failed" });
+    }
     wait = { blocked: polling, deadline, retryAt, misses: misses + 1 };
     suspensions++;
     return move({ type: "binding_exhausted" });

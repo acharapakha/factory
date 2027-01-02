@@ -28,6 +28,7 @@ import {
   recordDelegationEnd,
   recordItemManifest,
   recordItemTransition,
+  recordProviderWait,
   recordRuntimeRelease,
   recordSettingsLayer,
   recordSnapshot,
@@ -416,6 +417,11 @@ describe("assembly", () => {
     await recordWriterChoice(context, request.itemId, "codex, because a draw decided.", 2);
     await recordWriterChoice(context, request.itemId, "an older line", 1);
     expect((await readWorkPath(owner.context, request.itemId))?.providerReason).toBe("codex, because a draw decided.");
+    await recordProviderWait(context, request.itemId, "quota:2030-01-02T12:00:00.000Z", 2);
+    await recordProviderWait(context, request.itemId, "outage", 1);
+    expect(await readTogether(context, (read) => read.providerWaits([request.itemId, "other"]))).toStrictEqual(
+      new Map([[request.itemId, "quota:2030-01-02T12:00:00.000Z"]]),
+    );
     const receipt = assembled(await assemble(request));
     const content = verifyLaunchContent(receipt, files.get(receipt.launchContentDigest));
     expect(content?.workspace).toStrictEqual({ ...workspace, earlier });

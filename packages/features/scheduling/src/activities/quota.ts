@@ -42,16 +42,11 @@ const minute = (instant: string) => `${instant.slice(0, 16).replace("T", " ")} U
 
 /** What one provider has left, in words for the status. */
 export function leftText(account: QuotaAccount | undefined, now: string): string {
-  const { block } = allowance(account, now);
+  const { block, reportedReset } = allowance(account, now);
   if (block) {
-    const shownReset = (account?.readings ?? []).find(
-      ({ window }) =>
-        isUsagePlan(window.kind) &&
-        (window.limitReached || window.remaining === 0) &&
-        window.resetsAt &&
-        window.resetsAt > block.retryAt,
-    )?.window.resetsAt;
-    return `not usable until ${minute(shownReset ?? block.retryAt)}`;
+    let until = block.retryAt;
+    if (reportedReset && reportedReset > until) until = reportedReset;
+    return `not usable until ${minute(until)}`;
   }
   const left = active(account?.readings ?? [], now).map(({ kind, remaining, resetsAt, unlimited }) => {
     if (unlimited) return "billed by usage, no spending limit";
@@ -78,23 +73,24 @@ export function allowance(account: QuotaAccount | undefined, now: string) {
     const deadline = retry?.retryAt;
     return deadline && (retry.earlyTrial || !readings.length || readings.some((r) => r.observedAt < deadline));
   });
+  // A cap can be raised at any time, so a plan billed by usage never waits for its reported reset.
+  const billedByUsage = readings.some(({ window }) => isUsagePlan(window.kind));
+  let reportedReset: string | undefined;
   for (const { observedAt, window } of readings) {
     if (!window.limitReached && window.remaining !== 0) continue;
     let reset = window.resetsAt;
     const start = parseWireInstant(observedAt);
     if (start === null) throw new Error("Invalid quota observation time");
-    if (
-      isUsagePlan(window.kind) ||
-      !reset ||
-      reset <= observedAt ||
-      Date.parse(reset) - start > MAX_REPORTED_QUOTA_WAIT_MS
-    ) {
+    const reported = window.resetsAt;
+    if (billedByUsage || !reset || reset <= observedAt || Date.parse(reset) - start > MAX_REPORTED_QUOTA_WAIT_MS) {
       reset = new Date(
         start + profileRetryDelayMs({ variant: "binding_exhausted" }, { now: () => start }, 0),
       ).toISOString();
     }
     if (limit?.retryAt === null && limit.observedAt >= reset) continue;
     trial = true;
+    if (reported && reported > (reportedReset ?? now) && (billedByUsage || reported === reset))
+      reportedReset = reported;
     if (reset > (retryAt ?? now)) {
       retryAt = reset;
       reason = "quota_exhausted";
@@ -105,6 +101,8 @@ export function allowance(account: QuotaAccount | undefined, now: string) {
   return {
     block: retryAt ? { retryAt, reason } : undefined,
     trial,
+    /** When the provider says that what is used up comes back. Only for the status. */
+    ...(reportedReset && { reportedReset }),
     ...(left.length && { remaining: Math.min(...left.map((w) => w.remaining)) }),
     rank: rankOf(left, now),
   };

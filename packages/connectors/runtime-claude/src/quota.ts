@@ -62,9 +62,7 @@ function usagePayload(said: string | undefined): Fields | undefined {
 }
 
 function remainingFromPercent(percentLeft: number): number {
-  if (!(percentLeft > 0)) return 0;
-  const rounded = Number(percentLeft.toPrecision(12));
-  return Math.max(rounded, 0);
+  return percentLeft > 0 ? Number(percentLeft.toPrecision(12)) : 0;
 }
 
 function readSpendLimits(rawLimits: unknown, now: number): SpendCap[] | undefined {
@@ -76,7 +74,7 @@ function readSpendLimits(rawLimits: unknown, now: number): SpendCap[] | undefine
     if (item.kind !== "spend" || item.is_active === false) continue;
     const usedPercent = nonNegativeNumber(item.percent);
     if (usedPercent === null || usedPercent === undefined) return undefined;
-    const remaining = usedPercent >= 100 ? 0 : remainingFromPercent(100 - usedPercent);
+    const remaining = remainingFromPercent(100 - usedPercent);
     const resetsAt = windowReset(item.resets_at, MAX_USAGE_RESET_MS, now);
     found.push({
       remaining,
@@ -109,12 +107,12 @@ function usageWindow(rateLimits: Fields, now: number): QuotaWindow[] {
           const remaining = exhausted ? 0 : remainingFromPercent(((monthlyLimit - usedCredits) / monthlyLimit) * 100);
           personalCap = { remaining };
         } else if (utilization !== null) {
-          personalCap = { remaining: utilization >= 100 ? 0 : remainingFromPercent(100 - utilization) };
+          personalCap = { remaining: remainingFromPercent(100 - utilization) };
         } else {
           unreadablePersonalCap = true;
         }
       } else if (utilization !== null) {
-        personalCap = { remaining: utilization >= 100 ? 0 : remainingFromPercent(100 - utilization) };
+        personalCap = { remaining: remainingFromPercent(100 - utilization) };
       }
     }
   }
@@ -122,29 +120,12 @@ function usageWindow(rateLimits: Fields, now: number): QuotaWindow[] {
   if (!extraEnabled && spendLimits.length === 0) return [];
 
   const caps: SpendCap[] = [...spendLimits, ...(personalCap ? [personalCap] : [])];
-  if (caps.length === 0) return [{ kind: "usage", unit: "unknown", limitReached: false }];
-  const exhausted = caps.filter((cap) => cap.remaining === 0);
-  if (exhausted.length > 0) {
-    let resetsAt: string | undefined;
-    for (const cap of exhausted) {
-      if (cap.resetsAt && (!resetsAt || cap.resetsAt > resetsAt)) resetsAt = cap.resetsAt;
-    }
-    return [{ kind: "usage", unit: "percent", remaining: 0, limitReached: true, ...(resetsAt && { resetsAt }) }];
-  }
-  let tightest = caps[0];
-  for (const cap of caps) {
-    if (!tightest || cap.remaining < tightest.remaining) tightest = cap;
-  }
-  if (!tightest) return [];
-  return [
-    {
-      kind: "usage",
-      unit: "percent",
-      remaining: tightest.remaining,
-      limitReached: false,
-      ...(tightest.resetsAt && { resetsAt: tightest.resetsAt }),
-    },
-  ];
+  // Of several reached caps the one that resets last counts.
+  const [tightest] = caps.sort(
+    (a, b) => a.remaining - b.remaining || (b.resetsAt ?? "").localeCompare(a.resetsAt ?? ""),
+  );
+  if (!tightest) return [{ kind: "usage", unit: "unknown", limitReached: false }];
+  return [{ kind: "usage", unit: "percent", limitReached: tightest.remaining === 0, ...tightest }];
 }
 
 function windowsOf(said: string | undefined, now: number): QuotaWindow[] {

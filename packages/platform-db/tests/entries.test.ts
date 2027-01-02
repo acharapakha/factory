@@ -150,6 +150,7 @@ describe("entries", () => {
       "recordItemManifest",
       "recordItemText",
       "recordItemTransition",
+      "recordProviderWait",
       "recordQuotaActivity",
       "recordReproduction",
       "recordRunConversation",

@@ -132,6 +132,18 @@ export const providerReason = declare<[string], string>(
     return reason;
   },
 );
+/** Why each of the items last found no provider that it could use. It says nothing about whether it still waits. */
+export const providerWaits = declare<[readonly string[]], { itemId: string; reason: string }>(
+  "callback",
+  `select distinct on (i.item_id) i.item_id, r.result->>'reason' as reason
+ from unnest($1::text[]) i(item_id)
+ join public.activity_results r on r.workflow_id='provider-wait/'||i.item_id and r.result is not null
+ order by i.item_id, r.effect_seq desc`,
+  ({ item_id: itemId, reason }) => {
+    if (!C.validateId(itemId) || !C.validateId(reason)) throw new Error("Invalid stored provider wait");
+    return { itemId, reason };
+  },
+);
 /** The earlier-pass start commit pinned on a run's launch, if any. */
 export const runStart = declare<[string], { headRevision: string; journalId: string; adoptable?: true } | null>(
   "callback",

@@ -545,6 +545,8 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
   It also gives the output of a failed `pnpm run check:changed` or command of the project's settings stored with the last finished commit of an agent, and of no command that a ticket named.
   `providerReason` is the latest line that `recordWriterChoice(ctx, itemId, reason, chosenAt)` stored for the item.
   It is there before the run has a slot or an assembly.
+- `recordProviderWait(ctx, itemId, reason, askedAt)` stores why no provider can be used for the item now.
+  `providerWaits(itemIds)` of a read gives the latest reason of each, also after the wait.
 - `handoffs` holds what each run left at its end, in rows that only a removal changes.
   `commitTurn` stores the agent's handoff in the transaction of its result, with the labels of everything the agent had read.
   If the agent left none, the factory's own is stored with the result, or by each statement that ends a run or takes its attempt away.

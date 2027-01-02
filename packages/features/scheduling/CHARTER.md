@@ -61,6 +61,7 @@ The database counts the held slots of a capacity pool under a lock and remembers
 - A blocked binding returns the first time a candidate can try again.
   Admission checks the release and quota again.
   A reached spending limit on a usage-billed plan retries after the short initial delay so a raised or reset cap is noticed promptly, while status still shows the reported reset date.
+  While a role has no provider that it can use, one code for the status says whether a used-up quota is the cause, with the next reported reset where it is known.
   After a refusal, an outage or a used-up window, the account can hold only one trial across its pools until a success or a newer reading.
   An old or missing reading alone limits nothing.
 

@@ -30,6 +30,7 @@ import {
   readRuntimeRelease,
   readStageRuntime,
   readTogether,
+  recordProviderWait,
   recordWriterChoice,
   releaseCapacitySlot,
   StorageError,
@@ -138,6 +139,7 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
     writers: () => host.writers(itemId, traversalId),
     quota: (query) => readQuotaAccount(context, query),
     explain: (reason) => recordWriterChoice(context, itemId, reason, Date.now()),
+    waits: (reason) => recordProviderWait(context, itemId, reason, Date.now()),
   });
 }
 
@@ -160,6 +162,8 @@ interface Selection {
   quota(query: Parameters<typeof readQuotaAccount>[1]): ReturnType<typeof readQuotaAccount>;
   /** Takes one line for the status whenever a writer is chosen for its role. */
   explain(providerReason: string): Promise<unknown>;
+  /** Takes why no provider of a role can be used now: `outage`, `quota` or `quota:<the next reported reset>`. */
+  waits(reason: string): Promise<unknown>;
 }
 export async function selectProfile(request: ProfileChoiceRequest, selection: Selection): Promise<ProfileChoice> {
   const { values, manifest, role, attempts } = selection;
@@ -336,6 +340,15 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
   }
   const retryAt = choice.resetsAt;
   if (!retryAt) refuse("Missing account retry time");
+  if (!exact) {
+    const usedUp = skipped.filter(({ reason }) => reason === "quota_exhausted" || reason === "rate_limited");
+    const resets = usedUp.flatMap(({ profileId }) => {
+      const pool = pools.get(profileId);
+      return (pool && accounts.get(`${pool.provider}:${pool.providerAccountRef}`)?.reportedReset) ?? [];
+    });
+    const [next] = resets.sort();
+    await stored(selection.waits(usedUp.length ? (next ? `quota:${next}` : "quota") : "outage"));
+  }
   return { variant: "binding_exhausted", retryAt, skipped };
 }
 

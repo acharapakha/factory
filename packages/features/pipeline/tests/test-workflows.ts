@@ -84,8 +84,14 @@ async function ends({ runId, assignmentId }: RunStart, profileId: string, proof:
   if (["progress_silent", "progress_loop", "protected_path"].includes(profileId))
     throw ApplicationFailure.nonRetryable("stalled", profileId, null, proof);
   if (profileId === "misfits") throw ApplicationFailure.nonRetryable("unfit", "program_mismatch", "hook_ran", proof);
-  if (profileId === "unprepared" || profileId === "crowded_out" || profileId === "engine_away") {
+  if (
+    profileId === "unprepared" ||
+    profileId === "crowded_out" ||
+    profileId === "engine_away" ||
+    profileId === "capped"
+  ) {
     const checks = {
+      capped: "quota_wait_over",
       unprepared: "image_missing:image",
       crowded_out: "host_busy:place",
       engine_away: "engine_unavailable:network",

@@ -357,6 +357,23 @@ describe("run waits", () => {
     if (f.releases.length !== 0) expect.unreachable();
   });
 
+  // Why: "could not be prepared" sends the owner to the runner's log, although only the provider's cap is in the way.
+  it("says that the quota was still used up when the eight days of waiting are over", async () => {
+    const lab = await ownLab();
+    const f = fixture();
+    f.fakes["scheduling.chooseProfile.v1"] = async () => ({
+      variant: "binding_exhausted",
+      retryAt: new Date((await lab.env.currentTimeMs()) + 5 * 86_400_000).toISOString(),
+      skipped: [{ profileId: "profile", reason: "quota_exhausted" }],
+    });
+    await expect(lab.run(roleRun(f))).rejects.toSatisfy((error: unknown) => {
+      if (!endedWith("preparation_failed", /quota was still used up/, true)(error)) expect.unreachable();
+      if (!(error instanceof Error && error.cause instanceof ApplicationFailure)) expect.unreachable();
+      expect(error.cause.details).toStrictEqual(["quota_wait_over", { safe: true }]);
+      return true;
+    });
+  });
+
   it("re-polls a sole usage-billed provider on short retries and resumes promptly when the spending cap is raised", async () => {
     const lab = await ownLab();
     const f = fixture();

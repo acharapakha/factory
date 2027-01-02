@@ -30,6 +30,8 @@ interface Facts {
   windows?: Record<string, readonly { kind: string; remaining: number; hours?: number }[]>;
   /** Takes the line for the status. */
   told?: string[];
+  /** Takes why no provider can be used. */
+  waits?: string[];
   /** The provider that the binding lets write. */
   pinned?: string;
   role?: "lead" | "validator" | "researcher";
@@ -100,6 +102,7 @@ async function choose(...cases: Facts[]) {
         usage = {},
         windows = {},
         told,
+        waits,
         pinned,
         role = "lead",
         among = ["claude", "codex", "agy"],
@@ -185,6 +188,7 @@ async function choose(...cases: Facts[]) {
             earlier: async () => wrote,
             lastReview: async () => lastReview ?? null,
             explain: async (line) => told?.push(line),
+            waits: async (reason) => waits?.push(reason),
             writers: async () => ({
               delegated,
               providers: twoWriters ?? (wrote ? [wrote] : []),
@@ -266,7 +270,7 @@ async function choose(...cases: Facts[]) {
                 readings:
                   customWindows !== undefined
                     ? customWindows.map(({ kind, remaining, hours }) => ({
-                        observedAt: at(-60),
+                        observedAt: at(remaining === 0 ? -5 : -60),
                         measurementQuality: "reported" as const,
                         evidenceRef: "reading",
                         window: {
@@ -783,6 +787,22 @@ describe("choose profile", () => {
     ).toStrictEqual(["codex"]);
     expect(monthlyTold[0]).toContain(`claude not usable until ${expectedDay}`);
     expect(await choose({ among: ["claude"], usage: { claude: [0, 600] } })).toStrictEqual(["binding_exhausted 0"]);
+  });
+
+  // Why: without this the owner sees a ticket stand still and nothing that says why or until when.
+  it("while every provider is blocked, the ticket is told why and the next reported reset", async () => {
+    const waits: string[] = [];
+    // The turn's own refusal names a reset two days away. The plan is billed by usage, so the wait is short all the same.
+    const claude = [
+      { kind: "usage", remaining: 0, hours: 600 },
+      { kind: "overage", remaining: 0, hours: 48 },
+    ];
+    const codex = [{ kind: "seven_day", remaining: 0, hours: 72 }];
+    expect(await choose({ among: ["claude", "codex"], windows: { claude, codex }, waits })).toStrictEqual([
+      "binding_exhausted 0",
+    ]);
+    expect(waits).toStrictEqual([expect.stringMatching(/^quota:/)]);
+    expect(Math.round((Date.parse(waits[0]?.slice("quota:".length) ?? "") - Date.now()) / 3_600_000)).toBe(72);
   });
 
   it("time-windowed plans with streamed overage readings keep their reset-paced writer selection", async () => {

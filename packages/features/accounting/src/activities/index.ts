@@ -120,7 +120,9 @@ function retryAfter(turn: QuotaTurn, account: QuotaAccount, cause: "limit" | "ou
     }
     return { observedAt, retryAt: null, consecutiveFailures: 0 };
   }
-  const reset = usableReset(observedAt, resetsAt);
+  // The cap of a plan billed by usage can be raised before its reset, so it is asked about again soon.
+  const billedByUsage = account.readings.some(({ window }) => window.kind === "usage");
+  const reset = billedByUsage ? undefined : usableReset(observedAt, resetsAt);
   if (prior?.retryAt && observedAt < prior.retryAt) {
     if (prior.earlyTrial || !reset || reset <= prior.retryAt) return;
     // A delayed reset may extend the wait without moving the refusal time backwards.

@@ -208,6 +208,7 @@ A turn lost to a line of the program that the connector doesn't know (`unknown_f
 So does every other loss of the class `adapter_incompatible`, with the error type `program_mismatch` and the lost turn's reason: another attempt would meet the same program.
 A run whose session control refused to assemble or the host failed to prepare ends the same way, with the error type `preparation_failed` and `<check>:<step>` as its detail.
 A preparation that ran out of time has the detail `timed_out:provision`.
+If the eight days of waiting for a provider end while its quota is still used up, the detail is `quota_wait_over`.
 If the call for the assembly, the host or the run's token fails for good, the detail is the type of the error with the step `assembly`, `provision` or `token`.
 The worker's log has both.
 If the journal of an earlier turn is missing, the run ends with `run_end_unproven` instead.

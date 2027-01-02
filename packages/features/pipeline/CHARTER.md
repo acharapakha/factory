@@ -393,6 +393,7 @@ with fixed kinds and carry no turn content or decision evidence.
   Neither consumes a turn recovery or counts toward the rounds that trigger a change of approach.
   If the preparation fails with the same check in five rounds in a row, the item pauses itself with that reason, too.
   A host that is away names no check, and a runner whose places are all taken (`host_busy`) or whose container engine has an outage (`engine_unavailable`) isn't counted, so the item keeps trying as long as that lasts.
+  If the eight days of waiting for a provider ended with its quota still used up (`quota_wait_over`), the item pauses itself at once.
   A plan review that could not be prepared is repeated alone, too, and counts the same way.
   If its run can't show that work may go on without it, the round ends with `run_end_unproven` instead.
   A resume then allows one more try.
