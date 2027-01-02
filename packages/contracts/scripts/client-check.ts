@@ -29,6 +29,8 @@ function reason(error: unknown): string {
   return cause instanceof Error && "code" in cause ? String(cause.code) : name;
 }
 
+export class ReleaseFetchError extends Error {}
+
 /**
  * Reads `url`. A lost connection, an error of the server or a refusal is tried again, four times in all and until `end`.
  * GitHub refuses for a moment when it gets many requests.
@@ -46,7 +48,7 @@ async function download(url: string, headers: Record<string, string>, pause: num
       problem = reason(error);
     }
     if (final || end.aborted || attempt === 4)
-      throw new Error(`Cannot read the last client release: ${problem} from ${url}`);
+      throw new ReleaseFetchError(`Cannot read the last client release: ${problem} from ${url}`);
     if (pause > 0) await sleep(pause * attempt);
   }
 }
@@ -58,8 +60,12 @@ interface Release {
 }
 
 /** The version released last, and its release. Undefined before the first one. */
-export async function newestRelease(pause = 3000, end = AbortSignal.timeout(60_000)) {
-  const token = process.env.GH_TOKEN;
+export async function newestRelease(
+  pause = 3000,
+  end = AbortSignal.timeout(60_000),
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const token = env.GH_TOKEN;
   const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
   const releases: Release[] = [];
   for (let page = 1; releases.length === (page - 1) * 100; page++) {
@@ -91,7 +97,7 @@ export async function lastReleased(
 ): Promise<string | undefined> {
   // For all requests together. The job in CI has five minutes.
   const end = AbortSignal.timeout(limit);
-  const newest = await newestRelease(pause, end);
+  const newest = await newestRelease(pause, end, env);
   if (!newest) return undefined;
   const name = `factory-client-${newest.version}.tgz`;
   const digest = newest.release.assets.find((asset) => asset.name === name)?.digest;
@@ -167,7 +173,10 @@ export function checkVersion(released: string, built: string): void {
   for (const [path, old] of oldWords) {
     const now = words.get(path);
     const lost = now === undefined ? path : placeholders(old).find((name) => !placeholders(now).includes(name));
-    if (lost) throw new Error(`${path}: ${lost} is lost since the release ${before}. That needs a new major.`);
+    if (lost)
+      throw new Error(
+        `${path}: ${lost} is lost since the release ${before}. Restore it, or ${RAISE.toLowerCase()} to a new major version.`,
+      );
   }
   if (minor !== oldMinor) return;
   const http = "http/openapi.public.v1.json";
