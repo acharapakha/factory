@@ -409,7 +409,8 @@ export function freshStarts(host: SessionHostOptions) {
   ) {
     const { assignmentId } = resources.plan.receipt;
     const note = (code: string, line: string) => reportWork(host, code, `Assignment ${assignmentId}: ${line}`);
-    const { containers } = host;
+    // Where this run works, which needs not be where the host itself does.
+    const { containers, machine } = resources.host;
     const network = resources.network;
     const { operationId, scope } = resources.workBox;
     const signal = AbortSignal.timeout(limitMs);
@@ -420,10 +421,10 @@ export function freshStarts(host: SessionHostOptions) {
       return collect({ box, output }, base, signal, (ends) => void ends.catch(() => {}), kept);
     };
     const readPatch = async () => {
-      if (host.machine) {
+      if (machine) {
         const workspace = workspaceRoot(p.box);
         requireHost(p.skills, "mount_mismatch");
-        const opening = host.machine.open({
+        const opening = machine.open({
           workspace,
           skills: p.skills,
           scratch: resources.scratch,

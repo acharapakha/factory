@@ -18,6 +18,7 @@ import {
   readRunSettings,
   readRunState,
   readSettingsLayer,
+  readTicketPlace,
   readTurn,
   readTurnAllowance,
   readTurnOrigin,
@@ -214,6 +215,7 @@ export function hostStore({
     ...(ticket && {
       ticket: async ({ projectId, itemId }) => ticket(await scopeOf(projectId), itemId),
     }),
+    place: async ({ projectId, itemId }) => (await readTicketPlace(await scopeOf(projectId), itemId)) ?? null,
     async pendingSplit({ execution: { logicalTurn, fence } }) {
       const context = await scopeOf(logicalTurn.projectId);
       await readPresentation(context, { logicalTurn, fence });

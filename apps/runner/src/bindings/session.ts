@@ -1,13 +1,12 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { fsArtifactStore } from "@acharapakha/factory-connectors/artifacts-fs";
 import { dockerRuntime } from "@acharapakha/factory-connectors/container-docker";
-import { checkMachine } from "@acharapakha/factory-connectors/machine-seatbelt";
+import type { checkMachine } from "@acharapakha/factory-connectors/machine-seatbelt";
 import { agyProvider } from "@acharapakha/factory-connectors/runtime-agy";
 import { claudeProvider } from "@acharapakha/factory-connectors/runtime-claude";
 import { codexProvider } from "@acharapakha/factory-connectors/runtime-codex";
@@ -33,8 +32,8 @@ import { MIN_VALUE_BYTES, openScanner } from "@acharapakha/factory-platform/scan
 import { readSkill } from "@acharapakha/factory-platform/skills";
 import type { ProviderConnector, ProviderOpen, QuestionFailure } from "@acharapakha/factory-ports/worker-runtime";
 import { projectImages } from "./environment.ts";
-import { type MachineHost, machineHost } from "./machine.ts";
 import { sandboxNetwork } from "./network.ts";
+import { openPlaces } from "./places.ts";
 import type { HostSettings } from "./runner.ts";
 import { openTestRunner, recoverReproductions } from "./test-runner.ts";
 import type { runnerTracing } from "./tracing.ts";
@@ -322,36 +321,8 @@ export async function openSessionHost(
   const readers = contentReaders(files);
   const scanner = await (dependencies.scanner ?? openScanner)({ binaryPath: settings.scanner });
   if (!scanner.ok) throw new Error(`The scanner is not available: ${scanner.error.kind}`);
-  const sandbox: Pick<SessionHostOptions, "proxy"> & { machine?: MachineHost } = {};
-  let container: string | undefined;
-  if (settings.environment?.run === "machine") {
-    const reason = await (dependencies.checkMachine ?? checkMachine)();
-    if (reason) throw new Error(reason);
-    const text = proxy?.portFile && (await readFile(proxy.portFile, "utf8").catch(() => "")).trim();
-    if (!proxy || !text || !/^[1-9]\d{0,4}$/.test(text) || Number(text) > 65535)
-      throw new Error("The local proxy port is unknown. Start the proxy first.");
-    if (!settings.factoryHome) throw new Error("The factory's folder is unknown. Set FACTORY_HOME.");
-    sandbox.proxy = { port: Number(text), settingsFile: proxy.settingsFile };
-    sandbox.machine = machineHost({
-      path: process.env.PATH ?? "",
-      home: homedir(),
-      ...(settings.environment.readable && { readable: settings.environment.readable }),
-      private: [settings.factoryHome, dataRoot, dirname(proxy.settingsFile)],
-    });
-    const named = settings.environment.readable?.join(", ");
-    report(`Project ${projectId} runs the commands of its agents on this computer, without a container.`);
-    report(
-      `They can read the ticket's checkout, the system and developer tools, Homebrew without its etc and var, and ${named ?? "nothing else you named"}.`,
-    );
-    report("They have none of your logins, so a tool or a private registry that needs one fails.");
-    report(
-      "An agent that writes code can't call a server it starts itself. A test that reproduces a bug can reach every program here that listens on a port from 49152 up.",
-    );
-  } else if (proxy) {
-    container = (await readFile(proxy.idFile, "utf8").catch(() => "")).trim();
-    if (!container) throw new Error("The proxy's container is not known. Start the proxy first");
-    sandbox.proxy = { containerId: container, settingsFile: proxy.settingsFile };
-  }
+  const places = await openPlaces(settings, projectId, answers.place, report, dependencies.checkMachine);
+  const { container } = places;
   const docker = {
     dataRoot,
     socketPath: settings.dockerSocket,
@@ -362,11 +333,11 @@ export async function openSessionHost(
   };
   const runtime = (approved: string) =>
     dockerRuntime({ ...docker, imagePolicy: { mode: "manifest", approvedDigests: { "sandbox-base": [approved] } } });
-  const images = projectImages(settings, root, readers, runtime, report);
+  const images = projectImages(settings, root, readers, runtime, report, places.of);
   const containers = runtime(image);
   if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
 
-  if (!held) await recoverReproductions(containers.value, dataRoot, projectId, hostId, sandbox.machine);
+  if (!held) await recoverReproductions(containers.value, dataRoot, projectId, hostId, places.machine);
 
   async function put(bytes: Uint8Array) {
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
@@ -437,7 +408,8 @@ export async function openSessionHost(
     },
     image,
     workspace: workspaceClone({ dataRoot }),
-    ...sandbox,
+    ...places.own,
+    places: { sandbox: places.sandbox, machine: places.machine ? { machine: places.machine } : {} },
     async repository(id) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
       const network = await sandboxNetwork(proxy, projectId).catch((error: Error) => {
@@ -529,12 +501,13 @@ export async function openSessionHost(
           await pause(1_000);
         }
       },
-      open: async (repository, itemId) =>
-        openTestRunner({
+      open: async (repository, itemId) => {
+        const { place } = await places.of(itemId);
+        return openTestRunner({
           ...settings,
-          machine: sandbox.machine,
+          machine: place.machine,
           report,
-          image: await images.image(itemId),
+          image: place.machine ? image : await images.image(itemId),
           projectId,
           hostId,
           repository,
@@ -543,7 +516,8 @@ export async function openSessionHost(
             ...digests,
             ...accountEmails.map((asciiCaseInsensitive) => ({ asciiCaseInsensitive })),
           ],
-        }),
+        });
+      },
     },
     progress: report,
     logToolInventory: report,

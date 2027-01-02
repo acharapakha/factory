@@ -31,6 +31,7 @@ import {
   readCapacityPools,
   readProjectSetup,
   readRuntimeRelease,
+  readTicketPlace,
   recoverStageTurns,
   type StoredSetup,
 } from "@acharapakha/factory-platform-db";
@@ -201,6 +202,8 @@ export async function serve(config: WorkerConfig, report: (line: string) => void
           const target = { repository: repoId, baseRevision: copied.value.revision };
           // Only intake supplies an item. A later round or join may fetch a different target.
           if (!itemId || !config.environment) return ok(target);
+          // Work that the owner moved to this computer runs in no image, so none has to be built for it.
+          if ((await readTicketPlace(context, itemId))?.place === "machine") return ok(target);
           const ready = await requestEnvironment(root, { itemId, ...target }).catch(() => undefined);
           if (ready) return ok(target);
           report(

@@ -154,6 +154,32 @@ export function execAnswer(stdout = "", exitCode = 0) {
   });
 }
 
+/** A Git command of the host in a checkout, or undefined for any other command. */
+export function gitAnswer(workspace: string, argv: readonly string[]) {
+  const at = argv.indexOf("git");
+  if (at >= 0) {
+    let subcommand = at + 1;
+    while (argv[subcommand] === "-c") subcommand += 2;
+    if (argv[subcommand] === "ls-tree" && argv.includes("--")) {
+      const revision = argv[subcommand + 1] ?? expect.unreachable();
+      const path = argv.at(-1) ?? expect.unreachable();
+      const entries = gitCommand(workspace, ["ls-tree", "-r", revision]).toString().split("\n");
+      return execAnswer(
+        entries
+          .filter((line) => line.endsWith(`\t${path}`))
+          .map((line) => `${line}\n`)
+          .join(""),
+      );
+    }
+    try {
+      return execAnswer(gitCommand(workspace, argv.slice(at + 1)).toString());
+    } catch {
+      return execAnswer("", 1);
+    }
+  }
+  return undefined;
+}
+
 export function engine(
   data: string,
   imageId: string,
@@ -237,27 +263,8 @@ export function engine(
     exec: async (id, _scope, { argv, stdin }) => {
       const spec = boxes.get(id) ?? expect.unreachable(id);
       const workspace = join(folder(spec.scope), "workspace");
-      const at = argv.indexOf("git");
-      if (at >= 0) {
-        let subcommand = at + 1;
-        while (argv[subcommand] === "-c") subcommand += 2;
-        if (argv[subcommand] === "ls-tree" && argv.includes("--")) {
-          const revision = argv[subcommand + 1] ?? expect.unreachable();
-          const path = argv.at(-1) ?? expect.unreachable();
-          const entries = gitCommand(workspace, ["ls-tree", "-r", revision]).toString().split("\n");
-          return execAnswer(
-            entries
-              .filter((line) => line.endsWith(`\t${path}`))
-              .map((line) => `${line}\n`)
-              .join(""),
-          );
-        }
-        try {
-          return execAnswer(gitCommand(workspace, argv.slice(at + 1)).toString());
-        } catch {
-          return execAnswer("", 1);
-        }
-      }
+      const git = gitAnswer(workspace, argv);
+      if (git) return git;
       if (argv[0] === "bash" && (argv.includes("pipefail") || stdin instanceof Uint8Array)) {
         const answer = workspaceCommand(
           workspace,

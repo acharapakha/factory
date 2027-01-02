@@ -67,6 +67,8 @@ export type ProgramPins = Pick<Pins, "cliVersion" | "cliDigest" | "adapterVersio
 export interface LaunchBinding extends ProgramPins {
   /** A host-private pin looked up with the item in the authenticated assembly. */
   environment?: Pick<SessionHostOptions, "image" | "containers"> & { brief: string };
+  /** Where the item works, if that isn't what the project file says. It replaces the host's own proxy and machine. */
+  place?: Pick<SessionHostOptions, "proxy" | "machine">;
   /** The project's commands for work that runs in no image, and so has no `environment`. */
   brief?: string;
   /** The build and test commands of the project's settings, which the host runs on a finished commit. */
@@ -141,6 +143,8 @@ export interface SessionHostOptions {
      */
     end(scratch: string): Promise<boolean>;
   };
+  /** Both places, so that recovery can end what a run left in the one that isn't the host's own. */
+  places?: Readonly<Record<"sandbox" | "machine", Pick<SessionHostOptions, "proxy" | "machine">>>;
   workspace: Workspace;
   /** Dedicated to this host. Install observeTurns in the worker before sending it turns. */
   observer?: Parameters<typeof import("./observer.ts").observations>[0];

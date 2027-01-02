@@ -6,7 +6,7 @@ import { verifyLaunchContent } from "@acharapakha/factory-contracts/digest";
 import { isCurrent } from "@acharapakha/factory-domain/runs";
 import type { ContainerRuntimeResult, ImageInfo } from "@acharapakha/factory-ports/container-runtime";
 import type { SessionHostOptions } from "./bindings.ts";
-import { attemptPath, Resources } from "./cleanup.ts";
+import { attemptPath, hostAt, Resources } from "./cleanup.ts";
 import { completedRounds } from "./completed-round.ts";
 import { interrupted, type Replacement, RuntimeLoss } from "./execute.ts";
 import { changedWorkspacePaths, earlierObjection, type freshStarts, resetWorkspace } from "./fresh-start.ts";
@@ -99,6 +99,7 @@ export async function prepare(
   const content = verifyLaunchContent(receipt, binding.content);
   requireHost(content, "launch_content_mismatch");
   const { model, effort, sandboxImageDigest, skills, workspace, review, research } = content;
+  if (binding.place) host = hostAt(host, binding.place);
   const { machine } = host;
   /** Reviews and research only read the checkout. */
   const reads = !!(review || research);
