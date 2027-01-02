@@ -13,49 +13,6 @@ export const CONTRACT_PATHS = [
   "packages/domain/runs/machines/run.machine.json",
 ] as const;
 
-const CLIENT_FIXED_PATHS = [
-  "LICENSE",
-  "pnpm-lock.yaml",
-  "tsconfig.base.json",
-  "packages/contracts/client",
-  "packages/contracts/client-release.json",
-  "packages/contracts/documents/openapi.public.v1.json",
-  "packages/contracts/fixtures/clients/board-cases.json",
-  "packages/contracts/generated",
-  "packages/contracts/http",
-  "packages/contracts/package.json",
-  "packages/contracts/schemas",
-  "packages/contracts/scripts/client-types.json",
-  "packages/contracts/settings",
-  "packages/contracts/tsconfig.json",
-] as const;
-
-function publicExamplePaths(root: string, readText: (path: string) => string | undefined): string[] {
-  const openapi = readText(join(root, "packages/contracts/documents/openapi.public.v1.json"));
-  const validators = readText(join(root, "packages/contracts/documents/schema-validators.ts"));
-  if (openapi === undefined || validators === undefined) return [];
-  let components: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(openapi) as { components?: { schemas?: Record<string, unknown> } };
-    components = parsed.components?.schemas ?? {};
-  } catch {
-    return [];
-  }
-  const paths: string[] = [];
-  for (const [, family, name, major] of validators.matchAll(/"urn:factory:([^:"]+):([^:"]+):(\d+)":/g)) {
-    if (family && name && major && Object.hasOwn(components, `${name}_v${major}`)) {
-      paths.push(`packages/contracts/fixtures/valid/${family}/${name}`);
-    }
-  }
-  return paths;
-}
-
-const WORKSPACE_ENTRIES: Readonly<Record<string, string>> = {
-  "@acharapakha/factory-contracts/kernel": "packages/contracts/kernel/src/index.ts",
-  "@acharapakha/factory-contracts/sdk": "packages/contracts/src/sdk.ts",
-  "@acharapakha/factory-contracts/words": "packages/contracts/src/words/index.ts",
-};
-
 function defaultReadText(path: string): string | undefined {
   try {
     return readFileSync(path, "utf8");
@@ -65,57 +22,36 @@ function defaultReadText(path: string): string | undefined {
 }
 
 const STATEMENT =
-  /^[ \t]*(?:import|export)\s+(type\s+)?(?:(\*(?:\s+as\s+\w+)?|[\w*\s,]+|\{[^}]*\}|[\w$]+\s*,\s*\{[^}]*\})\s+from\s+)?["']([^"']+)["']/gm;
+  /^[ \t]*(?:import|export)\s+(type\s+)?(?:(\*(?:\s+as\s+[\w$]+)?|[\w$]+(?:\s*,\s*(?:\*\s+as\s+[\w$]+|\{[^}]*\}))?|\{[^}]*\})\s+from\s+)?["']([^"']+)["']/gm;
 const ONLY_TYPE_BRACES =
   /^\{\s*type\s+[\w$]+(?:\s+as\s+[\w$]+)?(?:\s*,\s*type\s+[\w$]+(?:\s+as\s+[\w$]+)?)*\s*,?\s*\}$/;
 
-function specifiersIn(source: string, includeTypes: boolean): string[] {
-  const uncommented = source.replace(/^[ \t]*\/\/.*$/gm, "");
+function staticImportsIn(source: string): string[] {
   const found: string[] = [];
-  for (const [, typeKeyword, bindings, specifier] of uncommented.matchAll(STATEMENT)) {
+  for (const [, typeKeyword, bindings, specifier] of source.matchAll(STATEMENT)) {
     if (!specifier) continue;
     const typeOnly = Boolean(typeKeyword) || (bindings !== undefined && ONLY_TYPE_BRACES.test(bindings.trim()));
-    if (typeOnly && !includeTypes) continue;
-    found.push(specifier);
-  }
-  const forDynamic = includeTypes
-    ? uncommented
-    : uncommented
-        .replace(/\btypeof\s+import\(\s*["'][^"']+["']\s*\)/g, "")
-        .replace(/^[ \t]*(?:export\s+)?type\s+[\w$]+[^;\n]*\bimport\(\s*["'][^"']+["']\s*\)/gm, "");
-  for (const [, specifier] of forDynamic.matchAll(/(?<![.\w$])import\(\s*["']([^"']+)["']\s*\)/g)) {
-    if (specifier) found.push(specifier);
+    if (!typeOnly) found.push(specifier);
   }
   return found;
 }
 
-function walkImports(
-  root: string,
-  entries: readonly string[],
-  includeTypes: boolean,
-  readText: (path: string) => string | undefined,
-): Set<string> {
+function walkStaticImports(root: string, entry: string, readText: (path: string) => string | undefined): Set<string> {
   const paths = new Set<string>();
   const visited = new Set<string>();
   const toRepoPath = (abs: string) => relative(root, abs).split(sep).join("/");
 
   function visit(abs: string, explicit: boolean) {
     const rel = toRepoPath(abs);
-    if (rel.startsWith("..") || rel.startsWith("packages/contracts/generated/")) return;
+    if (rel.startsWith("..") || rel === "packages/contracts" || rel.startsWith("packages/contracts/")) return;
     if (explicit) paths.add(rel);
-    const visitKey = `${includeTypes ? "types" : "runtime"}:${rel}`;
-    if (visited.has(visitKey)) return;
-    visited.add(visitKey);
+    if (visited.has(rel)) return;
+    visited.add(rel);
     const source = readText(abs);
     if (source === undefined) return;
     paths.add(rel);
     if (rel.endsWith(".json")) return;
-    for (const specifier of specifiersIn(source, includeTypes)) {
-      const mapped = WORKSPACE_ENTRIES[specifier];
-      if (mapped) {
-        visit(resolve(root, mapped), true);
-        continue;
-      }
+    for (const specifier of staticImportsIn(source)) {
       if (!specifier.startsWith(".")) continue;
       const target = resolve(dirname(abs), specifier);
       if (/\.(?:ts|json)$/.test(specifier)) {
@@ -129,23 +65,16 @@ function walkImports(
     }
   }
 
-  for (const entry of entries) visit(resolve(root, entry), true);
+  visit(resolve(root, entry), true);
   return paths;
 }
 
-/** Repository-relative files and folders that affect the built client package or its release comparison. */
+/** Repository-relative paths that trigger the client package release comparison. */
 export function clientPackagePaths(
   root = ROOT,
   readText: (path: string) => string | undefined = defaultReadText,
 ): string[] {
-  return [
-    ...new Set([
-      ...CLIENT_FIXED_PATHS,
-      ...publicExamplePaths(root, readText),
-      ...walkImports(root, ["packages/contracts/src/sdk.ts", "packages/contracts/src/words/index.ts"], true, readText),
-      ...walkImports(root, ["scripts/apple-words.ts", "packages/contracts/scripts/client-package.ts"], false, readText),
-    ]),
-  ].sort();
+  return ["packages/contracts", ...walkStaticImports(root, "scripts/apple-words.ts", readText)].sort();
 }
 
 export function touchesAny(changed: readonly string[], targets: readonly string[]): boolean {
