@@ -139,7 +139,7 @@ export interface InstanceProjects {
       matches?: ProjectTeamMatch[];
     };
     /**
-     * Active outbound internet policy of a running project. Omitted when the project is not running or its policy cannot be read. Host lists are included only when the caller can read the project's settings.
+     * Outbound internet policy from the project file. Only logins that can read the project's settings receive it, and it is omitted when the file cannot be read.
      */
     network?: {
       internet: "open" | "listed" | (string & {});

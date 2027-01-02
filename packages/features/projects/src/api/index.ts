@@ -18,13 +18,13 @@ import {
   validateBindingChains,
 } from "@acharapakha/factory-domain/settings";
 import { kindOfWork } from "@acharapakha/factory-domain/work";
-import { isMap, isNode, isScalar, stringify } from "yaml";
+import { type Document, isMap, isNode, isScalar, type LineCounter, stringify } from "yaml";
 import { projectEnvironment } from "../environment.ts";
 import { environmentOfFile, environmentOfInput } from "../environment-file.ts";
 import { mergeWayOf } from "../merge-way.ts";
 import { parseWorkerProfiles } from "../models.ts";
 import { namesNoModel, profilesKey, readProfiles } from "../profiles.ts";
-import { mapping, readProjectYaml } from "../project-yaml.ts";
+import { checkProjectYamlDocument, mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
 import {
   criticalPathsOf,
@@ -74,48 +74,15 @@ export function ticketSettingsOfFile(text: string, projectId: string) {
   return ticketSettingsOfInput(parsed.value.doc.toJS(), projectId);
 }
 
-export type ProjectNetworkReach =
-  { readonly internet: "open" } | { readonly internet: "listed"; readonly allowedHosts: string[] };
-
-function networkOfInput(
-  input: unknown,
-  projectId: string,
-  fallbackHosts: string | readonly string[] | undefined = [],
-): ProjectNetworkReach | undefined {
+/** Summarize ticket settings and environment from an already parsed project YAML document. */
+export function summarizeProjectDocument(doc: Document, lines: LineCounter, projectId: string) {
+  const checked = checkProjectYamlDocument(doc, lines);
+  if (!checked.ok) return;
+  const input: unknown = doc.toJS();
   if (!mapping(input) || input.projectId !== projectId) return;
-  const internet = !("internet" in input) ? "listed" : internetOf(input);
-  if (!internet) return;
-  if (
-    "npmRegistry" in input &&
-    (!npmRegistryOf(input.npmRegistry) || (mapping(input.environment) && input.environment.run === "machine"))
-  )
-    return;
-  if (internet === "open") return { internet };
-  if ("allowedHosts" in input) {
-    const raw = input.allowedHosts;
-    if (!Array.isArray(raw) || !raw.every(isAllowedHost)) return;
-    return { internet, allowedHosts: [...new Set(raw)] };
-  }
-  const inherited =
-    typeof fallbackHosts === "string" ? fallbackHosts.split(",").flatMap((host) => host.trim() || []) : fallbackHosts;
-  if (!inherited?.every(isAllowedHost)) return;
-  return { internet, allowedHosts: [...new Set(inherited)] };
-}
-
-/** Parse a project file once and read its live internet policy, ticket settings and environment summary. */
-export function readProjectFileSummary(
-  text: string,
-  projectId: string,
-  fallbackHosts: string | readonly string[] | undefined = [],
-) {
-  const parsed = readProjectYaml(text);
-  if (!parsed.ok) return;
-  const input: unknown = parsed.value.doc.toJS();
-  if (!mapping(input) || input.projectId !== projectId) return;
-  const yaml: ParsedProjectYaml = { ...parsed.value, input };
+  const yaml: ParsedProjectYaml = { doc, lines, input };
   return {
     yaml,
-    network: networkOfInput(input, projectId, fallbackHosts),
     ticketSettings: ticketSettingsOfInput(input, projectId),
     environment: environmentOfInput(input, projectId),
   };

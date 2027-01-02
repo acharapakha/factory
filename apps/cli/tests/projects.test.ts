@@ -292,11 +292,10 @@ describe("projects", () => {
     expect(JSON.parse(json.stdout).projects[0].settings).toStrictEqual(row.settings);
   });
 
-  it("lists running internet policies, restricts host names when omitted and omits unknown policies", async () => {
+  it("lists project internet policies and omits unknown policies", async () => {
     const secondId = "00000000-0000-4000-8000-000000000002";
     const thirdId = "00000000-0000-4000-8000-000000000003";
     const fourthId = "00000000-0000-4000-8000-000000000004";
-    const fifthId = "00000000-0000-4000-8000-000000000005";
     const listed: Partial<Row>[] = [
       {
         name: "open-app",
@@ -307,7 +306,7 @@ describe("projects", () => {
       {
         name: "listed-app",
         projectId: secondId,
-        state: "ready",
+        state: "paused",
         network: { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] },
       },
       {
@@ -317,14 +316,8 @@ describe("projects", () => {
         network: { internet: "listed", allowedHosts: [] },
       },
       {
-        name: "chat-view",
-        projectId: fourthId,
-        state: "ready",
-        network: { internet: "listed" },
-      },
-      {
         name: "unknown-reach",
-        projectId: fifthId,
+        projectId: fourthId,
         state: "ready",
       },
     ];
@@ -334,7 +327,6 @@ describe("projects", () => {
     expect(stdout).toContain("Internet: open (any public internet address).");
     expect(stdout).toContain("Internet: listed (registry.npmjs.org, docs.example.org).");
     expect(stdout).toContain("Internet: listed (no hosts).");
-    expect(stdout).toContain("Internet: listed (named hosts).");
     const unknownLine = stdout.split("\n").find((line) => line.includes('"unknown-reach"'));
     expect(unknownLine).toBeDefined();
     expect(unknownLine).not.toContain("Internet:");

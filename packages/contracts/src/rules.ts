@@ -3391,12 +3391,10 @@ function instanceProjectRules(
 
     const problemPath = `${at}/problem`;
     if (isRecord(project.network)) {
-      const runningState =
-        state === "ready" || (state === "checking" && typeof projectId === "string" && changeOf === projectId);
-      if (PROJECT_STATES.has(state) && !runningState)
-        fail(`${at}/network`, "Only a running project can report active internet access");
       if (project.network.internet === "open" && project.network.allowedHosts !== undefined)
         fail(`${at}/network/allowedHosts`, "Open internet access cannot include allowedHosts");
+      if (project.network.internet === "listed" && project.network.allowedHosts === undefined)
+        fail(`${at}/network/allowedHosts`, "Listed internet access must include allowedHosts");
     }
     if (!isRecord(problem)) {
       if (state === "refused") fail(problemPath, "A refused request must include the problem");

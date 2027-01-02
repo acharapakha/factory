@@ -1,28 +1,32 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   validateCommonPackDefaults,
   validatePolicyPreset,
   validateProjectEffectiveSettings,
+  validateProjectId,
   validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
 import * as yaml from "yaml";
 import { parse } from "yaml";
+import { readOwnerProjectFile, sandboxNetworkOfDocument } from "../src/activities/host/index.ts";
 import {
   checkWorkType,
   claimsOf,
   draftProjectFile,
   parseProjectFile,
   parseProjectFileWithLaunch,
-  readProjectFileSummary,
   runtimeManifest,
   SERVED_TOOLS,
   type SetupHost,
   type SetupInput,
   servedTools,
   setUpProject,
+  summarizeProjectDocument,
   unservedEntries,
 } from "../src/api/index.ts";
 
@@ -604,13 +608,21 @@ it("validates the environment only as a launch switch", () => {
     expect(read(invalid).ok).toBe(false);
 });
 
-it("parses YAML once when reusing readProjectFileSummary with parseProjectFile", () => {
+it("parses YAML once across readOwnerProjectFile, sandboxNetworkOfDocument, summarizeProjectDocument and parseProjectFile", async () => {
+  const root = mkdtempSync(join(tmpdir(), "project-summary-"));
   const parseSpy = spyOn(yaml, "parseDocument");
   try {
-    const text = `${file}\nallowedHosts: [registry.npmjs.org]\nenvironment: { instructions: "RUN true" }`;
-    const summary = readProjectFileSummary(text, "0f0e0d0c-0b0a-4908-8706-050403020100");
+    const projectId = "0f0e0d0c-0b0a-4908-8706-050403020100";
+    if (!validateProjectId(projectId)) expect.unreachable();
+    const path = join(root, "docs.yaml");
+    writeFileSync(path, `${file}\nallowedHosts: [registry.npmjs.org]\nenvironment: { instructions: "RUN true" }`, {
+      mode: 0o600,
+    });
+    const opened = await readOwnerProjectFile(path);
+    if (opened.state !== "read") expect.unreachable();
+    expect(sandboxNetworkOfDocument(opened, projectId, [])).toStrictEqual({ hosts: ["registry.npmjs.org"] });
+    const summary = summarizeProjectDocument(opened.doc, opened.lines, projectId);
     if (!summary) expect.unreachable();
-    expect(summary.network).toStrictEqual({ internet: "listed", allowedHosts: ["registry.npmjs.org"] });
     expect(summary.ticketSettings).toMatchObject({ allowedTeamIds: ["team"], workType: "change" });
     expect(summary.environment?.environment).toMatchObject({ instructions: "RUN true" });
     const parsed = parseProjectFile(summary.yaml, defaults);
@@ -618,5 +630,6 @@ it("parses YAML once when reusing readProjectFileSummary with parseProjectFile",
     expect(parseSpy).toHaveBeenCalledTimes(1);
   } finally {
     parseSpy.mockRestore();
+    rmSync(root, { force: true, recursive: true });
   }
 });

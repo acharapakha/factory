@@ -1,5 +1,5 @@
 // The projects of the installation, and the owner's way to ask for one more. The launcher carries a request out.
-import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { branchDevcontainer, branchRevision } from "@acharapakha/factory-connectors/workspace-clone";
@@ -15,11 +15,17 @@ import {
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
 import {
+  isAllowedHost,
+  type OwnerProjectFileRead,
+  readOwnerProjectFile,
+  sandboxNetworkOfDocument,
+} from "@acharapakha/factory-features/projects/activities/host";
+import {
   currentProposal,
   type ParsedProjectYaml,
   projectEnvironment,
-  readProjectFileSummary,
   repositoryPath,
+  summarizeProjectDocument,
 } from "@acharapakha/factory-features/projects/api";
 import { environmentBuildFile, parseEnvironmentBuild } from "@acharapakha/factory-features/session/activities/host";
 import {
@@ -38,6 +44,7 @@ import {
   type AdditionRequest,
   type ChangeRequest,
   isChange,
+  isPrivateProjectFile,
   nameOf,
   type ProjectRequest,
   type ProjectRequestFound,
@@ -268,6 +275,11 @@ export function instanceProjects({
   readonly listProjects: (caller: ClientPrincipal) => Promise<readonly ProjectId[]>;
 }): readonly Binding[] {
   const describeProjectTeams = projectTeamNames(data, teamSignal);
+  const legacyHosts = (() => {
+    if (legacyAllowedHosts === undefined) return [];
+    const hosts = legacyAllowedHosts.split(",").flatMap((host) => host.trim() || []);
+    return hosts.every(isAllowedHost) ? hosts : undefined;
+  })();
   const proposal = (projectId: string) =>
     data ? readPrivateText(join(data, projectId, "host", "setup.dockerfile"), 10240) : undefined;
 
@@ -582,6 +594,24 @@ export function instanceProjects({
       }
     const closed = new Set<Row>();
     const teamSettings: Promise<void>[] = [];
+    const openedFiles = new Map<string, Promise<OwnerProjectFileRead>>();
+    const openProjectFile = (path: string) => {
+      let pending = openedFiles.get(path);
+      if (!pending) {
+        pending = (async () => {
+          try {
+            privateFolder(dirname(path));
+          } catch (error) {
+            return error && typeof error === "object" && "code" in error && error.code === "ENOENT"
+              ? ({ state: "missing" } as const)
+              : ({ state: "unreadable" } as const);
+          }
+          return readOwnerProjectFile(path);
+        })();
+        openedFiles.set(path, pending);
+      }
+      return pending;
+    };
     for (const project of projects) {
       if (!project.projectId || !current.served.includes(project.projectId)) continue;
       const { projectId } = project;
@@ -624,42 +654,47 @@ export function instanceProjects({
       }
       const activeChange = changing(projectId);
       const pendingModels = activeChange?.state?.modelWaiting ? activeChange.request.change.modelSelection : undefined;
-      const mayOpen = visible.includes(projectId);
-      const canSeeHosts = owner && !isChat(caller) && mayOpen;
-      const maySeeSettings = canSeeHosts && !(activeChange && pendingModels === undefined);
-      const running =
-        current.ready.includes(projectId) &&
-        (project.state === "ready" || (project.state === "checking" && project.changeOf === projectId));
-      if (!maySeeSettings && !(mayOpen && running)) continue;
+      if (!owner || isChat(caller) || !visible.includes(projectId)) continue;
       // The launcher keeps the legacy file alongside projects/ and project-requests/.
-      let savedAt: string | undefined;
-      let parsedFile: ReturnType<typeof readProjectFileSummary>;
+      let chosen:
+        | {
+            readonly read: OwnerProjectFileRead;
+            readonly path: string;
+            readonly kind: "legacy" | "named";
+            readonly fallback: readonly string[] | undefined;
+          }
+        | undefined;
       if (folder) {
         const home = dirname(folder);
-        try {
-          const legacyPath = join(home, "project.yaml");
-          const namedPath = join(home, "projects", `${project.name}.yaml`);
-          const legacy = project.name === "factory" ? readPrivateText(legacyPath, 65536, "legacy") : undefined;
-          const text = legacy ?? readPrivateText(namedPath, 65536, "named");
-          if (text) {
-            if (maySeeSettings)
-              savedAt = lstatSync(legacy === undefined ? namedPath : legacyPath, {
-                throwIfNoEntry: false,
-              })?.mtime.toISOString();
-            parsedFile = readProjectFileSummary(
-              text,
-              projectId,
-              legacy !== undefined ? (legacyAllowedHosts ?? "") : [],
-            );
+        const legacyPath = join(home, "project.yaml");
+        const namedPath = join(home, "projects", `${project.name}.yaml`);
+        if (project.name === "factory") {
+          const legacy = await openProjectFile(legacyPath);
+          if (legacy.state === "read" && legacy.projectId === projectId) {
+            chosen = { read: legacy, path: legacyPath, kind: "legacy", fallback: legacyHosts };
+          } else {
+            const named = await openProjectFile(namedPath);
+            chosen =
+              named.state === "read" && named.projectId === projectId
+                ? { read: named, path: namedPath, kind: "named", fallback: [] }
+                : legacy.state !== "missing"
+                  ? { read: legacy, path: legacyPath, kind: "legacy", fallback: legacyHosts }
+                  : { read: named, path: namedPath, kind: "named", fallback: [] };
           }
-        } catch {
-          console.error(`Could not read the file of project ${projectId}.`);
+        } else {
+          chosen = { read: await openProjectFile(namedPath), path: namedPath, kind: "named", fallback: [] };
         }
       }
-      if (running && mayOpen && parsedFile?.network) {
-        project.network = canSeeHosts ? parsedFile.network : { internet: parsedFile.network.internet };
+      if (chosen) {
+        try {
+          const { hosts } = sandboxNetworkOfDocument(chosen.read, projectId, chosen.fallback);
+          project.network =
+            hosts === "any" ? { internet: "open" } : { internet: "listed", allowedHosts: [...new Set(hosts)] };
+        } catch {
+          // Omitted when the sandbox file reader refuses the file.
+        }
       }
-      if (!maySeeSettings) continue;
+      if (activeChange && pendingModels === undefined) continue;
       const down = project.state === "down" ? current.down[projectId] : undefined;
       if (down) {
         const { notice, output } = down;
@@ -670,6 +705,18 @@ export function instanceProjects({
           // Whether the factory still tries, and which program ended how, must not go with it.
           if (output && (await clean?.(notice)))
             project.downReason = `${notice}. What it said is withheld because it did not pass the secret scan.`;
+        }
+      }
+      let savedAt: string | undefined;
+      let parsedFile: ReturnType<typeof summarizeProjectDocument>;
+      if (chosen && chosen.read.state !== "missing") {
+        try {
+          if (chosen.read.state !== "read" || !isPrivateProjectFile(chosen.path, chosen.read.stat, chosen.kind))
+            throw new Error("Unsafe project request record.");
+          savedAt = chosen.read.stat.mtime.toISOString();
+          parsedFile = summarizeProjectDocument(chosen.read.doc, chosen.read.lines, projectId);
+        } catch {
+          console.error(`Could not read the file of project ${projectId}.`);
         }
       }
       const next = setup && !setup.failedStep ? parsedFile?.ticketSettings : undefined;

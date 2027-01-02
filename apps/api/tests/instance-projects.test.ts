@@ -10,6 +10,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest as digestOf } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import * as projectsHost from "@acharapakha/factory-features/projects/activities/host";
 import * as projectsApi from "@acharapakha/factory-features/projects/api";
 import { machineDefaults, newProjectFile, setupHeader } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
@@ -1022,7 +1023,8 @@ configuration:
     publish({ open: true }, { served, names });
 
     const log = spyOn(console, "error").mockImplementation(() => {});
-    const summarySpy = spyOn(projectsApi, "readProjectFileSummary");
+    const openSpy = spyOn(projectsHost, "readOwnerProjectFile");
+    const summarySpy = spyOn(projectsApi, "summarizeProjectDocument");
     try {
       const ownerList = await as("owner").listInstanceProjects();
       expect(ownerList.projects.map(({ name, network: each }) => [name, each])).toStrictEqual([
@@ -1030,44 +1032,67 @@ configuration:
         ["docs", { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] }],
         ["site", undefined],
       ]);
-      // Two existing files are read and parsed once each across network, modelChoices and environment.
+      // Each candidate path is opened once per request and existing files are summarized once across network, modelChoices and environment.
+      expect(openSpy).toHaveBeenCalledTimes(3);
       expect(summarySpy).toHaveBeenCalledTimes(2);
       expect(choiceSources).toStrictEqual(["object", "object"]);
       expect(ownerList.projects[0]?.modelChoices).toBeDefined();
       expect(ownerList.projects[0]?.environment).toContain("RUN true");
 
+      // Logins that cannot read settings do not receive `network`, and nothing is read, parsed or rechecked for them.
+      openSpy.mockClear();
+      summarySpy.mockClear();
       const chatList = await as("chat").listInstanceProjects();
       expect(chatList.projects.map(({ name, network: each }) => [name, each])).toStrictEqual([
-        ["factory", { internet: "open" }],
-        ["docs", { internet: "listed" }],
+        ["factory", undefined],
+        ["docs", undefined],
         ["site", undefined],
       ]);
+      expect(openSpy).toHaveBeenCalledTimes(0);
+      expect(summarySpy).toHaveBeenCalledTimes(0);
+      expect((await as("leaving-chat").listInstanceProjects()).projects).toHaveLength(3);
 
-      // Live edits take effect immediately for the next sandbox and list read; legacy project.yaml inherits FACTORY_ALLOWED_HOSTS.
+      // Live edits take effect immediately; legacy project.yaml inherits FACTORY_ALLOWED_HOSTS, and a named projects/factory.yaml keeps its own policy.
+      const fourth = "00000000-0000-4000-8000-000000000004";
       writeFileSync(join(home, "project.yaml"), validFile(first, "internet: listed\n"), { mode: 0o600 });
+      writeFileSync(join(projects, "factory.yaml"), validFile(fourth, "allowedHosts: [named-factory.example.org]\n"), {
+        mode: 0o600,
+      });
       writeFileSync(
         join(projects, "docs.yaml"),
         validFile(second, "internet: open\nallowedHosts: [ignored.example.org]\n"),
         { mode: 0o600 },
       );
+      publish(
+        { open: true },
+        {
+          served: [first, fourth, second, third],
+          names: { ...names, [fourth]: "factory" },
+        },
+      );
+      openSpy.mockClear();
       expect(
-        (await as("owner").listInstanceProjects()).projects.map(({ name, network: each }) => [name, each]),
+        (await as("owner").listInstanceProjects()).projects.map(({ projectId: id, name, network: each }) => [
+          id,
+          name,
+          each,
+        ]),
       ).toStrictEqual([
-        ["factory", { internet: "listed", allowedHosts: ["legacy.example.org"] }],
-        ["docs", { internet: "open" }],
-        ["site", undefined],
+        [first, "factory", { internet: "listed", allowedHosts: ["legacy.example.org"] }],
+        [fourth, "factory", { internet: "listed", allowedHosts: ["named-factory.example.org"] }],
+        [second, "docs", { internet: "open" }],
+        [third, "site", undefined],
       ]);
-      expect((await as("chat").listInstanceProjects()).projects.map(({ network: each }) => each)).toStrictEqual([
-        { internet: "listed" },
-        { internet: "open" },
-        undefined,
-      ]);
+      expect(openSpy).toHaveBeenCalledTimes(4);
 
-      // Invalid internet, host list, registry grant or unsafe permissions omit `network` for that project only.
+      // Any file refused by the sandbox network reader omits `network` for that project only.
+      publish({ open: true }, { served, names });
+      rmSync(join(projects, "factory.yaml"));
       for (const bad of [
         `projectId: ${third}\ninternet: maybe\n`,
         `projectId: ${third}\nallowedHosts: [https://bad.example.org]\n`,
         `projectId: ${third}\ninternet: open\nnpmRegistry: { url: "https://pkg.example.org", credential: "../bad", privateNetwork: true }\n`,
+        `projectId: ${third}\ninternet: open\nenvironment: { run: machine }\nnpmRegistry: { url: "https://pkg.example.org", credential: "team-read", privateNetwork: true }\n`,
       ]) {
         writeFileSync(join(projects, "site.yaml"), bad, { mode: 0o600 });
         expect(row(await as("owner").listInstanceProjects(), "site")[0]?.network).toBeUndefined();
@@ -1077,11 +1102,12 @@ configuration:
         internet: "listed",
         allowedHosts: [],
       });
-      chmodSync(join(projects, "site.yaml"), 0o644);
+      chmodSync(join(projects, "site.yaml"), 0o622);
       expect(row(await as("owner").listInstanceProjects(), "site")[0]?.network).toBeUndefined();
       chmodSync(join(projects, "site.yaml"), 0o600);
 
-      // Active `checking` change holds keep reporting live reach while the project is still running.
+      // Every listed project reports its file's reach across ready, held (with readiness.ready withdrawn), setting_up and down states.
+      publish({ open: true }, { served, ready: [first], names });
       const change = changes(folder);
       const hold = change({ state: "checking" });
       expect(row(await as("owner").listInstanceProjects(), "docs")[0]).toMatchObject({
@@ -1089,18 +1115,15 @@ configuration:
         changeOf: second,
         network: { internet: "open" },
       });
-      expect(row(await as("chat").listInstanceProjects(), "docs")[0]).toMatchObject({
-        state: "checking",
+      hold.done();
+      const settingUp = change({ state: "setting_up" });
+      expect(row(await as("owner").listInstanceProjects(), "docs")[0]).toMatchObject({
+        state: "setting_up",
         changeOf: second,
         network: { internet: "open" },
       });
-      hold.done();
-      const settingUp = change({ state: "setting_up" });
-      expect(row(await as("owner").listInstanceProjects(), "docs")[0]?.network).toBeUndefined();
       settingUp.done();
 
-      // Non-running projects omit `network`.
-      publish({ open: true }, { served, ready: [first], names });
       expect(
         (await as("owner").listInstanceProjects()).projects.map(({ name, state, network: each }) => [
           name,
@@ -1109,11 +1132,12 @@ configuration:
         ]),
       ).toStrictEqual([
         ["factory", "ready", { internet: "listed", allowedHosts: ["legacy.example.org"] }],
-        ["docs", "down", undefined],
-        ["site", "down", undefined],
+        ["docs", "down", { internet: "open" }],
+        ["site", "down", { internet: "listed", allowedHosts: [] }],
       ]);
     } finally {
       summarySpy.mockRestore();
+      openSpy.mockRestore();
       log.mockRestore();
     }
 

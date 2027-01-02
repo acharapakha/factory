@@ -8,10 +8,7 @@ type NetworkReach = NonNullable<Row["network"]>;
 
 function describeNetworkReach({ internet, allowedHosts }: NetworkReach): string {
   if (internet === "open") return "open (any public internet address)";
-  if (internet === "listed") {
-    if (allowedHosts === undefined) return "listed (named hosts)";
-    return allowedHosts.length ? `listed (${allowedHosts.join(", ")})` : "listed (no hosts)";
-  }
+  if (internet === "listed") return allowedHosts?.length ? `listed (${allowedHosts.join(", ")})` : "listed (no hosts)";
   return JSON.stringify(internet);
 }
 

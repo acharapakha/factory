@@ -217,21 +217,19 @@ describe("project requests", () => {
     expect(accepts("project_files_invalid")).toBeTruthy();
   });
 
-  // Why: Running projects report their active reach without exposing hosts to restricted callers.
-  it("validates running project internet reach", () => {
-    const readyRow = { name: "docs", state: "ready", projectId };
-    const checkingChange = { name: "docs", state: "checking", projectId, changeOf: projectId };
+  // Why: Every listed project reports its file's internet policy independently of state, and open omits hosts.
+  it("validates project internet reach across project states", () => {
     const manyHosts = Array.from({ length: 16 }, (_, i) => `host-${i}.example.org`);
-    expect(list([{ ...readyRow, network: { internet: "open" } }])).toBeTruthy();
-    expect(list([{ ...readyRow, network: { internet: "listed" } }])).toBeTruthy();
-    expect(list([{ ...readyRow, network: { internet: "listed", allowedHosts: manyHosts } }])).toBeTruthy();
+    for (const state of ["ready", "starting", "down", "paused", "archived"]) {
+      expect(list([{ ...row, state, network: { internet: "open" } }])).toBeTruthy();
+      expect(list([{ ...row, state, network: { internet: "listed", allowedHosts: manyHosts } }])).toBeTruthy();
+    }
+    const checkingChange = { name: "docs", state: "checking", projectId, changeOf: projectId };
     expect(
       list([{ ...checkingChange, network: { internet: "listed", allowedHosts: ["registry.npmjs.org"] } }]),
     ).toBeTruthy();
 
-    for (const state of ["starting", "down", "paused", "archived"])
-      expect(list([{ ...row, state, network: { internet: "open" } }])).toBeFalsy();
-    expect(list([{ ...request, network: { internet: "open" } }])).toBeFalsy();
-    expect(list([{ ...readyRow, network: { internet: "open", allowedHosts: [] } }])).toBeFalsy();
+    expect(list([{ ...row, network: { internet: "listed" } }])).toBeFalsy();
+    expect(list([{ ...row, network: { internet: "open", allowedHosts: [] } }])).toBeFalsy();
   });
 });
