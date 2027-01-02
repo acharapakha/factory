@@ -871,6 +871,7 @@ describe("the whole path", () => {
             earlier: async () => undefined,
             writers: async () => seenReviewed?.writers,
             explain: async () => {},
+            waits: async () => {},
             quota: async (query) =>
               query.provider === "codex"
                 ? {
@@ -1320,6 +1321,7 @@ describe("the whole path", () => {
             lastReview: async () => last,
             writers: async () => ({ providers: ["agy"], delegated: false }),
             explain: async () => {},
+            waits: async () => {},
             quota: async (query) => {
               const state = options.quota(roundNow, query, seenChoices);
               const observedAt = new Date().toISOString();

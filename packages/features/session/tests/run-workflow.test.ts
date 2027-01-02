@@ -330,6 +330,10 @@ describe("run workflow", () => {
     expect(await polls({ remaining: 82, resetsAt })).toBe(0);
     expect(await polls({ remaining: 82 })).toBe(1);
     expect(await polls({ unit: "unknown", resetsAt })).toBe(1);
+    expect(await polls({ kind: "usage", unit: "unknown" })).toBe(0);
+    expect(await polls({ kind: "usage", remaining: 45.72 })).toBe(0);
+    expect(await polls({ kind: "overage", remaining: 45.72 })).toBe(1);
+    expect(await polls({ kind: "overage", unit: "unknown" })).toBe(1);
   });
 
   it("refuses a role choice without a current check", async () => {

@@ -352,6 +352,7 @@ function openTickets() {
         missingWorkflows: async () => new Set(),
         standstills: none,
         repairWaits: none,
+        providerWaits: none,
         lastReturns: none,
       } as unknown as db.Reads,
       true,

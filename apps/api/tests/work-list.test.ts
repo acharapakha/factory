@@ -120,6 +120,7 @@ async function workService(login: "owner" | "member", newerEnded = 0, additional
     missingWorkflows: async () => new Set(),
     standstills: async () => new Map(),
     repairWaits: async () => new Map(),
+    providerWaits: async () => new Map(),
     lastReturns: async () => new Map(),
   } as unknown as db.Reads;
   spyOn(db, "readTogether").mockImplementation(async (_context, read) => read(reads));

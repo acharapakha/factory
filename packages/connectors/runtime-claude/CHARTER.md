@@ -27,8 +27,9 @@ Runs the Claude program that is installed and logged in on this machine, one pro
 - `spec.runDir` must not exist yet, in a folder of this user that others can't write to. It is removed when the turn ends. The token file goes first, by itself.
 - The tool servers are `factory` (`spec.gatewayUrl`) and `sandbox` (`spec.workspaceToolsUrl`). Both addresses must be `127.0.0.1` or `[::1]`, because they get the run token. The program skips a server named `workspace` without an error, as it keeps that name for itself.
 - `readClaudeAccount(path)` asks the program at `path` once whether it is signed in: `signed_in` with the kinds of login and subscription if the program names them, `signed_out`, or `unreadable` with a fixed code. The address of the account is in no answer and no error. It throws only when a process of the program stays behind.
-- `pollQuota(account)` asks the installed program with `/usage` what is left of the plan and when it resets.
+- `pollQuota(account)` asks the installed program for its structured usage limits to read what is left of the plan and when it resets.
   That takes no model turn.
+  A plan with all-model time windows reports their remaining percentages and valid resets, while a plan billed by usage reports the remaining percentage of its tightest active spending limit or an unlimited `usage` reading when no limit is set.
   A reset that can't be read or can't belong to its window is left out.
   An answer that can't be read, a missing login or a timeout gives `unavailable`.
 - `claudeProvider.prices` supplies the published prices for its models.
@@ -96,7 +97,7 @@ The time before a start, with the wait for the token, is one minute. A turn may 
   Only names on that list are taken over, never anything else of the line.
   A new program version may need a new adapter version.
   `tests/claude.test.ts` checks the connector’s stream handling with a stand-in.
-- The weekly window of a single model, such as Fable, and the reset times in the answer to `/usage`.
+- The weekly window of a single model, such as Fable, in the usage reading.
 - A reset time or utilization that the program omits, writes in an invalid form or contradicts with the window's status stays unknown.
 - A child process that leaves the process group on purpose. It is noticed only when it keeps the output open (`process_left_behind`), and it isn't ended. The program's own tools, which could start one, are off.
 

@@ -922,6 +922,16 @@ describe("ticket rounds", () => {
     });
   });
 
+  // Why: the run has already waited for eight days. Another round would wait as long again and never tell the owner.
+  it("a quota that is still used up after the whole wait lets the ticket stand still at once", async () => {
+    await lab.item({ stagePlans: { implement: stage(task("writer", "capped")) } }, healthy(), async (item) => {
+      await item.until("standstill", (s) => s.item.tag === "paused");
+      const records = item.inputs("pipeline.recordTransition.v1") as TransitionRecordRequest[];
+      expect(records.at(-1)).toMatchObject({ toState: "paused", reasonRef: "preparation_failed:quota_wait_over" });
+      expect(records.filter((record) => record.enteredStage)).toHaveLength(1);
+    });
+  });
+
   // Why: both pass without anybody's help, so a ticket that stood still would miss it.
   for (const [title, profile, reason] of [
     ["without a free place", "crowded_out", "preparation_failed:host_busy:place"],

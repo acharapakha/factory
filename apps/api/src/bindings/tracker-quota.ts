@@ -25,7 +25,7 @@ export function trackerDeadlines(stored: QuotaAccount | undefined) {
     const start = milliseconds(observedAt);
     const reset = window.resetsAt ? milliseconds(window.resetsAt) : 0;
     // Date an unknown reset from the observation, never from the next look.
-    const usable = reset > start && reset - start <= MAX_REPORTED_QUOTA_WAIT_MS;
+    const usable = window.kind !== "usage" && reset > start && reset - start <= MAX_REPORTED_QUOTA_WAIT_MS;
     limit = Math.max(limit, usable ? reset : start + 30_000);
   }
   return { limit, outage: stored?.outage?.retryAt ? milliseconds(stored.outage.retryAt) : 0 };

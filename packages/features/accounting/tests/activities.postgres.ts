@@ -182,4 +182,60 @@ describe("activities", () => {
     expect((await stored())?.limit?.retryAt).toBe(at(185));
     if ((await state(125)).availability !== "limited") expect.unreachable();
   });
+
+  it("a usage-billed poll supersedes older overage readings and releases a wait when a spending limit is removed", async () => {
+    const { observe, record, stored, turn } = await setup();
+    await observe({
+      ...poll(10),
+      origin: "stream",
+      windows: [{ kind: "overage", unit: "percent", remaining: 0, limitReached: true, resetsAt: at(3600) }],
+    });
+    await record({ ...turn(1, 10, "limit"), resetsAt: at(3600) });
+    // An older usage poll cannot erase or dilute the newer stream rejection.
+    expect(
+      await observe({
+        ...poll(5),
+        origin: "cli_command",
+        windows: [{ kind: "usage", unit: "unknown", limitReached: false }],
+      }),
+    ).toStrictEqual({ variant: "superseded", currentRevision: 2 });
+    expect((await stored())?.readings.map((r) => r.window.kind)).toStrictEqual(["overage"]);
+    expect((await stored())?.limit?.retryAt).toBe(at(3600));
+    // Removing the spending limit two minutes later supersedes the old overage reading and opens an early trial.
+    await observe({
+      ...poll(135),
+      origin: "cli_command",
+      windows: [{ kind: "usage", unit: "unknown", limitReached: false }],
+    });
+    expect((await stored())?.readings.map((r) => r.window)).toStrictEqual([
+      { kind: "usage", unit: "unknown", limitReached: false },
+    ]);
+    expect((await stored())?.limit?.retryAt).toBe(at(135));
+    expect((await stored())?.limit?.earlyTrial).toBe(true);
+  });
+
+  // Why: the owner can raise a cap at any time, and a ticket that sleeps until the reset would miss it for days.
+  it("a spending cap reached during a turn is tried again soon, not at its reset days away", async () => {
+    const { observe, record, state, stored, turn } = await setup();
+    const reset = at(5 * 86_400);
+    const usage = (seconds: number, remaining: number) =>
+      observe({
+        ...poll(seconds),
+        origin: "cli_command",
+        windows: [{ kind: "usage", unit: "percent", remaining, limitReached: remaining === 0, resetsAt: reset }],
+      });
+    await usage(10, 5);
+    await observe({
+      ...poll(60),
+      origin: "stream",
+      windows: [{ kind: "overage", unit: "unknown", limitReached: true, resetsAt: reset }],
+    });
+    await record({ ...turn(1, 60, "limit"), resetsAt: reset });
+    expect((await stored())?.limit?.retryAt).toBe(at(90));
+    await usage(61, 0);
+    expect((await state(62)).availability).toBe("limited");
+    expect((await state(92)).freshness).toBe("stale");
+    await usage(92, 60);
+    expect((await state(93)).availability).toBe("available");
+  });
 });

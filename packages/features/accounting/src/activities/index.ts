@@ -55,13 +55,14 @@ function state(query: QuotaQuery, account: QuotaAccount | undefined, now: Instan
     if (!oldest || observedAt < oldest.observedAt) oldest = reading;
     const age = Date.parse(now) - Date.parse(observedAt);
     const exhausted = window.limitReached || window.remaining === 0;
-    const reset = usableReset(observedAt, window.resetsAt);
+    const reset = window.kind === "usage" ? undefined : usableReset(observedAt, window.resetsAt);
     const expired = exhausted && !reset ? age >= FIRST_RETRY_MS : window.resetsAt && window.resetsAt <= now;
     if (expired || age < 0 || age > FRESH_MS || (unavailableAt && unavailableAt >= observedAt)) fresh = false;
     if (expired) continue;
     if (exhausted) limited = true;
     const { resetsAt, ...balance } = window;
-    windows.push(resetsAt && !reset ? balance : window);
+    const keepReset = window.kind === "usage" ? !!resetsAt && resetsAt > observedAt : !!reset;
+    windows.push(resetsAt && !keepReset ? balance : window);
   }
   // An old positive reading cannot outlive a refusal, even after the delay or a successful trial.
   for (const retry of [limit, outage]) {
@@ -111,7 +112,7 @@ function retryAfter(turn: QuotaTurn, account: QuotaAccount, cause: "limit" | "ou
       if (cause !== "limit") return;
       const trial = account.readings.some(({ window, observedAt: at }) => {
         if (!window.limitReached && window.remaining !== 0) return false;
-        const reset = usableReset(at, window.resetsAt);
+        const reset = window.kind === "usage" ? undefined : usableReset(at, window.resetsAt);
         const deadline = reset ? Date.parse(reset) : Date.parse(at) + FIRST_RETRY_MS;
         return Date.parse(observedAt) >= deadline && (!prior || Date.parse(prior.observedAt) < deadline);
       });
@@ -119,7 +120,9 @@ function retryAfter(turn: QuotaTurn, account: QuotaAccount, cause: "limit" | "ou
     }
     return { observedAt, retryAt: null, consecutiveFailures: 0 };
   }
-  const reset = usableReset(observedAt, resetsAt);
+  // The cap of a plan billed by usage can be raised before its reset, so it is asked about again soon.
+  const billedByUsage = account.readings.some(({ window }) => window.kind === "usage");
+  const reset = billedByUsage ? undefined : usableReset(observedAt, resetsAt);
   if (prior?.retryAt && observedAt < prior.retryAt) {
     if (prior.earlyTrial || !reset || reset <= prior.retryAt) return;
     // A delayed reset may extend the wait without moving the refusal time backwards.
@@ -146,7 +149,9 @@ function earlyReset(account: QuotaAccount, observedAt: Instant, evidenceRef: str
         r.evidenceRef === evidenceRef &&
         r.measurementQuality !== "estimated" &&
         !r.window.limitReached &&
-        (r.window.remaining ?? 0) > 0 &&
+        (r.window.kind === "usage"
+          ? r.window.remaining === undefined || r.window.remaining > 0
+          : (r.window.remaining ?? 0) > 0) &&
         (!r.window.resetsAt || r.window.resetsAt > observedAt),
     )
   );

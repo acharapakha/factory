@@ -23,7 +23,27 @@ function install() {
       JSON.stringify({ is_error: false, result: `Set model to \`${name}\` for this session only${more}` }),
     );
   says("login", '{"loggedIn":true,"email":"someone@example.com","subscriptionType":"max"}');
-  says("usage", JSON.stringify({ is_error: false, result: "Current session: 3% used" }));
+  says(
+    "usage",
+    JSON.stringify({
+      type: "control_response",
+      response: {
+        subtype: "success",
+        request_id: "usage",
+        response: {
+          subscription_type: "max",
+          rate_limits_available: true,
+          rate_limits: {
+            five_hour: { utilization: 3, resets_at: null },
+            seven_day: null,
+            limits: null,
+            extra_usage: null,
+          },
+          behaviors: null,
+        },
+      },
+    }),
+  );
   model("fable", "Fable 5.2", " · Draws from usage credits");
   model("opus", "Opus 5.6");
   model("haiku", "Haiku 5.5");
@@ -32,7 +52,7 @@ function install() {
   const launches: (readonly string[])[] = [];
   const connector = createClaudeProvider({
     launch: async () => expect.unreachable("no session starts"),
-    runBriefly: async ({ args }) => answers.get(args[1]?.slice(1) ?? ""),
+    runBriefly: async ({ args }) => answers.get(args.includes("--input-format") ? "usage" : (args[1]?.slice(1) ?? "")),
     runBounded: async ({ args }) => {
       launches.push(args);
       const stdout = answers.get(args[0] === "auth" ? "login" : "answer");
@@ -55,6 +75,38 @@ function install() {
 
 describe("models", () => {
   providerConformance("claude", install);
+  providerConformance("claude billed by usage", () => {
+    const installed = install();
+    installed.says("login", '{"loggedIn":true,"email":"someone@example.com","subscriptionType":"enterprise"}');
+    installed.says(
+      "usage",
+      JSON.stringify({
+        type: "control_response",
+        response: {
+          subtype: "success",
+          request_id: "usage",
+          response: {
+            subscription_type: "enterprise",
+            rate_limits_available: true,
+            rate_limits: {
+              five_hour: null,
+              seven_day: null,
+              limits: null,
+              extra_usage: {
+                is_enabled: true,
+                monthly_limit: null,
+                used_credits: 27140,
+                utilization: null,
+                currency: "USD",
+              },
+            },
+            behaviors: null,
+          },
+        },
+      }),
+    );
+    return installed;
+  });
   it("resumes a closed question and reports only this turn's usage", async () => {
     const { connector, env, says, launches } = install();
     says("", "1.0.0 (Claude Code)\n");

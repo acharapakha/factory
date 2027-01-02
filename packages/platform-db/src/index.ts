@@ -186,6 +186,7 @@ export {
   readWorkPath,
   recordCheckpoint,
   recordItemText,
+  recordProviderWait,
   recordRunEvidence,
   recordRunOutline,
   recordTurnObjective,

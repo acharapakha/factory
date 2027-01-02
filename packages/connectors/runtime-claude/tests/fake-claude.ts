@@ -23,8 +23,11 @@ if (args[0] === "--version") {
 }
 
 // Nothing to read in it, as in a program that shows no plan. The tests of the reading bring their own answers.
-if (args[1] === "/usage") {
-  process.stdout.write('{"result":""}');
+if (!args.includes("--mcp-config") && args.includes("--input-format")) {
+  for await (const _ of process.stdin);
+  process.stdout.write(
+    '{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"subscription_type":null,"rate_limits_available":false,"rate_limits":null,"behaviors":null}}}\n',
+  );
   process.exit(0);
 }
 

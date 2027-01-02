@@ -545,6 +545,8 @@ Transactions use the five-second lock timeout. Retry the whole activity on a loc
   It also gives the output of a failed `pnpm run check:changed` or command of the project's settings stored with the last finished commit of an agent, and of no command that a ticket named.
   `providerReason` is the latest line that `recordWriterChoice(ctx, itemId, reason, chosenAt)` stored for the item.
   It is there before the run has a slot or an assembly.
+- `recordProviderWait(ctx, itemId, reason, askedAt)` stores why no provider can be used for the item now.
+  `providerWaits(itemIds)` of a read gives the latest reason of each, also after the wait.
 - `handoffs` holds what each run left at its end, in rows that only a removal changes.
   `commitTurn` stores the agent's handoff in the transaction of its result, with the labels of everything the agent had read.
   If the agent left none, the factory's own is stored with the result, or by each statement that ends a run or takes its attempt away.
@@ -576,7 +578,12 @@ Only the server receives the saved continuation.
 ### Provider quota
 
 - `readQuotaAccount(context, { provider, providerAccountRef })` returns the project's account or `undefined`. Profiles on one subscription share its revision, the last reading per window, the last unavailable poll and independent limit and outage retry records.
-- `recordQuotaActivity(context, request, write)` uses the replay and evidence rules of `recordActivity`. Use a stable identity per turn attempt for a refusal. Before taking the label lock, call `area.observe(observation, earlyReset?)` or `area.retry(query, cause, decide)` under the account lock. A new reading replaces only older windows it names. Missing readings leave limits in place. If `earlyReset(account, observedAt, evidenceRef)` accepts the merged reading during a limit wait, the deadline moves to that observation and `earlyTrial` stays true until the next accepted retry update.
+- `recordQuotaActivity(context, request, write)` uses the replay and evidence rules of `recordActivity`.
+  Use a stable identity per turn attempt for a refusal.
+  Before taking the label lock, call `area.observe(observation, earlyReset?)` or `area.retry(query, cause, decide)` under the account lock.
+  A new reading replaces only older windows it names, and a usage-billed reading supersedes older window or overage readings on the same account.
+  Missing readings leave limits in place.
+  If `earlyReset(account, observedAt, evidenceRef)` accepts the merged reading during a limit wait, the deadline moves to that observation and `earlyTrial` stays true until the next accepted retry update.
 - Both operations refuse an `observedAt` more than a minute ahead of the database clock with `invalid_request`.
 - Accounting supplies the retry policy. For `limit` or `outage`, `decide(account)` returns `{ observedAt, retryAt, consecutiveFailures }` or `undefined` for no change. Record a successful trial with a null retry time and zero failures. Older retries are ignored. At the same time a higher failure count wins, then a later deadline breaks a tie.
 

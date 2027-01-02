@@ -1011,6 +1011,7 @@ describe("a change of a project's settings", () => {
           writers: async () => ({ providers: writer ? [writer] : [], delegated: false, twoStages: false }),
           quota: async () => undefined,
           explain: async () => {},
+          waits: async () => {},
         },
       );
       if (result.variant !== "selected") expect.unreachable(JSON.stringify(result));

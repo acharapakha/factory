@@ -79,7 +79,7 @@ export function machine({ version = "2.1.356" } = {}) {
         readVersion(path);
         return version === "none" ? { status: 1 } : { stdout: `${version} (Claude Code)\n` };
       }
-      if (args[1] === "/usage") return { stdout: '{"result":""}' };
+      if (!args.includes("--mcp-config") && args.includes("--input-format")) return { stdout: "" };
       if (args.join(" ") === "auth status") return { stdout: '{"loggedIn":true}' };
       throw new Error(`Unexpected Claude arguments: ${args.join(" ")}`);
     },

@@ -20,6 +20,7 @@ import {
   itemReviews,
   lastAssignmentReview,
   lastReviews,
+  providerWaits,
   type ReviewRow,
   recentRetros,
   researchReport,
@@ -206,6 +207,9 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
       return new Map(
         (await tx.query(repairWaits, REPAIR_SOURCE, itemIds)).map(({ itemId, reason }) => [itemId, reason]),
       );
+    },
+    async providerWaits(itemIds: readonly string[]) {
+      return new Map((await tx.query(providerWaits, itemIds)).map(({ itemId, reason }) => [itemId, reason]));
     },
     acceptedOnRoute: (itemId: string) => tx.query(acceptedOnRoute, known(itemId)),
     async repairIntake(itemId: string) {

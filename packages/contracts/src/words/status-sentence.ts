@@ -212,6 +212,15 @@ function waiting({ reason: { ciWaitUntil }, progress }: Facts, at: number, nobod
     case "code_host":
       if (over) break;
       return { now: now.codeHost, next: fill(next.codeHost, { until, nobody }) };
+    case "provider": {
+      const [cause, ...rest] = reason?.split(":") ?? [];
+      const reset = rest.join(":");
+      const shown = reset && Date.parse(reset) > at ? fill(now.quotaReset, { time: minute(reset) }) : "";
+      return {
+        now: cause === "quota" ? fill(now.quota, { reset: shown }) : now.provider,
+        next: fill(next.provider, { nobody }),
+      };
+    }
     case "approval":
       return { now: now.approvalHeld, next: next.approvalHeld, action: "end" };
     case undefined:
@@ -480,7 +489,11 @@ function present(facts: Facts, at: number): Sentence {
       if (isTaskRefusal(endReason) || isFailedPreparation(endReason))
         return {
           now: fill(now.taskRefused, { reason: reasonText(endReason) }),
-          next: isTaskRefusal(endReason) ? next.taskRefused : next.preparationFailed,
+          next: isTaskRefusal(endReason)
+            ? next.taskRefused
+            : endReason === "preparation_failed:quota_wait_over"
+              ? next.quotaWaitOver
+              : next.preparationFailed,
           action: "resume",
         };
       return { now: now.paused, next: next.paused, action: "resume" };

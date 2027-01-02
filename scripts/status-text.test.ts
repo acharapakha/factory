@@ -90,6 +90,32 @@ describe("status text", () => {
     expect(text).toContain(" resume item\n");
   });
 
+  it("status says that a provider's quota holds the ticket up, and when the wait for it was given up", () => {
+    const waiting = (reason: string) =>
+      workText(
+        statusFacts({
+          status: "running",
+          stage: "implement",
+          tasks: [{ state: "running", phase: "suspended" }],
+          waitsFor: { kind: "provider", reason },
+          openApprovals: 0,
+        }),
+        now,
+      );
+    expect(waiting("quota:2030-01-27T00:00:00.000Z")).toStartWith(
+      "Waiting because no provider can take this step now: its quota or spending limit is used up. The next reported reset is at 2030-01-27 00:00 UTC.",
+    );
+    expect(waiting("quota")).not.toContain("reported reset");
+    expect(waiting("outage")).toStartWith("Waiting until a provider can be used again.");
+    const over = workText(
+      statusFacts({ status: "paused", endReason: "preparation_failed:quota_wait_over", openApprovals: 0 }),
+      now,
+    );
+    expect(over).toStartWith("The work stands still. The factory waited eight days for a provider");
+    expect(over).not.toContain("several times in a row");
+    expect(over).toContain(" resume item\n");
+  });
+
   // Why: a stopped run needs both commands, even when another agent is still working.
   it("status puts a stopped run first and names the project in both commands", () => {
     const facts = statusFacts({

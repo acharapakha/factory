@@ -162,6 +162,8 @@ interface Outside {
   /** Why the worker's last look found that the item waits in vain. */
   readonly standstill?: string | undefined;
   readonly repair: string | undefined;
+  /** Why the item last found no provider that it could use. It counts only while a run is suspended. */
+  readonly providerWait: string | undefined;
   /** Why the current correction began, as a code. */
   readonly returned: string | undefined;
   /** The ordinal of the recorded return, which starts a repair round. */
@@ -202,6 +204,7 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
   const missing = await read.missingWorkflows(itemIds);
   const still = await read.standstills(itemIds);
   const repairs = await read.repairWaits(itemIds);
+  const providerWaits = await read.providerWaits(itemIds);
   const returns = await read.lastReturns(itemIds);
   for (const [itemId, last] of returns) {
     const operational = last.kind === "round" && last.reason !== null && !isRoutineReturn(last.reason);
@@ -238,6 +241,7 @@ export async function outsideOf(read: Reads, itemIds: readonly ItemId[]): Promis
       workflowMissing: missing.has(itemId),
       standstill: still.get(itemId),
       repair: repairs.get(itemId),
+      providerWait: providerWaits.get(itemId),
       change,
       waitsForSlot: waiting.has(itemId),
       returned: last && !(routine && queued) ? returnedFor(last, failedCheck, repairRound) : undefined,
@@ -337,7 +341,7 @@ export function progressOf(
   { projectId }: ProjectContext,
   itemId: ItemId,
   { item, runs }: Work,
-  { change, waitsForSlot, workflowMissing, standstill, repair }: Outside,
+  { change, waitsForSlot, workflowMissing, standstill, repair, providerWait }: Outside,
 ): WorkProgress {
   const { pullRequest, wait } = change ?? { pullRequest: { variant: "none" } as const };
   const stuck = workflowMissing
@@ -357,7 +361,9 @@ export function progressOf(
             : // A run that was stopped does nothing until a person lets it go on or ends the item.
               item.status === "running" && runs.some(({ phase }) => phase === "stopped")
               ? { kind: "resume" }
-              : undefined;
+              : item.status === "running" && runs.some(({ phase }) => phase === "suspended")
+                ? { kind: "provider", ...(providerWait && { reason: providerWait }) }
+                : undefined;
   return {
     projectId,
     itemId,

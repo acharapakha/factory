@@ -67,6 +67,21 @@ describe("connectors", () => {
   it("only what is certain counts as ready or as signed out, and no error's own text is shown", async () => {
     const text = await connectorCommand(["list"], {}, [
       provider("Empty", quota({ variant: "observed", windows: [{ limitReached: false }, { limitReached: true }] })),
+      provider(
+        "Capped",
+        quota({
+          variant: "observed",
+          windows: [{ kind: "usage", unit: "percent", remaining: 45.72, limitReached: false }],
+        }),
+      ),
+      provider(
+        "Uncapped",
+        quota({ variant: "observed", windows: [{ kind: "usage", unit: "unknown", limitReached: false }] }),
+      ),
+      provider(
+        "Spent",
+        quota({ variant: "observed", windows: [{ kind: "usage", unit: "percent", remaining: 0, limitReached: true }] }),
+      ),
       provider("Silent", quota({ variant: "unavailable" })),
       provider("Paid", { models: async () => [{ ...model, beyondPlan: true }] }),
       provider("Old", fails(new RuntimeFault("adapter_incompatible", "program_too_old"))),
@@ -78,9 +93,12 @@ describe("connectors", () => {
       }),
       githubEntry(async () => ({ ok: false, code: "github_login" })),
     ]);
-    const [empty, silent, paid, old, broken, lost, github, ...more] = text.split("\n");
+    const [empty, capped, uncapped, spent, silent, paid, old, broken, lost, github, ...more] = text.split("\n");
     expect(more).toStrictEqual([]);
     expect(empty).toBe(`Empty, ${work}: nothing left of its plan.`);
+    expect(capped).toBe(`Capped, ${work}: ready (billed by usage, 45.72% of spending limit left).`);
+    expect(uncapped).toBe(`Uncapped, ${work}: ready (billed by usage, no spending limit).`);
+    expect(spent).toBe(`Spent, ${work}: nothing left of its plan (spending limit reached).`);
     expect(silent).toBe(`Silent, ${work}: ready (how much of its plan is left is unknown).`);
     expect(paid ?? "").toMatch(/not known to be ready \(its login offers no model/);
     expect(old ?? "").toMatch(/not known to be ready \(its check ended with program_too_old\)\. Update Old\.$/);
