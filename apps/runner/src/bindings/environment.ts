@@ -15,6 +15,7 @@ import {
 } from "@acharapakha/factory-features/session/activities/host";
 import { type Scanner, scanExact } from "@acharapakha/factory-platform/scan";
 import { isHostName, savedEnvironment } from "./network.ts";
+import type { Places } from "./places.ts";
 import type { HostSettings } from "./runner.ts";
 import { projectSetup } from "./setup.ts";
 
@@ -44,12 +45,18 @@ function bounded(line: string) {
   return line.startsWith("Failed step") ? `${bytes.subarray(0, 380)}…` : `…${bytes.subarray(-380)}`;
 }
 
+function commandBrief(heading: string, commands: Readonly<Record<string, string>>) {
+  const lines = Object.entries(commands).map(([name, value]) => `${name}: ${value}`);
+  return lines.length ? [heading, ...lines].join("\n") : "";
+}
+
 export function projectImages(
   settings: Pick<HostSettings, "image" | "environment" | "dockerSocket" | "proxy">,
   root: string,
   readers: Pick<ReturnType<typeof contentReaders>, "readLaunch">,
   runtime: (image: string) => ReturnType<typeof dockerRuntime>,
   report: (line: string) => void,
+  placeOf: Places["of"],
   docker?: DockerCommand,
 ) {
   const reported = new Set<string>();
@@ -61,6 +68,8 @@ export function projectImages(
   const { build, test } = settings.environment?.commands ?? {};
   const checkCommands = [build, test].filter((command) => command !== undefined);
   let commandsChecked = !checkCommands.length;
+  /** The secret check, once the host is there. */
+  let clean: ((text: string, ...tokens: string[]) => Promise<boolean>) | undefined;
   async function selected(itemId: string) {
     if (onMachine) return;
     const pin = await ticketEnvironment(root, itemId);
@@ -73,8 +82,24 @@ export function projectImages(
   }
   const readLaunch: SessionHostOptions["readLaunch"] = async (receipt) => {
     // Without them a finished change would look like one of a project that has no such commands.
-    if (!commandsChecked) throw new Refusal("project_commands_unchecked");
+    const unchecked = () => new Refusal("project_commands_unchecked");
     const launch = await readers.readLaunch(receipt);
+    const { place, chosen } = await placeOf(launch.itemId);
+    if (chosen?.place === "machine") {
+      // The owner confirmed these commands. Those of the file may be others by now.
+      const { commands } = chosen;
+      const text = Object.values(commands).join("\n");
+      if (text && !(await clean?.(text).catch(() => false))) {
+        report("The commands that you chose for work on this computer did not pass the secret check. Choose again.");
+        throw unchecked();
+      }
+      const brief = commandBrief("The owner gives these commands.", commands);
+      const own = [commands.build, commands.test].filter((command) => command !== undefined);
+      return { ...launch, place, ...(brief && { brief }), ...(own.length && { checkCommands: own }) };
+    }
+    if (!commandsChecked) throw unchecked();
+    if (onMachine)
+      return { ...launch, place, ...(advice && { brief: advice }), ...(checkCommands.length && { checkCommands }) };
     const pin = await selected(launch.itemId);
     const checks = checkCommands.length ? { checkCommands } : {};
     if (!pin) return { ...launch, ...(advice && { brief: advice }), ...checks };
@@ -88,6 +113,17 @@ export function projectImages(
       return (await selected(itemId))?.image ?? settings.image;
     },
     async serve(host: SessionHostOptions, scanner: Scanner, key: string, opening: AsyncDisposableStack) {
+      const passes = async (text: string, ...tokens: string[]) => {
+        const bytes = Buffer.from(text);
+        const exact = scanExact(bytes, [
+          key,
+          ...tokens,
+          ...host.accountEmails.map((asciiCaseInsensitive) => ({ asciiCaseInsensitive })),
+        ]);
+        const scanned = await scanner.scan(bytes);
+        return exact.ok && !exact.value.length && scanned.ok && !scanned.value.length;
+      };
+      clean = passes;
       // Setup works out the lines of an image.
       const setup = onMachine ? undefined : await projectSetup(host, settings.environment);
       const file = settings.proxy?.projectFile;
@@ -119,25 +155,14 @@ export function projectImages(
         return;
       }
       const { commands, tools, run: _, readable: _named, ...choice } = settings.environment;
-      async function clean(text: string, ...tokens: string[]) {
-        const bytes = Buffer.from(text);
-        const exact = scanExact(bytes, [
-          key,
-          ...tokens,
-          ...host.accountEmails.map((asciiCaseInsensitive) => ({ asciiCaseInsensitive })),
-        ]);
-        const scanned = await scanner.scan(bytes);
-        return exact.ok && !exact.value.length && scanned.ok && !scanned.value.length;
-      }
       const text = [tools, ...Object.values(choice), ...Object.values(commands ?? {})].filter(Boolean).join("\n");
-      if (text && !(await clean(text).catch(() => false))) {
+      if (text && !(await passes(text).catch(() => false))) {
         report("Take the secret out of the environment block of the project file and restart the runner.");
         opening.use(await serveEnvironments(host, false, undefined, check));
         return;
       }
       commandsChecked = true;
-      const lines = Object.entries(commands ?? {}).map(([name, value]) => `${name}: ${value}`);
-      const brief = lines.length ? ["The project file gives these commands.", ...lines].join("\n") : "";
+      const brief = commandBrief("The project file gives these commands.", commands ?? {});
       if (onMachine) {
         advice = brief;
         opening.use(await serveEnvironments(host, brief, "no-image", check));
@@ -154,7 +179,7 @@ export function projectImages(
           async ({ hosts, ...input }) => {
             // Scan before clipping and again after stripping controls and deriving any advice.
             const token = new URL(input.network.env.HTTPS_PROXY).username;
-            const safe = (text: string) => clean(text, token).catch(() => false);
+            const safe = (text: string) => passes(text, token).catch(() => false);
             async function log(messages: string[], advice: string[] = []) {
               const raw = messages.join("\n");
               const output = [...advice, ...messages.map(bounded)].join("\n");

@@ -463,6 +463,12 @@ function validPlan(p: unknown): p is Plan {
     (!("proxyHash" in p) || (typeof p.proxyHash === "string" && /^[a-f0-9]{64}$/.test(p.proxyHash)))
   );
 }
+/** The host as it is for work in this place. */
+export function hostAt(host: SessionHostOptions, place: Pick<SessionHostOptions, "proxy" | "machine">) {
+  const { proxy: _proxy, machine: _machine, ...rest } = host;
+  return { ...rest, ...place } satisfies SessionHostOptions;
+}
+
 async function recoverOne(host: SessionHostOptions, name: string, pending?: Resources) {
   const data = await read(join(host.root, name));
   const plan: unknown = data === undefined ? pending?.plan : JSON.parse(data);
@@ -472,6 +478,9 @@ async function recoverOne(host: SessionHostOptions, name: string, pending?: Reso
       (name === legacy || name === markerName(plan.receipt)),
     "cleanup_marker_invalid",
   );
+  // The owner can have moved the project since this run began.
+  const place = host.places?.[plan.machine ? "machine" : "sandbox"];
+  if (place && !plan.machine !== !host.machine) host = hostAt(host, place);
   const resources = new Resources(host, plan, name);
   if (pending) {
     resources.local = pending.local;

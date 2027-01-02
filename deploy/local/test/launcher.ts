@@ -39,7 +39,7 @@ import {
 import { lifecycle } from "../../../packages/platform-db/src/directory.ts";
 import { openRepositoriesFor } from "../../../packages/platform-db/src/repositories/activity.ts";
 import { projectStatus } from "../../../packages/platform-db/src/statements/project-active.ts";
-import { type ProjectSetup, readSetup } from "../../../packages/platform-db/src/statements/projects.ts";
+import { type ProjectSetup, placeChoice, readSetup } from "../../../packages/platform-db/src/statements/projects.ts";
 import { type StartSystem, up, writePrivate, writeReadiness } from "../factory.ts";
 import { storageChecks } from "../recovery.ts";
 import type { Program, SupervisorSystem } from "../supervisor.ts";
@@ -265,6 +265,7 @@ export async function factory({ settingsReadback = false, machinePool = false } 
                       }),
                     ]
                   : [];
+              if (Object.is(statement, placeChoice)) return [];
               throw new Error("Unexpected project statement");
             },
             async duringWrite() {
@@ -486,6 +487,10 @@ export async function factory({ settingsReadback = false, machinePool = false } 
           !settings.FACTORY_TOKEN
         )
           return handle.finish(1);
+        if (input.variant === "place") {
+          append("moved", `${projectId} ${input.choice.place}`);
+          break;
+        }
         storeRow({ ...before, lifecycle: input.variant === "suspend" ? "suspended" : "active" });
         put("stopping", "");
         if (once("fill-disk")) put("disk-full", "");
@@ -667,6 +672,7 @@ export async function factory({ settingsReadback = false, machinePool = false } 
       text += `${line}\n`;
     };
     const system: StartSystem = {
+      platform: "linux",
       signal: controller.signal,
       supervisor,
       output: { log: write, error: write },
@@ -850,14 +856,29 @@ export async function factory({ settingsReadback = false, machinePool = false } 
     return { ...progress(request), versions: { draft, earlier, found } };
   }
   /** As the API stores the owner's command. It returns once the launcher has carried it out. */
-  async function control(projectId: string, variant: "suspend" | "resume", text: () => string) {
+  async function control(projectId: string, variant: "suspend" | "resume" | "place", text: () => string) {
     const file = join(at.home, "project-requests", `${projectId}.control.json`);
     const { FACTORY_BOOT_ID: bootId } = home.read("api");
     const commandId = randomUUID();
-    writePrivate(
-      file,
-      JSON.stringify({ variant, projectId, bootId, channel: "cli", instanceId, commandId, expectedRevision: "2" }),
-    );
+    const command = { variant, projectId, bootId, instanceId, commandId };
+    const confirmed = {
+      principal: {
+        kind: "client",
+        actor: { kind: "human", instanceId, actorId: "owner" },
+        principalScopeId: "owner",
+        sessionId: "login",
+        accountId: "owner",
+        clientId: "desk",
+        origin: "human",
+        verifiedOwnerChannel: true,
+        channel: "api",
+      },
+      choice: { place: "machine" },
+      challengeId: crypto.randomUUID(),
+      digest: `sha256:${"a".repeat(64)}`,
+    };
+    const asked = variant === "place" ? confirmed : { channel: "cli", expectedRevision: "2" };
+    writePrivate(file, JSON.stringify({ ...command, ...asked }));
     await until(() => !existsSync(file), text);
   }
   const files = () => (existsSync(join(at.home, "projects")) ? readdirSync(join(at.home, "projects")) : []);

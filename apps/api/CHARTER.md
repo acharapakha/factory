@@ -357,6 +357,17 @@ The list names a served project only to a caller who can open it, also when it c
 The readiness file may also hold `"names":{"<project uuid>":"<name>"}` and `"additions":{"open":true}` or `{"open":false,"because":"maintenance"}`.
 A wrong value there counts as absent and never keeps a project from being served.
 When `ListInstanceProjects` reads a project's file for its owner settings, it parses that text once to report `network` alongside those settings and omits `network` when the file text is absent or refused.
+For the owner in person, a project row also has `place`: where new tickets work, whether the owner's last choice (`owner`) or the file (`file`) decides, and in `file` what the file says when it differs.
+For a confirmed choice of this computer it also has the `readable` folders and the `commands`, unless the secret scan withholds them.
+
+`SwitchProjectPlace` moves the new tickets of a project, for its owner in person only.
+Without `expectedDigest` it changes nothing and answers `review` with the words to confirm and their digest.
+The same request with that digest stores the command for the launcher, and the answer is `switched` once the receipt exists.
+If the words changed meanwhile, or this login was shown them more than five minutes ago or never, it answers `stale_revision`.
+A project with `approvalCode: true` is refused here, because only a terminal reads the code.
+The launcher runs `project control`, which takes the command only with the verified login of the same owner and then makes the change as `project place` does, with the digest as its confirmation.
+The command names the challenge that was answered, so showing the words again never renews it.
+It refuses if the owner revoked the login that asked while the command waited.
 
 ### Login for chats
 
@@ -417,7 +428,14 @@ In a terminal the operator shows the project UUID, change, revision and command 
 Only a project with `approvalCode: true` requires six hidden digits in an interactive terminal and shares the installation owner's spent codes and lockout with approvals.
 Otherwise the owner can type `yes` in a terminal.
 Without a terminal the first call shows the change and its digest and issues no challenge.
+Only `project place` issues it then, and the call with `--yes` needs the same `--command-id` within five minutes.
 With the owner's terminal login, `--yes <digest>` confirms only the same change while the code is off.
+
+`project place <project UUID>` tells the owner where the agents of new tickets work, whether that is the owner's last choice, what the file says, and the folders and commands that count on this Mac.
+`project place <project UUID> sandbox|mac [--readable <path>]... [--install|--build|--test <command>]... [--command-id <id>] [--yes <digest>]` moves new tickets there through the same confirmation and `switchPlace` of `feature-projects`.
+For `mac`, folders and commands that aren't named are those of the project file.
+It needs the owner's terminal login, refuses every other login and refuses on a computer that isn't a Mac.
+Open tickets end where they began.
 A confirmation expires after five minutes.
 Incident confirmation always requires a terminal and a readable file for every project that is not archived.
 If any of those projects requires a code, so does the incident.

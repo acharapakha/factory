@@ -434,6 +434,7 @@ A session host has no database. `./api` exports `hostStore({ db, principal, proj
   For objections of one kind that keep coming back, the design turn is told to set one rule instead of listing cases.
   It compares the earlier review findings that the writer's objective quotes.
   If the current decision cannot be read safely, the affected turn stops before sending its objective.
+- `place` gives the runner the owner's choice that counts for one item, with its folders and commands on this computer, or `null` when the project file decides.
 - `ticket` gives the control worker the task text of one item's ticket as its tracker has it now, or `null` for work without a ticket.
   It names no turn, because it is asked before the next one exists.
   A ticket that can't be read gives no answer.
@@ -542,6 +543,8 @@ The read-only researcher can also return a triage finding or a single test for t
   Resolve repository IDs to local paths and approved hosts.
   Supply skill files as relative names, executable bits and bytes.
   Use the private content store for launch, since the run has no bound bearer yet.
+- `readLaunch` can name the run's own `place`, which then replaces the host's `machine` and `proxy` for that run alone.
+  Supply both places as `places`, so that recovery can end what an earlier run left in either.
 - With `machine`, the host prepares only writers, reviews and research with a workspace and no project environment image.
   The `ready` result echoes the launch image digest even though the host skips image checks, network creation and container startup.
   The prompt and the file tools name the run's real skills folder instead of the container's mount.

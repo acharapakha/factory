@@ -114,6 +114,7 @@ it.skipIf(!available && !process.env.CI)(
         },
         runtime,
         report,
+        async () => ({ place: {} }),
       );
     let checkouts = 0;
     const host = {

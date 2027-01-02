@@ -81,6 +81,11 @@ describe("launch", () => {
       ]);
     }
 
+    // On a Mac the owner can move any project out of its sandbox while the factory runs, so each has its way out.
+    const mac = await runLaunch(fixture, projects, { installed: states, platform: "darwin" });
+    expect(mac.ready).toBe(true);
+    expect(proxies(mac)).toStrictEqual(projects.map(({ projectId }) => `machine proxy ${projectId}`));
+
     const high = await runLaunch({ ...fixture, env: { ...fixture.env, FACTORY_PORT: "50000" } }, local, {
       installed: states,
     });

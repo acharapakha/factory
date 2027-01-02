@@ -44,9 +44,13 @@ import {
   allowQuestions,
   machineDefaults,
   modelProfiles,
+  offerProjectChange,
+  type PlaceWish,
   parseProjectFileWithLaunch,
+  projectChangeOffered,
   QuestionRefusal,
   questionOffer,
+  reviewPlace,
   SERVED_TOOLS,
   servedTools,
   serviceIdentities,
@@ -67,8 +71,10 @@ import {
   readItem,
   readMailbox,
   readProjectSetup,
+  readRunPlace,
   readRuntimeRelease,
   readSettingsLayer,
+  readTicketPlace,
   readTogether,
   recordItemTransition,
   recordRuntimeRelease,
@@ -81,6 +87,9 @@ import {
 import { openDirectory, openSetupRepositories } from "@acharapakha/factory-platform-db/provision";
 import { aFence, aLogicalTurn, aRelease, testRunRules } from "@acharapakha/factory-testkit";
 import { operatorClient } from "@acharapakha/factory-testkit/postgres";
+import { placeSources, runChange } from "../src/bindings/project-change.ts";
+import { placeCommand } from "../src/bindings/project-place.ts";
+import { confirmationHost } from "../src/bindings/project-proof.ts";
 import { closeFixtures } from "./fixtures/folder.ts";
 import { waitForApi } from "./fixtures/programs.ts";
 import "@acharapakha/factory-testkit/leftovers";
@@ -3777,6 +3786,128 @@ helpers: true
     await run({ env, olderRelease: true });
     if (!(await snapshot()).values[hardDeny].includes(questionDeny)) expect.unreachable();
     expect(await offer()).toBe(undefined);
+  });
+
+  it("the owner's confirmed place holds after a restart and another setup, and an open ticket keeps its own", async () => {
+    const { projectId, file, run } = project("place");
+    appendFileSync(file, "approvalCode: false\n");
+    await run();
+    const env = { ...environment(), ...confirmation().env, FACTORY_PROJECT_FILE: file };
+    const login = await deviceLogins(logins, fileSecretStore).clientAuth(token).authenticate();
+    if (!login.ok) expect.unreachable();
+    const ticket = (id: string) =>
+      within(
+        projectId,
+        `insert into public.items_projection values ('${projectId}','${id}','ticket_with_review','running',0,'{"variant":"stable"}','manifest','[]',1,'origin')`,
+      );
+    /** What the services find, with connections of their own each time, as after a restart. */
+    const found = async (itemId: string) => {
+      const { db, scope } = await open("worker", projectId);
+      try {
+        if (!scope.ok) expect.unreachable();
+        return { project: await readRunPlace(scope.value), ticket: await readTicketPlace(scope.value, itemId) };
+      } finally {
+        await db.close();
+      }
+    };
+    const move = async (words: string[], wish: Pick<PlaceWish, "place"> & Partial<PlaceWish>, commandId: string) => {
+      if (!validateCommandId(commandId)) expect.unreachable();
+      const db = openRepositories(service);
+      try {
+        const sources = placeSources(env, "darwin");
+        const asked = { projectId, commandId, ...wish };
+        const shown = await reviewPlace(db, login.value, asked, sources.file, sources.computer);
+        if (!("digest" in shown)) expect.unreachable();
+        const args = [projectId, ...words, "--command-id", commandId];
+        // Nobody was shown these words yet, so their digest alone confirms nothing.
+        await expect(placeCommand([...args, "--yes", shown.digest], env, "darwin")).rejects.toThrow(/closed/);
+        await expect(placeCommand(args, env, "darwin")).rejects.toThrow(/repeat with --command-id/);
+        const wrong = `sha256:${"0".repeat(64)}`;
+        await expect(placeCommand([...args, "--yes", wrong], env, "darwin")).rejects.toThrow(/digest differs/);
+        return JSON.parse(await placeCommand([...args, "--yes", shown.digest], env, "darwin"));
+      } finally {
+        await db.close();
+      }
+    };
+    /** The project's row from the services, opened anew in a process of their own on the same database. */
+    const reopened = async () => {
+      const folder = realpathSync(mkdtempSync(join(root, "reopened-")));
+      const api = { ...apiEnvironment(projectId), FACTORY_BOOT_ID: crypto.randomUUID() };
+      const ready = join(folder, "ready");
+      const served = { bootId: api.FACTORY_BOOT_ID, served: [projectId], ready: [projectId] };
+      writeFileSync(ready, JSON.stringify(served), { mode: 0o600 });
+      const code = `
+      import { openItems } from "./src/bindings/items.ts";
+      import { unusedTracker } from "./tests/fixtures/trackers.ts";
+      import { ownerLogin } from "./src/bindings/project-operator.ts";
+      import { projectReadiness } from "./src/bindings/readiness.ts";
+      const items = await openItems(process.env, unusedTracker, { approvalCode: false }, projectReadiness(process.env));
+      try {
+        const list = new Map(items.bindings).get("ListInstanceProjects");
+        const clean = async () => true;
+        console.log(JSON.stringify(await list(await ownerLogin(process.env), {}, {}, undefined, undefined, clean)));
+      } finally {
+        await items.close();
+      }
+    `;
+      const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "--eval", code], {
+        cwd: new URL("../", import.meta.url),
+        env: { ...api, FACTORY_READINESS_FILE: ready, FACTORY_PROJECT_REQUESTS: folder },
+        timeout: 30_000,
+        encoding: "utf8",
+      });
+      return JSON.parse(stdout).projects[0];
+    };
+    await ticket("early");
+    const commands = { test: "swift test" };
+    const mac = ["mac", "--readable", "/usr/bin", "--test", "swift test"];
+    await expect(placeCommand([projectId, ...mac], env, "linux")).rejects.toThrow(/only on a Mac/);
+    expect(await move(mac, { place: "machine", readable: ["/usr/bin"], commands }, "to-mac")).toMatchObject({
+      disposition: "applied",
+    });
+    await run();
+    expect((await reopened()).place).toStrictEqual({
+      current: "machine",
+      source: "owner",
+      file: "sandbox",
+      readable: ["/usr/bin"],
+      commands,
+    });
+    const access = { place: "machine", readable: ["/usr/bin"], commands, choices: 1 };
+    expect(await found("early")).toMatchObject({ project: { place: "machine", file: "sandbox" }, ticket: undefined });
+    await ticket("later");
+    expect<unknown>((await found("later")).ticket).toStrictEqual(access);
+    expect(await placeCommand([projectId], env)).toMatch(/last choice. The project file says in the sandbox/);
+
+    // Why: the request of another device waits for the launcher, and the owner can revoke that device meanwhile.
+    const phone = (await deviceLogins(logins, fileSecretStore).create("phone"))();
+    const caller = await deviceLogins(logins, fileSecretStore).clientAuth(phone).authenticate();
+    const commandId = "phone";
+    if (!caller.ok || !validateCommandId(commandId)) expect.unreachable();
+    const db = openRepositories(service);
+    testCleanups.push(() => db.close());
+    const back = { projectId, commandId, place: "sandbox" as const };
+    const { file: read, computer } = placeSources(env, "darwin");
+    const asked = await reviewPlace(db, caller.value, back, read, computer);
+    if (!("change" in asked && (await offerProjectChange(asked.change, confirmationHost(db))).ok)) expect.unreachable();
+    const challengeId = (await projectChangeOffered(asked.change, confirmationHost(db))) ?? expect.unreachable();
+    await deviceLogins(logins, fileSecretStore).revoke("phone");
+    await expect(
+      runChange({ operation: "run_place", ...back }, env, asked.digest, "darwin", {
+        caller: caller.value,
+        challengeId,
+      }),
+    ).rejects.toMatchObject({ code: "identity_closed" });
+
+    expect(await move(["sandbox"], { place: "sandbox" }, "back")).toMatchObject({ disposition: "applied" });
+    expect(await found("later")).toMatchObject({ project: { place: "sandbox", choices: 2 }, ticket: access });
+    expect((await found("early")).ticket).toBeUndefined();
+    expect((await found("last")).ticket).toMatchObject({ place: "sandbox" });
+    expect(
+      (await inside(projectId, "select operation from public.project_changes order by new_revision")).map(
+        ({ operation }) => operation,
+      ),
+    ).toStrictEqual(["run_on_machine", "run_in_sandbox"]);
   });
 
   it("only the owner's confirmed removal releases questions, once, for later tickets", async () => {

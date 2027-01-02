@@ -131,13 +131,19 @@ export function addresses(env: NodeJS.ProcessEnv) {
     proxy: `factory-proxy${own}`,
   };
 }
-/** A test run on this machine may connect to every port from 49152 up, for the test's own servers. */
-function keepBelowTestPorts(ports: readonly number[]) {
-  // A port that isn't fixed may be any.
-  const high = ports.find((port) => !(port > 0 && port < 49152));
-  if (high !== undefined)
-    throw new Refused(`A project that runs on this machine needs the factory's ports below 49152, not ${high}.`);
-}
+/**
+ * A test run on this machine may connect to every port from 49152 up, for the test's own servers. This is the first of
+ * the factory's ports that it would reach. A port that isn't fixed may be any.
+ */
+const openPort = (port: number | undefined): Env => (port === undefined ? {} : { FACTORY_OPEN_PORT: String(port) });
+const factoryPorts = ({ api, tools, runner, board }: ReturnType<typeof addresses>, { published = [] }: Stack) => [
+  api,
+  tools,
+  runner,
+  board,
+  ...published,
+];
+const testPortOf = (ports: readonly number[]) => ports.find((port) => !(port > 0 && port < 49152));
 const INSTANCE_ID = "local";
 /** The login for setup lives 30 days. The last day is left for what is under way. */
 const SETUP_LOGIN_MS = 29 * 24 * 60 * 60_000;
@@ -229,6 +235,8 @@ export interface Machine {
   readonly dockerSocket: string;
   readonly image: string;
   readonly scanner: string;
+  /** The system that the factory runs on. Only on a Mac can agents work outside a container. */
+  readonly platform?: NodeJS.Platform;
 }
 
 export function databaseEnv({ secrets }: Places, stack: Stack) {
@@ -309,6 +317,10 @@ export function programs(
     FACTORY_CRITICAL_PATHS: JSON.stringify(criticalPaths),
   });
   const own = addresses(env);
+  const highPort = testPortOf(factoryPorts(own, stack));
+  /** Otherwise the runner has no way to this computer, and the owner's switch is refused with that reason. */
+  const canLeaveSandbox = ({ environment }: Project) =>
+    environment?.run === "machine" || ((machine.platform ?? process.platform) === "darwin" && highPort === undefined);
   const temporal = (projects: readonly Project[]) => ({
     TEMPORAL_ADDRESS: `${LOOPBACK}:${stack.temporalPort}`,
     FACTORY_PROJECTS: projects.map((p) => p.projectId).join(","),
@@ -384,6 +396,9 @@ export function programs(
         FACTORY_TOKEN: token,
         FACTORY_PROJECTS: project.projectId,
         FACTORY_BOOT_ID: bootId,
+        FACTORY_PROJECT_FILE: project.file,
+        FACTORY_OWN_ROOT: ownEnv(at).FACTORY_OWN_ROOT,
+        ...openPort(highPort),
       },
     }),
     abandon: (projectId: string): Program => ({
@@ -446,6 +461,7 @@ export function programs(
           FACTORY_LOGIN_ROOT: logins,
           FACTORY_PROJECT_REQUESTS: requestFolder(at),
           ...ownEnv(at),
+          ...openPort(highPort),
           ...database,
           FACTORY_SECRETS_ROOT: apiSecrets(at),
           // Enrollment replaces this file while the API is running.
@@ -509,11 +525,16 @@ export function programs(
       ready: /"ready":true/,
       withinMs: 300_000,
     } satisfies Program,
-    /** Each project has its own, so it starts and ends with the project's worker and runner. */
-    machineProxy: ({ environment, projectId }: Project): Program[] => {
-      if (environment?.run !== "machine") return [];
-      keepBelowTestPorts([own.api, own.tools, own.runner, own.board, ...(stack.published ?? [])]);
-      return [machineProxy(cwd, proxy, plain, portFile(projectId))];
+    /**
+     * Each project has its own, so it starts and ends with the project's worker and runner. On a Mac every project has
+     * one, because its owner can move it out of the sandbox while it runs.
+     */
+    machineProxy: (project: Project): Program[] => {
+      if (project.environment?.run === "machine" && highPort !== undefined)
+        throw new Refused(
+          `A project that runs on this machine needs the factory's ports below 49152, not ${highPort}.`,
+        );
+      return canLeaveSandbox(project) ? [machineProxy(cwd, proxy, plain, portFile(project.projectId))] : [];
     },
     worker: (project: Project): Program => ({
       name: "worker",
@@ -570,7 +591,7 @@ export function programs(
         FACTORY_OWN_ROOT: join(at.home, "own"),
         FACTORY_PROXY_ID_FILE: proxyIdFile(at),
         // Commands on this machine must not read anything of the factory, wherever its folder lies.
-        ...(project.environment?.run === "machine" && {
+        ...(canLeaveSandbox(project) && {
           FACTORY_HOME: at.home,
           FACTORY_PROXY_PORT_FILE: portFile(project.projectId),
         }),
@@ -1203,6 +1224,7 @@ export interface StartSystem {
   progress?: (step: StartStep) => void | Promise<void>;
   ipc?: NodeJS.EventEmitter & { readonly connected: boolean };
   now?: () => number;
+  platform?: NodeJS.Platform;
 }
 
 function stackCommand(run: typeof ask, env: NodeJS.ProcessEnv, ...args: string[]) {
@@ -1277,6 +1299,7 @@ async function lookAtMachine(
           dockerSocket,
           scanner,
           apiEnv,
+          ...(system.platform && { platform: system.platform }),
         },
       }
     : { missing, projects };
@@ -2220,6 +2243,9 @@ export async function runProject(
     args[1] === "allow-questions" &&
     (length === 4 || (length === 6 && args[4] === "--command-id"));
   const archive = args[0] === "archive";
+  // Reading the place takes only the project. The command itself checks the words of a move.
+  const place = args[0] === "place" && args.length >= 2;
+  const moves = place && args.length > 2;
   if (
     !recheck &&
     !abandon &&
@@ -2227,16 +2253,21 @@ export async function runProject(
     !add &&
     !questions &&
     !archive &&
+    !place &&
     (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
   )
     throw new Error(
-      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>] [--yes <digest>], recheck <project UUID> <operation> [accept|by-hand <commit>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] or settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].",
+      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>] [--yes <digest>], recheck <project UUID> <operation> [accept|by-hand <commit>], place <project UUID> [sandbox|mac [--readable <path>]... [--install|--build|--test <command>]...] [--command-id <id>] [--yes <digest>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] or settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
   if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
-  using _held = archive ? onlyStart(at) : add || questions ? await lockSettings(at, system.processes) : undefined;
+  using _held = archive
+    ? onlyStart(at)
+    : add || questions || moves
+      ? await lockSettings(at, system.processes)
+      : undefined;
   if (archive) {
     const found = await (system.previousStart ?? previousStart)(at, stackEnv, "stopped");
     if (found.length) throw new Refused(`Stop the factory before archiving. ${found.join("\n")}`);
@@ -2248,13 +2279,14 @@ export async function runProject(
   const stack = readStack(config);
   // An unreadable project file must not hide a setting, but nothing is allowed without it.
   const local =
-    archive || add || questions || args[1] === "explain"
+    archive || add || questions || place || args[1] === "explain"
       ? await readLocal(at, stackEnv).catch((error: unknown) => {
-          if (archive || add || questions) throw error;
+          if (archive || add || questions || place) throw error;
         })
       : undefined;
-  const file = local?.projects.find(({ projectId }) => projectId === args[archive ? 1 : 2])?.file;
+  const file = local?.projects.find(({ projectId }) => projectId === args[archive || place ? 1 : 2])?.file;
   if (questions && !file) throw new Refused(`No project file names ${args[2]}.`);
+  if (place && !file) throw new Refused(`No project file names ${args[1]}.`);
   if (archive) {
     const projectId = args[1];
     if (!validateProjectId(projectId) || !uuid(projectId)) throw new Refused("Use project archive <project UUID>.");
@@ -2305,6 +2337,10 @@ export async function runProject(
       ...(recheck && ownEnv(at)),
       ...(file && { FACTORY_PROJECT_FILE: file }),
       ...(abandon && { FACTORY_INSTANCE_ID: INSTANCE_ID }),
+      ...(place && {
+        FACTORY_OWN_ROOT: ownEnv(at).FACTORY_OWN_ROOT,
+        ...openPort(testPortOf(factoryPorts(addresses(stackEnv), stack))),
+      }),
       FACTORY_LOGIN_ROOT: at.logins,
       FACTORY_TOKEN,
     },

@@ -16,12 +16,15 @@ import { blockers } from "../statements/archive.ts";
 import {
   finishStep,
   insertChange,
+  insertPlace,
   moveProject,
   type OwnerLayer,
+  type PlaceAccess,
+  placeChoice,
   type StoredSetup,
   storedSetup,
 } from "../statements/projects.ts";
-import { hasOpenItem, holdQuestions } from "../statements/releases.ts";
+import { hasOpenItem, holdPlaces, holdQuestions } from "../statements/releases.ts";
 import { clock } from "../statements/step-up.ts";
 import type { Tx } from "../transaction.ts";
 import type { ProjectTag } from "./projects.ts";
@@ -44,7 +47,18 @@ export type ProjectChangeRequest = CommandRequest &
     | { operationName: "add_protected_path"; payload: { path: string } }
     | { operationName: "allow_questions"; payload: { expectedRevision: number } }
     | { operationName: "archive"; payload: { variant: "archive" } }
+    | { operationName: "run_place"; payload: PlaceRequest }
   );
+
+/** Where the agents of a project's new tickets work: in the sandbox, or directly on this computer. */
+export type RunPlace = PlaceAccess["place"];
+/** As the owner asked. What is left out comes from the project file, and the confirmed subject names it. */
+export interface PlaceRequest {
+  readonly place: RunPlace;
+  readonly readable?: string[];
+  readonly commands?: Record<string, string>;
+}
+const placeOperation = { machine: "run_on_machine", sandbox: "run_in_sandbox" } as const;
 
 export interface QuestionGuard {
   instance: ProjectContext;
@@ -73,6 +87,7 @@ export type CheckProjectChange = (current: {
       resolve(layers: SnapshotLayers): Pick<SettingsSnapshot, "values" | "provenance">;
     }
   | { subjectDigest: string; subject: { lifecycle: "archived" } }
+  | { subjectDigest: string; subject: { choices: number; access: PlaceAccess } }
   | undefined;
 
 function pinned(ref: Ref | undefined, layer: SettingsLayerRevision) {
@@ -104,6 +119,7 @@ export function applyChange(
       Object.keys(request.payload).length === 1
     ) &&
       !(request.operationName === "archive" && request.payload?.variant === "archive") &&
+      !(request.operationName === "run_place" && Object.hasOwn(placeOperation, request.payload?.place)) &&
       !(request.operationName === "add_protected_path" && typeof request.payload?.path === "string"))
   )
     invalid("Invalid project change request");
@@ -161,14 +177,20 @@ export function applyChange(
     );
     if (!checked || checked.subjectDigest !== aggregateDigest) stale();
     const at = new Date(now).toISOString();
-    const recordUse = async (before: number, after: number, oldSnapshot: string | null, newSnapshot: string | null) => {
+    const recordUse = async (
+      before: number,
+      after: number,
+      oldSnapshot: string | null,
+      newSnapshot: string | null,
+      operation: string = request.operationName,
+    ) => {
       const [used] = await tx.query(
         insertChange,
         projectId,
         key,
         principal.actor.actorId,
         at,
-        request.operationName,
+        operation,
         before,
         after,
         oldSnapshot,
@@ -190,6 +212,30 @@ export function applyChange(
           id: projectId,
           revision: String(row.version + 1),
           schemaId: "urn:factory:projects:ProjectLifecycleCommand:1",
+          labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+          provenanceRef: request.commandId,
+        },
+      };
+    }
+    if (request.operationName === "run_place") {
+      const { place } = request.payload;
+      const choices = (await tx.query(placeChoice))[0]?.choices ?? 0;
+      if (!("access" in checked.subject)) stale();
+      const { access } = checked.subject;
+      if (access.place !== place || checked.subject.choices !== choices) stale();
+      await recordUse(choices, choices + 1, null, null, placeOperation[place]);
+      const { readable, commands } = access.place === "machine" ? access : { readable: [], commands: {} };
+      const stored = [JSON.stringify(readable), JSON.stringify(commands)] as const;
+      await tx.query(insertPlace, projectId, choices + 1, place, ...stored);
+      await tx.query(holdPlaces, projectId, choices);
+      return {
+        variant: "applied",
+        resultingRef: {
+          projectId,
+          kind: "project_place",
+          id: projectId,
+          revision: String(choices + 1),
+          schemaId: "urn:factory:projects:ProjectPlaceCommand:1",
           labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
           provenanceRef: request.commandId,
         },

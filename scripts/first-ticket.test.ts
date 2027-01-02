@@ -431,6 +431,7 @@ function checkPlan() {
       dockerSocket: "/factory-test/docker.sock",
       image: "sandbox:local",
       scanner: "/factory-test/scanner",
+      platform: "linux",
     },
     {},
     { stackRuns: false, token: "", boardToken: "", board: { program: "/factory-test/board" } },

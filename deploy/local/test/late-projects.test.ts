@@ -69,6 +69,19 @@ describe("projects that are asked for later", () => {
     await next.stop();
   });
 
+  // Why: the owner moves a project between the sandbox and the Mac while its tickets go on.
+  it("a move of a project's place reaches the operator and restarts no program", async () => {
+    const { launch, readiness, lines, control } = await factory();
+    const up = await launch();
+    const before = lines("started");
+    await control(PROJECT, "place", up.text);
+    expect(lines("moved"), up.text()).toStrictEqual([`${PROJECT} machine`]);
+    expect(lines("started")).toStrictEqual(before);
+    running(before);
+    expect(readiness().ready).toStrictEqual([PROJECT]);
+    await up.stop();
+  });
+
   // Why: the projects share the API, the proxy and the launcher. A stop may cost only the project that it names.
   it("another project's programs stay up while the first one is stopped and started", async () => {
     const { launch, readiness, lines, ask, control, put, putJson, snapshot } = await factory();

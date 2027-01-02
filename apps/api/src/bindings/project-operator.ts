@@ -2,7 +2,7 @@ import { open } from "node:fs/promises";
 import { basename } from "node:path";
 import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
-import { formats, validateProjectId, validateSettingsKey } from "@acharapakha/factory-contracts";
+import { type ClientPrincipal, formats, validateProjectId, validateSettingsKey } from "@acharapakha/factory-contracts";
 import { whyOwnWorkTypeCannotRun } from "@acharapakha/factory-features/intake/api";
 import {
   abandonSetup,
@@ -49,6 +49,10 @@ export async function ownerLogin(env: Env) {
     throw new SetupProblem("Only the owner's own login can run this command, not a delegated one.");
   return login.value;
 }
+
+/** Whether the login that asked for a change earlier still counts. */
+export const loginStands = (principal: ClientPrincipal, env: Env) =>
+  deviceLogins(env.FACTORY_LOGIN_ROOT ?? "", fileSecretStore).stands(principal);
 
 export async function openProjectDatabase(env: Env, closing: AsyncDisposableStack) {
   const secrets = fileSecretStore({ root: setting(env, "FACTORY_SECRETS_ROOT") });
@@ -155,6 +159,8 @@ export function projectFileReader(env: Env) {
         return {
           project: parsed.value.project,
           approvalCode: parsed.value.launch.approvalCode,
+          environment: parsed.value.launch.environment,
+          npmRegistry: !!parsed.value.launch.npmRegistry,
           name: JSON.stringify(basename(file)),
         };
     } catch {

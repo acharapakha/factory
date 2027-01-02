@@ -84,6 +84,7 @@ export function liveAnswers(options: {
     pendingSplit: (question) => call("pendingSplit", question, answers.pendingSplit),
     roundScope: (question) => call("roundScope", question, answers.roundScope),
     ticket: (question) => call("ticket", question, answers.ticket),
+    place: (question) => call("place", question, answers.place),
     used: (question) => call("used", question, answers.accepted),
   };
 }

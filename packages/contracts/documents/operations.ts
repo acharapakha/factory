@@ -1273,6 +1273,14 @@ export const operations = [
     },
   },
   {
+    operationId: "SwitchProjectPlace",
+    method: "POST",
+    path: "/v1/projects/{projectId}/place",
+    scope: "project",
+    status: 202,
+    input: { kind: "json", schemaId: "urn:factory:projects:SwitchProjectPlaceInput:1" },
+  },
+  {
     operationId: "TakeOverWork",
     method: "POST",
     path: "/v1/projects/{projectId}/items/{id}/take-over",

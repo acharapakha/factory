@@ -199,6 +199,26 @@ export interface InstanceProjects {
      * The owner's environment as JSON text, null when unset. Absent when unavailable.
      */
     environment?: string;
+    /**
+     * Where the agents of new tickets work: in the sandbox, or directly on this computer. The owner's last confirmed choice holds over the project file; `file` is present only when the file says otherwise. Only the owner's own login gets it.
+     */
+    place?: {
+      current: "sandbox" | "machine" | (string & {});
+      source: "file" | "owner" | (string & {});
+      file?: "sandbox" | "machine" | (string & {});
+      /**
+       * With the owner's choice of this computer, the folders that commands may read besides the fixed list.
+       */
+      readable?: string[];
+      /**
+       * With the owner's choice of this computer, the project's commands there.
+       */
+      commands?: {
+        install?: string;
+        build?: string;
+        test?: string;
+      };
+    };
     environmentBuild?: EnvironmentBuildStatus;
     /**
      * A file on the target branch that the owner can select explicitly.

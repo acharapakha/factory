@@ -87,6 +87,7 @@ enum:
   - RemoveHandoff
   - SubmitIntake
   - SubmitSteer
+  - SwitchProjectPlace
   - TakeOverWork
   - UpdateProjectSettings
   - UploadEnrollmentSecret

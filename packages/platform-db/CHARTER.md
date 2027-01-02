@@ -45,6 +45,7 @@ The answer keeps the commit its reviewer saw.
   It supplies synthetic rows to the real repositories without opening a database connection.
 - `./live-run` is only for tests of the units above this one. It exports `openProject(t)` and `startRun(project, name, options?)`. They add a project and a run with an assembly, a bound token and an open turn to the database of the live proofs. `openAsClient()` of the project opens it as a client, which commands need. It stands in `tests/`, because it needs `testkit`, which this package uses only in tests.
 - `./started-service-store` supplies synthetic projects and repository handles for started-service tests through `openMemoryProject()` and `memoryRepositories(owner, project, others)`.
+  `setUpMemoryProject(project, ownerId, snapshot)` adds what setup stores, and the `directory` beside the handles commits confirmed changes of the place.
   It uses the repository decoders internally.
   `ItemStartStore` supplies an in-memory project transaction for the worker item-start suite.
 - `./provision` is only for the operator's project commands. No service may import it. The boundary check doesn't enforce that yet, but no service holds the login the directory needs.
@@ -250,9 +251,13 @@ The machine definitions live in `machines/` and their generated tables live in `
   One whose last try failed or was cancelled is never completed by the factory, so for it the verified tracker state is enough.
   A refusal creates no command receipt or intake.
 - `readAdmission(context)` reads `mode`, `maxOpen`, `revision`, `draining` and every open item (`activeItemIds`, oldest first, including deliveries and merged items that wait without a place) on one snapshot. The defaults are manual, one, revision zero and open. Inactive projects always report draining. Starts waiting for the relay, paused items, items stopping and delivered items under observation still count. An empty list alone cannot certify shutdown.
-  For a setup with `run: machine` it reads `maxOpen` as one, and another ticket opens only when `activeItemIds` is empty, so also not during delivery or verification.
+  While new tickets work on the owner's computer, by the owner's last choice or else by a setup with `run: machine`, it reads `maxOpen` as one, and another ticket opens only when `activeItemIds` is empty, so also not during delivery or verification.
   That is a default for calm, not a safety rule: two at once could find a fixed port in use, and as far as the code shows damage nothing.
   A repair is the exception.
+- `readRunPlace(context)` gives the `place` of new tickets, the `file`'s place, the count of `choices` and the owner's last one in `chosen`.
+  `readTicketPlace(context, itemId)` gives the choice that one ticket began under, and the last one for a ticket that isn't held.
+  It gives undefined for a ticket from before the first choice, so that the file decides.
+  A `run_place` change through `commitChange` stores the choice and holds every open ticket at the one before in the same transaction.
 - `changeAdmission(context, request, resultingRef)` takes the same lock as a start. A verified owner can change `{ mode, maxOpen }` with `SetAdmission` or `{ draining }` with `DrainAdmission`. Each leaves the other fields alone. A change to `maxOpen` takes the label lock after the start lock to order it with grants. A change advances the revision. The resulting reference carries that revision in the stored command receipt. Lowering the limit leaves existing work alone.
 - `readRepairSource` checks the accepted revision, original admission and project policy.
   Manual admission and an inactive project temporarily block a repair.
@@ -359,6 +364,7 @@ The statement allowlist also includes `approvals`, `effects`, `ship` and `step-u
 - `effectTransaction(context, operationId, decode, work)` loads the broker draft through its decoder. The draft identifies the verified owner only for an owner channel. The broker supplies the domain plan, attempt evidence, approval transitions and invocation rows through `operation`, `claim(proposal)` and `lockApproval(id)`. `otherWrite()` tells whether another operation has a reserved write, one caller at a time. Its store adds source resolution and access checks, which read through `read` on the same transaction. A public reader called inside is refused and rolls the transaction back. Send only after commit. A later transaction saves the result. Uncertainty leaves the invocation reserved. `readEffect(context, operationId)` reads the proposal, operation state, binding digest, ordered step facts and private broker body together. The gate can pass `{ operationKey }` in place of the ID.
 - `readTogether(context, (read) => ...)` runs reads on one read-only snapshot, so all of them see the same commit. `read` has the item, stage outputs, settings layer and snapshot, ledger, change summary, approval, effect and ship records. Example: `readTogether(ctx, async (read) => [await read.approval(id), await read.effect({ operationKey })])`.
 - `keepShipRecord(context, kind, id, build)` stores a plan, a join, an assessment or an accepted revision once and returns what is stored. All reads of `build` see one commit. The first of two writers wins and both get its record. The caller compares when a difference matters. With a new commit of an item it holds the item, and an item that changed since `build` read it gives `conflict`.
+- `stepUpStore(instanceContext).waiting(approvalId, digest, session)` finds the unanswered challenge of a login for exactly that content, with the time now. It can be expired.
 - Spread all of `stepUpStore(instanceContext)` into the local connector options for the authenticated human. The store serializes every project for that actor. Both clock callbacks read the same database sample during the connector callback. A callback that leaves the state unchanged writes nothing, so a health check never moves the stored clock. A reading below the stored high-water mark rejects the transaction until database time catches up. Connector failures commit the attempt budget. Exceptions roll back.
 
 #### Errors

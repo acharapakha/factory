@@ -18,6 +18,8 @@ import type { ProjectTeamMatch } from "../types/projects/ProjectTeamMatch.ts";
 import type { ProjectTeamName } from "../types/projects/ProjectTeamName.ts";
 import type { RequestProjectInput } from "../types/projects/RequestProjectInput.ts";
 import type { RequestProjectResult } from "../types/projects/RequestProjectResult.ts";
+import type { SwitchProjectPlaceInput } from "../types/projects/SwitchProjectPlaceInput.ts";
+import type { SwitchProjectPlaceResult } from "../types/projects/SwitchProjectPlaceResult.ts";
 
 /** A standalone Ajv validator: a type guard that leaves its errors on the function. */
 interface Validator<T> {
@@ -44,3 +46,5 @@ export declare const validateProjectTeamMatch: Validator<ProjectTeamMatch>;
 export declare const validateProjectTeamName: Validator<ProjectTeamName>;
 export declare const validateRequestProjectInput: Validator<RequestProjectInput>;
 export declare const validateRequestProjectResult: Validator<RequestProjectResult>;
+export declare const validateSwitchProjectPlaceInput: Validator<SwitchProjectPlaceInput>;
+export declare const validateSwitchProjectPlaceResult: Validator<SwitchProjectPlaceResult>;

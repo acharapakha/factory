@@ -10,11 +10,14 @@ import {
   validateIntakeRecord,
   validateProjectId,
 } from "@acharapakha/factory-contracts";
-import type { JsonValue } from "@acharapakha/factory-contracts/digest";
+import { digest, type JsonValue } from "@acharapakha/factory-contracts/digest";
 import { err, ok } from "@acharapakha/factory-contracts/kernel";
 import { instanceProject, lifecycle } from "../directory.ts";
+import { ProvisionError } from "../errors.ts";
 import type { IntakeTicket, ReservedTurn, StoredRunState } from "../index.ts";
-import { openRepositoriesFor } from "../repositories/activity.ts";
+import { openRepositoriesFor, repository } from "../repositories/activity.ts";
+import { applyChange } from "../repositories/project-change.ts";
+import type { openDirectory } from "../repositories/projects.ts";
 import * as approvalSql from "../statements/approvals.ts";
 import * as assembliesSql from "../statements/assemblies.ts";
 import * as capacitySql from "../statements/capacity.ts";
@@ -31,14 +34,16 @@ import * as itemsSql from "../statements/items.ts";
 import * as lostSql from "../statements/lost-items.ts";
 import { itemIntervals, itemTurnTimings } from "../statements/observations.ts";
 import * as projectSql from "../statements/project-active.ts";
-import { readSetup } from "../statements/projects.ts";
+import { insertChange, insertPlace, placeChoice, readSetup, storedSetup, ticketPlace } from "../statements/projects.ts";
 import * as relaySql from "../statements/relay.ts";
+import { holdPlaces } from "../statements/releases.ts";
 import * as remarksSql from "../statements/remarks.ts";
 import { itemEvidence } from "../statements/run-evidence.ts";
 import * as runSql from "../statements/runs.ts";
+import { latestLayer, lockSettings, machinePointer } from "../statements/settings.ts";
 import { bySubject, lastReturns, returns } from "../statements/ship.ts";
 import * as spendSql from "../statements/spend.ts";
-import { clock } from "../statements/step-up.ts";
+import * as stepUpSql from "../statements/step-up.ts";
 import * as talkSql from "../statements/talk.ts";
 import * as chatSql from "../statements/ticket-chat.ts";
 import type { Statement } from "../statements.ts";
@@ -97,6 +102,49 @@ export function openMemoryProject(id: string = crypto.randomUUID()) {
     receipts: new Map<string, CommandReceipt>(),
     outbox: [] as OutboxRow[],
     policy: undefined as PolicyRow | undefined,
+    setup: undefined as Row | undefined,
+    places: [] as Row[],
+    /** The choice that an open ticket began under. */
+    holds: new Map<string, number>(),
+    challenges: new Set<unknown>(),
+    /** Of the owner, in the installation: the time of the last save and the state. */
+    stepUp: { mark: 0, snapshot: null } as Row,
+  };
+}
+
+/** What setup would have stored for the project of this owner, with a valid snapshot of settings. */
+export function setUpMemoryProject(project: Project, ownerId: string, snapshot: Row, run?: "machine") {
+  const { projectId } = project;
+  const empty = digest({});
+  const ref = (layer: string, id: string) => ({
+    projectId,
+    kind: `settings_${layer}`,
+    id,
+    revision: "1",
+    digest: empty,
+    schemaId: "urn:factory:settings:SettingsPatch:1",
+    labels: { untrusted: false, sensitive: false, uSources: [], sSources: [] },
+    provenanceRef: "setup",
+  });
+  const repo = { repoId: "main", codeHostInstanceId: "host", externalRepoId: "remote", baseRef: "main" };
+  project.setup = {
+    setup: {
+      provider: "claude",
+      profileId: "main",
+      workType: "ticket",
+      allowedTeamIds: ["team"],
+      configuration: { configId: "config", repos: [repo], connectors: [], profileImports: [] },
+      ...(run && { run }),
+    },
+    digest: empty.slice(7),
+    failed_step: null,
+    snapshot: {
+      ...snapshot,
+      snapshotRef: { ...ref("snapshot", "snapshot"), schemaId: "urn:factory:settings:SettingsSnapshot:1" },
+      layerRevisionRefs: [ref("user", ownerId), ref("project", projectId)],
+      effectiveScope: { projectId, machineId: "machine" },
+    },
+    owner_layer: { layer: "user", subjectId: ownerId, values: {}, revision: 1, hash: empty },
   };
 }
 
@@ -132,7 +180,7 @@ function transaction(project: Project): ProjectTx {
       // This store lists no handoffs.
       case recordQuestion:
         return [];
-      case clock:
+      case stepUpSql.clock:
         return [{ ms: String(Date.now()) }];
       case effectsSql.serialize:
       case approvalSql.newestOfItem:
@@ -360,6 +408,39 @@ function transaction(project: Project): ProjectTx {
       case remarksSql.remarks:
       case itemsSql.factTimes:
       case assembliesSql.reviewPlan:
+      case readSetup:
+      case storedSetup:
+        return project.setup ? [project.setup] : [];
+      case latestLayer:
+        return [{ revision: "1", layer_values: {}, hash: digest({}).slice(7) }];
+      case placeChoice:
+        return project.places.slice(-1);
+      case ticketPlace: {
+        const held = project.holds.get(String(first));
+        return held === undefined
+          ? project.places.slice(-1)
+          : project.places.filter(({ choice }) => choice === String(held));
+      }
+      case stepUpSql.lockOwner:
+        return [{ owner: project.stepUp }];
+      case stepUpSql.saveOwner:
+        project.stepUp = { mark: Number(second), snapshot: JSON.parse(String(third)) };
+        return [{ saved: true }];
+      case insertPlace:
+        project.places.push({
+          choice: String(second),
+          place: third,
+          readable: JSON.parse(String(values[3])),
+          commands: JSON.parse(String(values[4])),
+        });
+        return [];
+      case holdPlaces:
+        for (const item of intakes.keys()) if (!project.holds.has(item)) project.holds.set(item, Number(second));
+        return [];
+      case insertChange:
+        if (project.challenges.has(values[9])) return [];
+        project.challenges.add(values[9]);
+        return [{}];
       case assembliesSql.lastAssignmentReview:
       case assembliesSql.lastReviews:
       case coreSql.head:
@@ -369,10 +450,11 @@ function transaction(project: Project): ProjectTx {
       case capacitySql.holdingSlot:
       case deliverySql.recordChannel:
       case intakesSql.lockStarts:
-      case readSetup:
       case intakesSql.supersedeTrackerUpdates:
       case intakesSql.lastTryStates:
       case lastReturns:
+      case lockSettings:
+      case machinePointer:
       case intakesSql.repairWaits:
       case itemsSql.pendingShipment:
       case itemsSql.anyShipment:
@@ -435,5 +517,24 @@ export function memoryRepositories(ownerActorId: string, project: Project, other
       return work(transaction(bound.target));
     },
   });
-  return { database, grant, grantInstance: () => grant(1, installation) };
+  /** Like the operator's directory, which takes only an owner's verified login and then checks the proof. */
+  const directory: Pick<ReturnType<typeof openDirectory>, "commitChange"> = {
+    async commitChange(context, request, proof, check, guard) {
+      const { owner, client } = repository(context);
+      const bound = contexts.get(context);
+      if (!owner || !client?.verifiedOwnerChannel || !bound) throw new ProvisionError("not_owner");
+      const { receipts } = bound.target;
+      const before = new Map(receipts);
+      try {
+        const tx = transaction(bound.target);
+        return await applyChange(tx, context, client, { tag: "active", version: 1 }, request, proof, check, guard);
+      } catch (error) {
+        // A refused change rolls back its receipt. It wrote nothing else yet.
+        receipts.clear();
+        for (const entry of before) receipts.set(...entry);
+        throw error;
+      }
+    },
+  };
+  return { database, directory, grant, grantInstance: () => grant(1, installation) };
 }

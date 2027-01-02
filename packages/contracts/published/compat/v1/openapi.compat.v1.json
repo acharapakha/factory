@@ -9946,6 +9946,36 @@
                       }
                     }
                   }
+                },
+                "place": {
+                  "description": "Where the agents of new tickets work: in the sandbox, or directly on this computer. The owner's last confirmed choice holds over the project file; `file` is present only when the file says otherwise. Only the owner's own login gets it.",
+                  "type": "object",
+                  "x-factory-open": true,
+                  "required": ["current", "source"],
+                  "properties": {
+                    "current": {
+                      "type": "string",
+                      "x-factory-open": true,
+                      "x-extensible-enum": ["sandbox", "machine"]
+                    },
+                    "source": { "type": "string", "x-factory-open": true, "x-extensible-enum": ["file", "owner"] },
+                    "file": { "type": "string", "x-factory-open": true, "x-extensible-enum": ["sandbox", "machine"] },
+                    "readable": {
+                      "description": "With the owner's choice of this computer, the folders that commands may read besides the fixed list.",
+                      "type": "array",
+                      "items": { "type": "string" }
+                    },
+                    "commands": {
+                      "description": "With the owner's choice of this computer, the project's commands there.",
+                      "type": "object",
+                      "x-factory-open": true,
+                      "properties": {
+                        "install": { "type": "string" },
+                        "build": { "type": "string" },
+                        "test": { "type": "string" }
+                      }
+                    }
+                  }
                 }
               }
             }
