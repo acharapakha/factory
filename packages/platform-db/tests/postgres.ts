@@ -6490,6 +6490,10 @@ describe("platform-db", () => {
       totalSlots: 1,
       updatedAt: now,
     });
+    await owner.query("update public.run_fences set run_state=$1 where run_id=$2", [
+      JSON.stringify({ runId: fence.runId, tag: "requested" }),
+      fence.runId,
+    ]);
     expect(
       (
         await admitCapacitySlot(
@@ -6511,6 +6515,10 @@ describe("platform-db", () => {
       { projectId: p1, runId: fence.runId, fence, requestId: "reviews-slot", reason: "ended" },
       now,
     );
+    await owner.query("update public.run_fences set run_state=$1 where run_id=$2", [
+      JSON.stringify({ runId: fence.runId, tag: "completed" }),
+      fence.runId,
+    ]);
     expect(
       await readTogether(ctx, (read) => read.lastReview(request.itemId, request.assignmentId, "later")),
     ).toStrictEqual({

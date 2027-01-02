@@ -375,7 +375,7 @@ describe("completed round conversations", () => {
     async function reviewRound(
       sequence: number,
       assignmentId: string,
-      options: { provider?: string; account?: string; legacyPin?: boolean } = {},
+      options: { runId?: string; provider?: string; account?: string; legacyPin?: boolean; limit?: boolean } = {},
     ) {
       const logicalTurn = { ...turn(sequence), assignmentId };
       if (!validateLogicalTurn(logicalTurn)) expect.unreachable();
@@ -384,7 +384,11 @@ describe("completed round conversations", () => {
         ticketDigest: hash("ticket"),
         messages: [],
       };
-      const target = { ...anotherRun(`run-${sequence}`), logicalTurn, turnContentDigest: digest(brief) };
+      const target = {
+        ...anotherRun(options.runId ?? `run-${sequence}`),
+        logicalTurn,
+        turnContentDigest: digest(brief),
+      };
       const f = writer(root, target, revision, options.provider);
       root = f.root;
       delete f.launch.writer;
@@ -424,6 +428,10 @@ describe("completed round conversations", () => {
       };
       f.state.turn = async function* () {
         yield { type: "session.started", nativeSessionId: `native-${sequence}`, cliVersion: f.pins.cliVersion };
+        if (options.limit) {
+          yield { type: "turn.limit", kind: "quota", resetsAt: null, detail: "rate_limit" };
+          return;
+        }
         yield {
           type: "assistant.text",
           text: JSON.stringify({
@@ -451,6 +459,10 @@ describe("completed round conversations", () => {
       const host = await f.open();
       await host.ready();
       const result = await host.run(target);
+      if (options.limit) {
+        expect(result.variant).toBe("limit_hit");
+        return { f, report: status.report(target)?.line };
+      }
       if (result.variant !== "completed") expect.unreachable();
       committed.set(sequence, `checkpoint-${digest({ ...logicalTurn, seal: result.journalDigest }).slice(7)}`);
       return { f, report: status.report(target)?.line };
@@ -481,6 +493,39 @@ describe("completed round conversations", () => {
     });
     expect(legacyContinued.report).toBe("The same agent continued its conversation from the previous round");
     expect(decisionsByRun.get("run-4")).toBe("round_resumed");
+
+    await reviewRound(5, "review-correctness", {
+      runId: "run-5a",
+      provider: "codex",
+      account: "codex-work-login",
+      limit: true,
+    });
+    const failoverOtherProvider = await reviewRound(5, "review-correctness", {
+      runId: "run-5b",
+      provider: "claude",
+      account: "host-login",
+    });
+    expect(failoverOtherProvider.report).toBe("A new agent took over because another provider was chosen");
+    expect(failoverOtherProvider.f.inputs[0]?.objective.text).toContain(
+      "A new agent took over because another provider was chosen",
+    );
+    expect(decisionsByRun.get("run-5b")).toBe("program_changed");
+
+    await reviewRound(6, "review-correctness", {
+      runId: "run-6a",
+      provider: "claude",
+      account: "host-login",
+      limit: true,
+    });
+    const sameProviderAfterLimit = await reviewRound(6, "review-correctness", {
+      runId: "run-6b",
+      provider: "claude",
+      account: "host-login",
+    });
+    expect(sameProviderAfterLimit.report).toBe(
+      "A new agent took over because the previous agent reached its account limit",
+    );
+    expect(decisionsByRun.get("run-6b")).toBe("quota");
   });
 });
 

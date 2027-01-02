@@ -156,4 +156,60 @@ describe("spend an item", () => {
     });
     expect((await cli(env, ["spend", itemId, "--month", "2026-01"])).status).toBe(2);
   });
+
+  it("matches provider takeovers across unfocused and correctness reviews while keeping design and same-provider changes distinct", async () => {
+    const versions = { bootstrap: 1, families: [{ family: "public", majors: [1], current: 1, deprecated: [] }] };
+    const { projectId, itemId } = report;
+    const project = `/v1/projects/${projectId}`;
+    const reviewRun = (runId: string, purpose: string, program: string, conversation: string, state = "completed") => ({
+      ...writer,
+      runId,
+      part: "reviewed",
+      purpose,
+      program,
+      state,
+      result: state === "completed" ? "objected" : "cancelled",
+      conversation,
+    });
+    const history = {
+      ...report,
+      runs: [
+        reviewRun("r1", "first review", "claude", "started"),
+        reviewRun("r2-correctness", "check correctness", "codex", "program_changed"),
+        reviewRun("r2-design", "check design", "agy", "started"),
+        reviewRun("r3-single", "second review", "agy", "program_changed"),
+        reviewRun("r4-limited", "third review", "agy", "round_resumed", "cancelled"),
+        reviewRun("r4-failover", "review 4", "claude", "program_changed"),
+        reviewRun("r5-same-provider", "review 5", "claude", "program_changed"),
+      ],
+    };
+    const pages: Record<string, unknown> = {
+      "/versions": versions,
+      "/v1/capabilities": { versions, authorizedChoices: [projectId], operations: [] },
+      [`${project}/capabilities`]: { projectId, name: "one", versions, operations: ["GetProjectSpend"], channels: [] },
+      [`${project}/work/${itemId}/run-history`]: history,
+    };
+    const baseUrl = api((request, response) => {
+      const body = pages[request.url];
+      if (!body) expect.unreachable(request.url);
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    });
+    const { status, stderr, stdout } = await cli({ FACTORY_API_URL: baseUrl, FACTORY_TOKEN: "synthetic-owner" }, [
+      "spend",
+      itemId,
+    ]);
+    expect(status, stderr).toBe(0);
+    expect(stdout).toMatch(
+      /^1 .*reviewed .*check correctness .*codex .*new agent took over because another provider was chosen$/m,
+    );
+    expect(stdout).toMatch(
+      /^1 .*reviewed .*second review .*agy .*new agent took over because another provider was chosen$/m,
+    );
+    expect(stdout).toMatch(
+      /^1 .*reviewed .*review 4 .*claude .*new agent took over because another provider was chosen$/m,
+    );
+    expect(stdout).toMatch(
+      /^1 .*reviewed .*review 5 .*claude .*new agent took over because the program or its settings changed$/m,
+    );
+  });
 });

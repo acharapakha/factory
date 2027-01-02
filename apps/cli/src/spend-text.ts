@@ -69,10 +69,12 @@ function conversationText(run: Run, prior?: Run): string {
 }
 
 function sameAssignment(earlier: Run, current: Run): boolean {
-  if (earlier.tryNumber !== current.tryNumber || earlier.part !== current.part || earlier.state !== "completed")
-    return false;
-  const focused = (purpose: string) => purpose === "check correctness" || purpose === "check design";
-  return focused(current.purpose) || focused(earlier.purpose) ? earlier.purpose === current.purpose : true;
+  if (earlier.tryNumber !== current.tryNumber || earlier.part !== current.part) return false;
+  if (earlier.state !== "completed" && earlier.conversation === null) return false;
+  // Only the second review assignment carries design focus; the primary assignment covers unfocused and correctness reviews.
+  if (current.part === "reviewed") return (earlier.purpose === "check design") === (current.purpose === "check design");
+  if (current.part === "planned") return earlier.purpose === current.purpose;
+  return true;
 }
 
 export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Client["getTicketChat"]>>): string {
