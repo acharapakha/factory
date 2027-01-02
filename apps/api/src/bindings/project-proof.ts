@@ -55,7 +55,11 @@ export async function proveProjectChange(
   change: ProjectChange,
   repositories: Repositories,
   env: Env,
-  { approvalCode, yes }: { approvalCode: boolean; yes: string | undefined },
+  {
+    approvalCode,
+    yes,
+    challengeId,
+  }: { approvalCode: boolean; yes: string | undefined; challengeId?: string | undefined },
   terminal = createProcessTerminal(),
 ) {
   const seed = async () => (await loadStepUpCredentials(setting(env, "FACTORY_SECRETS_ROOT"))).seed;
@@ -70,6 +74,7 @@ export async function proveProjectChange(
     }
     const result = await confirmProjectChange(change, {
       approvalCode,
+      challengeId,
       ...host,
       review(preview, digest) {
         if (terminal.isTTY && yes === undefined) return;

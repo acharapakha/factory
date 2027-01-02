@@ -47,6 +47,7 @@ import {
   offerProjectChange,
   type PlaceWish,
   parseProjectFileWithLaunch,
+  projectChangeOffered,
   QuestionRefusal,
   questionOffer,
   reviewPlace,
@@ -3889,9 +3890,13 @@ helpers: true
     const { file: read, computer } = placeSources(env, "darwin");
     const asked = await reviewPlace(db, caller.value, back, read, computer);
     if (!("change" in asked && (await offerProjectChange(asked.change, confirmationHost(db))).ok)) expect.unreachable();
+    const challengeId = (await projectChangeOffered(asked.change, confirmationHost(db))) ?? expect.unreachable();
     await deviceLogins(logins, fileSecretStore).revoke("phone");
     await expect(
-      runChange({ operation: "run_place", ...back }, env, asked.digest, "darwin", caller.value),
+      runChange({ operation: "run_place", ...back }, env, asked.digest, "darwin", {
+        caller: caller.value,
+        challengeId,
+      }),
     ).rejects.toMatchObject({ code: "identity_closed" });
 
     expect(await move(["sandbox"], { place: "sandbox" }, "back")).toMatchObject({ disposition: "applied" });

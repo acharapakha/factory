@@ -123,24 +123,24 @@ settings: {}
       const file = join(folder, controls()[0] ?? "");
       const control = readControl(file);
       if (control?.variant !== "place") expect.unreachable();
-      const { principal, choice, commandId, digest } = control;
+      const { principal, choice, commandId, digest, challengeId } = control;
       const { file: read, computer } = placeSources(
         { FACTORY_PROJECT_FILE: join(root, "projects/docs.yaml") },
         platform,
       );
-      await switchPlace(
+      const moving = switchPlace(
         database,
         directory,
         principal,
         { projectId, commandId, ...choice },
         async (change) => {
-          const confirmed = { approvalCode: false, yes: digest };
+          const confirmed = { approvalCode: false, yes: digest, challengeId };
           return { proof: await proveProjectChange(change, database, {}, confirmed, silent), approvalCode: false };
         },
         read,
         computer,
       );
-      rmSync(file);
+      await moving.finally(() => rmSync(file));
     },
   };
 }
@@ -175,9 +175,6 @@ describe("project place", () => {
     expect(controls()).toStrictEqual([]);
 
     const moved = owner.switchProjectPlace(confirmed);
-    while (!controls().length) await new Promise((resolve) => setImmediate(resolve));
-    // Showing the words again would renew the confirmation that waits for the launcher.
-    await expect(owner.switchProjectPlace(wish)).rejects.toThrow(problem("POLICY_STORE_UNAVAILABLE"));
     await carryOut();
     expect(await moved).toStrictEqual({ requestId: wish.requestId, state: "switched" });
     const entry = (await owner.listInstanceProjects()).projects[0];
@@ -210,6 +207,24 @@ describe("project place", () => {
       setSystemTime();
     }
     expect(controls()).toStrictEqual([]);
+  });
+
+  // Why: a confirmation can wait for the launcher until it is too old. Only a new answer may renew it.
+  it("showing the words again does not renew a confirmation that waits for the launcher", async () => {
+    const { as, carryOut, controls, place } = setup();
+    const owner = as("owner");
+    const wish: SwitchProjectPlaceInput = { requestId: randomUUID(), place: "machine" };
+    const { digest } = await owner.switchProjectPlace(wish);
+    const confirmed = { ...wish, expectedDigest: digest ?? expect.unreachable() };
+    const waiting = owner.switchProjectPlace(confirmed).catch((error: unknown) => error);
+    while (!controls().length) await new Promise((resolve) => setImmediate(resolve));
+    expect((await owner.switchProjectPlace(wish)).state).toBe("review");
+    await expect(carryOut()).rejects.toThrow(/confirmation is closed/);
+    expect(await waiting).toBeInstanceOf(ApiError);
+    expect((await place())?.choices).toBe(0);
+    const moved = owner.switchProjectPlace(confirmed);
+    await carryOut();
+    expect((await moved).state).toBe("switched");
   });
 
   it("no other login sees the words or leaves a command for the launcher", async () => {
@@ -260,6 +275,7 @@ describe("project place", () => {
         principal,
         choice: { place: "machine" },
         digest,
+        challengeId: randomUUID(),
       } as PlaceControl;
       const file = await storeControl(folder, control);
       if (!file || !existsSync(file)) expect.unreachable();

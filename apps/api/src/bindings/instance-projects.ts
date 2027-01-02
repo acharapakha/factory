@@ -58,6 +58,7 @@ import {
   type ProjectRequestState,
   type ProjectSettingsChange,
   privateFolder,
+  readControl,
   readPrivateText,
   readRequest,
   readState,
@@ -406,23 +407,32 @@ export function instanceProjects({
     if (!(await clean?.(text))) throw new OperationProblem("quarantined");
     const host = confirmationHost(owned);
     if (!expectedDigest) {
-      // A new challenge for the same words would renew a confirmation that waits for the launcher.
-      if (existsSync(controlFile(folder, projectId))) throw unavailable();
       const offered = await offerProjectChange(shown.change, host).catch(() => undefined);
       if (!offered?.ok) throw unavailable();
       return { requestId, state: "review", text, digest } satisfies SwitchProjectPlaceResult;
     }
     if (expectedDigest !== digest) throw new OperationProblem("stale_revision");
-    const offered = await projectChangeOffered(shown.change, host).catch(() => {
+    const answered = await projectChangeOffered(shown.change, host).catch(() => {
       throw unavailable();
     });
     // The operator uses up the challenge before it writes, so an earlier send of this request may still be on its way.
-    if (!offered && !existsSync(controlFile(folder, projectId))) {
+    const sent = answered ? undefined : readControl(controlFile(folder, projectId));
+    const challengeId = answered ?? (sent?.variant === "place" ? sent.challengeId : undefined);
+    if (!challengeId) {
       if ("receipt" in (await review())) return switched;
       throw new OperationProblem("stale_revision");
     }
     const { instanceId } = caller.actor;
-    const command = { projectId, bootId, instanceId, commandId: requestId, principal: caller, choice, digest };
+    const command = {
+      projectId,
+      bootId,
+      instanceId,
+      commandId: requestId,
+      principal: caller,
+      choice,
+      digest,
+      challengeId,
+    };
     const receipt = async () => {
       // Once it is carried out the words no longer hold, so only the receipt says what came of it.
       const now = await review().catch(() => undefined);

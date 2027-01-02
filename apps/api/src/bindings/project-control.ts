@@ -13,7 +13,7 @@ type Owner = Awaited<ReturnType<typeof ownerLogin>>;
  * builds the words again and takes only the same digest.
  */
 async function movePlace(
-  { projectId, bootId, commandId, principal, choice, digest }: PlaceControl,
+  { projectId, bootId, commandId, principal, choice, digest, challengeId }: PlaceControl,
   owner: Owner,
   env: Env,
 ) {
@@ -26,13 +26,10 @@ async function movePlace(
     !isDeepStrictEqual(actor, owner.actor)
   )
     throw new SetupProblem("Invalid project command.");
-  return runChange(
-    { operation: "run_place", projectId, commandId, ...choice },
-    env,
-    digest,
-    process.platform,
-    principal,
-  );
+  return runChange({ operation: "run_place", projectId, commandId, ...choice }, env, digest, process.platform, {
+    caller: principal,
+    challengeId,
+  });
 }
 
 /** Only the launcher's operator has the directory login. The requesting device supplies the receipt channel. */

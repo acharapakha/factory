@@ -585,12 +585,23 @@ export type PlaceControl = ControlBase & {
   principal: ClientPrincipal;
   choice: Pick<SwitchProjectPlaceInput, "place" | "readable" | "commands">;
   digest: Digest;
+  challengeId: string;
 };
 export type Control = LifecycleControl | PlaceControl;
 
 function isPlaceControl(value: unknown): value is PlaceControl {
   return (
-    fields(value, ["projectId", "bootId", "instanceId", "commandId", "variant", "principal", "choice", "digest"]) &&
+    fields(value, [
+      "projectId",
+      "bootId",
+      "instanceId",
+      "commandId",
+      "variant",
+      "principal",
+      "choice",
+      "digest",
+      "challengeId",
+    ]) &&
     value.variant === "place" &&
     uuid(value.projectId) &&
     uuid(value.bootId) &&
@@ -599,7 +610,8 @@ function isPlaceControl(value: unknown): value is PlaceControl {
     value.instanceId === value.principal.actor.instanceId &&
     fields(value.choice, ["place"], ["readable", "commands"]) &&
     validateSwitchProjectPlaceInput({ ...value.choice, requestId: value.commandId }) &&
-    validateDigest(value.digest)
+    validateDigest(value.digest) &&
+    uuid(value.challengeId)
   );
 }
 

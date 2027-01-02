@@ -49,7 +49,7 @@ export const placeSources = (env: Env, platform: NodeJS.Platform = process.platf
   } satisfies Computer,
 });
 
-/** `caller` is the owner's own login on another device, which asked through the API and confirmed there. */
+/** `asked` is the owner's own login on another device, which confirmed through the API, and the challenge it answered. */
 export async function runChange(
   input: { projectId: string; commandId: CommandId } & (
     | { operation: "add_protected_path"; path: string }
@@ -60,11 +60,11 @@ export async function runChange(
   env: Env,
   yes: string | undefined,
   platform: NodeJS.Platform = process.platform,
-  caller?: ClientPrincipal,
+  asked?: { caller: ClientPrincipal; challengeId: string },
 ) {
   const { commandId } = input;
   const login = await ownerLogin(env);
-  const owner = caller ?? login;
+  const owner = asked?.caller ?? login;
   if (owner.channel !== "api" && owner.channel !== "cli") throw new SetupProblem("Use the owner's terminal login.");
   await using closing = new AsyncDisposableStack();
   const { directory, service } = await openProjectDatabase(env, closing);
@@ -80,7 +80,11 @@ export async function runChange(
     };
     const prove = async (change: ProjectChange) => {
       const approvalCode = await approvalCodeForProject();
-      const proof = await proveProjectChange(change, db, env, { approvalCode, yes });
+      const proof = await proveProjectChange(change, db, env, {
+        approvalCode,
+        yes,
+        challengeId: asked?.challengeId,
+      });
       if ((await approvalCodeForProject()) !== approvalCode)
         throw new SetupProblem("The approval setting changed. Review the change again.");
       // The owner may have revoked this device while the terminal was waiting, or the other one while its request was.

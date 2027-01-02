@@ -21,6 +21,8 @@ type Subject = NonNullable<ReturnType<typeof projectChangeSubject>>;
 interface ProofHost {
   readonly approvalCode: boolean;
   ownerScope(principal: ClientPrincipal, ref: string): Promise<ProjectContext | undefined>;
+  /** The challenge that a waiting `yes` was given to. Words that were shown again later have another one. */
+  readonly challengeId?: string | undefined;
   /** `yes` answers words that an earlier call showed. */
   review?(preview: string, digest: string): "yes" | undefined;
   stepUp(owner: ProjectContext): Promise<
@@ -120,13 +122,13 @@ export async function offerProjectChange(change: ProjectChange, host: Pick<Proof
   return challenge.ok ? ok(found.value.shown) : err(challenge.error.kind);
 }
 
-/** Whether this login was shown these words less than five minutes ago and has not answered yet. */
+/** The challenge of these words, if this login was shown them less than five minutes ago and has not answered yet. */
 export async function projectChangeOffered(change: ProjectChange, host: Pick<ProofHost, "ownerScope" | "stepUp">) {
   const found = await opened(change, host);
-  if (!found.ok) return false;
+  if (!found.ok) return undefined;
   const { connector, binding } = await found.value.connect();
   const waiting = await connector.waiting(...binding);
-  return !!waiting && waiting.at - waiting.issuedAt < STEP_UP_TTL_MS;
+  return waiting && waiting.at - waiting.issuedAt < STEP_UP_TTL_MS ? waiting.challengeId : undefined;
 }
 
 /** The connector consumes the challenge even if the write later rolls back. */
@@ -145,7 +147,8 @@ export async function confirmProjectChange(
   // An answer to words of an earlier call counts only for the challenge that was issued with them.
   const offered = reviewed && subject.operation === "run_place";
   const waiting = offered ? await connector.waiting(...binding) : undefined;
-  if (offered && !waiting) return err("challenge_closed");
+  if (offered && (!waiting || (host.challengeId ?? waiting.challengeId) !== waiting.challengeId))
+    return err("challenge_closed");
   const challenge = waiting ? ok(waiting.challengeId) : await connector.challenge(...binding);
   if (!challenge.ok) return err(challenge.error.kind);
   const issuedAt = waiting ? waiting.issuedAt : connector.sampledAt();
