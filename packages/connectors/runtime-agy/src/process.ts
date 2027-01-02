@@ -124,24 +124,13 @@ async function checkServers(urls: ServerUrls, token: string, signal: AbortSignal
   if (!open.every(Boolean)) throw new HostProblem("transient", "tool_server_unavailable");
 }
 
-type Amounts = Required<Omit<Usage, "cacheWriteTokens">>;
 type Counted = Usage & { readonly quality: "exact" | "upper_bound" };
-
-function larger(first: Amounts | undefined, second: Amounts | undefined): Amounts | undefined {
-  if (!first) return second;
-  if (!second) return first;
-  const firstTotal = first.inputTokens + first.outputTokens;
-  const secondTotal = second.inputTokens + second.outputTokens;
-  if (firstTotal !== secondTotal) return firstTotal > secondTotal ? first : second;
-  const firstFresh = first.inputTokens - first.cachedTokens + first.outputTokens;
-  const secondFresh = second.inputTokens - second.cachedTokens + second.outputTokens;
-  return firstFresh >= secondFresh ? first : second;
-}
 
 /**
  * The tokens of one turn. The program tells them after each answer of the model, keeps each answer in its conversation
- * database, and prints a conversation sum at the end. An incomplete report withdraws the running sum until corrected.
- * After a failure a sum of zero counts only if the provider refused before the model took any step.
+ * database, and prints a conversation sum at the end. After a stop the sum can know more than the answers did. An
+ * incomplete report withdraws the running sum until corrected. After a failure a sum of zero counts only if the
+ * provider refused before the model took any step.
  */
 function meter(report?: UsageReport) {
   /** By answer: a report that comes again replaces the one before. */
@@ -161,18 +150,19 @@ function meter(report?: UsageReport) {
           inputTokens !== undefined &&
           cachedTokens !== undefined &&
           outputTokens !== undefined &&
-          inputTokens >= cachedTokens &&
           (inputTokens || outputTokens)
         ) {
           incomplete.delete(frame.id);
           answers.set(frame.id, { inputTokens, cachedTokens, outputTokens });
-        } else {
-          answers.delete(frame.id);
-          incomplete.add(frame.id);
-        }
+        } else incomplete.add(frame.id);
         if (opened && report) await report(incomplete.size ? {} : this.running());
       } else if (frame.kind === "completed" || frame.kind === "failed") {
         result = frame;
+        // The process may still be draining when its host goes away.
+        if (opened && report && Object.values(frame.usage).some(Boolean)) {
+          const sum = this.interruptedTotal(false);
+          if (sum) await report(sum);
+        }
       }
     },
     running() {
@@ -186,23 +176,47 @@ function meter(report?: UsageReport) {
       }
       return { inputTokens, cachedTokens, outputTokens };
     },
+    interruptedTotal(readable: boolean): Usage | undefined {
+      if (result === undefined) return undefined;
+      const { usage: sum } = result;
+      if (answers.size) {
+        const running = this.running();
+        const { inputTokens, cachedTokens, outputTokens } = sum;
+        if (
+          inputTokens !== undefined &&
+          cachedTokens !== undefined &&
+          outputTokens !== undefined &&
+          inputTokens - cachedTokens >= running.inputTokens - running.cachedTokens &&
+          cachedTokens >= running.cachedTokens &&
+          outputTokens >= running.outputTokens
+        )
+          return sum;
+        // Leave the host free to read later native counts when the sum is unusable.
+        return report || incomplete.size ? undefined : running;
+      }
+      if (Object.values(sum).some(Boolean)) return sum;
+      const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);
+      if (result.kind === "completed" || (refused && readable && !begun)) return sum;
+    },
     /** `readable`: every line was understood. Another one could stand for work. */
     total(interrupted: boolean, readable: boolean, recorded?: AgyUsageReading): Counted | undefined {
+      if (interrupted) {
+        const usage = this.interruptedTotal(readable);
+        return usage && { ...usage, quality: "exact" };
+      }
       const end = result;
+      if (end === undefined) return undefined;
       const native = recorded?.kind === "measured" ? recorded.usage : undefined;
-      if (!interrupted && end?.kind === "completed")
+      if (end.kind === "completed")
         return native ? { ...native, quality: "exact" } : { ...end.usage, quality: "upper_bound" };
-      const refused = !interrupted && end?.kind === "failed" && ["quota", "rate", "login"].includes(end.cause);
-      if (refused && readable && !begun) {
+      const refused = ["quota", "rate", "login"].includes(end.cause);
+      if (!answers.size && refused && readable && !begun) {
         if (native) return { ...native, quality: "exact" };
         if (recorded?.kind === "empty") return { inputTokens: 0, cachedTokens: 0, outputTokens: 0, quality: "exact" };
         return { ...end.usage, quality: "upper_bound" };
       }
-      const streamed = !incomplete.size && answers.size ? this.running() : undefined;
-      const best = larger(native, streamed);
-      if (best) return { ...best, quality: "upper_bound" };
-      if (!recorded && !incomplete.size && end && Object.values(end.usage).some(Boolean))
-        return { ...end.usage, quality: "upper_bound" };
+      const usage = this.interruptedTotal(readable);
+      return usage && { ...usage, quality: "exact" };
     },
   };
 }
@@ -480,8 +494,8 @@ async function* readTurn(
     }
   yield* output.drop();
   if (output.opened) {
-    const recorded = await readAgyRecord(home, await checkpoint);
     const interrupted = reading.state === "stopping" || reading.pausing;
+    const recorded = interrupted ? undefined : await readAgyRecord(home, await checkpoint);
     const usage = tokens.total(interrupted, problem === undefined, recorded);
     if (usage) yield { type: "usage", ...usage };
   }

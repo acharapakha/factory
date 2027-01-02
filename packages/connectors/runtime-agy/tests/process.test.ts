@@ -150,8 +150,8 @@ describe("process", () => {
       ["wrong-model", error("adapter_incompatible", "start_settings_refused")],
       // The program would let the model go on without its tools and call that a success.
       ["no-server", error("transient", "tool_server_unavailable"), usage(2, "upper_bound")],
-      // The program would ask again without end. This recording stops after six metered answers, without a native record.
-      ["empty-answers", error("transient", "empty_answers"), usage(6, "upper_bound")],
+      // The program would ask again without end. This recording stops before its sum, so what it used is unknown.
+      ["empty-answers", error("transient", "empty_answers")],
     ] as const)
       it(`${scenario} ends with its own cause`, async () => {
         const events = await play({ scenario });
@@ -408,7 +408,9 @@ describe("process", () => {
         step(9, "agent_response", "ACTIVE", counts),
         step(9, "agent_response", "DONE", { ...counts, text_delta: "Done." }),
       ];
-      expect<unknown>((await play({ lines, exit: 0 })).at(-2)).toStrictEqual(usage(1, "upper_bound"));
+      expect<unknown>(
+        (await play({ lines: [...lines, end({ status: "ERROR", error: "said" })], exit: 0 })).at(-2),
+      ).toStrictEqual(usage(1));
     });
 
     it("withdraws running counts after an incomplete answer", async () => {
@@ -467,13 +469,14 @@ describe("process", () => {
       expect<unknown>(zeroWithoutAnswerUsage.at(-2)).toStrictEqual(usage(0, "upper_bound"));
     });
 
-    it("reports the latest streamed answer counts as an upper bound when interrupted without a native record", async () => {
+    // Why: a spending limit takes a report as the whole. The answer that was cut off may have used the rest of it.
+    it("a program that ends without its sum reports no counts", async () => {
       const counts = { usage: { input_tokens: 40, output_tokens: 15, cache_read_tokens: 60 } };
       const told = step(9, "agent_response", "DONE", { ...counts, text_delta: "Done." });
       const used = async (...lines: string[]) =>
         (await play({ lines: [init, told, ...lines], exit: 0 })).filter(({ type }) => type === "usage");
-      expect<unknown>(await used()).toStrictEqual([usage(1, "upper_bound")]);
-      expect<unknown>(await used(end({ status: "ERROR", error: "said" }))).toStrictEqual([usage(1, "upper_bound")]);
+      expect(await used()).toStrictEqual([]);
+      expect<unknown>(await used(end({ status: "ERROR", error: "said" }))).toStrictEqual([usage(1)]);
     });
 
     // Why: an answer that breaks off can leave zeros behind. They count only when nothing was begun.
@@ -617,7 +620,7 @@ describe("process", () => {
       if (event.type === "session.started") expect(handle.pauseForRemark?.()).toBe(true);
     }
     expect<unknown>(events.slice(1)).toStrictEqual([
-      { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "upper_bound" },
+      { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "exact" },
       error("transient", "paused_for_remark"),
     ]);
     expect(handle.unread?.()).toBe(false);
@@ -632,7 +635,7 @@ describe("process", () => {
       if (event.type === "session.started") void handle.interrupt("stop");
     }
     // The program tells what the turn used only after the stop.
-    const used = { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "upper_bound" };
+    const used = { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "exact" };
     expect<unknown>(events.slice(1)).toStrictEqual([used, error("transient", "interrupted_stop")]);
   });
 

@@ -270,7 +270,7 @@ export function attemptUsage(
           return source ? save(source) : discard();
         }
         if (final) source = undefined;
-        if (!final && reported && isDeepStrictEqual(measured, total)) return;
+        if (!final && reported && (!newer(total, measured) || isDeepStrictEqual(measured, total))) return;
         reported = true;
         total = measured;
         await save(source);
