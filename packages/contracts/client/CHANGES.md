@@ -1,7 +1,8 @@
 # Client contract changes
 
-## Unreleased
+## 1.16.0
 
+- `getWorkReviewHistory(id)` reads an item's review runs, oldest first, with what each review answered and which later review settled an objection. Check first that the project's capabilities list `GetWorkReviewHistory`. The answers are quotations from reviewers: show them as untrusted plain text.
 - `CONVERSATION_REPORTS` and its type `ConversationReport` have a new sentence, `CONVERSATION_REPORTS.provider_changed`, for a conversation taken over by another provider.
 - A project row from `listInstanceProjects()` can include `network` with `internet` (`open` or `listed`) and `allowedHosts` in `listed` mode for logins that can read the project's settings. The field is omitted for other logins and when the project file cannot be read.
 - `getWorkReason()` and the work lists can report a failure streak in `endReason`. The code is `round_failure:<count>:<first>:<latest>:<reason>`, optionally inside the existing `round_retry:<next>:` prefix. The count is decimal, first and latest are Unix milliseconds in base 36, and next is Unix milliseconds in decimal. The shared `readRoundFailure` helper returns ISO timestamps and the reason. An older response can still carry a scheduled retry without a streak.
