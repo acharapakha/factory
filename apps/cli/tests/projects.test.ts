@@ -292,6 +292,48 @@ describe("projects", () => {
     expect(JSON.parse(json.stdout).projects[0].settings).toStrictEqual(row.settings);
   });
 
+  it("lists project internet policies and omits unknown policies", async () => {
+    const secondId = "00000000-0000-4000-8000-000000000002";
+    const thirdId = "00000000-0000-4000-8000-000000000003";
+    const fourthId = "00000000-0000-4000-8000-000000000004";
+    const listed: Partial<Row>[] = [
+      {
+        name: "open-app",
+        projectId,
+        state: "ready",
+        network: { internet: "open" },
+      },
+      {
+        name: "listed-app",
+        projectId: secondId,
+        state: "paused",
+        network: { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] },
+      },
+      {
+        name: "isolated",
+        projectId: thirdId,
+        state: "ready",
+        network: { internet: "listed", allowedHosts: [] },
+      },
+      {
+        name: "unknown-reach",
+        projectId: fourthId,
+        state: "ready",
+      },
+    ];
+    const owner = await api([], { listed });
+    const { status, stdout } = await owner.run("project", "list");
+    expect(status).toBe(0);
+    expect(stdout).toContain("Internet: open (any public internet address).");
+    expect(stdout).toContain("Internet: listed (registry.npmjs.org, docs.example.org).");
+    expect(stdout).toContain("Internet: listed (no hosts).");
+    const unknownLine = stdout.split("\n").find((line) => line.includes('"unknown-reach"'));
+    expect(unknownLine).toBeDefined();
+    expect(unknownLine).not.toContain("Internet:");
+    const json = JSON.parse((await owner.run("project", "list", "--json")).stdout);
+    expect(json.projects.map((p: Row) => p.network)).toStrictEqual(listed.map((p) => p.network));
+  });
+
   // Why: The offer on addition must be repeatable from the list and require an explicit owner change.
   it("offers a copyable devcontainer command and shows the chosen environment", async () => {
     const path = ".devcontainer/devcontainer.json";

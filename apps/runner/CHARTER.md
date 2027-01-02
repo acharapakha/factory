@@ -82,7 +82,7 @@ Owns host-runner process startup, the check of its environment, and binding host
   The launcher refuses a machine project when a port of the factory, set or published by a running stack, is that high or not fixed.
   The writer and each recovery reader have separate process markers so a restarted runner can end them before removing their files.
 - **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
-  A new sandbox reads its `allowedHosts`, or uses the legacy environment fallback if the field is absent.
+  A new sandbox reads its `internet` mode and `allowedHosts`, or uses the legacy environment fallback if `allowedHosts` is absent.
   It reads the optional `npmRegistry` grant for container runs and builds from the same owner file.
   It publishes only the registry settings and the credential reference to the proxy.
   An unreadable policy fails sandbox preparation with a fixed message.

@@ -43,7 +43,7 @@ export function criticalPathsIn(setting = "[]"): readonly string[] {
   return paths;
 }
 
-export function internetOf({ internet = "listed" }: Record<string, unknown>) {
+export function internetOf({ internet = "listed" }: Record<string, unknown>): "open" | "listed" | undefined {
   return internet === "open" || internet === "listed" ? internet : undefined;
 }
 

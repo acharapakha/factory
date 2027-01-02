@@ -79,6 +79,7 @@ On a refused environment build, status quotes the untrusted build output and inc
   A refusal for missing package hosts tells the owner which flags to add.
   When an addition records a list, `project add` and `project list` name the hosts allowed at setup or say the list was empty.
   While setup is under way they name the hosts that will be allowed after it, and with a problem they name none.
+  When the server returns a project's internet policy, `project list` shows the internet mode and the allowed hosts.
   The owner edits the project's file to change its hosts for future sandboxes or its passthrough setting for the next factory start.
 - `factory project list` shows the current and pending team names when the API knows them, and IDs for the other teams.
   It shows the saved environment's build state, time and checked failure details, when available.

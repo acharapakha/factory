@@ -216,4 +216,20 @@ describe("project requests", () => {
     expect(accepts("passthrough_on")).toBeTruthy();
     expect(accepts("project_files_invalid")).toBeTruthy();
   });
+
+  // Why: Every listed project reports its file's internet policy independently of state, and open omits hosts.
+  it("validates project internet reach across project states", () => {
+    const manyHosts = Array.from({ length: 16 }, (_, i) => `host-${i}.example.org`);
+    for (const state of ["ready", "starting", "down", "paused", "archived"]) {
+      expect(list([{ ...row, state, network: { internet: "open" } }])).toBeTruthy();
+      expect(list([{ ...row, state, network: { internet: "listed", allowedHosts: manyHosts } }])).toBeTruthy();
+    }
+    const checkingChange = { name: "docs", state: "checking", projectId, changeOf: projectId };
+    expect(
+      list([{ ...checkingChange, network: { internet: "listed", allowedHosts: ["registry.npmjs.org"] } }]),
+    ).toBeTruthy();
+
+    expect(list([{ ...row, network: { internet: "listed" } }])).toBeFalsy();
+    expect(list([{ ...row, network: { internet: "open", allowedHosts: [] } }])).toBeFalsy();
+  });
 });

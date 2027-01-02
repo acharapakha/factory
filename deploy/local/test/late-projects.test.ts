@@ -1248,4 +1248,53 @@ describe("a change of a project's settings", () => {
       gone(asked);
       await next.stop();
     });
+
+  it("reports internet reach from each project's file across states for the owner only", async () => {
+    const { at, launch, projectFile, control, client, chatClient } = await factory({ settingsReadback: true });
+    projectFile(2, (text) => `${text}\ninternet: open\n`);
+    const up = await launch();
+    try {
+      const chat = await chatClient();
+      const ownerReach = async () =>
+        Object.fromEntries((await client.listInstanceProjects()).projects.map((p) => [p.name, p.network]));
+      const chatReach = async () =>
+        Object.fromEntries((await chat.listInstanceProjects()).projects.map((p) => [p.name, p.network]));
+
+      expect(await ownerReach()).toStrictEqual({
+        factory: { internet: "listed", allowedHosts: [] },
+        repo2: { internet: "open" },
+      });
+      expect(await chatReach()).toStrictEqual({
+        factory: undefined,
+        repo2: undefined,
+      });
+
+      const file = join(at.home, "projects/repo2.yaml");
+      writePrivate(
+        file,
+        `${readFileSync(file, "utf8").replace("internet: open", "internet: listed")}\nallowedHosts: [docs.example.org]\n`,
+      );
+      expect(await ownerReach()).toStrictEqual({
+        factory: { internet: "listed", allowedHosts: [] },
+        repo2: { internet: "listed", allowedHosts: ["docs.example.org"] },
+      });
+      expect(await chatReach()).toStrictEqual({
+        factory: undefined,
+        repo2: undefined,
+      });
+
+      await control(id(2), "suspend", up.text);
+      expect(await ownerReach()).toStrictEqual({
+        factory: { internet: "listed", allowedHosts: [] },
+        repo2: { internet: "listed", allowedHosts: ["docs.example.org"] },
+      });
+      await control(id(2), "resume", up.text);
+      expect(await ownerReach()).toStrictEqual({
+        factory: { internet: "listed", allowedHosts: [] },
+        repo2: { internet: "listed", allowedHosts: ["docs.example.org"] },
+      });
+    } finally {
+      await up.stop();
+    }
+  });
 });

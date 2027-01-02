@@ -2005,6 +2005,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "ms",
   "name",
   "nativeResume",
+  "network",
   "newDigests",
   "newHoldDeadline",
   "newInputTokens",

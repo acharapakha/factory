@@ -16,10 +16,10 @@ import {
 } from "@acharapakha/factory-contracts";
 import {
   currentProposal,
-  environmentOfFile,
+  type ParsedProjectYaml,
   projectEnvironment,
   repositoryPath,
-  ticketSettingsOfFile,
+  summarizeProjectText,
 } from "@acharapakha/factory-features/projects/api";
 import { environmentBuildFile, parseEnvironmentBuild } from "@acharapakha/factory-features/session/activities/host";
 import {
@@ -248,7 +248,7 @@ export function instanceProjects({
   readonly trackers?: readonly TrackerEntry[];
   readonly teamReader?: (projectId: string, entry: TrackerEntry) => TrackerEntry["readTeams"];
   readonly modelChoices?: (
-    text: string,
+    source: string | ParsedProjectYaml,
     projectId: ProjectId,
     installed?: NonNullable<StoredSetup["snapshot"]>["values"],
   ) => Promise<Row["modelChoices"]>;
@@ -637,25 +637,27 @@ export function instanceProjects({
         }
       }
       // The launcher keeps the legacy file alongside projects/ and project-requests/.
-      let text: string | undefined;
       let savedAt: string | undefined;
-      let next: ReturnType<typeof ticketSettingsOfFile>;
+      let parsedFile: ReturnType<typeof summarizeProjectText> | undefined;
       if (folder) {
         const home = dirname(folder);
         try {
           const legacyPath = join(home, "project.yaml");
           const namedPath = join(home, "projects", `${project.name}.yaml`);
           const legacy = project.name === "factory" ? readPrivateText(legacyPath, 65536, "legacy") : undefined;
-          text = legacy ?? readPrivateText(namedPath, 65536, "named");
-          if (text)
+          const text = legacy ?? readPrivateText(namedPath, 65536, "named");
+          if (text) {
             savedAt = lstatSync(legacy === undefined ? namedPath : legacyPath, {
               throwIfNoEntry: false,
             })?.mtime.toISOString();
-          if (text && setup && !setup.failedStep) next = ticketSettingsOfFile(text, projectId);
+            parsedFile = summarizeProjectText(text, projectId);
+          }
         } catch {
           console.error(`Could not read the file of project ${projectId}.`);
         }
       }
+      if (parsedFile?.network) project.network = parsedFile.network;
+      const next = setup && !setup.failedStep ? parsedFile?.ticketSettings : undefined;
       if (setup && !setup.failedStep) {
         const origins = {};
         if (folder) {
@@ -716,8 +718,8 @@ export function instanceProjects({
           );
         }
       }
-      if (text && modelChoices && project.state !== "paused") {
-        const choices = await modelChoices(text, projectId, setup?.snapshot?.values).catch(() => undefined);
+      if (parsedFile?.yaml && modelChoices && project.state !== "paused") {
+        const choices = await modelChoices(parsedFile.yaml, projectId, setup?.snapshot?.values).catch(() => undefined);
         if (choices) {
           const pending =
             pendingModels === undefined
@@ -750,8 +752,7 @@ export function instanceProjects({
         }
       }
       try {
-        if (!text) continue;
-        const file = environmentOfFile(text, projectId);
+        const file = parsedFile?.environment;
         if (!file) continue;
         const { environment, repository, revision } = file;
         if (data && savedAt && revision) {
@@ -797,7 +798,8 @@ export function instanceProjects({
       }
     }
     await Promise.all(teamSettings);
-    if (projects.some(({ modelChoices, settings }) => modelChoices || settings?.teams)) await checkLogin?.();
+    if (projects.some(({ modelChoices, settings, network }) => modelChoices || settings?.teams || network))
+      await checkLogin?.();
     return {
       acceptsProjects: because === undefined,
       ...(because && { closedBecause: because }),

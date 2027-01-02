@@ -7,11 +7,7 @@ export function environmentRevision(environment: ProjectEnvironment | undefined,
   return digest([environment ? { ...environment } : null, repoId, baseRef]);
 }
 
-/** Read the environment and build target without loading project setup or storage. */
-export function environmentOfFile(text: string, projectId: string) {
-  const parsed = readProjectYaml(text);
-  if (!parsed.ok) return;
-  const input: unknown = parsed.value.doc.toJSON();
+export function environmentOfInput(input: unknown, projectId: string) {
   if (!mapping(input) || input.projectId !== projectId || !validateProjectConfiguration(input.configuration)) return;
   const environment = projectEnvironment(input.environment);
   if (typeof environment === "string") return;
@@ -21,4 +17,11 @@ export function environmentOfFile(text: string, projectId: string) {
     repository,
     revision: repository && environmentRevision(environment, repository.repoId, repository.baseRef),
   };
+}
+
+/** Read the environment and build target without loading project setup or storage. */
+export function environmentOfFile(text: string, projectId: string) {
+  const parsed = readProjectYaml(text);
+  if (!parsed.ok) return;
+  return environmentOfInput(parsed.value.doc.toJSON(), projectId);
 }

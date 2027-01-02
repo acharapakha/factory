@@ -10,6 +10,7 @@ import {
 } from "@acharapakha/factory-contracts";
 import { digest as digestOf } from "@acharapakha/factory-contracts/digest";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
+import * as projectsApi from "@acharapakha/factory-features/projects/api";
 import { machineDefaults, newProjectFile, setupHeader } from "@acharapakha/factory-features/projects/api";
 import { loadPacks } from "@acharapakha/factory-platform/packs";
 import { instanceProjects } from "../src/bindings/instance-projects.ts";
@@ -957,5 +958,149 @@ configuration:
       // The project's ID is the one that this login sent itself.
       { ...refused, changeOf: second, problem: { step: "checking", code: "ticket_open" } },
     ]);
+  });
+
+  // Why: callers need the live outbound policy of each running project without guessing, leaking hosts or reparsing files.
+  it("lists open, listed and unknown internet policies from each project's file once per request", async () => {
+    const third = "00000000-0000-4000-8000-000000000003";
+    const defaults = machineDefaults({ image: "none", dataRoot: "/" }, await loadPacks());
+    const validFile = (projectId: string, tail: string) =>
+      `${newProjectFile(
+        {
+          projectId,
+          codeHost: {
+            connector: "connector-github",
+            connectorInstanceId: "github:gh:github.com:octo",
+            externalRepoId: "octo:docs",
+            baseRef: "trunk",
+          },
+          tracker: {
+            connector: "connector-linear",
+            connectorInstanceId: "linear:agent:org:example",
+            allowedTeamIds: ["docs"],
+          },
+        },
+        defaults,
+      ).replace("internet: open\n", "")}${tail}`;
+
+    const readChoices = readProjectModelChoices({}, () => ({
+      models: [{ id: "claude-opus-4", name: "Claude Opus 4", provider: "claude", efforts: ["medium"] }],
+      providerProblems: [],
+      checkedAt: since,
+      offered: [],
+      retryOnRead: false,
+    }));
+    const choiceSources: string[] = [];
+    const { as, folder, publish } = await setup(
+      { FACTORY_ALLOWED_HOSTS: "legacy.example.org" },
+      (source, projectId, installed) => {
+        choiceSources.push(typeof source);
+        return readChoices(source, projectId, installed);
+      },
+    );
+    const home = dirname(folder);
+    const projects = join(home, "projects");
+    mkdirSync(projects, { mode: 0o700 });
+    writeFileSync(
+      join(home, "project.yaml"),
+      validFile(first, 'internet: open\nenvironment: { instructions: "RUN true" }\n'),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      join(projects, "docs.yaml"),
+      validFile(
+        second,
+        'allowedHosts: [registry.npmjs.org, docs.example.org, registry.npmjs.org]\nenvironment: { instructions: "RUN true" }\n',
+      ),
+      { mode: 0o600 },
+    );
+    // Missing or invalid project files omit `network` for that project only and never guess open or listed.
+
+    const served = [first, second, third];
+    const names = { [first]: "factory", [second]: "docs", [third]: "site" };
+    publish({ open: true }, { served, names });
+
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const summarySpy = spyOn(projectsApi, "summarizeProjectText");
+    try {
+      const ownerList = await as("owner").listInstanceProjects();
+      expect(ownerList.projects.map(({ name, network: each }) => [name, each])).toStrictEqual([
+        ["factory", { internet: "open" }],
+        ["docs", { internet: "listed", allowedHosts: ["registry.npmjs.org", "docs.example.org"] }],
+        ["site", undefined],
+      ]);
+      // Each readable file is parsed once per request across network, modelChoices and environment.
+      expect(summarySpy).toHaveBeenCalledTimes(2);
+      expect(choiceSources).toStrictEqual(["object", "object"]);
+      expect(ownerList.projects[0]?.modelChoices).toBeDefined();
+      expect(ownerList.projects[0]?.environment).toContain("RUN true");
+
+      // Logins that cannot read settings do not receive `network`, and nothing is read, parsed or rechecked for them.
+      summarySpy.mockClear();
+      const chatList = await as("chat").listInstanceProjects();
+      expect(chatList.projects.map(({ name, network: each }) => [name, each])).toStrictEqual([
+        ["factory", undefined],
+        ["docs", undefined],
+        ["site", undefined],
+      ]);
+      expect(summarySpy).toHaveBeenCalledTimes(0);
+      expect((await as("leaving-chat").listInstanceProjects()).projects).toHaveLength(3);
+
+      // Live edits take effect immediately from the file text alone without injecting external environment hosts.
+      writeFileSync(join(home, "project.yaml"), validFile(first, "internet: listed\n"), { mode: 0o600 });
+      writeFileSync(
+        join(projects, "docs.yaml"),
+        validFile(second, "internet: open\nallowedHosts: [ignored.example.org]\n"),
+        { mode: 0o600 },
+      );
+      expect(
+        (await as("owner").listInstanceProjects()).projects.map(({ name, network: each }) => [name, each]),
+      ).toStrictEqual([
+        ["factory", { internet: "listed", allowedHosts: [] }],
+        ["docs", { internet: "open" }],
+        ["site", undefined],
+      ]);
+
+      // Unreadable or refused file text omits `network` for that project only.
+      for (const bad of [
+        `projectId: ${third}\ninternet: maybe\n`,
+        `projectId: ${third}\nallowedHosts: [https://bad.example.org]\n`,
+        `projectId: ${third}\ninternet: open\nnpmRegistry: { url: "https://pkg.example.org", credential: "../bad", privateNetwork: true }\n`,
+        `projectId: ${third}\ninternet: open\nenvironment: { run: machine }\nnpmRegistry: { url: "https://pkg.example.org", credential: "team-read", privateNetwork: true }\n`,
+        validFile(third, "internet: open\nsettings: &anchored {}\n"),
+      ]) {
+        writeFileSync(join(projects, "site.yaml"), bad, { mode: 0o600 });
+        expect(row(await as("owner").listInstanceProjects(), "site")[0]?.network).toBeUndefined();
+      }
+      writeFileSync(join(projects, "site.yaml"), validFile(third, "internet: listed\n"), { mode: 0o600 });
+      expect(row(await as("owner").listInstanceProjects(), "site")[0]?.network).toStrictEqual({
+        internet: "listed",
+        allowedHosts: [],
+      });
+      chmodSync(join(projects, "site.yaml"), 0o644);
+      expect(row(await as("owner").listInstanceProjects(), "site")[0]?.network).toBeUndefined();
+      chmodSync(join(projects, "site.yaml"), 0o600);
+
+      // Listed projects report their file's reach independently of whether their programs currently run.
+      publish({ open: true }, { served, ready: [first], names });
+      expect(
+        (await as("owner").listInstanceProjects()).projects.map(({ name, state, network: each }) => [
+          name,
+          state,
+          each,
+        ]),
+      ).toStrictEqual([
+        ["factory", "ready", { internet: "listed", allowedHosts: [] }],
+        ["docs", "down", { internet: "open" }],
+        ["site", "down", { internet: "listed", allowedHosts: [] }],
+      ]);
+    } finally {
+      summarySpy.mockRestore();
+      log.mockRestore();
+    }
+
+    await expect(as("leaving").listInstanceProjects()).rejects.toMatchObject({
+      problem: { code: "unauthenticated" },
+    });
   });
 });

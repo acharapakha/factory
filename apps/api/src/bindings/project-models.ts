@@ -16,6 +16,7 @@ import {
   editableModel,
   machineDefaults,
   modelProfiles,
+  type ParsedProjectYaml,
   parseProjectFile,
   profilesForProviders,
 } from "@acharapakha/factory-features/projects/api";
@@ -308,10 +309,14 @@ export function readProjectModelChoices(
   env: Env,
   discover: () => Discovery | undefined | Promise<Discovery> = modelDiscovery(env),
 ) {
-  return async (text: string, projectId: string, installed?: Installed): Promise<Choices | undefined> => {
+  return async (
+    source: string | ParsedProjectYaml,
+    projectId: string,
+    installed?: Installed,
+  ): Promise<Choices | undefined> => {
     const discovery = await discover();
     if (!discovery) return;
-    const parsed = parseProjectFile(text, await projectEditDefaults(env));
+    const parsed = parseProjectFile(source, await projectEditDefaults(env));
     if (parsed.ok && parsed.value.projectId === projectId)
       return projectModelChoices(parsed.value, discovery, installed);
   };

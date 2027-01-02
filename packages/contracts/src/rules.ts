@@ -3255,6 +3255,7 @@ const GROWING_ANSWERS = {
       environment: true,
       environmentBuild: { state: true, since: true, untrustedOutput: true },
       proposedDevcontainer: true,
+      network: { internet: true, allowedHosts: true },
       settings: {
         allowedTeamIds: { current: { value: true, source: true }, next: true },
         teams: { current: { id: true, name: true }, next: { id: true, name: true }, notice: true },
@@ -3389,6 +3390,12 @@ function instanceProjectRules(
       );
 
     const problemPath = `${at}/problem`;
+    if (isRecord(project.network)) {
+      if (project.network.internet === "open" && project.network.allowedHosts !== undefined)
+        fail(`${at}/network/allowedHosts`, "Open internet access cannot include allowedHosts");
+      if (project.network.internet === "listed" && project.network.allowedHosts === undefined)
+        fail(`${at}/network/allowedHosts`, "Listed internet access must include allowedHosts");
+    }
     if (!isRecord(problem)) {
       if (state === "refused") fail(problemPath, "A refused request must include the problem");
       continue;

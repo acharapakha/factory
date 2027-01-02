@@ -1,13 +1,15 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   validateCommonPackDefaults,
   validatePolicyPreset,
   validateProjectEffectiveSettings,
+  validateProjectId,
   validateWorkTypePackEntry,
 } from "@acharapakha/factory-contracts";
 import { digest } from "@acharapakha/factory-contracts/digest";
 import { type ResolutionInputs, resolve } from "@acharapakha/factory-domain/settings";
+import * as yaml from "yaml";
 import { parse } from "yaml";
 import {
   checkWorkType,
@@ -21,6 +23,7 @@ import {
   type SetupInput,
   servedTools,
   setUpProject,
+  summarizeProjectText,
   unservedEntries,
 } from "../src/api/index.ts";
 
@@ -600,4 +603,25 @@ it("validates the environment only as a launch switch", () => {
   });
   for (const invalid of [{ ...choice, image: "other" }, { commands: { test: true } }, { typo: true }])
     expect(read(invalid).ok).toBe(false);
+});
+
+it("parses YAML once across summarizeProjectText and parseProjectFile", () => {
+  const parseSpy = spyOn(yaml, "parseDocument");
+  try {
+    const projectId = "0f0e0d0c-0b0a-4908-8706-050403020100";
+    if (!validateProjectId(projectId)) expect.unreachable();
+    const text = `${file}\nallowedHosts: [registry.npmjs.org]\nenvironment: { instructions: "RUN true" }`;
+    const summary = summarizeProjectText(text, projectId);
+    if (!summary?.yaml) expect.unreachable();
+    expect(summary.network).toStrictEqual({ internet: "listed", allowedHosts: ["registry.npmjs.org"] });
+    expect(summary.ticketSettings).toMatchObject({ allowedTeamIds: ["team"], workType: "change" });
+    expect(summary.environment?.environment).toMatchObject({ instructions: "RUN true" });
+    const parsed = parseProjectFile(summary.yaml, defaults);
+    expect(parsed.ok).toBe(true);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    expect(summarizeProjectText(`${file}\ninternet: open\nsettings: &anchored {}\n`, projectId)).toBeUndefined();
+  } finally {
+    parseSpy.mockRestore();
+  }
 });

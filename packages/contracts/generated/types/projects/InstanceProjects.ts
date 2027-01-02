@@ -139,6 +139,13 @@ export interface InstanceProjects {
       matches?: ProjectTeamMatch[];
     };
     /**
+     * Outbound internet policy from the project file. Only logins that can read the project's settings receive it, and it is omitted when the file cannot be read.
+     */
+    network?: {
+      internet: "open" | "listed" | (string & {});
+      allowedHosts?: string[];
+    };
+    /**
      * The installed project settings and any different values in its file for the next successful setup. Only the owner's own login gets them.
      */
     settings?: {
