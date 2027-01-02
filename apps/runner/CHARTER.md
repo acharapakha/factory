@@ -81,11 +81,11 @@ Owns host-runner process startup, the check of its environment, and binding host
   One command before the test measures the start-up of the sandbox, which is added to the test's time limit, and names the node that both runs must share.
   The launcher refuses a machine project when a port of the factory, set or published by a running stack, is that high or not fixed.
   The writer and each recovery reader have separate process markers so a restarted runner can end them before removing their files.
-- **Live network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
-  A new sandbox reads its `allowedHosts`, or uses the legacy environment fallback if the field is absent.
-  It reads the optional `npmRegistry` grant for container runs and builds from the same owner file.
+- **Network policy.** For a single local project, `FACTORY_PROJECT_FILE` points to the owner file.
+  When the launcher sets `FACTORY_INTERNET` (`open` or `listed`), the runner pins that reach and `FACTORY_ALLOWED_HOSTS` at startup alongside the optional `npmRegistry` grant from the owner file.
+  Without `FACTORY_INTERNET`, a new sandbox reads `internet` and `allowedHosts` from the owner file, or uses the legacy environment fallback if `allowedHosts` is absent.
   It publishes only the registry settings and the credential reference to the proxy.
-  An unreadable policy fails sandbox preparation with a fixed message.
+  An unreadable policy fails preparation with a fixed message.
   Each existing sandbox keeps its own grants.
 - **Skills.** A session gets the files of its skills from `platform-skills`, by name and pinned digest.
   The runner looks among the shipped ones first and then in `skills/` of the user's own folder.
@@ -135,6 +135,7 @@ Owns host-runner process startup, the check of its environment, and binding host
 | `FACTORY_HELPERS`                                                          | Optional. `on` serves the `delegate` tool. The launcher sets it from `helpers` in the project file.                                                                                                                                 |
 | `FACTORY_OWN_ROOT`                                                         | Optional. The user's own folder, where the own skills of a run are read. The launcher sets it to `own` in its home.                                                                                                                 |
 | `FACTORY_SCANNER`                                                          | The pinned scanner.                                                                                                                                                                                                                 |
+| `FACTORY_INTERNET`                                                         | Optional. `open` or `listed` for one project, pinning outbound internet mode for the runner's lifetime.                                                                                                                             |
 | `FACTORY_ALLOWED_HOSTS`, `FACTORY_PROXY_ID_FILE`, `FACTORY_PROXY_SETTINGS` | The hosts a sandbox may reach, and the proxy that lets it. Without hosts a sandbox reaches nothing. The other two belong together and count without hosts, too: a run that a crash left behind may still be connected to the proxy. |
 
 The host can bind one local repository and a pinned sandbox image to `openTestRunner`.

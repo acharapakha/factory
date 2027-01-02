@@ -3255,6 +3255,10 @@ const GROWING_ANSWERS = {
       environment: true,
       environmentBuild: { state: true, since: true, untrustedOutput: true },
       proposedDevcontainer: true,
+      network: {
+        current: { internet: true, allowedHosts: true },
+        next: { internet: true, allowedHosts: true },
+      },
       settings: {
         allowedTeamIds: { current: { value: true, source: true }, next: true },
         teams: { current: { id: true, name: true }, next: { id: true, name: true }, notice: true },
@@ -3389,6 +3393,38 @@ function instanceProjectRules(
       );
 
     const problemPath = `${at}/problem`;
+    if (isRecord(project.network)) {
+      const { current, next } = project.network;
+      const runningState =
+        state === "ready" ||
+        (state === "checking" && project.modelPoolWaiting === true && typeof projectId === "string");
+      if (PROJECT_STATES.has(state) && !runningState)
+        fail(`${at}/network`, "Only a running project can report active internet access");
+      if (isRecord(current) && current.internet === "open" && current.allowedHosts !== undefined)
+        fail(`${at}/network/current/allowedHosts`, "Open internet access cannot include allowedHosts");
+      if (isRecord(next)) {
+        if (next.internet === "open" && next.allowedHosts !== undefined)
+          fail(`${at}/network/next/allowedHosts`, "Open internet access cannot include allowedHosts");
+        const currentHosts =
+          isRecord(current) && Array.isArray(current.allowedHosts) ? current.allowedHosts : undefined;
+        const nextHosts = Array.isArray(next.allowedHosts) ? next.allowedHosts : undefined;
+        if (next.internet === "listed" && !nextHosts)
+          fail(`${at}/network/next/allowedHosts`, "Pending listed internet access must include allowedHosts");
+        if (isRecord(current) && current.internet === "listed" && !currentHosts)
+          fail(`${at}/network/next`, "Pending internet access requires settings access");
+        if (
+          isRecord(current) &&
+          ((current.internet === "open" && next.internet === "open") ||
+            (current.internet === "listed" &&
+              next.internet === "listed" &&
+              currentHosts !== undefined &&
+              nextHosts !== undefined &&
+              currentHosts.length === nextHosts.length &&
+              currentHosts.every((host) => nextHosts.includes(host))))
+        )
+          fail(`${at}/network/next`, "Pending internet access must differ from the active policy");
+      }
+    }
     if (!isRecord(problem)) {
       if (state === "refused") fail(problemPath, "A refused request must include the problem");
       continue;

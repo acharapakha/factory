@@ -354,7 +354,9 @@ The API creates no project. It checks the request, scans it for secrets and stor
 
 The list names a served project only to a caller who can open it, also when it came from their own request. A chat sees its own requests. The owner sees those of every chat, but a `requestId` only of their own. Each request shows the repository and team that were asked for. A stored state that the contract doesn't allow counts as unreadable, because clients refuse the whole list for one bad row. The state of a served project comes from the readiness file and only the progress of an addition from its request. A request whose state file can't be read is `checking`, without details, and so is one whose project ID a newer request holds. If the folder can't be used, the list answers `POLICY_STORE_UNAVAILABLE`.
 
-The readiness file may also hold `"names":{"<project uuid>":"<name>"}` and `"additions":{"open":true}` or `{"open":false,"because":"maintenance"}`. A wrong value there counts as absent and never keeps a project from being served.
+The readiness file may also hold `"names":{"<project uuid>":"<name>"}`, `"network":{"<project uuid>":{"internet":"open"|"listed",...}}` for running projects and `"additions":{"open":true}` or `{"open":false,"because":"maintenance"}`.
+`ListInstanceProjects` reports `network` only for running projects with a valid published policy, includes `allowedHosts` and any pending difference in the project file only when the caller can read the project's settings, and omits `network` when the policy is unknown.
+A wrong value there counts as absent and never keeps a project from being served.
 
 ### Login for chats
 

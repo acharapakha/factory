@@ -1330,7 +1330,13 @@ describe("recovery", () => {
     expect(initial).toStrictEqual({ bootId, served, ready: [], names, additions });
     // Whether the queue is open by then depends on when the stand-in looks. Other tests wait for that.
     const { additions: _, down, ...admission } = read("admission");
-    expect(admission).toStrictEqual({ bootId, served, ready: [id(4)], names });
+    expect(admission).toStrictEqual({
+      bootId,
+      served,
+      ready: [id(4)],
+      names,
+      network: { [id(4)]: { internet: "listed", allowedHosts: ["docs.example.org"] } },
+    });
     // Those whose programs ended are started again.
     expect(Object.keys(down).toSorted()).toStrictEqual([PROJECT, id(3), id(6)]);
     expect(read("stop")).toStrictEqual({ ...initial, down });

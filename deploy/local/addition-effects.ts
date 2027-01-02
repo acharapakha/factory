@@ -486,13 +486,16 @@ export function additionEffects({
           try {
             // A full start skipped setup while suspended. Refresh the installed release before starting its worker.
             project.checkFile(true);
+            const current = (await read()).find((p) => p.projectId === projectId);
+            if (!current) throw new Error("Missing project file.");
+            added.replace(current);
             if (added.needsSetup(projectId)) {
               const places = added.places();
-              const setup = jobs.setup(project);
+              const setup = jobs.setup(current);
               if ((await step(projectId, places ? withPlaces(setup, places) : setup)) === "stopped") return;
               added.setUp(projectId);
             }
-            await startPair(project, signal);
+            await startPair(current, signal);
           } catch {
             say(`Project ${projectId} is active but down. The next full start tries again.`);
           }

@@ -51,7 +51,7 @@ export function projectVerb(commands: ReturnType<typeof createCommands>): Verb {
           status: "refused",
           code: "owner_file_only",
           sentence:
-            "The owner changes allowedHosts or passthrough in the project's file on the factory's computer. A list of hosts counts only with `internet: listed` there. Host changes apply to new sandboxes. Passthrough changes apply at the next factory start.",
+            "The owner changes allowedHosts or passthrough in the project's file on the factory's computer. A list of hosts counts only with `internet: listed` there. Host changes apply when the project is stopped and started again, and passthrough changes apply at the next factory start.",
         };
       if (
         action === "change" &&

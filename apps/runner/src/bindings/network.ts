@@ -66,12 +66,13 @@ function hostsOf(
   });
 }
 
-/** Read the owner's file before each new sandbox. A read or parse failure cannot restore an older grant. */
+/** Use the launcher's pinned internet reach when present, or read the owner's file before each new sandbox. */
 export async function sandboxNetwork(proxy: HostSettings["proxy"], projectId: ProjectId) {
+  const pinned = proxy?.internet === "open" ? ("any" as const) : proxy?.internet === "listed" ? proxy.hosts : undefined;
   const path = proxy?.projectFile;
-  if (!proxy || !path) return { hosts: proxy?.hosts ?? [] };
+  if (!proxy || !path) return { hosts: pinned ?? proxy?.hosts ?? [] };
   const { doc } = await ownerFile(path, projectId);
-  const hosts = hostsOf(doc, proxy.hosts);
+  const hosts = pinned ?? hostsOf(doc, proxy.hosts);
   if (!doc.has("npmRegistry")) return { hosts };
   const registry = doc.get("npmRegistry", true);
   if (!isMap(registry) || registry.tag || registry.anchor) throw invalidRegistry;

@@ -17,6 +17,8 @@ import {
 import {
   currentProposal,
   environmentOfFile,
+  networkOfFile,
+  type ProjectNetworkReach,
   projectEnvironment,
   repositoryPath,
   ticketSettingsOfFile,
@@ -186,6 +188,13 @@ function problemOf(
     ...(matches && { matches: matches.map(({ key, name }) => ({ key, name })) }),
     ...(missingRoles && { missingRoles: [...missingRoles] }),
   };
+}
+
+function sameNetworkReach(a: ProjectNetworkReach, b: ProjectNetworkReach): boolean {
+  if (a.internet === "open" || b.internet === "open") return a.internet === b.internet;
+  return (
+    a.allowedHosts.length === b.allowedHosts.length && a.allowedHosts.every((host) => b.allowedHosts.includes(host))
+  );
 }
 
 function foundOf(found: ProjectRequestFound): NonNullable<Row["found"]> {
@@ -622,8 +631,15 @@ export function instanceProjects({
       }
       const activeChange = changing(projectId);
       const pendingModels = activeChange?.state?.modelWaiting ? activeChange.request.change.modelSelection : undefined;
-      if (!owner || isChat(caller) || !visible.includes(projectId) || (activeChange && pendingModels === undefined))
+      const running =
+        current.ready.includes(projectId) &&
+        (project.state === "ready" || (project.state === "checking" && project.modelPoolWaiting === true));
+      const publishedReach = running ? current.network?.[projectId] : undefined;
+      if (!owner || isChat(caller) || !visible.includes(projectId) || (activeChange && pendingModels === undefined)) {
+        if (publishedReach && visible.includes(projectId))
+          project.network = { current: { internet: publishedReach.internet } };
         continue;
+      }
       const down = project.state === "down" ? current.down[projectId] : undefined;
       if (down) {
         const { notice, output } = down;
@@ -655,6 +671,17 @@ export function instanceProjects({
         } catch {
           console.error(`Could not read the file of project ${projectId}.`);
         }
+      }
+      if (publishedReach) {
+        const activeReach: ProjectNetworkReach =
+          publishedReach.internet === "open"
+            ? { internet: "open" }
+            : { internet: "listed", allowedHosts: [...publishedReach.allowedHosts] };
+        const fileReach = text ? networkOfFile(text, projectId, publishedReach.legacyHosts) : undefined;
+        project.network = {
+          current: activeReach,
+          ...(fileReach && !sameNetworkReach(activeReach, fileReach) && { next: fileReach }),
+        };
       }
       if (setup && !setup.failedStep) {
         const origins = {};
@@ -797,7 +824,13 @@ export function instanceProjects({
       }
     }
     await Promise.all(teamSettings);
-    if (projects.some(({ modelChoices, settings }) => modelChoices || settings?.teams)) await checkLogin?.();
+    if (
+      projects.some(
+        ({ modelChoices, settings, network }) =>
+          modelChoices || settings?.teams || network?.current.allowedHosts || network?.next,
+      )
+    )
+      await checkLogin?.();
     return {
       acceptsProjects: because === undefined,
       ...(because && { closedBecause: because }),

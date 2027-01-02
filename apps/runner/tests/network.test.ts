@@ -26,8 +26,12 @@ it("new sandboxes get the latest owner hosts and previous snapshots keep their g
 
     await write("[packages.example.org]\ninternet: open");
     expect((await sandboxNetwork(proxy, projectId)).hosts).toBe("any");
+    expect(
+      (await sandboxNetwork({ ...proxy, internet: "listed", hosts: ["registry.npmjs.org"] }, projectId)).hosts,
+    ).toStrictEqual(["registry.npmjs.org"]);
     await write("[packages.example.org]\ninternet: listed");
     expect((await sandboxNetwork(proxy, projectId)).hosts).toStrictEqual(["packages.example.org"]);
+    expect((await sandboxNetwork({ ...proxy, internet: "open" }, projectId)).hosts).toBe("any");
     await write("[packages.example.org]\ninternet: all");
     await expect(sandboxNetwork(proxy, projectId)).rejects.toThrow("internet");
 

@@ -66,6 +66,27 @@ export function ticketSettingsOfFile(text: string, projectId: string) {
   return { allowedTeamIds, workType, tracker };
 }
 
+export type ProjectNetworkReach =
+  { readonly internet: "open" } | { readonly internet: "listed"; readonly allowedHosts: string[] };
+
+/** Read the internet policy in a file independently of the rest of the setup. */
+export function networkOfFile(
+  text: string,
+  projectId: string,
+  legacyHosts: readonly string[] = [],
+): ProjectNetworkReach | undefined {
+  const parsed = readProjectYaml(text);
+  if (!parsed.ok) return;
+  const input: unknown = parsed.value.doc.toJS();
+  if (!mapping(input) || input.projectId !== projectId) return;
+  const internet = internetOf(input);
+  if (!internet) return;
+  if (internet === "open") return { internet };
+  const raw = input.allowedHosts;
+  if (raw !== undefined && (!Array.isArray(raw) || !raw.every(isAllowedHost))) return;
+  return { internet, allowedHosts: [...new Set(raw ?? legacyHosts)] };
+}
+
 export { environmentOfFile } from "../environment-file.ts";
 
 export type { MergeWay } from "../merge-way.ts";
