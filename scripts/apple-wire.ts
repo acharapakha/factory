@@ -20,17 +20,23 @@ const READS = [
   "GetTicketQueue",
   "GetWorkReview",
   "GetWorkStatus",
+  "GetWriterConversation",
   "ListInstanceProjects",
   "ListWork",
 ];
-/** The commands they send. All of them answer with a receipt. */
+/**
+ * The commands they send. All of them answer with a receipt. The optional `supersedesCommandId` is left out of each: the
+ * apps never correct an earlier command, they wait for its end.
+ */
 const WRITES = [
   "CancelWork",
   "ControlProjectLifecycle",
   "IssueApprovalChallenge",
   "ResumeWork",
+  "StopWork",
   "SubmitApprovalDecision",
   "SubmitIntake",
+  "SubmitSteer",
   "WithdrawApproval",
 ];
 /** What they ask for in plain JSON. The answer is the state of the request, and no receipt. */
