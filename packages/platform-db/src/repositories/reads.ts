@@ -18,6 +18,7 @@ import {
   itemChangeLabels,
   itemReviewHistory,
   itemReviews,
+  lastAssignmentReview,
   lastReviews,
   type ReviewRow,
   recentRetros,
@@ -360,6 +361,8 @@ export function reads(tx: Tx, projectId: string, updateWaiting = () => false) {
     chosenBrief: (itemId: string) => chosenBrief(tx, known(itemId)),
     reviewPlan: async (itemId: string, traversalId: string) =>
       (await tx.query(reviewPlan, known(itemId), known(traversalId)))[0]?.plan,
+    lastReview: async (itemId: string, assignmentId: string, traversalId: string) =>
+      (await tx.query(lastAssignmentReview, known(itemId), known(assignmentId), known(traversalId)))[0] ?? null,
     /** The individual answers before combining or shortening the reasons of a big change. */
     async reviewRuns(itemId: string, traversalId: string, previous = false) {
       if (!previous) return covered(itemId, await tx.query(lastReviews, known(itemId), known(traversalId), null));

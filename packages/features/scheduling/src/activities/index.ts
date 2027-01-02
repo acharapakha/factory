@@ -21,6 +21,7 @@ import {
 } from "@acharapakha/factory-domain/runs";
 import {
   admitCapacitySlot,
+  type LastReview,
   type ProjectContext,
   type RuntimeProfile,
   readCapacityPools,
@@ -130,6 +131,10 @@ async function chooseProfile(host: SchedulingHost, request: ProfileChoiceRequest
         const pass = await read.earlierPass(itemId, assignmentId, traversalId);
         return pass && (await read.traversalRuns(itemId, pass)).findLast((run) => run.headRevision)?.provider;
       }),
+    lastReview: () =>
+      traversalId.startsWith("trv_second_look_")
+        ? Promise.resolve(null)
+        : readTogether(context, (read) => read.lastReview(itemId, assignmentId, traversalId)),
     writers: () => host.writers(itemId, traversalId),
     quota: (query) => readQuotaAccount(context, query),
     explain: (reason) => recordWriterChoice(context, itemId, reason, Date.now()),
@@ -150,6 +155,7 @@ interface Selection {
   role: RoleDefinition;
   pools(id: string): Promise<readonly Pool[]>;
   earlier(): Promise<string | null | undefined>;
+  lastReview?(): Promise<LastReview | null | undefined>;
   writers(): ReturnType<SchedulingHost["writers"]>;
   quota(query: Parameters<typeof readQuotaAccount>[1]): ReturnType<typeof readQuotaAccount>;
   /** Takes one line for the status whenever a writer is chosen for its role. */
@@ -209,6 +215,21 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
   chain.sort((a, b) => drawn(a).localeCompare(drawn(b)));
   const reviews = role.roleId === "validator";
   const writes = !exact && role.roleId === "lead";
+  const lastReview =
+    reviews && !exact && !request.traversalId.startsWith("trv_second_look_") && selection.lastReview
+      ? await stored(selection.lastReview())
+      : null;
+  const sameReviewer = (id: string) => {
+    if (!lastReview || id !== lastReview.profileId) return false;
+    const profile = profiles[id];
+    const pool = pools.get(id);
+    return (
+      profile?.provider === lastReview.provider &&
+      profile.model === lastReview.model &&
+      profile.effort === lastReview.effort &&
+      (lastReview.providerAccountRef === null || pool?.providerAccountRef === lastReview.providerAccountRef)
+    );
+  };
   const writers = reviews ? await stored(selection.writers()) : undefined;
   const providers = writers?.providers ?? [];
   const wrote = (id: string) => providers.includes(profiles[id]?.provider ?? "");
@@ -264,7 +285,12 @@ export async function selectProfile(request: ProfileChoiceRequest, selection: Se
   // Equal ones keep the drawn order, also those that have told nothing.
   if (writes) chain.sort((a, b) => (rank[b] ?? 0) - (rank[a] ?? 0));
   if (reviews && !exact) {
-    chain.sort((a, b) => Number(wrote(a)) - Number(wrote(b)) || (remaining[b] ?? -1) - (remaining[a] ?? -1));
+    chain.sort(
+      (a, b) =>
+        Number(wrote(a)) - Number(wrote(b)) ||
+        Number(sameReviewer(b)) - Number(sameReviewer(a)) ||
+        (remaining[b] ?? -1) - (remaining[a] ?? -1),
+    );
   }
   const input = {
     binding: { ...configured, chain },

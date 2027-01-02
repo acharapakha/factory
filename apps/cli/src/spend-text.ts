@@ -58,11 +58,23 @@ function runPrice(run: Run): string {
   return [price, gap].filter(Boolean).join(" + ") || "not recorded";
 }
 
-function conversationText({ conversation }: Run): string {
+function conversationText(run: Run, prior?: Run): string {
+  const { conversation } = run;
   if (!conversation) return "not recorded";
   if (conversation === "started") return "A new conversation started";
   if (conversation === "live_resumed") return "The agent continued its live conversation";
+  if (conversation === "program_changed" && prior?.program && run.program && prior.program !== run.program)
+    return CONVERSATION_REPORTS.provider_changed;
   return CONVERSATION_REPORTS[conversation];
+}
+
+function sameAssignment(earlier: Run, current: Run): boolean {
+  if (earlier.tryNumber !== current.tryNumber || earlier.part !== current.part) return false;
+  if (earlier.state !== "completed" && earlier.conversation === null) return false;
+  // Only the second review assignment carries design focus; the primary assignment covers unfocused and correctness reviews.
+  if (current.part === "reviewed") return (earlier.purpose === "check design") === (current.purpose === "check design");
+  if (current.part === "planned") return earlier.purpose === current.purpose;
+  return true;
 }
 
 export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Client["getTicketChat"]>>): string {
@@ -82,7 +94,7 @@ export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Clien
       "USD",
       "Conversation",
     ],
-    ...report.runs.map((run) => [
+    ...report.runs.map((run, index) => [
       run.tryNumber?.toString() ?? "—",
       run.startedAt?.slice(0, 19).replace("T", " ") ?? "not recorded",
       elapsed(run),
@@ -95,7 +107,10 @@ export function itemSpendText(report: RunReport, chat?: Awaited<ReturnType<Clien
       run.cachedInputTokens ?? "—",
       run.outputTokens ?? "—",
       runPrice(run),
-      conversationText(run),
+      conversationText(
+        run,
+        report.runs.slice(0, index).findLast((earlier) => sameAssignment(earlier, run)),
+      ),
     ]),
   ];
   const widths = (rows[0] ?? []).map((_, column) =>

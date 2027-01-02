@@ -31,19 +31,21 @@ function isCounters(value: unknown): value is Usage {
 
 const bindingReasons = [
   "permissions_changed",
+  "provider_changed",
   "account_changed",
   "tools_changed",
   "program_changed",
   "setup_changed",
 ] as const;
 type BindingParts = Record<(typeof bindingReasons)[number], string>;
+type StoredBindingParts = Omit<BindingParts, "provider_changed"> & { provider_changed?: string };
 
 export interface Conversation {
   generation: number;
   binding: string;
   objective: string;
   ticketDigest?: string | undefined;
-  bindingParts?: BindingParts;
+  bindingParts?: StoredBindingParts;
   objections?: string | undefined;
   skillsDigest?: string | undefined;
   yieldedForRemark?: true;
@@ -98,7 +100,7 @@ export function conversationBinding(host: SessionHostOptions, binding: LaunchBin
 }
 
 export function conversationParts(
-  host: SessionHostOptions,
+  host: Pick<SessionHostOptions, "hostId" | "accountKind" | "accountEmails" | "image" | "machine">,
   binding: LaunchBinding,
   account: string,
   content: LaunchContent,
@@ -118,6 +120,7 @@ export function conversationParts(
         !!host.machine,
       ]),
     ),
+    provider_changed: hash(provider),
     account_changed: hash(JSON.stringify([provider, account, host.accountKind, [...host.accountEmails].sort()])),
     tools_changed: hash(JSON.stringify([[...binding.factoryTools].sort(), [...workspaceTools].sort()])),
     program_changed: hash(
@@ -148,8 +151,15 @@ export function conversationParts(
   };
 }
 
+export function changedBindingPart(before: StoredBindingParts, parts: BindingParts) {
+  return bindingReasons.find(
+    (reason) =>
+      (reason !== "provider_changed" || before.provider_changed !== undefined) && before[reason] !== parts[reason],
+  );
+}
+
 export function changedBinding(saved: Conversation, legacy: string, parts: BindingParts) {
-  if (saved.bindingParts) return bindingReasons.find((reason) => saved.bindingParts?.[reason] !== parts[reason]);
+  if (saved.bindingParts) return changedBindingPart(saved.bindingParts, parts);
   if (saved.binding !== legacy) return "binding_changed";
 }
 
@@ -187,7 +197,12 @@ export async function readConversation(host: SessionHostOptions, receipt: Assemb
       (saved.objections === undefined || validateDigest(saved.objections)) &&
       (saved.skillsDigest === undefined || validateDigest(saved.skillsDigest)) &&
       (saved.bindingParts === undefined ||
-        (saved.bindingParts && bindingReasons.every((reason) => validateDigest(saved.bindingParts?.[reason])))) &&
+        (saved.bindingParts &&
+          bindingReasons.every(
+            (reason) =>
+              (reason === "provider_changed" && saved.bindingParts?.provider_changed === undefined) ||
+              validateDigest(saved.bindingParts?.[reason]),
+          ))) &&
       (saved.yieldedForRemark === undefined || saved.yieldedForRemark === true) &&
       (saved.directory === undefined || /^\d+:\d+$/.test(saved.directory)) &&
       validResume(saved.ref, receipt)

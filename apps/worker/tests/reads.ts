@@ -61,6 +61,7 @@ export function database(rows: Partial<Reads>): Reads {
     direction: unexpected,
     chosenBrief: unexpected,
     reviewPlan: async () => undefined,
+    lastReview: async () => null,
     reviewRuns: unexpected,
     review: unexpected,
     reviewHistory: unexpected,

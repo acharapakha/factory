@@ -13,7 +13,13 @@ import { MAX_RUNS } from "../../questions.ts";
 import type { LaunchBinding, SessionHostOptions } from "./bindings.ts";
 import type { Replacement } from "./execute.ts";
 import { hash, read, replace } from "./private.ts";
-import { type Conversation, type conversationParts, reportWork, validResume } from "./unfinished.ts";
+import {
+  type Conversation,
+  changedBindingPart,
+  type conversationParts,
+  reportWork,
+  validResume,
+} from "./unfinished.ts";
 
 const MAX_INPUTS = 2048;
 
@@ -25,7 +31,7 @@ interface CompletedRound {
 }
 
 export function completedRounds(
-  host: SessionHostOptions,
+  host: Pick<SessionHostOptions, "root" | "hostId" | "committedRound" | "report">,
   binding: LaunchBinding,
   content: LaunchContent,
   parts: ReturnType<typeof conversationParts>,
@@ -40,21 +46,31 @@ export function completedRounds(
     setup_changed: hash(JSON.stringify([host.hostId, content.workspace?.repository])),
   };
   async function retire(execution: TurnExecution, reason?: "quota" | "too_long") {
-    await replace(file, JSON.stringify({ runId, sequence: execution.logicalTurn.logicalTurnSeq, reason }));
+    await replace(
+      file,
+      JSON.stringify({
+        runId,
+        sequence: execution.logicalTurn.logicalTurnSeq,
+        reason,
+        provider: pins.provider_changed,
+      }),
+    );
   }
   return {
     async claim(execution: TurnExecution): Promise<{ conversation?: Conversation; reason?: Replacement }> {
       try {
         const raw = await read(file);
         if (!raw) return {};
-        const saved: (CompletedRound & { reason?: unknown }) | null = JSON.parse(raw);
-        if (
-          saved &&
-          saved.sequence <= execution.logicalTurn.logicalTurnSeq &&
-          (saved.reason === "quota" || saved.reason === "too_long")
-        ) {
-          await retire(execution);
-          return { reason: saved.reason };
+        const saved: (CompletedRound & { reason?: unknown; provider?: unknown }) | null = JSON.parse(raw);
+        if (saved && saved.sequence <= execution.logicalTurn.logicalTurnSeq && !saved.conversation) {
+          if (saved.runId !== runId && typeof saved.provider === "string" && saved.provider !== pins.provider_changed) {
+            await retire(execution);
+            return { reason: "provider_changed" };
+          }
+          if (saved.reason === "quota" || saved.reason === "too_long") {
+            await retire(execution);
+            return { reason: saved.reason };
+          }
         }
         if (saved?.runId === runId || (saved && saved.sequence >= execution.logicalTurn.logicalTurnSeq)) return {};
         // This assignment has one reserved logical turn. Invalidate the old cursor before calling the provider:
@@ -76,8 +92,7 @@ export function completedRounds(
           !validResume(saved.conversation.ref, receipt)
         )
           return { reason: "missing" };
-        const before = saved.conversation.bindingParts;
-        const reason = (Object.keys(pins) as (keyof typeof pins)[]).find((key) => before[key] !== pins[key]);
+        const reason = changedBindingPart(saved.conversation.bindingParts, pins);
         if (reason) return { reason };
         if (!(await host.committedRound?.({ execution, sequence: saved.sequence, checkpointId: saved.checkpointId })))
           return { reason: "missing" };

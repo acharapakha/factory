@@ -356,6 +356,44 @@ export const lastReviews = declare<[string, string | null, string | null], Revie
   },
 );
 
+export interface LastReview {
+  readonly profileId: string;
+  readonly provider: string;
+  readonly providerAccountRef: string | null;
+  readonly model: string;
+  readonly effort: string;
+}
+
+/** The latest review run of one assignment before this traversal, when that run completed. */
+export const lastAssignmentReview = declare<[item: string, assignment: string, traversal: string], LastReview | null>(
+  "callback",
+  `select f.run_state->>'tag' as phase,r.provider,a.assembly->>'profileId' as profile_id,
+ v.launch_content->>'model' as model,v.launch_content->>'effort' as effort,
+ (select p.provider_account_ref from public.capacity_reservations c
+  join public.capacity_pools p using(project_id,pool_id)
+  where c.project_id=r.project_id and c.run_id=r.run_id and c.reservation_id is not null
+  order by c.generation desc,c.released_at desc nulls first limit 1) as provider_account_ref
+ from public.runs r join public.run_fences f on (f.project_id,f.run_id)=(r.project_id,r.run_id)
+ join public.session_assemblies a on (a.project_id,a.run_id)=(r.project_id,r.run_id)
+ join public.visible_launch_content v on (v.project_id,v.session_id)=(a.project_id,a.session_id)
+ where r.item_id=$1 and r.assignment_id=$2 and r.traversal_id<>$3
+ and v.launch_content->'review' is not null
+ order by public.run_began_at(r.run_id) desc nulls last,r.run_id desc,a.generation desc limit 1`,
+  ({ phase, provider, profile_id: profileId, model, effort, provider_account_ref: providerAccountRef }) => {
+    if (
+      typeof phase !== "string" ||
+      !C.validateId(provider) ||
+      !C.validateId(profileId) ||
+      typeof model !== "string" ||
+      !model ||
+      !C.validateId(effort) ||
+      (providerAccountRef !== null && !C.validateId(providerAccountRef))
+    )
+      throw new Error("Invalid stored review");
+    return phase === "completed" ? { profileId, provider, providerAccountRef, model, effort } : null;
+  },
+);
+
 /** Runtime selection links a run to its stage even if it never got a session. */
 export const selectedRun = declare<[string, string], C.RunId>(
   "callback",

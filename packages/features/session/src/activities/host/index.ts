@@ -21,7 +21,7 @@ export type {
 } from "./bindings.ts";
 export { runChangeChecks } from "./change-checks.ts";
 export { hostClean, REPRODUCTIONS, restoreAccess } from "./cleanup.ts";
-export { removeEndedRounds } from "./completed-round.ts";
+export { completedRounds, removeEndedRounds } from "./completed-round.ts";
 export {
   environmentBuildFile,
   environmentFailure,
@@ -46,7 +46,7 @@ export { handleOutput, type OutputHost, type OutputReason, type SessionOutput } 
 export { Refusal } from "./private.ts";
 export { publishTurns } from "./publish.ts";
 export { checkPush, type PocRecord, type PushHost, type PushInput } from "./push.ts";
-export { parkedFolders, removeEndedWork, savedConversationId } from "./unfinished.ts";
+export { conversationParts, parkedFolders, removeEndedWork, savedConversationId } from "./unfinished.ts";
 export {
   emptyRunFolders,
   serveWorkspaceTools,

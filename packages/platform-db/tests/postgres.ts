@@ -6429,7 +6429,7 @@ describe("platform-db", () => {
 
   // A resumed run has a session for each attempt. An answer to an earlier one must not pass as one about the present change.
   it("a review counts only for the change that its own attempt was started for", async () => {
-    const { ctx, base, request, data, bump, reserve } = await setupRun("reviews");
+    const { ctx, owner, base, request, data, bump, reserve } = await setupRun("reviews");
     const about = { diffDigest: digest("diff"), journalId: `journal-${"d".repeat(64)}`, baseRevision: "c".repeat(40) };
     const heads = ["e".repeat(40), "f".repeat(40)];
     let fence = base.fence;
@@ -6461,6 +6461,73 @@ describe("platform-db", () => {
     const [earlier = "", present = ""] = heads;
     await expect(answered(earlier)).rejects.toThrow(/invalid_request/);
     expect((await answered(present)).checkpointId).toBe(command.checkpointId);
+    expect(await readTogether(ctx, (read) => read.lastReview(request.itemId, request.assignmentId, "later"))).toBe(
+      null,
+    );
+    await owner.query("update public.run_fences set run_state=$1 where run_id=$2", [
+      JSON.stringify({ runId: fence.runId, tag: "completed" }),
+      fence.runId,
+    ]);
+    expect(
+      await readTogether(ctx, (read) => read.lastReview(request.itemId, request.assignmentId, request.traversalId)),
+    ).toBe(null);
+    expect(await readTogether(ctx, (read) => read.lastReview(request.itemId, "other-task", "later"))).toBe(null);
+    expect(
+      await readTogether(ctx, (read) => read.lastReview(request.itemId, request.assignmentId, "later")),
+    ).toStrictEqual({
+      profileId: "profile",
+      provider: "local",
+      providerAccountRef: null,
+      model: "local",
+      effort: "medium",
+    });
+    await recordCapacityPool(ctx, {
+      poolId: "reviews-pool",
+      hostId: data.assembly.machineId,
+      profileId: "profile",
+      provider: "local",
+      providerAccountRef: "local-account",
+      totalSlots: 1,
+      updatedAt: now,
+    });
+    await owner.query("update public.run_fences set run_state=$1 where run_id=$2", [
+      JSON.stringify({ runId: fence.runId, tag: "requested" }),
+      fence.runId,
+    ]);
+    expect(
+      (
+        await admitCapacitySlot(
+          ctx,
+          {
+            projectId: p1,
+            runId: fence.runId,
+            assignmentId: request.assignmentId,
+            fence,
+            profileId: "profile",
+            requestId: "reviews-slot",
+          },
+          { hostId: data.assembly.machineId, reservationId: "slot-reviews", grantedAt: now },
+        )
+      ).variant,
+    ).toBe("granted");
+    await releaseCapacitySlot(
+      ctx,
+      { projectId: p1, runId: fence.runId, fence, requestId: "reviews-slot", reason: "ended" },
+      now,
+    );
+    await owner.query("update public.run_fences set run_state=$1 where run_id=$2", [
+      JSON.stringify({ runId: fence.runId, tag: "completed" }),
+      fence.runId,
+    ]);
+    expect(
+      await readTogether(ctx, (read) => read.lastReview(request.itemId, request.assignmentId, "later")),
+    ).toStrictEqual({
+      profileId: "profile",
+      provider: "local",
+      providerAccountRef: "local-account",
+      model: "local",
+      effort: "medium",
+    });
   });
 
   const changes: Record<TurnWrite["kind"], string[]> = {

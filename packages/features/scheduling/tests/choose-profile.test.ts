@@ -33,6 +33,10 @@ interface Facts {
   delegated?: boolean;
   twoWriters?: string[];
   attempts?: { provider: string; review: boolean }[];
+  lastReview?: db.LastReview;
+  traversalId?: string;
+  accounts?: Record<string, string>;
+  extraProfiles?: Record<string, { provider: string; model: string; effort: string; modelClass: string }>;
 }
 
 const ids = ["claude", "codex", "agy", "newcomer"].flatMap((id) => [id, `${id}-review`]);
@@ -94,31 +98,54 @@ async function choose(...cases: Facts[]) {
         delegated = false,
         twoWriters,
         attempts,
+        lastReview,
+        traversalId = "traversal",
+        accounts = {},
+        extraProfiles = {},
       }) => {
         const definition = roles[role];
         if (!definition || !validateItemId(itemId)) throw new Error(itemId);
+        const [basePin] = manifest.profiles;
+        if (!basePin) expect.unreachable();
+        const extraManifest = Object.entries(extraProfiles).map(([profileId, { provider }]) => ({
+          ...basePin,
+          profileId,
+          provider,
+        }));
+        const allManifest = [...manifest.profiles.filter(({ provider }) => among.includes(provider)), ...extraManifest];
+        const statusProfiles = allManifest.map(({ profileId, provider, cli, adapter }) => ({
+          variant: "ready" as const,
+          profileId,
+          provider,
+          providerAccountRef: accounts[profileId] ?? accounts[provider] ?? "login",
+          pollQuota: false,
+          cliVersion: cli.version,
+          cliDigest: cli.digest,
+          adapterVersion: adapter.version,
+          configDigest: adapter.digest,
+        }));
         const answer = await selectProfile(
           {
             projectId,
             itemId,
-            traversalId: "traversal",
+            traversalId,
             assignmentId,
             fence: aFence(),
             runtimeManifestRef: "runtime",
             selectionRevision: 0,
             role,
-            workerStatus,
+            workerStatus: { ...workerStatus, profiles: statusProfiles },
           },
           {
-            manifest: { profiles: manifest.profiles.filter(({ provider }) => among.includes(provider)) },
+            manifest: { profiles: allManifest },
             role: definition,
             attempts,
             values: {
-              "user.model_profiles.{id}": profiles,
+              "user.model_profiles.{id}": { ...profiles, ...extraProfiles },
               "project.bindings.{role}": {
                 lead: { chain: pinned ? [pinned] : among },
                 validator: {
-                  chain: reviewAmong.map((id) => `${id}-review`),
+                  chain: [...reviewAmong.map((id) => `${id}-review`), ...Object.keys(extraProfiles)],
                   ...(distinct && { distinct_provider_from: "lead" }),
                 },
               },
@@ -130,13 +157,23 @@ async function choose(...cases: Facts[]) {
               ),
             },
             earlier: async () => wrote,
+            lastReview: async () => lastReview ?? null,
             explain: async (line) => told?.push(line),
             writers: async () => ({
               delegated,
               providers: twoWriters ?? (wrote ? [wrote] : []),
               twoStages: !!twoWriters,
             }),
-            pools: async (id) => [{ provider: providerOf(id), providerAccountRef: "login", totalSlots: 2 }],
+            pools: async (id) => {
+              const provider = extraProfiles[id]?.provider ?? providerOf(id);
+              return [
+                {
+                  provider,
+                  providerAccountRef: accounts[id] ?? accounts[provider] ?? "login",
+                  totalSlots: 2,
+                },
+              ];
+            },
             quota: async (query) => {
               const provider = query.provider;
               const rest = left[provider];
@@ -387,5 +424,101 @@ describe("choose profile", () => {
     expect(await choose({ role: "validator", twoWriters, reviewAmong: twoWriters })).toStrictEqual([
       "no_eligible_profile",
     ]);
+  });
+
+  it("after a correction each reviewer keeps its provider, account, model and effort even when another provider has more quota", async () => {
+    const extraProfiles = {
+      "claude-deep": { provider: "claude", model: "opus", effort: "medium", modelClass: "review" },
+    };
+    const accounts = { claude: "claude-team", "claude-deep": "claude-deep-account", codex: "codex-team" };
+    const review = {
+      role: "validator" as const,
+      among: ["claude", "codex", "agy"],
+      wrote: "agy",
+      left: { claude: 66, codex: 100 },
+      accounts,
+      extraProfiles,
+    };
+    const first = {
+      profileId: "claude-review",
+      provider: "claude",
+      providerAccountRef: "claude-team",
+      model: "model",
+      effort: "high",
+    };
+    const second = {
+      profileId: "claude-deep",
+      provider: "claude",
+      providerAccountRef: "claude-deep-account",
+      model: "opus",
+      effort: "medium",
+    };
+    expect(
+      await choose(
+        { ...review },
+        { ...review, lastReview: first },
+        { ...review, lastReview: second },
+        { ...review, lastReview: first, traversalId: "trv_second_look_first" },
+      ),
+    ).toStrictEqual(["codex-review", "claude-review", "claude-deep", "codex-review"]);
+  });
+
+  it("replaces only the reviewer whose provider or account cannot be used now, and avoids a provider that wrote since", async () => {
+    const among = ["claude", "codex", "agy", "newcomer"];
+    const base = {
+      role: "validator" as const,
+      among,
+      wrote: "agy",
+      left: { claude: 60, codex: 40, newcomer: 95 },
+    };
+    const claudeLast = {
+      profileId: "claude-review",
+      provider: "claude",
+      providerAccountRef: "login",
+      model: "model",
+      effort: "high",
+    };
+    const codexLast = {
+      profileId: "codex-review",
+      provider: "codex",
+      providerAccountRef: "login",
+      model: "model",
+      effort: "high",
+    };
+    // Claude hit its limit: only Claude's reviewer moves to newcomer (most quota), while Codex's reviewer goes on.
+    expect(
+      await choose(
+        { ...base, empty: ["claude"], lastReview: claudeLast },
+        { ...base, empty: ["claude"], lastReview: codexLast },
+      ),
+    ).toStrictEqual(["newcomer-review", "codex-review"]);
+    // Switched off or account changed: replaced by highest-quota candidate, while the other reviewer goes on.
+    expect(
+      await choose(
+        { ...base, off: "claude", lastReview: claudeLast },
+        { ...base, accounts: { claude: "another-account" }, lastReview: claudeLast },
+        { ...base, accounts: { claude: "another-account" }, lastReview: codexLast },
+      ),
+    ).toStrictEqual(["newcomer-review", "newcomer-review", "codex-review"]);
+    // Claude wrote the correction since its review: it reviews only when no non-writing provider can.
+    expect(
+      await choose(
+        {
+          role: "validator",
+          among: ["claude", "codex", "agy"],
+          twoWriters: ["agy", "claude"],
+          left: { claude: 90, codex: 10 },
+          lastReview: claudeLast,
+        },
+        {
+          role: "validator",
+          among: ["claude", "agy"],
+          reviewAmong: ["claude", "agy"],
+          wrote: "claude",
+          off: "agy",
+          lastReview: claudeLast,
+        },
+      ),
+    ).toStrictEqual(["codex-review", "claude-review"]);
   });
 });

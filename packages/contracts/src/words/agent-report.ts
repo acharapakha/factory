@@ -21,6 +21,7 @@ export const CONVERSATION_REPORTS = {
     "A new agent started from the last finished change because the previous agent's output could not be read in full. The previous files are kept for the owner",
   objective_changed: "A new agent took over because the ticket changed",
   permissions_changed: "A new agent took over because its permissions changed",
+  provider_changed: "A new agent took over because another provider was chosen",
   account_changed: "A new agent took over because its account changed",
   tools_changed: "A new agent took over because its tools changed",
   program_changed: "A new agent took over because the program or its settings changed",
