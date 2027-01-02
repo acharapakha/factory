@@ -19,14 +19,14 @@ import {
   validateBindingChains,
 } from "@acharapakha/factory-domain/settings";
 import { kindOfWork } from "@acharapakha/factory-domain/work";
-import { isMap, isNode, isScalar, LineCounter, parseDocument, stringify } from "yaml";
+import { isMap, isNode, isScalar, stringify } from "yaml";
 import { sandboxNetworkOfDocument } from "../activities/host/network.ts";
 import { projectEnvironment } from "../environment.ts";
 import { environmentOfFile, environmentOfInput } from "../environment-file.ts";
 import { mergeWayOf } from "../merge-way.ts";
 import { parseWorkerProfiles } from "../models.ts";
 import { namesNoModel, profilesKey, readProfiles } from "../profiles.ts";
-import { checkProjectYamlDocument, mapping, readProjectYaml } from "../project-yaml.ts";
+import { mapping, readProjectYaml } from "../project-yaml.ts";
 import { fileIdentity, gatedChanges } from "../store.ts";
 import {
   criticalPathsOf,
@@ -77,27 +77,22 @@ export function ticketSettingsOfFile(text: string, projectId: string) {
 }
 
 /** Parse a project file once and read its live internet policy, ticket settings and environment summary. */
-export function summarizeProjectText(
-  text: string,
-  projectId: ProjectId,
-  fallbackHosts: readonly string[] | undefined = [],
-) {
-  const lines = new LineCounter();
-  const doc = parseDocument(text, { lineCounter: lines, prettyErrors: false, stringKeys: true });
+export function summarizeProjectText(text: string, projectId: ProjectId) {
+  const read = readProjectYaml(text);
+  if (!read.ok) return;
+  const { doc, lines } = read.value;
+  const input: unknown = doc.toJS();
+  if (!mapping(input) || input.projectId !== projectId) return;
   let network:
     | { readonly internet: "open" }
     | { readonly internet: "listed"; readonly allowedHosts: string[] }
     | undefined;
   try {
-    const { hosts } = sandboxNetworkOfDocument(doc, projectId, fallbackHosts);
+    const { hosts } = sandboxNetworkOfDocument(doc, projectId);
     network = hosts === "any" ? { internet: "open" } : { internet: "listed", allowedHosts: [...new Set(hosts)] };
   } catch {
     // Omitted when the sandbox network validator refuses the file.
   }
-  const checked = checkProjectYamlDocument(doc, lines);
-  if (!checked.ok) return { network };
-  const input: unknown = doc.toJS();
-  if (!mapping(input) || input.projectId !== projectId) return { network };
   const yaml: ParsedProjectYaml = { doc, lines, input };
   return {
     network,

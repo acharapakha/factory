@@ -137,7 +137,6 @@ async function setup(
       },
       readiness: { ...readiness, launcherGone: () => gone },
       folder: settings.FACTORY_PROJECT_REQUESTS,
-      legacyAllowedHosts: extra.FACTORY_ALLOWED_HOSTS,
       ownsInstance: async (who) => ("actor" in who ? who.actor : who).actorId === person.actor.actorId,
       listProjects: async () => {
         // What the launcher writes while the database is asked.
@@ -1047,7 +1046,7 @@ configuration:
       expect(summarySpy).toHaveBeenCalledTimes(0);
       expect((await as("leaving-chat").listInstanceProjects()).projects).toHaveLength(3);
 
-      // Live edits take effect immediately, and legacy project.yaml inherits FACTORY_ALLOWED_HOSTS when allowedHosts is omitted.
+      // Live edits take effect immediately from the file text alone without injecting external environment hosts.
       writeFileSync(join(home, "project.yaml"), validFile(first, "internet: listed\n"), { mode: 0o600 });
       writeFileSync(
         join(projects, "docs.yaml"),
@@ -1057,7 +1056,7 @@ configuration:
       expect(
         (await as("owner").listInstanceProjects()).projects.map(({ name, network: each }) => [name, each]),
       ).toStrictEqual([
-        ["factory", { internet: "listed", allowedHosts: ["legacy.example.org"] }],
+        ["factory", { internet: "listed", allowedHosts: [] }],
         ["docs", { internet: "open" }],
         ["site", undefined],
       ]);
@@ -1068,6 +1067,7 @@ configuration:
         `projectId: ${third}\nallowedHosts: [https://bad.example.org]\n`,
         `projectId: ${third}\ninternet: open\nnpmRegistry: { url: "https://pkg.example.org", credential: "../bad", privateNetwork: true }\n`,
         `projectId: ${third}\ninternet: open\nenvironment: { run: machine }\nnpmRegistry: { url: "https://pkg.example.org", credential: "team-read", privateNetwork: true }\n`,
+        validFile(third, "internet: open\nsettings: &anchored {}\n"),
       ]) {
         writeFileSync(join(projects, "site.yaml"), bad, { mode: 0o600 });
         expect(row(await as("owner").listInstanceProjects(), "site")[0]?.network).toBeUndefined();
@@ -1090,7 +1090,7 @@ configuration:
           each,
         ]),
       ).toStrictEqual([
-        ["factory", "ready", { internet: "listed", allowedHosts: ["legacy.example.org"] }],
+        ["factory", "ready", { internet: "listed", allowedHosts: [] }],
         ["docs", "down", { internet: "open" }],
         ["site", "down", { internet: "listed", allowedHosts: [] }],
       ]);

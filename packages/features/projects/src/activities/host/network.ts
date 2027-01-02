@@ -7,17 +7,14 @@ const invalid = new Error(
   "Cannot read the project's internet (open or listed) or allowedHosts. Check the owner file and its permissions.",
 );
 
-function hostsOf(doc: Document, fallback: readonly string[] | undefined): readonly string[] | "any" {
+function hostsOf(doc: Document, fallback: readonly string[]): readonly string[] | "any" {
   if (doc.has("internet")) {
     const internet = doc.get("internet", true);
     if (!isScalar(internet) || internet.tag || internet.anchor) throw invalid;
     if (internet.value === "open") return "any";
     if (internet.value !== "listed") throw invalid;
   }
-  if (!doc.has("allowedHosts")) {
-    if (!fallback) throw invalid;
-    return fallback;
-  }
+  if (!doc.has("allowedHosts")) return fallback;
   const list = doc.get("allowedHosts", true);
   if (!isSeq(list) || list.tag || list.anchor) throw invalid;
   return list.items.map((item) => {
@@ -27,7 +24,7 @@ function hostsOf(doc: Document, fallback: readonly string[] | undefined): readon
   });
 }
 
-export function sandboxNetworkOfDocument(doc: Document, projectId: ProjectId, fallback: readonly string[] | undefined) {
+export function sandboxNetworkOfDocument(doc: Document, projectId: ProjectId, fallback: readonly string[] = []) {
   if (doc.errors.length || doc.warnings.length || !isMap(doc.contents) || doc.get("projectId") !== projectId)
     throw invalid;
   const hosts = hostsOf(doc, fallback);

@@ -364,7 +364,6 @@ export async function factory({ settingsReadback = false, machinePool = false } 
           owner: logins.owner,
           readiness: projectState,
           folder: settings.FACTORY_PROJECT_REQUESTS,
-          legacyAllowedHosts: settings.FACTORY_ALLOWED_HOSTS,
           ownsInstance: async () => true,
           listProjects: async () => projectState.served?.() ?? [],
           ...(db && { db }),

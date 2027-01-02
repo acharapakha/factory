@@ -1261,7 +1261,7 @@ describe("a change of a project's settings", () => {
         Object.fromEntries((await chat.listInstanceProjects()).projects.map((p) => [p.name, p.network]));
 
       expect(await ownerReach()).toStrictEqual({
-        factory: { internet: "listed", allowedHosts: ["legacy.example.org"] },
+        factory: { internet: "listed", allowedHosts: [] },
         repo2: { internet: "open" },
       });
       expect(await chatReach()).toStrictEqual({
@@ -1275,7 +1275,7 @@ describe("a change of a project's settings", () => {
         `${readFileSync(file, "utf8").replace("internet: open", "internet: listed")}\nallowedHosts: [docs.example.org]\n`,
       );
       expect(await ownerReach()).toStrictEqual({
-        factory: { internet: "listed", allowedHosts: ["legacy.example.org"] },
+        factory: { internet: "listed", allowedHosts: [] },
         repo2: { internet: "listed", allowedHosts: ["docs.example.org"] },
       });
       expect(await chatReach()).toStrictEqual({
@@ -1285,12 +1285,12 @@ describe("a change of a project's settings", () => {
 
       await control(id(2), "suspend", up.text);
       expect(await ownerReach()).toStrictEqual({
-        factory: { internet: "listed", allowedHosts: ["legacy.example.org"] },
+        factory: { internet: "listed", allowedHosts: [] },
         repo2: { internet: "listed", allowedHosts: ["docs.example.org"] },
       });
       await control(id(2), "resume", up.text);
       expect(await ownerReach()).toStrictEqual({
-        factory: { internet: "listed", allowedHosts: ["legacy.example.org"] },
+        factory: { internet: "listed", allowedHosts: [] },
         repo2: { internet: "listed", allowedHosts: ["docs.example.org"] },
       });
     } finally {

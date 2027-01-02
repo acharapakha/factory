@@ -611,14 +611,16 @@ it("parses YAML once across summarizeProjectText and parseProjectFile", () => {
     const projectId = "0f0e0d0c-0b0a-4908-8706-050403020100";
     if (!validateProjectId(projectId)) expect.unreachable();
     const text = `${file}\nallowedHosts: [registry.npmjs.org]\nenvironment: { instructions: "RUN true" }`;
-    const summary = summarizeProjectText(text, projectId, []);
-    if (!summary.yaml) expect.unreachable();
+    const summary = summarizeProjectText(text, projectId);
+    if (!summary?.yaml) expect.unreachable();
     expect(summary.network).toStrictEqual({ internet: "listed", allowedHosts: ["registry.npmjs.org"] });
     expect(summary.ticketSettings).toMatchObject({ allowedTeamIds: ["team"], workType: "change" });
     expect(summary.environment?.environment).toMatchObject({ instructions: "RUN true" });
     const parsed = parseProjectFile(summary.yaml, defaults);
     expect(parsed.ok).toBe(true);
     expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    expect(summarizeProjectText(`${file}\ninternet: open\nsettings: &anchored {}\n`, projectId)).toBeUndefined();
   } finally {
     parseSpy.mockRestore();
   }

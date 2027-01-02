@@ -14,7 +14,6 @@ import {
   validateProjectLifecycleCommand,
   validateRequestProjectInput,
 } from "@acharapakha/factory-contracts";
-import { isAllowedHost } from "@acharapakha/factory-features/projects/activities/host";
 import {
   currentProposal,
   type ParsedProjectYaml,
@@ -236,7 +235,6 @@ export function instanceProjects({
   owner,
   readiness,
   folder,
-  legacyAllowedHosts,
   ownsInstance,
   listProjects,
   db,
@@ -263,17 +261,11 @@ export function instanceProjects({
   readonly readiness: Pick<ProjectReadiness, "publication" | "launcherGone">;
   /** Where the launcher looks for requests. Without it nobody carries one out. */
   readonly folder: string | undefined;
-  readonly legacyAllowedHosts?: string | undefined;
   readonly ownsInstance: (who: ActorRef | ClientPrincipal) => Promise<boolean>;
   /** The served projects this caller can open. */
   readonly listProjects: (caller: ClientPrincipal) => Promise<readonly ProjectId[]>;
 }): readonly Binding[] {
   const describeProjectTeams = projectTeamNames(data, teamSignal);
-  const legacyHosts = (() => {
-    if (legacyAllowedHosts === undefined) return [];
-    const hosts = legacyAllowedHosts.split(",").flatMap((host) => host.trim() || []);
-    return hosts.every(isAllowedHost) ? hosts : undefined;
-  })();
   const proposal = (projectId: string) =>
     data ? readPrivateText(join(data, projectId, "host", "setup.dockerfile"), 10240) : undefined;
 
@@ -658,7 +650,7 @@ export function instanceProjects({
             savedAt = lstatSync(legacy === undefined ? namedPath : legacyPath, {
               throwIfNoEntry: false,
             })?.mtime.toISOString();
-            parsedFile = summarizeProjectText(text, projectId, legacy === undefined ? [] : legacyHosts);
+            parsedFile = summarizeProjectText(text, projectId);
           }
         } catch {
           console.error(`Could not read the file of project ${projectId}.`);
