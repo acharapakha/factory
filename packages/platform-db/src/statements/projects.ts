@@ -264,14 +264,14 @@ function placeChoiceOf({ place, readable, commands, choice }: Readonly<Record<st
 
 /** The owner's last confirmed choice of where agents work, and how many choices there were. */
 export const placeChoice = declare<[], PlaceChoice>(
-  "private",
+  "callback",
   "select place,readable,commands,choice from public.place_choices order by choice desc limit 1",
   placeChoiceOf,
 );
 
 /** The choice that counts for one ticket: the one it began under, or else the last. None before the first choice. */
 export const ticketPlace = declare<[string], PlaceChoice>(
-  "private",
+  "callback",
   `select place,readable,commands,choice from public.place_choices where choice=coalesce(
      (select h.choice from public.place_holds h where h.item_id=$1),
      (select max(c.choice) from public.place_choices c))`,
