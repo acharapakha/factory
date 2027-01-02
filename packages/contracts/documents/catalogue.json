@@ -1565,7 +1565,7 @@
       "family": "projects",
       "name": "InstanceProjects",
       "major": 1,
-      "digest": "sha256:c55e0de384e68c0ea7a7dab833a17c60977fc0203e8299d771db2f96d37061d9"
+      "digest": "sha256:a4fcde6c9219b33971bfa2f2625f95275e30945a9c9d58cbf2b7e7289a7abb2b"
     },
     "urn:factory:projects:NonProjectOperationId:1": {
       "family": "projects",
@@ -8616,7 +8616,7 @@
       ],
       "status": 200,
       "outputSchemaId": "urn:factory:projects:InstanceProjects:1",
-      "outputDigest": "sha256:c55e0de384e68c0ea7a7dab833a17c60977fc0203e8299d771db2f96d37061d9"
+      "outputDigest": "sha256:a4fcde6c9219b33971bfa2f2625f95275e30945a9c9d58cbf2b7e7289a7abb2b"
     },
     {
       "operationId": "ListLeases",

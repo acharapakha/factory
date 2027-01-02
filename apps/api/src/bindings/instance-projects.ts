@@ -28,6 +28,7 @@ import {
   isOwner,
   readProjectSetup,
   readProjectStatus,
+  readRunPlace,
   replayCommand,
   type StoredSetup,
 } from "@acharapakha/factory-platform-db";
@@ -585,6 +586,7 @@ export function instanceProjects({
       const { projectId } = project;
       let owner = !db;
       let setup: Awaited<ReturnType<typeof readProjectSetup>>;
+      let place: Awaited<ReturnType<typeof readRunPlace>>;
       if (db) {
         // Setup of a change can close the project at any moment, also between these two.
         const status = await open(db, caller, projectId)
@@ -598,8 +600,10 @@ export function instanceProjects({
               !isChat(caller) &&
               visible.includes(projectId) &&
               (!changing(projectId) || changing(projectId)?.state?.modelWaiting)
-            )
+            ) {
               setup = await readProjectSetup(context);
+              place = await readRunPlace(context);
+            }
             return status;
           })
           .catch((error: unknown) => {
@@ -624,6 +628,13 @@ export function instanceProjects({
       const pendingModels = activeChange?.state?.modelWaiting ? activeChange.request.change.modelSelection : undefined;
       if (!owner || isChat(caller) || !visible.includes(projectId) || (activeChange && pendingModels === undefined))
         continue;
+      // The owner's last choice holds over the file, and the entry says so when the file says otherwise.
+      if (place)
+        project.place = {
+          current: place.place,
+          source: place.chosen ? "owner" : "file",
+          ...(place.file !== place.place && { file: place.file }),
+        };
       const down = project.state === "down" ? current.down[projectId] : undefined;
       if (down) {
         const { notice, output } = down;

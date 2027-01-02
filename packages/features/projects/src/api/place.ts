@@ -25,7 +25,9 @@ export class PlaceRefusal extends StorageRefusal {
 }
 
 /** The environment of the owner's file in force, or undefined if the file can't be read or names another project. */
-export type EnvironmentReader = () => Promise<{ projectId: string; environment?: ProjectEnvironment } | undefined>;
+export type EnvironmentReader = () => Promise<
+  { projectId: string; environment: ProjectEnvironment | undefined } | undefined
+>;
 
 async function shown(read: EnvironmentReader, projectId: string) {
   const file = await read();

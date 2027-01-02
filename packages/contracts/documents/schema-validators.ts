@@ -1745,6 +1745,7 @@ export const DECLARED_FIELD_NAMES: ReadonlySet<string> = new Set([
   "family",
   "fence",
   "fenceReason",
+  "file",
   "fileRead",
   "files",
   "finalCheckRef",

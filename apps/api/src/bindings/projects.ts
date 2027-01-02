@@ -64,6 +64,7 @@ import {
   setting,
   settingsUsage,
 } from "./project-operator.ts";
+import { placeCommand, placeUsage } from "./project-place.ts";
 
 import { accountEmails } from "./scan.ts";
 import { loadTrackers, noTracker, type Tracker, type TrackerEntry, trackerNamed } from "./trackers.ts";
@@ -626,6 +627,7 @@ export async function projectCommand(
   if (verb === "edit") return editProject(args.slice(1), env, readProjectFile, outside, outside.models);
   if (verb === "settings")
     return (file === "add" || file === "allow-questions" ? changeSetting : projectSettings)(args.slice(1), env);
+  if (verb === "place") return placeCommand(args.slice(1), env);
   if ((verb === "inventory" && args.length <= 2) || (verb === "idle" && args.length === 1))
     return projectOperator(verb, env, file);
   if (verb === "abandon" && file && args.length === 2) return abandonProject(file, env);
@@ -635,7 +637,7 @@ export async function projectCommand(
   const automatic = verb === "setup" && args.length === 3 && option === "--automatic";
   if ((verb !== "setup" && verb !== "check") || !file || (args.length !== 2 && !automatic))
     throw new SetupProblem(
-      `Use: project setup <file> [--automatic], project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle or ${settingsUsage}`,
+      `Use: project setup <file> [--automatic], project check <file>, ${findUsage}, ${editUsage}, project inventory [project ID], project idle, ${placeUsage} or ${settingsUsage}`,
     );
   const hosts = outside.codeHosts ?? (await loadCodeHosts(env));
   const list = outside.trackers ?? (await loadTrackers(env));

@@ -4,8 +4,8 @@
   "http": ["http/v1/openapi.public.v1.json", "http/v1/openapi.instance.v1.json"],
   "files": {
     "http/v1/openapi.public.v1.json": "sha256:e714b366aace19a0ecd775a397295e4a6d5e57cab8d83aed2f4918d0e9504f7c",
-    "http/v1/openapi.instance.v1.json": "sha256:33925b535829608451c973d681117ce11f24f3b71a24e410a46094464f49012f",
-    "compat/v1/openapi.compat.v1.json": "sha256:0e9d30e7865bce28d94f334611b971aeb552f9b9b46eeff550c87db27f096010"
+    "http/v1/openapi.instance.v1.json": "sha256:3097ed8460bdc757ac4699c7dad79cf5ea63be57aaac089887159305f44354bc",
+    "compat/v1/openapi.compat.v1.json": "sha256:d2e34b6dcf759283dd355650e1ee33d7f0bb38a527c793bcd52bb4b3bb7ad541"
   },
   "families": {
     "attach/v1": {
@@ -9232,7 +9232,7 @@
         },
         "urn:factory:projects:InstanceProjects:1": {
           "name": "InstanceProjects",
-          "digest": "sha256:d74f6897759f647038b1fbb84aa186d3e0124c7d0bf93a48580c9e59214a3bce",
+          "digest": "sha256:95197a2f746b3ec5da437b40d529443d2e29f2653fe1d42a8f71f00d70383afb",
           "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:factory:projects:InstanceProjects:1",
@@ -9554,6 +9554,25 @@
                             "maxLength": 253,
                             "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"
                           }
+                        }
+                      }
+                    },
+                    "place": {
+                      "description": "Where the agents of new tickets work: in the sandbox, or directly on this computer. The owner's last confirmed choice holds over the project file; `file` is present only when the file says otherwise. Only the owner's own login gets it.",
+                      "type": "object",
+                      "x-factory-open": true,
+                      "required": ["current", "source"],
+                      "properties": {
+                        "current": {
+                          "type": "string",
+                          "x-factory-open": true,
+                          "x-extensible-enum": ["sandbox", "machine"]
+                        },
+                        "source": { "type": "string", "x-factory-open": true, "x-extensible-enum": ["file", "owner"] },
+                        "file": {
+                          "type": "string",
+                          "x-factory-open": true,
+                          "x-extensible-enum": ["sandbox", "machine"]
                         }
                       }
                     }

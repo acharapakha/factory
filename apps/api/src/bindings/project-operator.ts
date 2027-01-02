@@ -155,6 +155,7 @@ export function projectFileReader(env: Env) {
         return {
           project: parsed.value.project,
           approvalCode: parsed.value.launch.approvalCode,
+          environment: parsed.value.launch.environment,
           name: JSON.stringify(basename(file)),
         };
     } catch {

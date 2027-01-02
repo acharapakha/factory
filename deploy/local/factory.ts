@@ -2220,6 +2220,9 @@ export async function runProject(
     args[1] === "allow-questions" &&
     (length === 4 || (length === 6 && args[4] === "--command-id"));
   const archive = args[0] === "archive";
+  // Reading the place takes only the project. Moving it takes a place, and may take a command ID and a digest.
+  const moves = args[0] === "place" && (length === 3 || (length === 5 && args[3] === "--command-id"));
+  const place = moves || (args[0] === "place" && args.length === 2);
   if (
     !recheck &&
     !abandon &&
@@ -2227,16 +2230,21 @@ export async function runProject(
     !add &&
     !questions &&
     !archive &&
+    !place &&
     (args.length !== 1 || (args[0] !== "inventory" && args[0] !== "idle"))
   )
     throw new Error(
-      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>] [--yes <digest>], recheck <project UUID> <operation> [accept|by-hand <commit>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] or settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].",
+      "Use factory.ts project inventory, idle, abandon <project UUID>, archive <project UUID> [--command-id <id>] [--yes <digest>], recheck <project UUID> <operation> [accept|by-hand <commit>], place <project UUID> [sandbox|mac] [--command-id <id>] [--yes <digest>], settings explain|history <project UUID> <settings key> or settings add <project UUID> policy.protected_paths <path> [--command-id <id>] [--yes <digest>] or settings allow-questions <project UUID> <revision> [--command-id <id>] [--yes <digest>].",
     );
   const problem = folderProblem(at.home);
   if (problem) throw new Error(problem);
   const { FACTORY_TOKEN, ...stackEnv } = env;
   if (!FACTORY_TOKEN) throw new Error("Set FACTORY_TOKEN to the owner's terminal login.");
-  using _held = archive ? onlyStart(at) : add || questions ? await lockSettings(at, system.processes) : undefined;
+  using _held = archive
+    ? onlyStart(at)
+    : add || questions || moves
+      ? await lockSettings(at, system.processes)
+      : undefined;
   if (archive) {
     const found = await (system.previousStart ?? previousStart)(at, stackEnv, "stopped");
     if (found.length) throw new Refused(`Stop the factory before archiving. ${found.join("\n")}`);
@@ -2248,13 +2256,14 @@ export async function runProject(
   const stack = readStack(config);
   // An unreadable project file must not hide a setting, but nothing is allowed without it.
   const local =
-    archive || add || questions || args[1] === "explain"
+    archive || add || questions || place || args[1] === "explain"
       ? await readLocal(at, stackEnv).catch((error: unknown) => {
-          if (archive || add || questions) throw error;
+          if (archive || add || questions || place) throw error;
         })
       : undefined;
-  const file = local?.projects.find(({ projectId }) => projectId === args[archive ? 1 : 2])?.file;
+  const file = local?.projects.find(({ projectId }) => projectId === args[archive || place ? 1 : 2])?.file;
   if (questions && !file) throw new Refused(`No project file names ${args[2]}.`);
+  if (place && !file) throw new Refused(`No project file names ${args[1]}.`);
   if (archive) {
     const projectId = args[1];
     if (!validateProjectId(projectId) || !uuid(projectId)) throw new Refused("Use project archive <project UUID>.");

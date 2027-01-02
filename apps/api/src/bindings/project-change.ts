@@ -3,8 +3,11 @@ import {
   addProtectedPath,
   allowQuestions,
   archiveProject,
+  PlaceRefusal,
   type ProjectChange,
   QuestionRefusal,
+  type RunPlace,
+  switchPlace,
 } from "@acharapakha/factory-features/projects/api";
 import { openRepositories, ProvisionError, StorageRefusal } from "@acharapakha/factory-platform-db";
 import {
@@ -32,9 +35,11 @@ export async function runChange(
     | { operation: "add_protected_path"; path: string }
     | { operation: "allow_questions"; expectedRevision: number }
     | { operation: "archive" }
+    | { operation: "run_place"; place: RunPlace }
   ),
   env: Env,
   yes: string | undefined,
+  platform: NodeJS.Platform = process.platform,
 ) {
   const { commandId } = input;
   const owner = await ownerLogin(env);
@@ -60,6 +65,18 @@ export async function runChange(
       if ((await ownerLogin(env)).sessionId !== owner.sessionId) throw new ProvisionError("identity_closed");
       return { proof, approvalCode };
     };
+    if (input.operation === "run_place") {
+      const environment = async () => {
+        const file = await read();
+        return file && { projectId: file.project.projectId, environment: file.environment };
+      };
+      const receipt = await switchPlace(db, directory, owner, input, prove, environment, platform);
+      const message =
+        input.place === "machine"
+          ? "New tickets work directly on this Mac. Open tickets end where they began."
+          : "New tickets work in the sandbox. Open tickets end where they began.";
+      return JSON.stringify({ ...receipt, message }, null, 2);
+    }
     if (input.operation === "allow_questions") {
       const receipt = await allowQuestions(db, directory, owner, input, await installedDefaults(env), prove, read);
       return JSON.stringify({ ...receipt, message: "Open tickets continue without the question tool." }, null, 2);
@@ -78,7 +95,7 @@ export async function runChange(
         );
       throw error;
     }
-    if (error instanceof QuestionRefusal) throw new SetupProblem(error.sentence);
+    if (error instanceof QuestionRefusal || error instanceof PlaceRefusal) throw new SetupProblem(error.sentence);
     if (error instanceof StorageRefusal) {
       if (input.operation === "allow_questions" && (error.code === "stale_revision" || error.code === "invalid_input"))
         throw new SetupProblem("The settings revision is out of date or cannot be verified against setup.");
@@ -90,6 +107,8 @@ export async function runChange(
         );
       if (error.code === "stale_revision" && input.operation === "archive")
         throw new SetupProblem("The project changed. Review the archive again.");
+      if (error.code === "stale_revision" && input.operation === "run_place")
+        throw new SetupProblem("The project, its file or its place changed. Review the change again.");
       if (error.code === "stale_revision")
         throw new SetupProblem("The settings changed or cannot be reconstructed. Check setup and try again.");
       if (error.code === "step_up_required")

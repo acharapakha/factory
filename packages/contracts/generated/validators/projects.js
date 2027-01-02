@@ -2573,6 +2573,18 @@ const schema51 = {
             description: "The owner's environment as JSON text, null when unset. Absent when unavailable.",
             type: "string",
           },
+          place: {
+            description:
+              "Where the agents of new tickets work: in the sandbox, or directly on this computer. The owner's last confirmed choice holds over the project file; `file` is present only when the file says otherwise. Only the owner's own login gets it.",
+            type: "object",
+            "x-factory-open": true,
+            required: ["current", "source"],
+            properties: {
+              current: { type: "string", "x-factory-open": true, "x-extensible-enum": ["sandbox", "machine"] },
+              source: { type: "string", "x-factory-open": true, "x-extensible-enum": ["file", "owner"] },
+              file: { type: "string", "x-factory-open": true, "x-extensible-enum": ["sandbox", "machine"] },
+            },
+          },
           environmentBuild: { $ref: "urn:factory:projects:EnvironmentBuildStatus:1" },
           proposedDevcontainer: {
             description: "A file on the target branch that the owner can select explicitly.",
@@ -6551,6 +6563,106 @@ function validate25(
                 errors++;
               }
             }
+            if (data3.place !== undefined) {
+              let data91 = data3.place;
+              if (data91 && typeof data91 == "object" && !Array.isArray(data91)) {
+                if (data91.current === undefined) {
+                  const err205 = {
+                    instancePath: instancePath + "/projects/" + i0 + "/place",
+                    schemaPath: "#/properties/projects/items/properties/place/required",
+                    keyword: "required",
+                    params: { missingProperty: "current" },
+                    message: "must have required property '" + "current" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err205];
+                  } else {
+                    vErrors.push(err205);
+                  }
+                  errors++;
+                }
+                if (data91.source === undefined) {
+                  const err206 = {
+                    instancePath: instancePath + "/projects/" + i0 + "/place",
+                    schemaPath: "#/properties/projects/items/properties/place/required",
+                    keyword: "required",
+                    params: { missingProperty: "source" },
+                    message: "must have required property '" + "source" + "'",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err206];
+                  } else {
+                    vErrors.push(err206);
+                  }
+                  errors++;
+                }
+                if (data91.current !== undefined) {
+                  if (typeof data91.current !== "string") {
+                    const err207 = {
+                      instancePath: instancePath + "/projects/" + i0 + "/place/current",
+                      schemaPath: "#/properties/projects/items/properties/place/properties/current/type",
+                      keyword: "type",
+                      params: { type: "string" },
+                      message: "must be string",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err207];
+                    } else {
+                      vErrors.push(err207);
+                    }
+                    errors++;
+                  }
+                }
+                if (data91.source !== undefined) {
+                  if (typeof data91.source !== "string") {
+                    const err208 = {
+                      instancePath: instancePath + "/projects/" + i0 + "/place/source",
+                      schemaPath: "#/properties/projects/items/properties/place/properties/source/type",
+                      keyword: "type",
+                      params: { type: "string" },
+                      message: "must be string",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err208];
+                    } else {
+                      vErrors.push(err208);
+                    }
+                    errors++;
+                  }
+                }
+                if (data91.file !== undefined) {
+                  if (typeof data91.file !== "string") {
+                    const err209 = {
+                      instancePath: instancePath + "/projects/" + i0 + "/place/file",
+                      schemaPath: "#/properties/projects/items/properties/place/properties/file/type",
+                      keyword: "type",
+                      params: { type: "string" },
+                      message: "must be string",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err209];
+                    } else {
+                      vErrors.push(err209);
+                    }
+                    errors++;
+                  }
+                }
+              } else {
+                const err210 = {
+                  instancePath: instancePath + "/projects/" + i0 + "/place",
+                  schemaPath: "#/properties/projects/items/properties/place/type",
+                  keyword: "type",
+                  params: { type: "object" },
+                  message: "must be object",
+                };
+                if (vErrors === null) {
+                  vErrors = [err210];
+                } else {
+                  vErrors.push(err210);
+                }
+                errors++;
+              }
+            }
             if (data3.environmentBuild !== undefined) {
               if (
                 !validate23(data3.environmentBuild, {
@@ -6567,7 +6679,7 @@ function validate25(
             }
             if (data3.proposedDevcontainer !== undefined) {
               if (typeof data3.proposedDevcontainer !== "string") {
-                const err205 = {
+                const err211 = {
                   instancePath: instancePath + "/projects/" + i0 + "/proposedDevcontainer",
                   schemaPath: "#/properties/projects/items/properties/proposedDevcontainer/type",
                   keyword: "type",
@@ -6575,15 +6687,15 @@ function validate25(
                   message: "must be string",
                 };
                 if (vErrors === null) {
-                  vErrors = [err205];
+                  vErrors = [err211];
                 } else {
-                  vErrors.push(err205);
+                  vErrors.push(err211);
                 }
                 errors++;
               }
             }
           } else {
-            const err206 = {
+            const err212 = {
               instancePath: instancePath + "/projects/" + i0,
               schemaPath: "#/properties/projects/items/type",
               keyword: "type",
@@ -6591,15 +6703,15 @@ function validate25(
               message: "must be object",
             };
             if (vErrors === null) {
-              vErrors = [err206];
+              vErrors = [err212];
             } else {
-              vErrors.push(err206);
+              vErrors.push(err212);
             }
             errors++;
           }
         }
       } else {
-        const err207 = {
+        const err213 = {
           instancePath: instancePath + "/projects",
           schemaPath: "#/properties/projects/type",
           keyword: "type",
@@ -6607,15 +6719,15 @@ function validate25(
           message: "must be array",
         };
         if (vErrors === null) {
-          vErrors = [err207];
+          vErrors = [err213];
         } else {
-          vErrors.push(err207);
+          vErrors.push(err213);
         }
         errors++;
       }
     }
   } else {
-    const err208 = {
+    const err214 = {
       instancePath,
       schemaPath: "#/type",
       keyword: "type",
@@ -6623,9 +6735,9 @@ function validate25(
       message: "must be object",
     };
     if (vErrors === null) {
-      vErrors = [err208];
+      vErrors = [err214];
     } else {
-      vErrors.push(err208);
+      vErrors.push(err214);
     }
     errors++;
   }
