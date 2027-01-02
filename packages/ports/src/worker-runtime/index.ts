@@ -171,7 +171,7 @@ export type RuntimeEvent<V extends RuntimeValues> =
       readonly cachedTokens?: number;
       /** Input written to the cache. */
       readonly cacheWriteTokens?: number;
-      readonly quality: "exact" | "estimated";
+      readonly quality: "exact" | "upper_bound" | "estimated";
     }
   | { readonly type: "rate_limit_observed"; readonly observation: V["quota"] }
   | { readonly type: "turn.completed"; readonly stopReason: StopReason }

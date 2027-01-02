@@ -122,8 +122,8 @@ The program never puts a file into the prompt only because the prompt names it, 
   Call `runCheck` for every new version of the program.
 - Cached input is part of the input, and thinking is part of the output.
   Running counts are taken from the answer steps and a repeated report replaces the counts of that step.
-  The host can recover later counts from the program's native conversation database.
-  On a resumed conversation the connector reads the generations added after the invocation's starting position.
+  Final counts are read from the generations added to the program's native conversation database after the invocation's starting position, and the host can recover later counts from the same database.
+  When that record cannot be read, a nonzero total reported by the program is reported with `upper_bound` quality.
   A measured result supersedes the running counts.
   After a failure a sum of zero is told only if the provider refused at the first try, before any line that can stand for work.
 

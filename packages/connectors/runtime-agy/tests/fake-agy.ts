@@ -2,8 +2,50 @@
 
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import type { Control, Launch } from "./fake.ts";
+
+function varint(value: number): number[] {
+  const bytes: number[] = [];
+  for (let rest = value; ; ) {
+    if (rest < 128) {
+      bytes.push(rest);
+      return bytes;
+    }
+    bytes.push(128 | (rest & 127));
+    rest = Math.floor(rest / 128);
+  }
+}
+
+function generationBlob({ input, cached, output }: NonNullable<Control["generations"]>[number]): Buffer {
+  const usage = [
+    ...[8, 1],
+    ...(input ? [16, ...varint(input)] : []),
+    ...(output ? [24, ...varint(output)] : []),
+    ...(cached ? [40, ...varint(cached)] : []),
+  ];
+  const chatModel = [34, ...varint(usage.length), ...usage];
+  return Buffer.from([10, ...varint(chatModel.length), ...chatModel]);
+}
+
+function recordGenerations(home: string, cwd: string, id: string, rows: NonNullable<Control["generations"]>) {
+  const root = join(home, ".gemini", "antigravity-cli", "conversations");
+  mkdirSync(root, { recursive: true });
+  using db = new DatabaseSync(join(root, `${id}.db`));
+  db.exec(
+    "create table if not exists trajectory_metadata_blob (id text primary key, data blob); create table if not exists gen_metadata (idx integer primary key, data blob)",
+  );
+  const workspace = Buffer.from(pathToFileURL(cwd).href);
+  db.prepare("insert or ignore into trajectory_metadata_blob values ('main', ?)").run(
+    Buffer.concat([Buffer.from([58, ...varint(workspace.length)]), workspace]),
+  );
+  const last = db.prepare("select max(idx) as idx from gen_metadata").get()?.idx;
+  let next = typeof last === "number" ? last + 1 : 0;
+  const insert = db.prepare("insert into gen_metadata values (?, ?)");
+  for (const row of rows) insert.run(next++, generationBlob(row));
+}
 
 export async function execute(
   control: Control,
@@ -92,6 +134,10 @@ export async function execute(
         writeFileSync(`${controlFile}.question`, JSON.stringify({ input: message.content, rules, servers }));
       }
       // Its end is what the program was seen to give: 1 before a session, 3 after a failed one.
+      const firstLine = JSON.parse(lines[0] ?? "{}");
+      const conversationId = args.includes("--conversation") ? after("--conversation") : firstLine.conversation_id;
+      if (control.generations && typeof conversationId === "string" && conversationId !== "")
+        recordGenerations(home, cwd, conversationId, control.generations);
       const { result } = JSON.parse(lines.at(-1) ?? "{}");
       const output = Buffer.from(`${lines.join("\n")}\n`, control.latin ? "latin1" : "utf8");
       for (const part of control.split ? output : [output]) {

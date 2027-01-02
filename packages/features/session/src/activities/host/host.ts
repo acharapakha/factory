@@ -318,7 +318,7 @@ export async function createSessionHost(options: SessionHostOptions) {
             ? "missing"
             : undefined);
       }
-      if (!p.restart?.roundInputs && sameTicket(p.restart, objective, text.ticketDigest)) {
+      if (p.restart?.roundInputs || sameTicket(p.restart, objective, text.ticketDigest)) {
         requireHost(await usageClosed, "usage_checkpoint_close_failed");
         interrupted(signal);
       }

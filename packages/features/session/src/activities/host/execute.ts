@@ -461,9 +461,9 @@ export async function execute(
             if (content.review) said = [];
             break;
           case "usage":
-            if (event.quality !== "exact") break;
-            if (handle.measureUsage) await meter.final(event);
-            else await usage.observe(event);
+            if (event.quality === "estimated") break;
+            if (handle.measureUsage) await meter.final(event, event.quality);
+            else await usage.observe(event, event.quality === "upper_bound");
             await checkpoint();
             break;
           case "rate_limit_observed":

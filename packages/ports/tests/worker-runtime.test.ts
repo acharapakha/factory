@@ -147,6 +147,7 @@ describe("worker runtime", () => {
       ["a negative count", [started, { type: "usage", inputTokens: -1, quality: "exact" }, done]],
       ["a fractional count", [started, { type: "usage", outputTokens: 1.5, quality: "exact" }, done]],
       ["a negative cache write count", [started, { type: "usage", cacheWriteTokens: -1, quality: "exact" }, done]],
+      ["an unknown usage quality", [started, { type: "usage", inputTokens: 1, quality: "guessed" as "exact" }, done]],
       [
         "a limit with prose for a detail",
         [started, { type: "turn.limit", kind: "rate", resetsAt: null, detail: "Too many" }],
@@ -177,6 +178,7 @@ describe("worker runtime", () => {
           call,
           result,
           { type: "usage", inputTokens: 0, quality: "exact" },
+          { type: "usage", inputTokens: 5, quality: "upper_bound" },
           done,
         ]),
       ).toBe(undefined);

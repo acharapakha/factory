@@ -50,12 +50,12 @@ async function play(control: Partial<Control>, change: Partial<SessionPlan> = {}
   return events;
 }
 
-const usage = (times: number) => ({
+const usage = (times: number, quality: "exact" | "upper_bound" = "exact") => ({
   type: "usage",
   inputTokens: 100 * times,
   outputTokens: 15 * times,
   cachedTokens: 60 * times,
-  quality: "exact",
+  quality,
 });
 const working = { type: "working" };
 const completed = { type: "turn.completed", stopReason: "end" };
@@ -113,7 +113,7 @@ describe("process", () => {
         working,
         { type: "assistant.text", text: "The word is heron." },
         { type: "assistant.text", text: "\n", dropped: true },
-        usage(2),
+        usage(2, "upper_bound"),
         completed,
       ]);
     });
@@ -136,7 +136,7 @@ describe("process", () => {
         working,
         { type: "assistant.text", text: "Nothing." },
         { type: "assistant.text", text: "\n", dropped: true },
-        usage(2),
+        usage(2, "upper_bound"),
         completed,
       ]);
     });
@@ -149,7 +149,7 @@ describe("process", () => {
       ["no-login", error("auth", "login_refused")],
       ["wrong-model", error("adapter_incompatible", "start_settings_refused")],
       // The program would let the model go on without its tools and call that a success.
-      ["no-server", error("transient", "tool_server_unavailable"), usage(2)],
+      ["no-server", error("transient", "tool_server_unavailable"), usage(2, "upper_bound")],
       // The program would ask again without end. This recording stops before its sum, so what it used is unknown.
       ["empty-answers", error("transient", "empty_answers")],
     ] as const)
@@ -591,7 +591,7 @@ describe("process", () => {
       if (event.type === "session.started") expect(handle.pauseForRemark?.()).toBe(true);
     }
     expect<unknown>(events.slice(1)).toStrictEqual([
-      { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "exact" },
+      { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "upper_bound" },
       error("transient", "paused_for_remark"),
     ]);
     expect(handle.unread?.()).toBe(false);
@@ -606,7 +606,7 @@ describe("process", () => {
       if (event.type === "session.started") void handle.interrupt("stop");
     }
     // The program tells what the turn used only after the stop.
-    const used = { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "exact" };
+    const used = { type: "usage", inputTokens: 10, outputTokens: 1, cachedTokens: 6, quality: "upper_bound" };
     expect<unknown>(events.slice(1)).toStrictEqual([used, error("transient", "interrupted_stop")]);
   });
 

@@ -144,9 +144,21 @@ describe("host journal", () => {
     expect(await fs.readdir(spool(f))).toEqual([]);
   });
 
-  for (const ending of ["completed", "stopped", "lost", "unmeasured", "invalid final", "incomplete final"] as const) {
+  for (const ending of [
+    "completed",
+    "upper bound",
+    "stopped",
+    "lost",
+    "unmeasured",
+    "invalid final",
+    "incomplete final",
+  ] as const) {
     it(`saves running counts before the next frame and sends only usable totals when ${ending}`, async () => {
-      const completed = ending === "completed" || ending === "invalid final" || ending === "incomplete final";
+      const completed =
+        ending === "completed" ||
+        ending === "upper bound" ||
+        ending === "invalid final" ||
+        ending === "incomplete final";
       const f = fixtureHost();
       const sent: unknown[] = [];
       let report: UsageReport | undefined;
@@ -197,6 +209,7 @@ describe("host journal", () => {
         if (completed) {
           if (ending === "incomplete final") yield { ...event, outputTokens: 5 };
           else if (ending === "invalid final") yield { ...measurement, cachedTokens: 11 };
+          else if (ending === "upper bound") yield { ...measurement, outputTokens: 5, quality: "upper_bound" as const };
           else yield { ...measurement, outputTokens: 5 };
           yield terminal;
         } else yield { type: "error", errorClass: "transient", detail: "output_ended_early" };
@@ -221,7 +234,13 @@ describe("host journal", () => {
       expect(sent).toEqual(
         ending === "unmeasured" || ending === "incomplete final"
           ? []
-          : [ending === "completed" ? { ...counts, outputTokens: 5 } : counts],
+          : [
+              ending === "completed"
+                ? { ...counts, outputTokens: 5 }
+                : ending === "upper bound"
+                  ? { ...counts, outputTokens: 5, atMost: true }
+                  : counts,
+            ],
       );
       expect(await fs.readdir(spool(f))).toEqual([]);
       // Restart from just the file the host had before it saw any end, without recovering the turn journal.

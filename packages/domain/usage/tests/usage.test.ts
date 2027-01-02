@@ -119,6 +119,27 @@ describe("usage", () => {
     expect(assessLimit(usage, { cap: usd("0.388"), warnThresholds: [] }).state).toBe("reached");
     expect(assessLimit(usage, { cap: usd("0.39"), warnThresholds: [] }).state).toBe("below");
     expect(price(standard, { ...counts, newInputTokens: 0, cacheWriteTokens: null }).atMost).toBe(false);
+    expect(price(standard, { ...counts, newInputTokens: 0, cacheWriteTokens: null, atMost: true }).atMost).toBe(true);
+  });
+
+  it("identical fresh and write rates stay exact unless the counts are marked as an upper bound", () => {
+    const flat = [{ provider, model: "flat", rates: ["1.50", "1.50", "1.50", "0.075", "7.50"] }] as const;
+    const exact = priceAttempt(
+      { provider, model: "flat", counts: { newInputTokens: 1_000, cachedInputTokens: 2_000, outputTokens: 500 } },
+      flat,
+    );
+    assertCost(exact, 5_400_000n);
+    expect(exact.atMost).toBe(false);
+    const bounded = priceAttempt(
+      {
+        provider,
+        model: "flat",
+        counts: { newInputTokens: 1_000, cachedInputTokens: 2_000, outputTokens: 500, atMost: true },
+      },
+      flat,
+    );
+    assertCost(bounded, 5_400_000n);
+    expect(bounded.atMost).toBe(true);
   });
 
   it("group sums round once and preserve gaps and upper bounds", () => {

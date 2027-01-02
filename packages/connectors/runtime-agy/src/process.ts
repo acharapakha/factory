@@ -38,7 +38,7 @@ import {
   programName,
   programSwitches,
 } from "./settings.ts";
-import { agyCheckpoint } from "./usage.ts";
+import { type AgyUsageReading, agyCheckpoint, readAgyRecord } from "./usage.ts";
 
 /** One question to the program before a start. */
 const ASK_MS = 20_000;
@@ -124,9 +124,11 @@ async function checkServers(urls: ServerUrls, token: string, signal: AbortSignal
   if (!open.every(Boolean)) throw new HostProblem("transient", "tool_server_unavailable");
 }
 
+type Counted = Usage & { readonly quality: "exact" | "upper_bound" };
+
 /**
- * The tokens of one turn. The program tells them after each answer of the model and again as a sum at the end. After a
- * stop the sum can know more than the answers did. An incomplete report withdraws the running sum until corrected.
+ * The tokens of one turn. The program tells them after each answer of the model, keeps each answer in its conversation
+ * database, and prints a conversation sum at the end. An incomplete report withdraws the running sum until corrected.
  * After a failure a sum of zero counts only if the provider refused before the model took any step.
  */
 function meter(report?: UsageReport) {
@@ -155,11 +157,6 @@ function meter(report?: UsageReport) {
         if (opened && report) await report(incomplete.size ? {} : this.running());
       } else if (frame.kind === "completed" || frame.kind === "failed") {
         result = frame;
-        // The process may still be draining when its host goes away.
-        if (opened && report && Object.values(frame.usage).some(Boolean)) {
-          const sum = this.total(false);
-          if (sum) await report(sum);
-        }
       }
     },
     running() {
@@ -174,9 +171,21 @@ function meter(report?: UsageReport) {
       return { inputTokens, cachedTokens, outputTokens };
     },
     /** `readable`: every line was understood. Another one could stand for work. */
-    total(readable: boolean): Usage | undefined {
+    total(readable: boolean, recorded?: AgyUsageReading): Counted | undefined {
+      if (recorded?.kind === "measured") return { ...recorded.usage, quality: "exact" };
       if (result === undefined) return undefined;
+      const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);
       const { usage: sum } = result;
+      if (
+        recorded?.kind === "empty" &&
+        !answers.size &&
+        ((refused && readable && !begun) || (result.kind === "completed" && !Object.values(sum).some(Boolean)))
+      )
+        return { inputTokens: 0, cachedTokens: 0, outputTokens: 0, quality: "exact" };
+      const upperBound = (usage: Usage): Counted => ({
+        ...usage,
+        quality: Object.values(usage).some(Boolean) ? "upper_bound" : "exact",
+      });
       if (answers.size) {
         const running = this.running();
         const { inputTokens, cachedTokens, outputTokens } = sum;
@@ -188,13 +197,12 @@ function meter(report?: UsageReport) {
           cachedTokens >= running.cachedTokens &&
           outputTokens >= running.outputTokens
         )
-          return sum;
+          return upperBound(sum);
         // Leave the host free to read later native counts when the sum is unusable.
-        return report || incomplete.size ? undefined : running;
+        return report || incomplete.size ? undefined : { ...running, quality: "exact" };
       }
-      if (Object.values(sum).some(Boolean)) return sum;
-      const refused = result.kind === "failed" && ["quota", "rate", "login"].includes(result.cause);
-      if (result.kind === "completed" || (refused && readable && !begun)) return sum;
+      if (Object.values(sum).some(Boolean)) return upperBound(sum);
+      if (result.kind === "completed" || (refused && readable && !begun)) return { ...sum, quality: "exact" };
     },
   };
 }
@@ -405,6 +413,8 @@ async function* readTurn(
   plan: SessionPlan,
   reading: Reading,
   program: Program,
+  home: string,
+  checkpoint: Promise<string | undefined> | undefined,
   report?: UsageReport,
 ): AsyncGenerator<Event, Ended> {
   const output = new Output(plan, reading, program.version);
@@ -469,8 +479,11 @@ async function* readTurn(
       fail(error);
     }
   yield* output.drop();
-  const usage = tokens.total(problem === undefined);
-  if (usage && output.opened) yield { type: "usage", ...usage, quality: "exact" };
+  if (output.opened) {
+    const recorded = await readAgyRecord(home, await checkpoint);
+    const usage = tokens.total(problem === undefined, recorded);
+    if (usage) yield { type: "usage", ...usage };
+  }
   if (problem !== undefined) throw problem;
   return end ?? failure("transient", "output_ended_early");
 }
@@ -478,7 +491,10 @@ async function* readTurn(
 /** A handle for one turn. Nothing is started, written or sent before `turn` is read. */
 export function openSession<V extends RuntimeValues>(plan: SessionPlan, host?: AgyHost): SessionHandle<V> {
   const { profile, tools, urls, rules, runDir, conversation } = plan;
+  const home = host?.home ?? userHome();
   let report: UsageReport | undefined;
+  let checkpoint: Promise<string | undefined> | undefined;
+  const baseline = () => (checkpoint ??= agyCheckpoint(home, runDir, conversation));
   const handle = openTurn<Program, Event>({
     ...(host && { launch: host.launch }),
     format: (parts) => programInput(parts.join("\n\n")),
@@ -493,8 +509,9 @@ export function openSession<V extends RuntimeValues>(plan: SessionPlan, host?: A
       const program = await stoppable(plan.program(signal), signal);
       await checkAbove(folder.root, host);
       await stoppable(checkServers(urls, token, signal), signal);
-      await stoppable(checkUserPrograms(program, host?.home ?? userHome(), ASK_MS, signal, undefined, host), signal);
+      await stoppable(checkUserPrograms(program, home, ASK_MS, signal, undefined, host), signal);
       await stoppable(confirmProgram(program, signal), signal);
+      await stoppable(baseline(), signal);
       return {
         program,
         command: {
@@ -506,14 +523,14 @@ export function openSession<V extends RuntimeValues>(plan: SessionPlan, host?: A
         },
       };
     },
-    read: (reading, program) => readTurn(plan, reading, program, report),
+    read: (reading, program) => readTurn(plan, reading, program, home, checkpoint, report),
   });
   // Only `rate_limit_observed` carries a value of V, and this connector never yields it.
   return {
     ...handle,
     async measureUsage(observe) {
       report = observe;
-      return agyCheckpoint(host?.home ?? userHome(), runDir, conversation);
+      return baseline();
     },
     turn: (input) => handle.turn(input) as AsyncGenerator<RuntimeEvent<V>>,
   };

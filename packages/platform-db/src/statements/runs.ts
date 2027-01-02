@@ -235,14 +235,20 @@ export const saveRunConversation = declare<
 );
 
 /** The first numbers of an attempt at a turn stay. */
-export const saveUsage = declare<[string, string, number, number, number, number, number, number | null], void>(
+export const saveUsage = declare<
+  [string, string, number, number, number, number, number, number | null, boolean],
+  void
+>(
   "callback",
   `with added as (
    insert into public.turn_usage values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing
    returning project_id,run_id,generation,logical_turn_seq
+ ), detail as (
+   insert into public.turn_usage_detail
+   select project_id,run_id,generation,logical_turn_seq,$8,clock_timestamp() from added
  )
- insert into public.turn_usage_detail
- select project_id,run_id,generation,logical_turn_seq,$8,clock_timestamp() from added`,
+ insert into public.turn_usage_bounds
+ select project_id,run_id,generation,logical_turn_seq from added where $9`,
   () => {},
 );
 export interface TurnUsage {
@@ -254,19 +260,28 @@ export interface TurnUsage {
   cacheWriteTokens?: number;
   cachedInputTokens: number;
   outputTokens: number;
+  atMost?: true;
 }
-type UsageCounts = Pick<TurnUsage, "newInputTokens" | "cachedInputTokens" | "outputTokens" | "cacheWriteTokens">;
+type UsageCounts = Pick<
+  TurnUsage,
+  "newInputTokens" | "cachedInputTokens" | "outputTokens" | "cacheWriteTokens" | "atMost"
+>;
 function usageCounts(row: Readonly<Record<string, unknown>>): UsageCounts {
+  if (row.at_most !== undefined && row.at_most !== null && typeof row.at_most !== "boolean")
+    throw new Error("Invalid stored usage");
   return {
     newInputTokens: counter(row.new_input_tokens),
     ...(row.cache_write_tokens == null ? {} : { cacheWriteTokens: counter(row.cache_write_tokens) }),
     cachedInputTokens: counter(row.cached_input_tokens),
     outputTokens: counter(row.output_tokens),
+    ...(row.at_most === true && { atMost: true }),
   };
 }
 export const itemUsage = declare<[string], TurnUsage>(
   "callback",
-  `select u.* from public.turn_usage u join public.runs r using(project_id,run_id)
+  `select u.*,b.run_id is not null as at_most from public.turn_usage u
+ join public.runs r using(project_id,run_id)
+ left join public.turn_usage_bounds b using(project_id,run_id,generation,logical_turn_seq)
  where r.item_id=$1 order by u.run_id,u.generation,u.logical_turn_seq`,
   (row) => {
     const { run_id: runId } = row;
@@ -292,7 +307,7 @@ export const attemptRows = `select r.project_id,r.item_id,r.traversal_id,t.run_i
    t.reserved and t.generation=g.generation as reserved,
    a.assembly->>'provider' as provider,v.launch_content->>'model' as model,
    v.launch_content->'review' is not null as review,
-   u.new_input_tokens,u.cached_input_tokens,u.output_tokens,d.cache_write_tokens,d.received_at
+   u.new_input_tokens,u.cached_input_tokens,u.output_tokens,d.cache_write_tokens,d.received_at,b.run_id is not null as at_most
  from public.runs r join public.turns t using(project_id,run_id)
  cross join lateral jsonb_array_elements(t.lineage) as attempt(fence)
  cross join lateral (select (attempt.fence->>'generation')::bigint as generation) g
@@ -302,6 +317,8 @@ export const attemptRows = `select r.project_id,r.item_id,r.traversal_id,t.run_i
  left join public.turn_usage u on (u.project_id,u.run_id,u.generation,u.logical_turn_seq)=
    (t.project_id,t.run_id,g.generation,t.logical_turn_seq)
  left join public.turn_usage_detail d on (d.project_id,d.run_id,d.generation,d.logical_turn_seq)=
+   (u.project_id,u.run_id,u.generation,u.logical_turn_seq)
+ left join public.turn_usage_bounds b on (b.project_id,b.run_id,b.generation,b.logical_turn_seq)=
    (u.project_id,u.run_id,u.generation,u.logical_turn_seq)
  where not exists (
    select from public.turn_reservations res
