@@ -98,7 +98,7 @@ export function projectImages(
       return { ...launch, place, ...(brief && { brief }), ...(own.length && { checkCommands: own }) };
     }
     if (!commandsChecked) throw unchecked();
-    if (onMachine && chosen)
+    if (onMachine)
       return { ...launch, place, ...(advice && { brief: advice }), ...(checkCommands.length && { checkCommands }) };
     const pin = await selected(launch.itemId);
     const checks = checkCommands.length ? { checkCommands } : {};

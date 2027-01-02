@@ -68,6 +68,7 @@ Owns host-runner process startup, the check of its environment, and binding host
   No named path may hold Homebrew's `etc` or `var`.
   A named path is refused, for the file's at start and for a confirmed choice at the next ticket, when it is missing, holds the home folder, or overlaps the factory's folders or the user's `.ssh`, `.claude`, `.codex`, `.gemini` or `.factory`.
   `environment.readable` comes from the project file, which only the owner writes, or from the choice that the owner confirmed.
+  A folder of the file that is gone is reported at the start and stops only the tickets that work on this computer by the file's word.
   Any other change through the factory keeps it and can't alter it.
   A ticket of such a project gets no pinned image: the start is answered without one, and one from before is not used.
   The build and test commands also go to the session host, which runs them on a finished change, for a container too.

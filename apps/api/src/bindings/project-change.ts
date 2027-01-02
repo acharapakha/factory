@@ -16,6 +16,7 @@ import { openRepositories, ProvisionError, StorageRefusal } from "@acharapakha/f
 import {
   type Env,
   installedDefaults,
+  loginStands,
   openProjectDatabase,
   ownerLogin,
   projectFileReader,
@@ -82,8 +83,9 @@ export async function runChange(
       const proof = await proveProjectChange(change, db, env, { approvalCode, yes });
       if ((await approvalCodeForProject()) !== approvalCode)
         throw new SetupProblem("The approval setting changed. Review the change again.");
-      // The owner may have revoked this device while the terminal was waiting.
-      if ((await ownerLogin(env)).sessionId !== login.sessionId) throw new ProvisionError("identity_closed");
+      // The owner may have revoked this device while the terminal was waiting, or the other one while its request was.
+      if ((await ownerLogin(env)).sessionId !== login.sessionId || !(await loginStands(owner, env)))
+        throw new ProvisionError("identity_closed");
       return { proof, approvalCode };
     };
     if (input.operation === "run_place") {

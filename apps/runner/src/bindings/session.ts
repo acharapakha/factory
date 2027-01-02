@@ -337,7 +337,7 @@ export async function openSessionHost(
   const containers = runtime(image);
   if (!containers.ok) throw new Error(`The container settings are not valid: ${containers.error.kind}`);
 
-  if (!held) await recoverReproductions(containers.value, dataRoot, projectId, hostId, places.machine);
+  if (!held) await recoverReproductions(containers.value, dataRoot, projectId, hostId, places.cleanup?.machine);
 
   async function put(bytes: Uint8Array) {
     const kept = await files.put(projectId, bytes, digestBytes(bytes));
@@ -409,7 +409,7 @@ export async function openSessionHost(
     image,
     workspace: workspaceClone({ dataRoot }),
     ...places.own,
-    places: { sandbox: places.sandbox, machine: places.machine ? { machine: places.machine } : {} },
+    places: { sandbox: places.sandbox, machine: places.cleanup ?? {} },
     async repository(id) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw new Error("Invalid repository");
       const network = await sandboxNetwork(proxy, projectId).catch((error: Error) => {

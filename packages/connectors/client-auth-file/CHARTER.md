@@ -20,6 +20,7 @@ Owns issuance, rotation, revocation and verification behind client-auth. The ser
 
 - `bindClientAuth(read, now?)` binds a request to a fresh read of login records and an epoch millisecond clock. It preserves the stored principal, including delegation.
 - `deviceLogins(root, files, now?)` exposes that binding as `clientAuth` and local `create`, `list` and `revoke` operations.
+  `stands(principal)` tells whether the login that once authenticated as this principal still counts, for a request that had to wait.
   `create(device, via?, channel?, chats?, takeover?, mcp?)` reveals the credential once after commit.
   A direct login uses `api` by default or an explicit `api`, `web`, `macos` or `ios`.
   A delegated program login takes only `via`.

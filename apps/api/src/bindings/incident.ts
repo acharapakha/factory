@@ -14,7 +14,9 @@ async function incidentStore(env: NodeJS.ProcessEnv) {
     close,
     async access(caller: Awaited<ReturnType<typeof ownerLogin>>, projectId: string) {
       const context = await openForOwner(db, caller, projectId);
-      return context && stepUpStore(context);
+      if (!context) return undefined;
+      const { store, now, monotonicNow } = stepUpStore(context);
+      return { store, now, monotonicNow };
     },
   };
 }

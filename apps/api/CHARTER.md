@@ -363,9 +363,10 @@ For a confirmed choice of this computer it also has the `readable` folders and t
 `SwitchProjectPlace` moves the new tickets of a project, for its owner in person only.
 Without `expectedDigest` it changes nothing and answers `review` with the words to confirm and their digest.
 The same request with that digest stores the command for the launcher, and the answer is `switched` once the receipt exists.
-If the words changed meanwhile it answers `stale_revision`.
+If the words changed meanwhile, or this login was shown them more than five minutes ago or never, it answers `stale_revision`.
 A project with `approvalCode: true` is refused here, because only a terminal reads the code.
 The launcher runs `project control`, which takes the command only with the verified login of the same owner and then makes the change as `project place` does, with the digest as its confirmation.
+It refuses if the owner revoked the login that asked while the command waited.
 
 ### Login for chats
 
@@ -426,6 +427,7 @@ In a terminal the operator shows the project UUID, change, revision and command 
 Only a project with `approvalCode: true` requires six hidden digits in an interactive terminal and shares the installation owner's spent codes and lockout with approvals.
 Otherwise the owner can type `yes` in a terminal.
 Without a terminal the first call shows the change and its digest and issues no challenge.
+Only `project place` issues it then, and the call with `--yes` needs the same `--command-id` within five minutes.
 With the owner's terminal login, `--yes <digest>` confirms only the same change while the code is off.
 
 `project place <project UUID>` tells the owner where the agents of new tickets work, whether that is the owner's last choice, what the file says, and the folders and commands that count on this Mac.

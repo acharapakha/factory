@@ -221,7 +221,14 @@ export function engine(
       return ok({ ...spec, id, name: id });
     },
     inspectNetwork: async (id) =>
-      ok({ id, name: id, internal: true, isolatedGateway: true, endpoints: [], labels: {} }),
+      ok({
+        id,
+        name: id,
+        internal: true,
+        isolatedGateway: true,
+        endpoints: [{ containerId: "proxy", ipv4: "172.19.0.2" }],
+        labels: {},
+      }),
     createSandbox: async (spec) => {
       const id = `box-${++serial}`;
       boxes.set(id, spec);

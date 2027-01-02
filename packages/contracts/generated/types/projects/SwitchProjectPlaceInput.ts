@@ -1,7 +1,7 @@
 import type { Digest } from "../common/Digest.ts";
 
 /**
- * Choose where the agents of a project's new tickets work. Without expectedDigest nothing changes, and the answer gives the words to confirm with their digest. Sent back with that digest, the same choice is made. Open tickets end where they began.
+ * Choose where the agents of a project's new tickets work. Without expectedDigest nothing changes, and the answer gives the words to confirm with their digest. Sent back with that digest and the same requestId within five minutes, the same choice is made. Open tickets end where they began.
  */
 export interface SwitchProjectPlaceInput {
   requestId: string;

@@ -6,6 +6,7 @@ import {
   type ProjectChange,
   projectChangeId,
   projectChangeSubject,
+  STEP_UP_TTL_MS,
   type StepUpState,
   stepUpTransition,
   verifiedProjectChange,
@@ -20,11 +21,18 @@ type Subject = NonNullable<ReturnType<typeof projectChangeSubject>>;
 interface ProofHost {
   readonly approvalCode: boolean;
   ownerScope(principal: ClientPrincipal, ref: string): Promise<ProjectContext | undefined>;
+  /** `yes` answers words that an earlier call showed. */
   review?(preview: string, digest: string): "yes" | undefined;
   stepUp(owner: ProjectContext): Promise<
     Pick<StepUp, "challenge" | "verify"> & {
       /** Database time sampled by the connector in its last transaction. */
       sampledAt(): number;
+      /** The unanswered challenge of this login for exactly this content, and database time. It can be expired. */
+      waiting(
+        approvalId: string,
+        aggregateDigest: string,
+        session: string,
+      ): Promise<{ challengeId: string; issuedAt: number; at: number } | undefined>;
     }
   >;
   readAnswer(preview: string): Promise<string>;
@@ -87,32 +95,63 @@ export function projectChangePreview(change: ProjectChange) {
   return { text: preview(subject), digest: subjectDigest(scope) };
 }
 
+/** The checked change, its words and the owner's connector. The challenge binds the whole subject, with its command ID. */
+async function opened(change: ProjectChange, host: Pick<ProofHost, "ownerScope" | "stepUp">) {
+  const subject = projectChangeSubject(change);
+  const shown = projectChangePreview(change);
+  if (!subject || !shown) return err("invalid_change" as const);
+  const { principal, projectId } = subject;
+  const owner = await host.ownerScope(principal, "_instance");
+  if (!owner || projectId === owner.projectId || !(await host.ownerScope(principal, projectId)))
+    return err("not_owner" as const);
+  const connect = async () => ({
+    connector: await host.stepUp(owner),
+    binding: [projectChangeId(projectId), subjectDigest(subject), principal.sessionId] as const,
+  });
+  return ok({ subject, shown, connect });
+}
+
+/** Issues the challenge for words that are shown now and confirmed by a later call of the same login. */
+export async function offerProjectChange(change: ProjectChange, host: Pick<ProofHost, "ownerScope" | "stepUp">) {
+  const found = await opened(change, host);
+  if (!found.ok) return found;
+  const { connector, binding } = await found.value.connect();
+  const challenge = await connector.challenge(...binding);
+  return challenge.ok ? ok(found.value.shown) : err(challenge.error.kind);
+}
+
+/** Whether this login was shown these words less than five minutes ago and has not answered yet. */
+export async function projectChangeOffered(change: ProjectChange, host: Pick<ProofHost, "ownerScope" | "stepUp">) {
+  const found = await opened(change, host);
+  if (!found.ok) return false;
+  const { connector, binding } = await found.value.connect();
+  const waiting = await connector.waiting(...binding);
+  return !!waiting && waiting.at - waiting.issuedAt < STEP_UP_TTL_MS;
+}
+
 /** The connector consumes the challenge even if the write later rolls back. */
 export async function confirmProjectChange(
   change: ProjectChange,
   host: ProofHost,
 ): Promise<Result<Verified, StepUpError["kind"] | "not_owner" | "invalid_change">> {
-  const subject = projectChangeSubject(change);
-  const shown = projectChangePreview(change);
-  if (!subject || !shown) return err("invalid_change");
-  const { principal, projectId, commandId } = subject;
-  const aggregateDigest = subjectDigest(subject);
-  const owner = await host.ownerScope(principal, "_instance");
-  if (!owner || projectId === owner.projectId || !(await host.ownerScope(principal, projectId)))
-    return err("not_owner");
-
-  // The challenge binds the whole subject, with its command ID.
+  const found = await opened(change, host);
+  if (!found.ok) return found;
+  const { subject, shown, connect } = found.value;
   const { text } = shown;
   const reviewed = host.review?.(text, shown.digest);
   const { approvalCode } = host;
-  const connector = await host.stepUp(owner);
-  const approvalId = projectChangeId(projectId);
-  const challenge = await connector.challenge(approvalId, aggregateDigest, principal.sessionId);
+  const { connector, binding } = await connect();
+  const [approvalId, aggregateDigest] = binding;
+  // An answer to words of an earlier call counts only for the challenge that was issued with them.
+  const offered = reviewed && subject.operation === "run_place";
+  const waiting = offered ? await connector.waiting(...binding) : undefined;
+  if (offered && !waiting) return err("challenge_closed");
+  const challenge = waiting ? ok(waiting.challengeId) : await connector.challenge(...binding);
   if (!challenge.ok) return err(challenge.error.kind);
-  const issuedAt = connector.sampledAt();
+  const issuedAt = waiting ? waiting.issuedAt : connector.sampledAt();
   if (!instant(issuedAt)) return err("unavailable");
   const issued = issueChallenge({ challengeId: challenge.value, approvalId, aggregateDigest, issuedAt });
-  const input = reviewed ?? (await host.readAnswer(`${text}\nCommand ${commandId}\n`));
+  const input = reviewed ?? (await host.readAnswer(`${text}\nCommand ${subject.commandId}\n`));
   if (approvalCode && !/^[0-9]{6}$/.test(input)) return err("invalid_input");
   const answer = await connector.verify(challenge.value, input, aggregateDigest);
   if (!answer.ok) return err(answer.error.kind);

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The owner can move a project's new tickets between the sandbox and the factory's Mac with the draft `switchProjectPlace()`. Without `expectedDigest` it changes nothing and answers `review` with the words to confirm and their digest. Show them, and send the same request with that digest once the owner agrees. `stale_revision` means that the words changed. Check first that the project's capabilities list the call. The `place` of a project row can include the confirmed `readable` folders and `commands`.
+- The owner can move a project's new tickets between the sandbox and the factory's Mac with the draft `switchProjectPlace()`. Without `expectedDigest` it changes nothing and answers `review` with the words to confirm and their digest. Show them, and send the same request with that digest once the owner agrees. `stale_revision` means that the words changed or were shown more than five minutes ago, so ask for them again. Check first that the project's capabilities list the call. The `place` of a project row can include the confirmed `readable` folders and `commands`.
 
 ## 1.16.0
 

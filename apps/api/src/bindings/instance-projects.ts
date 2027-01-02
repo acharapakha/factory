@@ -19,8 +19,10 @@ import {
 } from "@acharapakha/factory-contracts";
 import {
   currentProposal,
+  offerProjectChange,
   type ParsedProjectYaml,
   PlaceRefusal,
+  projectChangeOffered,
   projectEnvironment,
   repositoryPath,
   reviewPlace,
@@ -42,10 +44,12 @@ import { isChat } from "./chat-login.ts";
 import { commandRequest, open, openForOwner, type Repositories, readCommand, storeCommand } from "./commands.ts";
 import { type Binding, type CheckCommand, OperationProblem } from "./http.ts";
 import type { placeSources as placeSourcesOf } from "./project-change.ts";
+import { confirmationHost } from "./project-proof.ts";
 import {
   type AdditionRequest,
   type ChangeRequest,
   type Control,
+  controlFile,
   isChange,
   nameOf,
   type ProjectRequest,
@@ -259,6 +263,7 @@ export function instanceProjects({
   listProjects,
   db,
   bootId,
+  owned,
   placeSources,
   modelChoices,
   trackers = [],
@@ -277,6 +282,8 @@ export function instanceProjects({
   readonly tree?: Parameters<typeof branchDevcontainer>[2];
   readonly db?: Repositories;
   readonly bootId?: string | undefined;
+  /** As `db`, and it opens the installation too, which only its owner may. A change of a place asks for both. */
+  readonly owned?: Repositories;
   /** The owner's file in force and this computer, for the choice of where agents work. */
   readonly placeSources?: (file: string) => ReturnType<typeof placeSourcesOf>;
   /** Asked each time, because the first login can come after the start. */
@@ -376,11 +383,11 @@ export function instanceProjects({
     const { requestId, expectedDigest, ...choice } = input;
     const publication = readiness.publication();
     const name = publication?.names[projectId];
-    if (!folder || !bootId || !placeSources || !name || closedBecause(publication)) throw unavailable();
+    if (!folder || !bootId || !owned || !placeSources || !name || closedBecause(publication)) throw unavailable();
     const { file, computer } = placeSources(projectFile(folder, name));
     const wish = { projectId, commandId: requestId, ...choice };
     const review = () =>
-      reviewPlace(db, caller, wish, file, computer).catch((error: unknown) => {
+      reviewPlace(owned, caller, wish, file, computer).catch((error: unknown) => {
         if (error instanceof PlaceRefusal) throw new OperationProblem("invalid_request", error.sentence);
         if (error instanceof StorageRefusal && error.code === "IDEMPOTENCY_CONFLICT")
           throw new OperationProblem("IDEMPOTENCY_CONFLICT");
@@ -397,8 +404,21 @@ export function instanceProjects({
       );
     const { text, digest } = shown;
     if (!(await clean?.(text))) throw new OperationProblem("quarantined");
-    if (!expectedDigest) return { requestId, state: "review", text, digest } satisfies SwitchProjectPlaceResult;
+    const host = confirmationHost(owned);
+    if (!expectedDigest) {
+      const offered = await offerProjectChange(shown.change, host).catch(() => undefined);
+      if (!offered?.ok) throw unavailable();
+      return { requestId, state: "review", text, digest } satisfies SwitchProjectPlaceResult;
+    }
     if (expectedDigest !== digest) throw new OperationProblem("stale_revision");
+    const offered = await projectChangeOffered(shown.change, host).catch(() => {
+      throw unavailable();
+    });
+    // The operator uses up the challenge before it writes, so an earlier send of this request may still be on its way.
+    if (!offered && !existsSync(controlFile(folder, projectId))) {
+      if ("receipt" in (await review())) return switched;
+      throw new OperationProblem("stale_revision");
+    }
     const { instanceId } = caller.actor;
     const command = { projectId, bootId, instanceId, commandId: requestId, principal: caller, choice, digest };
     const receipt = async () => {

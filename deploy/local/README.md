@@ -678,6 +678,7 @@ factory project place <project-id> sandbox
 
 - The first line only shows where new tickets work, with the folders and commands.
 - A move shows in plain words what agents can do there. It happens only after you confirm exactly that.
+- Without a terminal, the command prints these words with a digest and the command ID. Repeat it with both within five minutes: `--command-id <id> --yes <digest>`.
 - Folders and commands that you don't name are those of the project file.
 - Only your own login can do this. The login of an agent or a chat is refused.
 - It counts for tickets that start afterwards. Open tickets end where they began.

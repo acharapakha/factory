@@ -61,6 +61,7 @@ function terminal({ approvalCode = true, code = "012345", delay = 1, approval = 
       let expected = "";
       return {
         sampledAt: () => (verified ? 100 + delay : 100),
+        waiting: async () => undefined,
         async challenge(id, hash, session) {
           expect(id).toBe(`project-change:${projectId}`);
           expect(session).toBe(principal.sessionId);

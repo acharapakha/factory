@@ -162,13 +162,13 @@ async function proposed(
   return { project, request, change, first };
 }
 
-/** The words that the owner has to confirm, with the digest that binds them. It changes nothing. */
+/** The words that the owner has to confirm, with the digest that binds them, and the change they stand for. It changes nothing. */
 export async function reviewPlace(...input: Parameters<typeof proposed>) {
   const found = await proposed(...input);
   if (found.receipt) return { receipt: found.receipt };
   const preview = projectChangePreview(found.first);
   if (!preview) throw new StorageRefusal("invalid_input");
-  return preview;
+  return { ...preview, change: found.first };
 }
 
 /**

@@ -75,6 +75,7 @@ function setup() {
           let digest = "";
           return {
             sampledAt: () => Date.now(),
+            waiting: async () => undefined,
             async challenge(_id, hash) {
               digest = hash;
               return { ok: true, value: `challenge-${++number}` };

@@ -2,6 +2,7 @@ import "@acharapakha/factory-testkit-processes";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { proveProjectChange } from "../apps/api/src/bindings/project-proof.ts";
 import * as machines from "../apps/runner/src/bindings/machine.ts";
 import { parseHostSettings, parseRunnerConfig } from "../apps/runner/src/bindings/runner.ts";
 import { openSessionHost } from "../apps/runner/src/bindings/session.ts";
@@ -15,22 +16,29 @@ import { claudeRuntime } from "../packages/connectors/runtime-claude/src/index.t
 import { ok } from "../packages/contracts/kernel/src/index.ts";
 import { canonicalJson, digestBytes, type JsonValue } from "../packages/contracts/src/digest.ts";
 import {
+  type ClientPrincipal,
   type LaunchContent,
   registerActivities,
   type SessionAssembly,
   type TurnContent,
   type TurnExecution,
+  validateCommandId,
   validateDigest,
   validateFence,
   validateItemId,
   validateLogicalTurn,
 } from "../packages/contracts/src/index.ts";
-import { SERVED_TOOLS } from "../packages/features/projects/src/api/index.ts";
+import { SERVED_TOOLS, switchPlace } from "../packages/features/projects/src/api/index.ts";
 import { createSessionHost, WORKSPACE_TOOL_NAMES } from "../packages/features/session/src/activities/host/index.ts";
 import { type HostQuestions, serveHostQuestions } from "../packages/features/session/src/api/index.ts";
 import { git as answerGit, runGit } from "../packages/features/session/tests/git.ts";
 import { fixtureHost } from "../packages/features/session/tests/host-fixture.ts";
-import { StorageRefusal } from "../packages/platform-db/src/index.ts";
+import { readTicketPlace, StorageRefusal } from "../packages/platform-db/src/index.ts";
+import {
+  memoryRepositories,
+  openMemoryProject,
+  setUpMemoryProject,
+} from "../packages/platform-db/src/test-support/started-service-store.ts";
 import {
   askWorkspace,
   closeSessionHostStandIns,
@@ -396,6 +404,7 @@ async function run(
     projectId,
     ready,
     reports,
+    settings,
   };
 }
 
@@ -605,12 +614,23 @@ describe("runner session", () => {
     ]);
   });
 
-  // Why: the owner confirms the move while the factory runs, and a ticket must never change its place halfway.
+  // Why: the owner confirms the move while the factory runs, what they confirmed has
+  // to run there, and a ticket must never change its place halfway.
   it("the ticket after the owner's move to the Mac runs its commands there, and the open one stays in its sandbox", async () => {
-    const access = { place: "machine" as const, readable: ["/opt/jdk"], commands: { test: "make test" } };
-    const choices = new Map<string, typeof access>();
+    let store: ReturnType<typeof memoryRepositories> | undefined;
+    const owner = {
+      kind: "client",
+      actor: { instanceId: "local", kind: "human", actorId: "owner" },
+      principalScopeId: "owner",
+      clientId: "desk",
+      accountId: "owner",
+      sessionId: "login",
+      origin: "human",
+      verifiedOwnerChannel: true,
+      channel: "cli",
+    } as const satisfies ClientPrincipal;
     const opened: string[] = [];
-    const commands: (string | undefined)[] = [];
+    const commands: string[][] = [];
     const machineHost = spyOn(machines, "machineHost").mockImplementation(({ readable }) => ({
       async open({ workspace }) {
         opened.push(...(readable ?? []));
@@ -618,7 +638,7 @@ describe("runner session", () => {
           containerId: "on-the-mac",
           runtime: {
             async exec(_id, _scope, { argv }) {
-              commands.push(argv.at(-1));
+              commands.push([...argv]);
               if (argv.at(-1) !== write) return gitAnswer(workspace, argv) ?? execAnswer();
               putFile(join(workspace, "done.txt"), "finished");
               answerGit(workspace, "commit", "-m", "finished");
@@ -633,8 +653,11 @@ describe("runner session", () => {
       end: async () => true,
     }));
     cleanups.defer(() => machineHost.mockRestore());
-    const { beside, calls, execution, e } = await run("finished", {
-      place: async ({ itemId }) => choices.get(itemId) ?? null,
+    const { again, beside, calls, execution, e, projectId, settings } = await run("finished", {
+      async place({ projectId, itemId }) {
+        const scope = await store?.database.resolveScope(owner.actor, projectId);
+        return scope?.ok ? ((await readTicketPlace(scope.value, itemId)) ?? null) : null;
+      },
       pendingSplit: async () => ({ missing: [] }),
       roundScope: async () => null,
       extra(home) {
@@ -642,6 +665,7 @@ describe("runner session", () => {
         writeFileSync(join(home, "proxy.port"), "9123");
         return {
           FACTORY_HOME: home,
+          FACTORY_ALLOWED_HOSTS: "registry.example",
           FACTORY_PROXY_ID_FILE: join(home, "proxy.id"),
           FACTORY_PROXY_PORT_FILE: join(home, "proxy.port"),
           FACTORY_PROXY_SETTINGS: join(home, "proxy.json"),
@@ -651,18 +675,80 @@ describe("runner session", () => {
     const sandboxes = [...e.boxes.keys()];
     expect(sandboxes).toHaveLength(1);
 
-    choices.set("later", access);
+    const project = openMemoryProject(projectId);
+    setUpMemoryProject(
+      project,
+      "owner",
+      JSON.parse(
+        readFileSync(
+          new URL("../packages/contracts/fixtures/valid/settings/SettingsSnapshotResult/machine.json", import.meta.url),
+          "utf8",
+        ),
+      ).value,
+    );
+    project.intakes.set("item", {} as never);
+    const repositories = memoryRepositories("owner", project, []);
+    repositories.grant(1);
+    repositories.grantInstance();
+    const { database, directory } = repositories;
+    store = repositories;
+    const commandId = "move";
+    if (!validateCommandId(commandId)) expect.unreachable();
+    const wish = {
+      projectId,
+      commandId,
+      place: "machine" as const,
+      readable: ["/opt/jdk"],
+      commands: { test: "make test" },
+    };
+    const file = async () => ({ projectId, environment: undefined, npmRegistry: false });
+    let words = "";
+    /** One call of the terminal command, first to read the words and then with their digest. */
+    const move = (yes?: string) =>
+      switchPlace(
+        database,
+        directory,
+        owner,
+        wish,
+        async (change) => {
+          const terminal = {
+            isTTY: false,
+            write: (text: string) => {
+              words = text;
+            },
+            readHidden: async () => expect.unreachable("no terminal"),
+          };
+          const proof = await proveProjectChange(change, database, {}, { approvalCode: false, yes }, terminal);
+          return { proof, approvalCode: false };
+        },
+        file,
+        { platform: "darwin", exists: () => true },
+      );
+    await expect(move()).rejects.toThrow(/--command-id move --yes/);
+    expect(words).toContain('test: "make test"');
+    await move(/Digest: (\S+)/.exec(words)?.[1]);
+
     const next = await beside(2, "later", true);
     const ready = await calls["session.provision.v1"](next.receipt);
     expect(ready.variant, JSON.stringify(ready)).toBe("ready");
     expect([...e.boxes.keys()]).toStrictEqual(sandboxes);
     expect((await calls["session.runTurn.v1"](next.execution)).variant).toBe("completed");
     expect(opened).toContain("/opt/jdk");
-    expect(commands).toContain(write);
+    expect(commands.map((argv) => argv.at(-1))).toContain(write);
+    expect(commands.some((argv) => argv.includes("make test"))).toBe(true);
 
     const before = commands.length;
     expect((await calls["session.runTurn.v1"](execution)).variant).toBe("completed");
     expect(commands).toHaveLength(before);
+
+    // A crash leaves a run on the Mac with its access to the internet. The next start ends both.
+    const grants = () => JSON.parse(readFileSync(settings.proxy?.settingsFile ?? expect.unreachable(), "utf8")).runs;
+    await calls["session.teardown.v1"](next.scope);
+    const cut = await beside(3, "crashed", true);
+    expect((await calls["session.provision.v1"](cut.receipt)).variant).toBe("ready");
+    expect(grants()).not.toStrictEqual([]);
+    await again();
+    expect(grants()).toStrictEqual([]);
   });
 
   // Why: the runner has no secret store, so these are all the values it can look for. One that is not looked for leaves.

@@ -153,7 +153,7 @@ export {
   reviewPlace,
   switchPlace,
 } from "./place.ts";
-export { checkedProjectChange, confirmProjectChange } from "./proof.ts";
+export { checkedProjectChange, confirmProjectChange, offerProjectChange, projectChangeOffered } from "./proof.ts";
 export {
   addProtectedPath,
   allowQuestions,

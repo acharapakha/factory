@@ -232,6 +232,9 @@ export async function openItems(
       folder: requests,
       db,
       bootId: env.FACTORY_BOOT_ID,
+      owned: {
+        resolveScope: (caller, ref) => (ref === "_instance" ? opened : db).resolveScope(caller, ref),
+      },
       placeSources: (file) => placeSources({ ...env, FACTORY_PROJECT_FILE: file }),
       ownsInstance,
       listProjects: (caller) => db.listProjects(caller),

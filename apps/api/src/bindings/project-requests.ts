@@ -623,11 +623,13 @@ export function readControl(file: string) {
   return input;
 }
 
+export const controlFile = (folder: string, projectId: string) => join(folder, `${projectId}.control.json`);
+
 export async function storeControl(folder: string, input: Control) {
   privateFolder(folder);
   if (!isControl(input) || Buffer.byteLength(JSON.stringify(input)) > changeLimit)
     throw new Error("Invalid project command");
-  const file = join(folder, `${input.projectId}.control.json`);
+  const file = controlFile(folder, input.projectId);
   if (await publish(file, JSON.stringify(input), input.projectId)) return file;
   const prior = readControl(file);
   if (!prior || prior.commandId !== input.commandId || prior.bootId !== input.bootId) return;

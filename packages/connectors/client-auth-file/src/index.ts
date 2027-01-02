@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, mkdir, rmdir } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { type ClientPrincipal, validateClientPrincipal } from "@acharapakha/factory-contracts";
 import { bindClientAuth, DIGEST, hash } from "./auth.ts";
 
@@ -243,6 +244,13 @@ export function deviceLogins(root: string, files: (options: { root: string }) =>
           return token;
         };
       });
+    },
+    /** Whether the login that once authenticated as `principal` still counts, for a request that had to wait. */
+    async stands(principal: ClientPrincipal): Promise<boolean> {
+      const time = now();
+      return (await load()).some(
+        (d) => !d.revoked && d.issuedAt <= time && time < d.expiresAt && isDeepStrictEqual(d.principal, principal),
+      );
     },
     /** The person every login of this installation belongs to, or undefined before the first login. */
     async owner(): Promise<ClientPrincipal["actor"] | undefined> {

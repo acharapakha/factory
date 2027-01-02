@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,16 +6,18 @@ import { deviceLogins } from "@acharapakha/factory-connectors/client-auth-file";
 import { fileSecretStore } from "@acharapakha/factory-connectors/secrets-file";
 import type { ClientPrincipal, SwitchProjectPlaceInput } from "@acharapakha/factory-contracts";
 import { ApiError, createClient } from "@acharapakha/factory-contracts/sdk";
-import { confirmProjectChange, switchPlace } from "@acharapakha/factory-features/projects/api";
-import { isOwner, readRunPlace } from "@acharapakha/factory-platform-db";
+import { switchPlace } from "@acharapakha/factory-features/projects/api";
+import { readRunPlace } from "@acharapakha/factory-platform-db";
 import {
   memoryRepositories,
   openMemoryProject,
   setUpMemoryProject,
 } from "@acharapakha/factory-platform-db/started-service-store";
 import { instanceProjects } from "../src/bindings/instance-projects.ts";
+import { servedProjects } from "../src/bindings/items.ts";
 import { placeSources } from "../src/bindings/project-change.ts";
 import { controlProject } from "../src/bindings/project-control.ts";
+import { proveProjectChange } from "../src/bindings/project-proof.ts";
 import { type PlaceControl, readControl, storeControl } from "../src/bindings/project-requests.ts";
 import { projectReadiness } from "../src/bindings/readiness.ts";
 import { chatOf, principal } from "./fixtures/client-sessions.ts";
@@ -31,6 +33,8 @@ const snapshot = JSON.parse(
     "utf8",
   ),
 ).value;
+
+const silent = { isTTY: false, write() {}, readHidden: async () => expect.unreachable("no terminal") };
 
 function setup({ approvalCode = false, platform = "darwin" as NodeJS.Platform } = {}) {
   const root = privateRoot();
@@ -92,7 +96,8 @@ settings: {}
       checks: { protectedValues: [], scanner: { scan: async () => ({ ok: true, value: [] }) } },
     },
     instanceProjects({
-      db: database,
+      db: servedProjects(database, () => [projectId]),
+      owned: database,
       data: root,
       bootId: env.FACTORY_BOOT_ID,
       placeSources: (file) => placeSources({ FACTORY_PROJECT_FILE: file }, platform),
@@ -129,25 +134,8 @@ settings: {}
         principal,
         { projectId, commandId, ...choice },
         async (change) => {
-          const result = await confirmProjectChange(change, {
-            approvalCode: false,
-            async ownerScope(caller, ref) {
-              const scope = await database.resolveScope(caller, ref);
-              return scope.ok && isOwner(scope.value) ? scope.value : undefined;
-            },
-            review: (_words, shown) => (shown === digest ? "yes" : undefined),
-            stepUp: async () => ({
-              sampledAt: () => Date.now(),
-              challenge: async () => ({ ok: true, value: "challenge" }),
-              verify: async (challengeId, _answer, aggregateDigest) => ({
-                ok: true,
-                value: { approvalId: `project-change:${projectId}`, aggregateDigest, challengeId, method: "yes" },
-              }),
-            }),
-            readAnswer: async () => "no",
-          });
-          if (!result.ok) throw new Error(result.error);
-          return { proof: result.value, approvalCode: false };
+          const confirmed = { approvalCode: false, yes: digest };
+          return { proof: await proveProjectChange(change, database, {}, confirmed, silent), approvalCode: false };
         },
         read,
         computer,
@@ -200,6 +188,25 @@ describe("project place", () => {
     // A repeat after a lost answer moves nothing again.
     expect((await owner.switchProjectPlace(confirmed)).state).toBe("switched");
     expect((await place())?.choices).toBe(1);
+  });
+
+  // Why: a digest that was kept would otherwise confirm a move days later, when nobody has the words before them.
+  it("a confirmation counts for five minutes after the words were shown, and only for the login that saw them", async () => {
+    const { as, controls } = setup();
+    const owner = as("owner");
+    const wish: SwitchProjectPlaceInput = { requestId: randomUUID(), place: "machine" };
+    const shown = await owner.switchProjectPlace(wish);
+    const confirmed = { ...wish, expectedDigest: shown.digest ?? expect.unreachable() };
+    await expect(owner.switchProjectPlace({ ...confirmed, requestId: randomUUID() })).rejects.toThrow(
+      problem("stale_revision"),
+    );
+    try {
+      setSystemTime(Date.now() + 5 * 60_000);
+      await expect(owner.switchProjectPlace(confirmed)).rejects.toThrow(problem("stale_revision"));
+    } finally {
+      setSystemTime();
+    }
+    expect(controls()).toStrictEqual([]);
   });
 
   it("no other login sees the words or leaves a command for the launcher", async () => {

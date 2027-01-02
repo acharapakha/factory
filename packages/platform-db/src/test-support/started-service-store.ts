@@ -43,7 +43,7 @@ import * as runSql from "../statements/runs.ts";
 import { latestLayer, lockSettings, machinePointer } from "../statements/settings.ts";
 import { bySubject, lastReturns, returns } from "../statements/ship.ts";
 import * as spendSql from "../statements/spend.ts";
-import { clock } from "../statements/step-up.ts";
+import * as stepUpSql from "../statements/step-up.ts";
 import * as talkSql from "../statements/talk.ts";
 import * as chatSql from "../statements/ticket-chat.ts";
 import type { Statement } from "../statements.ts";
@@ -107,6 +107,8 @@ export function openMemoryProject(id: string = crypto.randomUUID()) {
     /** The choice that an open ticket began under. */
     holds: new Map<string, number>(),
     challenges: new Set<unknown>(),
+    /** Of the owner, in the installation: the time of the last save and the state. */
+    stepUp: { mark: 0, snapshot: null } as Row,
   };
 }
 
@@ -178,7 +180,7 @@ function transaction(project: Project): ProjectTx {
       // This store lists no handoffs.
       case recordQuestion:
         return [];
-      case clock:
+      case stepUpSql.clock:
         return [{ ms: String(Date.now()) }];
       case effectsSql.serialize:
       case approvalSql.newestOfItem:
@@ -419,6 +421,11 @@ function transaction(project: Project): ProjectTx {
           ? project.places.slice(-1)
           : project.places.filter(({ choice }) => choice === String(held));
       }
+      case stepUpSql.lockOwner:
+        return [{ owner: project.stepUp }];
+      case stepUpSql.saveOwner:
+        project.stepUp = { mark: Number(second), snapshot: JSON.parse(String(third)) };
+        return [{ saved: true }];
       case insertPlace:
         project.places.push({
           choice: String(second),

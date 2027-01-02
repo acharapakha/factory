@@ -1649,7 +1649,7 @@
       "family": "projects",
       "name": "SwitchProjectPlaceInput",
       "major": 1,
-      "digest": "sha256:0e5fb5bfdb3b5326ff78fdae226641007bdc6e1e6aa12bf37ee4ccdd324b482e"
+      "digest": "sha256:4731ef9cba1842ca0a0c7bbe083940cb40242784131ec8dcf85b9e67a0a81c0c"
     },
     "urn:factory:projects:SwitchProjectPlaceResult:1": {
       "family": "projects",
@@ -9302,7 +9302,7 @@
       "status": 202,
       "inputSchemaId": "urn:factory:projects:SwitchProjectPlaceInput:1",
       "outputSchemaId": "urn:factory:projects:SwitchProjectPlaceResult:1",
-      "inputDigest": "sha256:0e5fb5bfdb3b5326ff78fdae226641007bdc6e1e6aa12bf37ee4ccdd324b482e",
+      "inputDigest": "sha256:4731ef9cba1842ca0a0c7bbe083940cb40242784131ec8dcf85b9e67a0a81c0c",
       "outputDigest": "sha256:5ad822d69f8f9c3e0dfdf212ffe31cdd6064209387a1d74181564098f329d2ca"
     },
     {
